@@ -240,7 +240,7 @@ droppedneedle_kernel::sql! {
     pub(super) MATCH_FLAG = "SELECT state, reason_code, release_mbid, candidates_json \
                      FROM library_album_match_state WHERE local_album_id = ?1";
     pub(super) ALBUM_FACTS = "SELECT title, COALESCE(album_artist_name, '') AS album_artist_name, is_compilation, year \
-                     FROM local_albums WHERE id = ?1";
+                     FROM local_albums WHERE id = ?1 AND retired_into_album_id IS NULL";
     pub(super) ALBUM_FACT_TRACKS = "SELECT t.id, t.title, COALESCE(t.artist_name, '') AS artist_name, t.track_number, \
                  t.disc_number, t.duration_seconds, t.embedded_recording_mbid, \
                  t.embedded_release_track_mbid, t.embedded_release_mbid, \
@@ -600,13 +600,16 @@ droppedneedle_kernel::sql! {
         id: Option<String>,
         selected_at: Millis,
     }
-    /// The live ordinary records (sentinels `?2`, `?3`) with record `?1`'s
-    /// folded name, `?1` among them while it is one.
-    pub(super) NAMESAKES = "SELECT n.id, n.display_name FROM local_artists a \
-         JOIN local_artists n ON n.folded_name = a.folded_name \
-         WHERE a.id = ?1 AND n.retired_into_artist_id IS NULL AND n.kind <> 'various_artists' \
-         AND n.id NOT IN (?2, ?3) ORDER BY n.created_at, n.id";
-    pub(super) row NamedArtist for [SHARING, FOLLOWS_OUT, FOLLOWS_IN, NAMESAKES] {
+    /// The display and folded name of live ordinary record `?1`
+    /// (sentinels `?2`, `?3`).
+    pub(super) ARTIST_NAME_FOLDED = "SELECT display_name, folded_name FROM local_artists \
+         WHERE id = ?1 AND retired_into_artist_id IS NULL AND kind <> 'various_artists' \
+         AND id NOT IN (?2, ?3)";
+    pub(super) row ArtistNameFolded for [ARTIST_NAME_FOLDED] {
+        display_name: String,
+        folded_name: String,
+    }
+    pub(super) row NamedArtist for [SHARING, FOLLOWS_OUT, FOLLOWS_IN] {
         id: String,
         display_name: String,
     }

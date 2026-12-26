@@ -48,13 +48,14 @@ pub fn build(inputs: &GroupInputs) -> Vec<Group> {
         groups.push(open_group(&members, &ambiguous));
     }
     groups.extend(inputs.moved.iter().filter_map(|rows| moved_group(rows)));
-    // A pair a same-name or moved group already lists is not listed again.
-    let listed: Vec<BTreeSet<String>> = groups
+    // A pair a same-name, moved, or earlier shared group already lists is not
+    // listed again.
+    let mut listed: Vec<BTreeSet<String>> = groups
         .iter()
         .map(|group| group.members.iter().map(|m| m.id.clone()).collect())
         .collect();
-    for rows in &inputs.shared {
-        let members: Vec<&Candidate> = rows.iter().collect();
+    for offer in &inputs.shared {
+        let members: Vec<&Candidate> = offer.members.iter().collect();
         let covered = listed.iter().any(|ids| {
             members
                 .iter()
@@ -63,7 +64,8 @@ pub fn build(inputs: &GroupInputs) -> Vec<Group> {
         if covered || all_pairs_dismissed(&members, &dismissed) {
             continue;
         }
-        groups.push(shared_group(&members));
+        listed.push(members.iter().map(|c| c.member.id.clone()).collect());
+        groups.push(shared_group(&members, &offer.reason_code));
     }
     groups.extend(inputs.merges.iter().filter_map(|merge| {
         let ids = std::iter::once(&merge.survivor_id).chain(&merge.retired_ids);
@@ -236,9 +238,9 @@ fn moved_group(rows: &[Candidate]) -> Option<Group> {
 }
 
 /// The group of two records a person's link named as one MusicBrainz
-/// artist. The record holding the link is the recommended survivor when
-/// only one does.
-fn shared_group(members: &[&Candidate]) -> Group {
+/// artist or would join with a namesake. The record holding the link is the
+/// recommended survivor when only one does.
+fn shared_group(members: &[&Candidate], reason_code: &str) -> Group {
     let provider_mbids: BTreeSet<String> = members
         .iter()
         .flat_map(|c| c.member.provider_mbid.iter().chain(&c.proof_mbids))
@@ -253,7 +255,11 @@ fn shared_group(members: &[&Candidate]) -> Group {
         [only] => Some(only.member.id.clone()),
         _ => None,
     };
-    let reason = reasons::SHARED_PROVIDER_IDENTITY;
+    let reason = if reason_code == reasons::NAMESAKE_LINK_CONFLICT.code {
+        reasons::NAMESAKE_LINK_CONFLICT
+    } else {
+        reasons::SHARED_PROVIDER_IDENTITY
+    };
     let members: Vec<Member> = members.iter().map(|c| c.member.clone()).collect();
     Group {
         id: group_id(&members),

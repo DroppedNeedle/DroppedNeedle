@@ -1921,10 +1921,10 @@ fn below_cutoff(tier: &str, policy: &UpgradePolicy) -> bool {
         && rank(cutoff).is_some_and(|cutoff_rank| rank(tier).unwrap_or(0) < cutoff_rank)
 }
 
-/// What the library holds for one album: by local id or alias, else every
-/// live album holding the MusicBrainz release group (or release). Each
-/// track carries its quality tier and whether it sits below the upgrade
-/// cutoff. An album the library lacks answers `in_library: false`.
+/// What the library holds for one album: by local id or alias, else the
+/// `Pick::Shown` leader copy holding the MusicBrainz release group (or
+/// release). Each track carries its quality tier and whether it sits below
+/// the upgrade cutoff. An album the library lacks answers `in_library: false`.
 pub async fn album_status(
     deps: &LibraryDeps,
     view: &LibraryView,
@@ -1937,18 +1937,23 @@ pub async fn album_status(
         ));
     }
     let album_ids = deps.catalog.status_albums(identifier).await?;
-    let records = if album_ids.is_empty() {
-        Vec::new()
-    } else {
-        deps.catalog.album_tracks_batch(&album_ids).await?
-    };
+    // `status_albums` places the `Pick::Shown` leader copy first; load only
+    // the first copy that still holds indexed tracks so sibling copies never
+    // inflate `track_count` or bleed `below_cutoff` into the shown copy.
+    let mut album_id = album_ids.first().cloned();
+    let mut records = Vec::new();
+    for id in &album_ids {
+        let copy_tracks = deps
+            .catalog
+            .album_tracks_batch(std::slice::from_ref(id))
+            .await?;
+        if !copy_tracks.is_empty() {
+            album_id = Some(id.clone());
+            records = copy_tracks;
+            break;
+        }
+    }
     let policy = UpgradePolicy::read(&deps.upgrade_policy);
-    // The first listed album with tracks: the copy playback opens.
-    let album_id = album_ids
-        .iter()
-        .find(|id| records.iter().any(|record| &record.album_id == *id))
-        .or_else(|| album_ids.first())
-        .cloned();
     let tracks: Vec<LibraryStatusTrack> = track_views(deps, view, records)
         .await?
         .into_iter()

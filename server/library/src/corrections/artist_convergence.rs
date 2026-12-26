@@ -440,6 +440,33 @@ pub(crate) fn namesake_names(conn: &Connection) -> rusqlite::Result<Vec<String>>
         .collect()
 }
 
+/// Live non-sentinel, non-VA artists sharing `folded_name`, grouped by
+/// canonical `artist_name_key(&display_name)` (skipping `UNKEYED_NAMES`).
+/// Each group preserves `(id, display_name)` ordered by `(created_at, id)`.
+pub(crate) fn namesake_groups(
+    conn: &Connection,
+    folded_name: &str,
+) -> rusqlite::Result<BTreeMap<String, Vec<(String, String)>>> {
+    let mut by_key: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    let rows = conn
+        .prepare_cached(crate::corrections::sql::NAMESAKES_OF.text())?
+        .query_map(
+            params![folded_name, SENTINEL_ARTIST_IDS[0], SENTINEL_ARTIST_IDS[1]],
+            crate::corrections::sql::NamesakeName::read,
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for row in rows {
+        let key = artist_name_key(&row.display_name);
+        if !key.is_empty() && !UNKEYED_NAMES.contains(&key.as_str()) {
+            by_key
+                .entry(key)
+                .or_default()
+                .push((row.id, row.display_name));
+        }
+    }
+    Ok(by_key)
+}
+
 /// Join each group of live records among `names` whose names have the same
 /// `artist_name_key` and that nothing tells apart
 /// ([`MergeBasis::same_name`]), up to `limit` groups in this turn. A group
@@ -459,21 +486,9 @@ pub(crate) fn join_namesakes_of(
     let mut waiting = 0;
     let mut nominated = BTreeSet::new();
     for folded in names {
-        let mut by_key: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let rows = tx
-            .prepare_cached(crate::corrections::sql::NAMESAKES_OF.text())?
-            .query_map(
-                params![folded, SENTINEL_ARTIST_IDS[0], SENTINEL_ARTIST_IDS[1]],
-                crate::corrections::sql::NamesakeName::read,
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for row in rows {
-            let key = artist_name_key(&row.display_name);
-            if !UNKEYED_NAMES.contains(&key.as_str()) {
-                by_key.entry(key).or_default().push(row.id);
-            }
-        }
-        for ids in by_key.into_values().filter(|ids| ids.len() > 1) {
+        let by_key = namesake_groups(tx, folded)?;
+        for members in by_key.into_values().filter(|members| members.len() > 1) {
+            let ids: Vec<String> = members.into_iter().map(|(id, _)| id).collect();
             if joined >= limit {
                 waiting += 1;
                 continue;

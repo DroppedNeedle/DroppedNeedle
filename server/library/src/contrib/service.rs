@@ -1093,7 +1093,8 @@ impl ContributionService {
                     title: track.title.clone(),
                     artist_name: track.artist_name.clone(),
                     duration_seconds: track.duration_seconds,
-                    duration_reliable: track.duration_seconds.is_some_and(|d| d > 0.0),
+                    duration_reliable: track.duration_measured
+                        && track.duration_seconds.is_some_and(|d| d > 0.0),
                 });
             medium_titles
                 .entry(disc_number)

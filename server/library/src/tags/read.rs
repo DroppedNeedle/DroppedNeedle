@@ -160,6 +160,17 @@ pub struct HeaderInfo {
     pub duration_measured: bool,
 }
 
+impl HeaderInfo {
+    /// Measured duration in seconds, or `None` when unknown or estimated
+    /// (e.g. headerless VBR MP3).
+    pub fn measured_duration_seconds(&self) -> Option<f64> {
+        self.duration_measured
+            .then_some(self.duration_seconds)
+            .flatten()
+            .filter(|secs| *secs > 0.0)
+    }
+}
+
 /// Tags plus header properties for one file, the way the scan indexes it.
 /// Reads only the tag blocks and stream headers the container parser
 /// needs and never decodes audio. ADTS has no container header, so its

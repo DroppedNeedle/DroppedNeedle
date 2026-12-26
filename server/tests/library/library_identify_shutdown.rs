@@ -158,7 +158,17 @@ fn seed_jobs(library: &LibrarySetup, count: usize) {
                 "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
                  album_artist_id, grouping_source, created_at, updated_at) \
                  VALUES ('{album}', 'r', '{album}', 'Album {n}', 'album {n}', 'artist', \
-                 'automatic', 0, 0);"
+                 'automatic', 0, 0); \
+                 INSERT INTO local_tracks (id, local_album_id, root_id, file_path, \
+                 relative_path, path_hash, file_size_bytes, file_mtime_ns, stat_revision, \
+                 tag_revision, title, title_folded, artist_name, album_title, \
+                 album_title_folded, disc_number, track_number, duration_seconds, \
+                 duration_measured, file_format, ingest_source, imported_at, \
+                 membership_source) \
+                 VALUES ('track-{n}', '{album}', 'r', '/music/{album}/01.flac', \
+                 '{album}/01.flac', 'hash-{n}', 1, 1, 'stat-1', 'tag-1', 'Track {n}', \
+                 'track {n}', 'Artist', 'Album {n}', 'album {n}', 1, 1, 200.0, 1, 'flac', \
+                 'scan', 0, 'automatic');"
             ))
             .expect("album seeds");
         library

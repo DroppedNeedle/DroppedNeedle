@@ -59,6 +59,7 @@ pub struct IdentityTrack {
     pub title: String,
     pub artist_name: Option<String>,
     pub duration_seconds: Option<f64>,
+    pub duration_measured: bool,
     pub availability: Availability,
     pub disc_subtitle: Option<String>,
     pub relative_path: String,

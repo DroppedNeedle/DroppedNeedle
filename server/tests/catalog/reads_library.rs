@@ -769,18 +769,18 @@ async fn missing_tracks_count_is_the_album_pages() {
          INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, path_hash, \
          file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, artist_name, artist_name_folded, \
          album_title, album_title_folded, album_artist_name, album_artist_name_folded, \
-         disc_number, track_number, year, duration_seconds, file_format, availability, \
+         disc_number, track_number, year, duration_seconds, duration_measured, file_format, availability, \
          ingest_source, imported_at, membership_source) VALUES \
          ('mp-s1', 'mp-scored', 'r1', '/m/s1.flac', 's1.flac', 'hs1', 4000000, 1, 'ss1', 'Opener', 'opener', \
-          'Aurora', 'aurora', 'First Light', 'first light', 'Aurora', 'aurora', 1, 1, 1994, 200.0, 'flac', 'indexed', 'scan', 1000.0, 'automatic'), \
+          'Aurora', 'aurora', 'First Light', 'first light', 'Aurora', 'aurora', 1, 1, 1994, 200.0, 1, 'flac', 'indexed', 'scan', 1000.0, 'automatic'), \
          ('mp-s2', 'mp-scored', 'r1', '/m/s2.flac', 's2.flac', 'hs2', 4000000, 1, 'ss2', 'Closer', 'closer', \
-          'Aurora', 'aurora', 'First Light', 'first light', 'Aurora', 'aurora', 1, 2, 1994, 200.0, 'flac', 'indexed', 'scan', 1000.0, 'automatic'), \
+          'Aurora', 'aurora', 'First Light', 'first light', 'Aurora', 'aurora', 1, 2, 1994, 200.0, 1, 'flac', 'indexed', 'scan', 1000.0, 'automatic'), \
          ('mp-s4', 'mp-scored', 'r1', '/m/s4.flac', 's4.flac', 'hs4', 4000000, 1, 'ss4', 'Gone', 'gone', \
-          'Aurora', 'aurora', 'First Light', 'first light', 'Aurora', 'aurora', 1, 9, 1994, 290.0, 'flac', 'indexed', 'scan', 1000.0, 'automatic'), \
+          'Aurora', 'aurora', 'First Light', 'first light', 'Aurora', 'aurora', 1, 9, 1994, 290.0, 1, 'flac', 'indexed', 'scan', 1000.0, 'automatic'), \
          ('mp-p1', 'mp-placed', 'r1', '/m/p1.flac', 'p1.flac', 'hp1', 4000000, 1, 'sp1', 'Peak', 'peak', \
-          'Boreal', 'boreal', 'Lone Peak', 'lone peak', 'Boreal', 'boreal', 1, 1, 1995, 200.0, 'flac', 'indexed', 'scan', 1000.0, 'automatic'), \
+          'Boreal', 'boreal', 'Lone Peak', 'lone peak', 'Boreal', 'boreal', 1, 1, 1995, 200.0, 1, 'flac', 'indexed', 'scan', 1000.0, 'automatic'), \
          ('mp-p2', 'mp-placed', 'r1', '/m/p2.flac', 'p2.flac', 'hp2', 4000000, 1, 'sp2', 'Encore', 'encore', \
-          'Boreal', 'boreal', 'Lone Peak', 'lone peak', 'Boreal', 'boreal', 1, 2, 1995, 200.0, 'flac', 'indexed', 'scan', 1000.0, 'automatic');
+          'Boreal', 'boreal', 'Lone Peak', 'lone peak', 'Boreal', 'boreal', 1, 2, 1995, 200.0, 1, 'flac', 'indexed', 'scan', 1000.0, 'automatic');
          INSERT INTO local_album_external_identities \
          (local_album_id, provider, release_group_mbid, release_mbid, decision_source, selected_at) VALUES \
          ('mp-scored', 'musicbrainz', 'mp-rg1', 'mp-long', 'manual', 1000), \
@@ -5073,5 +5073,61 @@ async fn tracks_smart_filters_cover_listening_history_clock_pinning_and_isolatio
             );
             assert_eq!(err["error"]["code"], "INVALID_INPUT");
         }
+    }
+}
+
+/// When a release group holds multiple live copies (FLAC `Pick::Shown` leader
+/// plus a lower-bitrate MP3 second copy), `album_status` returns only the
+/// leader copy's tracks and counts, and never lets the MP3 copy inflate
+/// `track_count` or flip `below_cutoff` on a FLAC leader.
+#[tokio::test]
+async fn album_status_scopes_to_shown_leader_copy() {
+    use droppedneedle_kernel::runtime_config::sections::DownloadPolicy;
+
+    let fixture = sqlite_fixture().await;
+    // `al1` (t1, FLAC, created_at=1000) already owns `rg1`.
+    // Add `al3` (t4, MP3 128 kbps, newer created_at=2000) on the same release group `rg1`.
+    seed(
+        &fixture,
+        "UPDATE local_tracks SET file_format = 'flac', bit_rate = 1000, bit_depth = 16 \
+         WHERE id = 't1'; \
+         UPDATE local_tracks SET file_format = 'mp3', bit_rate = 128, bit_depth = NULL \
+         WHERE local_album_id = 'al3'; \
+         INSERT INTO local_album_external_identities \
+         (local_album_id, provider, release_group_mbid, decision_source, selected_at) \
+         VALUES ('al3', 'musicbrainz', 'rg1', 'automatic', 2000);",
+    )
+    .await;
+
+    let beside = AuthRig::new("reads-library-status-shown-leader").await;
+    beside
+        .config
+        .save(DownloadPolicy {
+            upgrade_allowed: true,
+            quality_cutoff: "lossless".to_owned(),
+            ..DownloadPolicy::default()
+        })
+        .await
+        .expect("save download policy");
+
+    let (status, body) = get(
+        app(deps(&beside, fixture.runtime.db(), None), Some(ADA)),
+        "/api/v3/library/albums/rg1/status",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["album_id"], "al1", "Pick::Shown leader copy: {body}");
+    assert_eq!(
+        body["track_count"], 2,
+        "must count only the leader copy's tracks, not sum all copies: {body}"
+    );
+    let tracks = body["tracks"].as_array().expect("tracks array");
+    assert_eq!(tracks.len(), 2, "{body}");
+    for track in tracks {
+        assert_eq!(track["album_id"], "al1", "only leader copy tracks: {body}");
+        assert_eq!(
+            track["below_cutoff"], false,
+            "MP3 second copy must not bleed below_cutoff into FLAC leader: {body}"
+        );
     }
 }

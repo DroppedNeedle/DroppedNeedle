@@ -16,7 +16,7 @@ use rusqlite::{Connection, OptionalExtension as _, Transaction, params, params_f
 
 use super::models::{
     Candidate, CreditEvidence, Dismissal, GroupInputs, GroupReferences, Member, MergeAction,
-    MergeBasisLabel, OwnedReference, ReconcileError, ReferenceCounts,
+    MergeBasisLabel, OwnedReference, ReconcileError, ReferenceCounts, SharedOffer,
 };
 use super::reasons;
 use crate::corrections::artist_convergence::{MOVED_BY_NAME, MOVED_WITH_ID, SAME_NAME_JOINED};
@@ -141,19 +141,25 @@ fn moved_groups(conn: &Connection) -> Result<Vec<Vec<Candidate>>, ReconcileError
 }
 
 /// Each open offer of two live records as one artist, recorded when a
-/// person's link named a MusicBrainz artist the other holds, as its two
-/// records, the older first.
-fn shared_groups(conn: &Connection) -> Result<Vec<Vec<Candidate>>, ReconcileError> {
-    let pairs: Vec<(String, String)> = conn
+/// person's link named a MusicBrainz artist the other holds or would join
+/// namesakes, as its two records (the older first) plus its reason code.
+fn shared_groups(conn: &Connection) -> Result<Vec<SharedOffer>, ReconcileError> {
+    let pairs: Vec<(String, String, String)> = conn
         .prepare(crate::reconcile::sql::SHARED_GROUPS.text())?
-        .query_map(params![reasons::SHARED_PROVIDER_IDENTITY.code], |row| {
-            let row = SharedPair::read(row)?;
-            Ok((row.left_artist_id, row.right_artist_id))
-        })?
+        .query_map(
+            params![
+                reasons::SHARED_PROVIDER_IDENTITY.code,
+                reasons::NAMESAKE_LINK_CONFLICT.code,
+            ],
+            |row| {
+                let row = SharedPair::read(row)?;
+                Ok((row.left_artist_id, row.right_artist_id, row.reason_code))
+            },
+        )?
         .collect::<rusqlite::Result<_>>()?;
     let mut member = conn.prepare(crate::reconcile::sql::CANDIDATE_BY_ID.text())?;
     let mut groups = Vec::with_capacity(pairs.len());
-    for (left, right) in pairs {
+    for (left, right, reason_code) in pairs {
         let mut rows = vec![
             member.query_row(params![left], candidate_row)?,
             member.query_row(params![right], candidate_row)?,
@@ -164,7 +170,10 @@ fn shared_groups(conn: &Connection) -> Result<Vec<Vec<Candidate>>, ReconcileErro
                 .then_with(|| a.member.id.cmp(&b.member.id))
         });
         with_proofs(conn, &mut rows)?;
-        groups.push(rows);
+        groups.push(SharedOffer {
+            members: rows,
+            reason_code,
+        });
     }
     Ok(groups)
 }

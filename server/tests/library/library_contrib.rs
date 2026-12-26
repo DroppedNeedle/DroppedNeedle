@@ -206,11 +206,11 @@ impl Rig {
                      relative_path, path_hash, file_size_bytes, file_mtime_ns, stat_revision, \
                      tag_revision, title, title_folded, artist_name, album_title, \
                      album_title_folded, disc_number, track_number, duration_seconds, \
-                     file_format, ingest_source, imported_at, membership_source, \
-                     applied_policy_revision) \
+                     duration_measured, file_format, ingest_source, imported_at, \
+                     membership_source, applied_policy_revision) \
                      VALUES (?1, ?2, 'root-1', '/music/' || ?1 || '.flac', ?1 || '.flac', ?1, 1, \
                      1, 'stat-1', 'tag-1', ?3, lower(?3), 'Test Artist', 'Test Album', \
-                     'test album', 1, ?4, ?5, 'flac', 'scan', ?6, 'automatic', ?7)",
+                     'test album', 1, ?4, ?5, 1, 'flac', 'scan', ?6, 'automatic', ?7)",
                     params![id, album, title, number, seconds, NOW, POLICY],
                 )
                 .unwrap();
@@ -1200,9 +1200,33 @@ async fn brief_attach_leaves_a_link_that_would_join_namesakes() {
     assert_eq!(
         merge_offers(&rig),
         vec![
-            format!("{ARTIST} artist-b SHARED_PROVIDER_IDENTITY"),
-            format!("{ARTIST} artist-c SHARED_PROVIDER_IDENTITY"),
+            format!("{ARTIST} artist-b NAMESAKE_LINK_CONFLICT"),
+            format!("{ARTIST} artist-c NAMESAKE_LINK_CONFLICT"),
         ]
+    );
+    let namesake_groups: Vec<_> = droppedneedle_library::reconcile::groups::build(
+        &droppedneedle_library::reconcile::store::inputs(&rig.db).expect("groups read"),
+    )
+    .into_iter()
+    .filter(|group| group.reason_code == "NAMESAKE_LINK_CONFLICT")
+    .collect();
+    assert_eq!(
+        namesake_groups.len(),
+        1,
+        "Duplicate artists must surface the namesake conflict offer: {namesake_groups:?}"
+    );
+    assert_eq!(
+        namesake_groups[0].state.as_str(),
+        "shared_provider_identity"
+    );
+    assert!(
+        namesake_groups[0]
+            .reason
+            .message
+            .to_lowercase()
+            .contains("share a name"),
+        "namesake conflict must carry namesake copy, not shared-provider copy: {:?}",
+        namesake_groups[0].reason
     );
 }
 

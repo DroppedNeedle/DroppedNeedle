@@ -732,6 +732,20 @@ impl SqliteScanStore {
                         Ok(chunk.len())
                     })?;
                 }
+                let groups = self.read_long(stop, name, |conn| {
+                    Ok(crate::corrections::same_group_join::candidate_groups(conn)?)
+                })?;
+                if !groups.is_empty() {
+                    let retargeter = self.track_retargeter.as_ref();
+                    self.write_chunked_by(stop, name, &groups, albums, |chunk, tx| {
+                        for group in chunk {
+                            crate::corrections::same_group_join::join_group(
+                                tx, group, now, retargeter,
+                            )?;
+                        }
+                        Ok(chunk.len())
+                    })?;
+                }
                 finish(self)
             }
             EndPassName::ConvergeArtists => {

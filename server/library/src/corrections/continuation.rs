@@ -106,6 +106,7 @@ const REASON: &str = "TRACK_CONTINUED";
 /// rows for one file on disk, or one file moved to another folder.
 pub(crate) const SAME_FILE: &str = "same_file";
 const MOVED_FILE: &str = "moved_file";
+const SAME_GROUP: &str = "same_group";
 
 /// Which albums a pass looks at for new pairs. Aliases are kept current
 /// and swept over the whole library whatever the scope.
@@ -220,11 +221,42 @@ pub(crate) fn continue_same_files(
     now: f64,
     retargeter: &dyn TrackRetargeter,
 ) -> rusqlite::Result<()> {
-    continue_given(tx, "continue_same_files", SAME_FILE, pairs, now, retargeter)
+    continue_given(
+        tx,
+        Scope::Library,
+        "continue_same_files",
+        SAME_FILE,
+        pairs,
+        now,
+        retargeter,
+    )
+}
+
+/// Continue each `(old, new)` pair proven across editions of the same release
+/// group after [`merge_retagged`](super::retag_merge::merge_retagged) moved
+/// the old tracks onto `album`. Uses [`Scope::Album`] so every pair made on
+/// `album` sweeps in full in the same commit.
+pub(crate) fn continue_same_group(
+    tx: &Transaction<'_>,
+    album: &str,
+    pairs: &[(String, String)],
+    now: f64,
+    retargeter: &dyn TrackRetargeter,
+) -> rusqlite::Result<()> {
+    continue_given(
+        tx,
+        Scope::Album(album),
+        "continue_same_group",
+        SAME_GROUP,
+        pairs,
+        now,
+        retargeter,
+    )
 }
 
 fn continue_given(
     tx: &Transaction<'_>,
+    scope: Scope<'_>,
     name: &'static str,
     basis: &'static str,
     pairs: &[(String, String)],
@@ -244,7 +276,7 @@ fn continue_given(
     })??;
     run(
         tx,
-        Scope::Library,
+        scope,
         &[],
         Some(Proven { pairs: made, basis }),
         false,

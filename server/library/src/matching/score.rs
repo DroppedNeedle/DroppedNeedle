@@ -256,7 +256,7 @@ fn score(
     }
     let unique_title_length_match = |track: &LocalTrack| -> Option<usize> {
         let mut matches = release.tracks.iter().enumerate().filter(|(_, candidate)| {
-            let length_fits = match (track.duration_secs, candidate.length_ms) {
+            let length_fits = match (track.measured_duration_secs(), candidate.length_ms) {
                 (Some(seconds), Some(length_ms)) => {
                     (seconds - length_ms as f64 / 1000.0).abs() <= LENGTH_GRACE_SECS
                 }
@@ -522,12 +522,9 @@ fn hears(local: &LocalTrack, candidate: &ReleaseTrack) -> bool {
 /// fits it, and further than that off every track its audio names. An
 /// unknown or estimated length on either side settles nothing.
 fn length_overrules(local: &LocalTrack, release: &Release, paired: Option<&ReleaseTrack>) -> bool {
-    let (Some(seconds), Some(own)) = (local.duration_secs, paired) else {
+    let (Some(seconds), Some(own)) = (local.measured_duration_secs(), paired) else {
         return false;
     };
-    if !local.duration_measured {
-        return false;
-    }
     let near = |track: &ReleaseTrack| {
         track
             .length_ms
@@ -551,7 +548,7 @@ fn length_overrules(local: &LocalTrack, release: &Release, paired: Option<&Relea
 /// such as "0101 Cluster One" is not a decoration: such a file stays for
 /// its audio to settle.
 fn clearly_fits(local: &LocalTrack, candidate: &ReleaseTrack) -> bool {
-    let length_fits = match (local.duration_secs, candidate.length_ms) {
+    let length_fits = match (local.measured_duration_secs(), candidate.length_ms) {
         (Some(seconds), Some(length_ms)) => {
             (seconds - length_ms as f64 / 1000.0).abs() <= LENGTH_GRACE_SECS
         }
@@ -582,7 +579,7 @@ fn tracks_by_isrc(local: &LocalTrack, release: &Release) -> Vec<usize> {
                 .any(|key| keys.contains(&key))
         })
         .filter(|(_, candidate)| {
-            let length_fits = match (local.duration_secs, candidate.length_ms) {
+            let length_fits = match (local.measured_duration_secs(), candidate.length_ms) {
                 (Some(seconds), Some(length_ms)) => {
                     (seconds - length_ms as f64 / 1000.0).abs() <= LENGTH_GRACE_SECS
                 }
@@ -864,7 +861,8 @@ fn track_distance(
     if let Some(fits) = index_fits(local, candidate) {
         distance.add_bool("track_index", !fits);
     }
-    if let (Some(seconds), Some(length_ms)) = (local.duration_secs, candidate.length_ms) {
+    if let (Some(seconds), Some(length_ms)) = (local.measured_duration_secs(), candidate.length_ms)
+    {
         let gap = (seconds - length_ms as f64 / 1000.0).abs();
         let enforce_length_veto = matches!(support, Support::Description | Support::Isrc)
             || (support == Support::TrackIdElsewhere && matches!(recording, RecordingId::Absent));
@@ -1006,6 +1004,7 @@ mod tests {
                 track_number: 1,
                 disc_number: 1,
                 duration_secs: Some(90.0),
+                duration_measured: true,
                 fingerprint_recordings: vec!["recording-2".to_owned()],
                 ..LocalTrack::default()
             }],
@@ -1028,6 +1027,7 @@ mod tests {
                 track_number: 1,
                 disc_number: 1,
                 duration_secs: Some(200.0),
+                duration_measured: true,
                 recording_mbid: recording.map(str::to_owned),
                 ..LocalTrack::default()
             }],
@@ -1060,6 +1060,7 @@ mod tests {
                 track_number: 1,
                 disc_number: 1,
                 duration_secs: Some(240.0),
+                duration_measured: true,
                 ..LocalTrack::default()
             }],
             ..LocalAlbum::default()
@@ -1100,6 +1101,7 @@ mod tests {
                 track_number: 1,
                 disc_number: 1,
                 duration_secs: Some(240.0),
+                duration_measured: true,
                 ..LocalTrack::default()
             }],
             ..LocalAlbum::default()
@@ -1169,6 +1171,7 @@ mod tests {
                 track_number: 1,
                 disc_number: 1,
                 duration_secs: Some(240.0),
+                duration_measured: true,
                 ..LocalTrack::default()
             }],
             ..LocalAlbum::default()
@@ -1231,6 +1234,7 @@ mod tests {
                 track_number: 1,
                 disc_number: 1,
                 duration_secs: Some(240.0),
+                duration_measured: true,
                 ..LocalTrack::default()
             }],
             ..LocalAlbum::default()
@@ -1258,6 +1262,7 @@ mod tests {
                 track_number: 1,
                 disc_number: 1,
                 duration_secs: Some(240.0),
+                duration_measured: true,
                 ..LocalTrack::default()
             }],
             ..LocalAlbum::default()

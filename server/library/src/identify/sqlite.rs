@@ -603,7 +603,8 @@ fn land_tx(tx: &Transaction<'_>, clock: &dyn Clock, job: &IdentifyJob) -> Result
 /// Local album facts the matcher reads, from the catalog the scan
 /// writes.
 impl SqliteIdentifyStore {
-    /// `None` means the album does not exist.
+    /// `None` when the album does not exist, is retired, or holds zero
+    /// indexed tracks.
     pub fn album_facts(&self, local_album_id: &str) -> Result<Option<LocalAlbumFacts>, StoreError> {
         self.db.read_blocking("identify.album_facts", |conn| {
             Ok(album_facts_on(conn, local_album_id)?)
@@ -611,7 +612,8 @@ impl SqliteIdentifyStore {
     }
 }
 
-/// Facts for callers that already hold a catalog read snapshot.
+/// Facts for callers that already hold a catalog read snapshot. Returns `None`
+/// when the album is missing, retired, or holds zero indexed tracks.
 pub(crate) fn album_facts_on(
     conn: &rusqlite::Connection,
     local_album_id: &str,
@@ -626,9 +628,6 @@ pub(crate) fn album_facts_on(
     let Some(album) = album else {
         return Ok(None);
     };
-    // In the same read as the facts, so a seal can tell whether the
-    // files moved after they were read.
-    let input_revision = album_input_revision(conn, local_album_id)?;
     let mut stmt = conn.prepare_cached(crate::identify::sql::ALBUM_FACT_TRACKS.text())?;
     let mut tracks = Vec::new();
     let mut locked = Vec::new();
@@ -675,6 +674,12 @@ pub(crate) fn album_facts_on(
         }
         tracks.push(track);
     }
+    if tracks.is_empty() {
+        return Ok(None);
+    }
+    // In the same read as the facts, so a seal can tell whether the
+    // files moved after they were read.
+    let input_revision = album_input_revision(conn, local_album_id)?;
     Ok(Some(LocalAlbumFacts {
         local_album_id: local_album_id.to_owned(),
         title: album.title,

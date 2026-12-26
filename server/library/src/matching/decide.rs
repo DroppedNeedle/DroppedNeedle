@@ -487,11 +487,7 @@ fn very_close_fit(
 /// How many seconds a paired file is off its track; `None` when either
 /// length is unknown or the file's is an estimate.
 fn length_off(local: &LocalAlbum, release: &Release, pair: &TrackPair) -> Option<f64> {
-    let file = local.tracks.get(pair.local)?;
-    if !file.duration_measured {
-        return None;
-    }
-    let file = file.duration_secs?;
+    let file = local.tracks.get(pair.local)?.measured_duration_secs()?;
     let track = release.tracks.get(pair.track)?.length_ms?;
     Some((file - track as f64 / 1000.0).abs())
 }
@@ -701,7 +697,11 @@ fn complementary_sibling_rank(
         return usize::MAX;
     }
     let lengths_fit = matched.pairs.iter().all(|pair| {
-        let Some(file_secs) = local.tracks.get(pair.local).and_then(|t| t.duration_secs) else {
+        let Some(file_secs) = local
+            .tracks
+            .get(pair.local)
+            .and_then(|t| t.measured_duration_secs())
+        else {
             return true;
         };
         let Some(track_ms) = release.tracks.get(pair.track).and_then(|t| t.length_ms) else {
@@ -846,7 +846,7 @@ fn length_gap_band(local: &LocalAlbum, release: &Release, matched: &ReleaseMatch
         .pairs
         .iter()
         .filter_map(|pair| {
-            let file = local.tracks.get(pair.local)?.duration_secs?;
+            let file = local.tracks.get(pair.local)?.measured_duration_secs()?;
             let track = release.tracks.get(pair.track)?.length_ms? as f64 / 1000.0;
             Some((file - track).abs())
         })
@@ -870,7 +870,7 @@ fn length_gap(local: &LocalAlbum, release: &Release, matched: &ReleaseMatch) -> 
         .pairs
         .iter()
         .filter_map(|pair| {
-            let file = local.tracks.get(pair.local)?.duration_secs?;
+            let file = local.tracks.get(pair.local)?.measured_duration_secs()?;
             let track = release.tracks.get(pair.track)?.length_ms? as f64 / 1000.0;
             Some((file - track).abs())
         })
@@ -1779,6 +1779,7 @@ mod tests {
                     track_number: index as u32 + 1,
                     disc_number: 1,
                     duration_secs: Some(200.0),
+                    duration_measured: true,
                     recording_mbid: Some(format!("recording-{}", index + 1)),
                     release_mbid: Some("s".to_owned()),
                     release_track_mbid: Some(format!("a-track-{}", index + 1)),

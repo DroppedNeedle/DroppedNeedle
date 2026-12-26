@@ -47,6 +47,9 @@ struct Rig {
     /// A second connection, for seeding catalog rows and reading them back.
     db: rusqlite::Connection,
     providers: Arc<FakeProviders>,
+    management: droppedneedle_kernel::runtime_config::Live<
+        droppedneedle_kernel::runtime_config::sections::LibraryManagement,
+    >,
     _dir: ScratchDir,
 }
 
@@ -60,6 +63,7 @@ fn rig_with_recall(recall: RecallResult) -> Rig {
         std::sync::Arc::new(droppedneedle_kernel::clock::SystemClock),
     ));
     let providers = Arc::new(FakeProviders::with_recall(recall));
+    let management = crate::common::config_store(&dir.join("mgmt")).live();
     let service = IdentifyService::new(IdentifyDeps {
         preferences: crate::common::library::default_preferences(&dir),
         store: store.clone(),
@@ -70,6 +74,7 @@ fn rig_with_recall(recall: RecallResult) -> Rig {
         store,
         db,
         providers,
+        management,
         _dir: dir,
     };
     rig.seed_artist(ALBUM_ARTIST);
@@ -106,11 +111,11 @@ impl Rig {
                      relative_path, path_hash, file_size_bytes, file_mtime_ns, stat_revision, \
                      tag_revision, title, title_folded, artist_name, album_title, \
                      album_title_folded, disc_number, track_number, duration_seconds, \
-                     embedded_recording_mbid, embedded_release_group_mbid, file_format, \
-                     ingest_source, imported_at, membership_source) \
+                     duration_measured, embedded_recording_mbid, embedded_release_group_mbid, \
+                     file_format, ingest_source, imported_at, membership_source) \
                      VALUES (?1, ?2, 'root-1', '/music/' || ?1 || '.flac', ?1 || '.flac', ?1, 1, \
-                     1, 'stat-1', 'tag-1', ?3, lower(?3), ?4, ?5, lower(?5), ?6, ?7, ?8, ?9, \
-                     ?10, 'flac', 'scan', 0, 'automatic')",
+                     1, 'stat-1', 'tag-1', ?3, lower(?3), ?4, ?5, lower(?5), ?6, ?7, ?8, ?9, ?10, \
+                     ?11, 'flac', 'scan', 0, 'automatic')",
                     params![
                         track.local_track_id,
                         album,
@@ -120,6 +125,7 @@ impl Rig {
                         track.disc_number,
                         track.track_number,
                         track.duration_secs.map(|seconds| seconds as f64),
+                        i32::from(track.duration_measured),
                         track.recording_mbid,
                         track.release_group_mbid,
                     ],
@@ -147,6 +153,7 @@ fn track_facts(id: &str, position: u32, recording: Option<&str>) -> LocalTrackFa
         track_number: position,
         disc_number: 1,
         duration_secs: Some(200),
+        duration_measured: true,
         recording_mbid: recording.map(str::to_owned),
         ..LocalTrackFacts::default()
     }
@@ -3601,7 +3608,8 @@ fn an_admin_undo_keeps_the_persons_undo() {
          recording_mbid, release_mbid, release_track_mbid, decision_source, selected_at) \
          VALUES ('t1', 'musicbrainz', '{RECORDING_1}', '{RELEASE_A2}', 'rt-a2', 'manual', 0);"
     ));
-    let handed = rig.change(|tx| choice::hand_back(tx, "album-1", "curator-1", 1.0));
+    let handed =
+        rig.change(|tx| choice::hand_back(tx, &rig.management, "album-1", "curator-1", 1.0));
     assert_eq!(handed, Ok(()));
     assert!(seal("album-1", "t1"));
     assert_eq!(
@@ -3656,7 +3664,8 @@ fn an_admin_undo_keeps_the_persons_undo() {
          recording_mbid, release_mbid, release_track_mbid, decision_source, selected_at) \
          VALUES ('t3', 'musicbrainz', '{RECORDING_1}', '{RELEASE_A2}', 'rt-a2', 'manual', 0);"
     ));
-    let handed = rig.change(|tx| choice::hand_back(tx, "album-3", "curator-1", 1.0));
+    let handed =
+        rig.change(|tx| choice::hand_back(tx, &rig.management, "album-3", "curator-1", 1.0));
     assert_eq!(handed, Ok(()));
     let candidate = offering(RELEASE_A1, &["t3"], &[]);
     let accepted =
@@ -4708,7 +4717,13 @@ async fn a_declined_album_waits_for_a_person() {
         )
         .unwrap();
     let handed = rig.change(|tx| {
-        droppedneedle_library::edition::choice::hand_back(tx, "album-3", "curator-1", 1.0)
+        droppedneedle_library::edition::choice::hand_back(
+            tx,
+            &rig.management,
+            "album-3",
+            "curator-1",
+            1.0,
+        )
     });
     assert_eq!(handed, Ok(()));
     assert_eq!(
@@ -5072,7 +5087,8 @@ async fn person_commands_leave_what_their_rule_says() {
          INSERT INTO library_custom_edition_active (local_album_id, manifest_id, \
          activated_at) VALUES ('f', 'm-f', 0);"
     ));
-    let handed = rig.change(|tx| choice::hand_back(tx, "f", "curator-1", 1.0).map(|_| ()));
+    let handed =
+        rig.change(|tx| choice::hand_back(tx, &rig.management, "f", "curator-1", 1.0).map(|_| ()));
     check(
         "hand back",
         vec![format!("{handed:?}")]
@@ -5822,6 +5838,7 @@ async fn loop_rig() -> LoopRig {
         store: library.identify_store.clone(),
         db: droppedneedle_kernel::db::open_connection(&path).expect("side connection opens"),
         providers,
+        management: library.settings.management.clone(),
         _dir: dir,
     };
     rig.seed_artist(ALBUM_ARTIST);
@@ -6936,5 +6953,302 @@ async fn manual_membership_merge_preserves_decline_without_hybrid_rows() {
     assert_eq!(
         rev_state_6, "dismissed",
         "winning manual pin over hybrid declined dest must still dismiss stale review"
+    );
+}
+
+/// An album with zero indexed tracks (or a retired album) returns `None` from
+/// `album_facts` and lands terminal `Failed` / `ALBUM_GONE` with zero provider
+/// calls, excluded from Activity failure banners; if indexed files return
+/// later, `offer_album` enqueues a fresh job.
+#[tokio::test]
+async fn zero_track_album_skips_mb_recall() {
+    use droppedneedle_library::identify::queue::offer_album;
+
+    let rig = rig_with_recall(RecallResult::default());
+    // Seed an album whose only track is missing (0 indexed tracks).
+    rig.seed_album(&album_facts("album-empty", &[("t-miss", None)]));
+    rig.run("UPDATE local_tracks SET availability = 'missing' WHERE id = 't-miss'");
+
+    assert!(
+        rig.store.album_facts("album-empty").unwrap().is_none(),
+        "0-track album must return None from album_facts"
+    );
+
+    rig.service
+        .enqueue_album(
+            "job-empty",
+            "album-empty",
+            IdentifyKind::Automatic,
+            "rev-empty",
+            None,
+            0,
+            droppedneedle_kernel::db::Lane::Background,
+        )
+        .unwrap();
+    rig.store.claim(0, 60_000).unwrap();
+    let report = rig
+        .service
+        .run_claimed_job("job-empty", 1_000)
+        .await
+        .unwrap()
+        .expect("attempt report");
+    assert_eq!(report.outcome, IdentificationOutcome::Failed);
+    assert_eq!(report.reason_code, "ALBUM_GONE");
+    assert!(
+        rig.providers.recalled.lock().unwrap().is_empty(),
+        "0-track album must make zero MusicBrainz recall calls"
+    );
+
+    let (state, failure_code): (String, Option<String>) = rig
+        .db
+        .query_row(
+            "SELECT state, failure_code FROM library_identify_jobs WHERE id = 'job-empty'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("job row");
+    assert_eq!(state, "failed");
+    assert_eq!(failure_code.as_deref(), Some("ALBUM_GONE"));
+
+    // Activity failures exclude ALBUM_GONE.
+    let active_failures: i64 = rig
+        .db
+        .query_row(
+            "SELECT COUNT(*) FROM library_identify_jobs \
+             WHERE state = 'failed' AND COALESCE(failure_code, '') <> 'ALBUM_GONE'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("activity failures");
+    assert_eq!(active_failures, 0);
+
+    // When an indexed file returns on disk, album_facts succeeds again and
+    // offer_album enqueues a fresh identification job.
+    rig.run("UPDATE local_tracks SET availability = 'indexed' WHERE id = 't-miss'");
+    assert!(rig.store.album_facts("album-empty").unwrap().is_some());
+    let offered = rig.change(|tx| Ok(offer_album(tx, "album-empty", 2_000)?));
+    assert_eq!(
+        offered,
+        Ok(true),
+        "returning file must allow re-offering the album"
+    );
+    let queued: i64 = rig
+        .db
+        .query_row(
+            "SELECT COUNT(*) FROM library_identify_jobs \
+             WHERE local_album_id = 'album-empty' AND state = 'queued'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("queued count");
+    assert_eq!(queued, 1);
+}
+
+/// Files seated on a video disc (including files locally tagged `disc = 1`
+/// that sit on edition disc 2 DVD) are excluded from `EditionPlan::kept()` and
+/// `EditionPlanView.kept_count`, keeping `kept_count + missing_count == audio_track_count`.
+#[test]
+fn video_disc_tracks_excluded_from_edition_kept_count() {
+    use droppedneedle_library::edition::plan::{self, PlanReading, StoredPlacement};
+    use droppedneedle_library::http::edition::EditionPlanView;
+    use droppedneedle_library::matching::ReleaseMedium;
+    use droppedneedle_library::reidentify::models::ReidentificationCandidate;
+
+    let release = Release {
+        id: RELEASE_A1.to_owned(),
+        release_group_id: GROUP_A.to_owned(),
+        title: "Deluxe Box".to_owned(),
+        artists: vec![CreditedArtist {
+            id: ARTIST_MBID.to_owned(),
+            name: "Artist".to_owned(),
+            sort_name: None,
+            join: String::new(),
+            disambiguation: None,
+        }],
+        media: vec![
+            ReleaseMedium {
+                position: 1,
+                format: Some("CD".to_owned()),
+                title: None,
+                track_count: 2,
+            },
+            ReleaseMedium {
+                position: 2,
+                format: Some("DVD".to_owned()),
+                title: None,
+                track_count: 2,
+            },
+        ],
+        tracks: vec![
+            ReleaseTrack {
+                id: "rt-cd-1".to_owned(),
+                recording_id: RECORDING_1.to_owned(),
+                title: "Audio One".to_owned(),
+                disc: 1,
+                position: 1,
+                absolute_position: 1,
+                length_ms: Some(200_000),
+                ..ReleaseTrack::default()
+            },
+            ReleaseTrack {
+                id: "rt-cd-2".to_owned(),
+                recording_id: RECORDING_2.to_owned(),
+                title: "Audio Two".to_owned(),
+                disc: 1,
+                position: 2,
+                absolute_position: 2,
+                length_ms: Some(210_000),
+                ..ReleaseTrack::default()
+            },
+            ReleaseTrack {
+                id: "rt-dvd-1".to_owned(),
+                recording_id: "33333333-3333-4333-8333-333333333331".to_owned(),
+                title: "Concert Film 1".to_owned(),
+                disc: 2,
+                position: 1,
+                absolute_position: 3,
+                length_ms: Some(300_000),
+                ..ReleaseTrack::default()
+            },
+            ReleaseTrack {
+                id: "rt-dvd-2".to_owned(),
+                recording_id: "33333333-3333-4333-8333-333333333332".to_owned(),
+                title: "Concert Film 2".to_owned(),
+                disc: 2,
+                position: 2,
+                absolute_position: 4,
+                length_ms: Some(310_000),
+                ..ReleaseTrack::default()
+            },
+        ],
+        ..Release::default()
+    };
+
+    // Local files: 1 CD track + 2 DVD-rip files whose local disc tag is still 1
+    // (must check `edition_track` disc 2, not raw local `file.disc` 1!).
+    let facts = LocalAlbumFacts {
+        local_album_id: "album-dvd".to_owned(),
+        title: "Deluxe Box".to_owned(),
+        album_artist_name: "Artist".to_owned(),
+        tracks: vec![
+            LocalTrackFacts {
+                local_track_id: "f-cd-1".to_owned(),
+                title: "Audio One".to_owned(),
+                artist_name: "Artist".to_owned(),
+                disc_number: 1,
+                track_number: 1,
+                duration_secs: Some(200),
+                duration_exact: Some(200.0),
+                duration_measured: true,
+                ..LocalTrackFacts::default()
+            },
+            LocalTrackFacts {
+                local_track_id: "f-dvd-1".to_owned(),
+                title: "Concert Film 1".to_owned(),
+                artist_name: "Artist".to_owned(),
+                disc_number: 1,
+                track_number: 2,
+                duration_secs: Some(300),
+                duration_exact: Some(300.0),
+                duration_measured: true,
+                ..LocalTrackFacts::default()
+            },
+            LocalTrackFacts {
+                local_track_id: "f-dvd-2".to_owned(),
+                title: "Concert Film 2".to_owned(),
+                artist_name: "Artist".to_owned(),
+                disc_number: 1,
+                track_number: 3,
+                duration_secs: Some(310),
+                duration_exact: Some(310.0),
+                duration_measured: true,
+                ..LocalTrackFacts::default()
+            },
+        ],
+        ..LocalAlbumFacts::default()
+    };
+
+    let candidate: ReidentificationCandidate = serde_json::from_value(serde_json::json!({
+        "candidate_key": "c-dvd",
+        "automatic_safe": true,
+        "evidence": {
+            "candidate_key": "c-dvd",
+            "release_group_mbid": GROUP_A,
+            "release_mbid": RELEASE_A1,
+            "album_title": "Deluxe Box",
+            "album_artist_name": "Artist",
+            "track_evidence": [],
+            "score": 1.0,
+            "reason_code": "SUPPORTED",
+        },
+        "artist_mbid": ARTIST_MBID,
+        "release_type": null,
+        "release_date": null,
+        "local_album_title": "Deluxe Box",
+        "local_album_artist_name": "Artist",
+        "album_title_classification": "supported",
+        "album_artist_classification": "supported",
+        "tracks": [],
+        "unmatched_expected_tracks": [],
+    }))
+    .expect("candidate");
+
+    let indexed = vec![
+        "f-cd-1".to_owned(),
+        "f-dvd-1".to_owned(),
+        "f-dvd-2".to_owned(),
+    ];
+    let stored = vec![
+        StoredPlacement {
+            local_track_id: "f-cd-1".to_owned(),
+            release_mbid: Some(RELEASE_A1.to_owned()),
+            release_track_mbid: "rt-cd-1".to_owned(),
+            by_hand: false,
+            matched_at: None,
+        },
+        StoredPlacement {
+            local_track_id: "f-dvd-1".to_owned(),
+            release_mbid: Some(RELEASE_A1.to_owned()),
+            release_track_mbid: "rt-dvd-1".to_owned(),
+            by_hand: false,
+            matched_at: None,
+        },
+        StoredPlacement {
+            local_track_id: "f-dvd-2".to_owned(),
+            release_mbid: Some(RELEASE_A1.to_owned()),
+            release_track_mbid: "rt-dvd-2".to_owned(),
+            by_hand: false,
+            matched_at: None,
+        },
+    ];
+    let (plan, _) = plan::build(
+        &facts,
+        &release,
+        &candidate,
+        &indexed,
+        &stored,
+        (Some(RELEASE_A1), Some(GROUP_A)),
+    );
+    assert_eq!(plan.edition.video_discs, vec![2]);
+    assert_eq!(plan.edition.track_count, 2);
+    assert_eq!(plan.missing().count(), 1);
+    assert_eq!(
+        plan.kept().count(),
+        1,
+        "video-disc rips seated on edition disc 2 must not count in kept()"
+    );
+
+    let view = EditionPlanView::from(PlanReading {
+        plan,
+        identity_revision: 1,
+        matched_by_hand: Vec::new(),
+        match_written: Vec::new(),
+    });
+    assert_eq!(view.kept_count, 1);
+    assert_eq!(view.missing_count, 1);
+    assert_eq!(
+        view.kept_count + view.missing_count,
+        view.edition.track_count as usize,
+        "kept_count + missing_count must equal audio track_count"
     );
 }

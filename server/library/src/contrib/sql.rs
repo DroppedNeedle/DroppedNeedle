@@ -38,7 +38,7 @@ droppedneedle_kernel::sql! {
          WHERE local_artist_id = ?1 AND provider = ?2";
     pub(super) OFFER_MERGE = "INSERT OR IGNORE INTO local_artist_merge_candidates (id, left_artist_id, \
          right_artist_id, reason_code, state, created_at, updated_at) \
-         VALUES (?1, ?2, ?3, 'SHARED_PROVIDER_IDENTITY', ?5, ?4, ?4)";
+         VALUES (?1, ?2, ?3, ?6, ?5, ?4, ?4)";
     pub(super) INSERT_ATTEMPT = "INSERT INTO library_identification_attempts (id, local_album_id, trigger, \
          requested_by_user_id, input_tag_revision, input_policy_revision, input_file_revision, \
          matcher_version, state, terminal_reason_code, selected_candidate_key, candidate_count, \
@@ -92,7 +92,7 @@ droppedneedle_kernel::sql! {
              WHERE id = ?1 AND retired_into_album_id IS NULL";
     pub(super) ARTIST_KIND = "SELECT kind FROM local_artists WHERE id = ?1";
     pub(super) ALBUM_CONTEXT_TRACKS = "SELECT t.id, t.disc_number, t.track_number, t.title, t.artist_name, \
-             t.duration_seconds, t.availability, t.disc_subtitle, t.relative_path, \
+             t.duration_seconds, t.duration_measured, t.availability, t.disc_subtitle, t.relative_path, \
              i.recording_mbid, t.embedded_recording_mbid, t.tag_revision, t.stat_revision, \
              t.applied_policy_revision, t.applied_policy \
              FROM local_tracks t LEFT JOIN local_track_external_identities i \
@@ -167,6 +167,7 @@ droppedneedle_kernel::sql! {
         title: String,
         artist_name: Option<String>,
         duration_seconds: Option<f64>,
+        duration_measured: Option<i64>,
         availability: Availability,
         disc_subtitle: Option<String>,
         relative_path: String,

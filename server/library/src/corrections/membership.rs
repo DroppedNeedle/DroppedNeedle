@@ -316,6 +316,11 @@ pub(crate) fn retire(
     let now_ms = crate::clock::ms(now);
     tx.prepare_cached(crate::corrections::sql::RETIRE_ALBUM.text())?
         .execute(params![album_id, successor, now_ms])?;
+    // Strictly after RETIRE_ALBUM so trg_artist_counts_album_update reads
+    // local_album_artists to decrement co-artist counts on retirement first,
+    // and trg_artist_counts_album_credit_delete skips redundant writes.
+    tx.prepare_cached(crate::corrections::sql::DROP_ALBUM_CREDITS.text())?
+        .execute(params![album_id])?;
     tx.prepare_cached(crate::corrections::sql::REPOINT_RETIRED_ALBUMS.text())?
         .execute(params![album_id, successor])?;
     tx.prepare_cached(crate::corrections::sql::DROP_OPEN_RETAG_PAIRS.text())?

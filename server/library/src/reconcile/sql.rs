@@ -12,13 +12,13 @@ use crate::identify::sql::CURRENT_PROOF;
 droppedneedle_kernel::sql! {
     pub(super) INPUTS = "SELECT left_artist_id, right_artist_id, left_artist_revision, \
              right_artist_revision FROM library_artist_reconciliation_dismissals";
-    pub(super) SHARED_GROUPS = "SELECT pair.left_artist_id, pair.right_artist_id \
+    pub(super) SHARED_GROUPS = "SELECT pair.left_artist_id, pair.right_artist_id, pair.reason_code \
              FROM local_artist_merge_candidates pair \
              JOIN local_artists left_artist ON left_artist.id = pair.left_artist_id \
               AND left_artist.retired_into_artist_id IS NULL \
              JOIN local_artists right_artist ON right_artist.id = pair.right_artist_id \
               AND right_artist.retired_into_artist_id IS NULL \
-             WHERE pair.reason_code = ?1 AND pair.state = 'open' ORDER BY pair.id";
+             WHERE pair.reason_code IN (?1, ?2) AND pair.state = 'open' ORDER BY pair.id";
     pub(super) LIVE_ARTIST_REVISION = "SELECT row_revision FROM local_artists WHERE id = ?1 \
                  AND retired_into_artist_id IS NULL";
     pub(super) WRITE_DISMISSAL = "INSERT INTO library_artist_reconciliation_dismissals \
@@ -186,6 +186,7 @@ droppedneedle_kernel::sql! {
     pub(super) row SharedPair for [SHARED_GROUPS] {
         left_artist_id: String,
         right_artist_id: String,
+        reason_code: String,
     }
     pub(super) row MergeActionRow for [AUTOMATIC_MERGE_ACTIONS] {
         id: String,

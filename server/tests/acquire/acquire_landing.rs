@@ -14991,3 +14991,375 @@ async fn partial_album_song_lands_without_wrong_track_when_library_edition_lacks
         "wrong track must still reject strictly as WrongTrack: {wrong:?}"
     );
 }
+
+/// Unmeasured headerless-VBR MP3 duration estimates must not trigger permanent
+/// `Reason::WrongTrack` rejections, false duration-based artist conflicts, or
+/// ISRC/single-from-parent duration vetoes, while genuine measured mismatches
+/// continue to reject strictly.
+#[tokio::test]
+async fn unmeasured_vbr_not_wrong_track_measured_still_rejects() {
+    use droppedneedle_acquire::edition::EditionMode;
+    use droppedneedle_acquire::landing::matching::{
+        FoundRelease, MatchState, MatchSummary, SiblingCheck, SingleFromParent, find,
+    };
+    use droppedneedle_acquire::landing::probe::{LandedFile, Landing};
+    use droppedneedle_acquire::landing::specs::{
+        QualityPolicy, Subject, Target, Verdict, artist_conflict, artist_mismatch_proof,
+        match_specs, run, worst,
+    };
+    use droppedneedle_library::matching::score::match_release;
+    use droppedneedle_library::tags::read::{EditionTags, HeaderInfo};
+    use droppedneedle_library::tags::{AudioFormat, AudioTag};
+
+    let track_rec = mb(98, 3, 1);
+    let track_rt = mb(98, 4, 1);
+    let rel_id = mb(98, 2, 1);
+    let rg_id = mb(98, 1, 1);
+    let artist_id = mb(98, 0, 1);
+
+    let make_release = |artist: &str, title: &str, track_title: &str, length_ms: u64| Release {
+        id: rel_id.clone(),
+        release_group_id: rg_id.clone(),
+        title: title.to_owned(),
+        artists: vec![CreditedArtist {
+            id: artist_id.clone(),
+            name: artist.to_owned(),
+            sort_name: None,
+            join: String::new(),
+            disambiguation: None,
+        }],
+        status: Some("Official".to_owned()),
+        primary_type: Some("Single".to_owned()),
+        media: vec![ReleaseMedium {
+            position: 1,
+            format: Some("Digital Media".to_owned()),
+            title: None,
+            track_count: 1,
+        }],
+        tracks: vec![ReleaseTrack {
+            id: track_rt.clone(),
+            recording_id: track_rec.clone(),
+            title: track_title.to_owned(),
+            artists: vec![CreditedArtist {
+                id: artist_id.clone(),
+                name: artist.to_owned(),
+                sort_name: None,
+                join: String::new(),
+                disambiguation: None,
+            }],
+            disc: 1,
+            position: 1,
+            absolute_position: 1,
+            length_ms: Some(length_ms),
+            isrcs: vec!["USVBR2400001".to_owned()],
+            ..ReleaseTrack::default()
+        }],
+        ..Release::default()
+    };
+
+    let make_file = |artist: &str,
+                     title: &str,
+                     album: &str,
+                     duration_seconds: f64,
+                     duration_measured: bool,
+                     rec: Option<&str>,
+                     isrcs: &[&str]| LandedFile {
+        path: PathBuf::from("01.mp3"),
+        format: AudioFormat::Mp3,
+        tag: AudioTag {
+            title: title.to_owned(),
+            artist: artist.to_owned(),
+            album: album.to_owned(),
+            album_artist: Some(artist.to_owned()),
+            track_number: 1,
+            disc_number: 1,
+            musicbrainz_recording_id: rec.map(str::to_owned),
+            edition: EditionTags {
+                isrcs: isrcs.iter().map(|s| (*s).to_owned()).collect(),
+                ..EditionTags::default()
+            },
+            ..AudioTag::default()
+        },
+        header: HeaderInfo {
+            duration_seconds: Some(duration_seconds),
+            bitrate_kbps: Some(192),
+            duration_measured,
+            ..HeaderInfo::default()
+        },
+        size_bytes: 5_000_000,
+    };
+
+    // 1. `RightTrack` / `wrong_track` (`specs.rs:2085`):
+    //    Unmeasured VBR MP3 with 2x estimated duration (400s vs 200s) is ACCEPTED;
+    //    measured 400s vs 200s is permanently REJECTED as `Reason::WrongTrack`.
+    let release = make_release("Portishead", "Roads", "Roads", 200_000);
+    let track_target = Target {
+        artist_name: "Portishead".to_owned(),
+        album_title: "Roads".to_owned(),
+        release_group_mbid: rg_id.clone(),
+        release_mbid: Some(rel_id.clone()),
+        edition_mode: EditionMode::AnyOfGroup,
+        is_track: true,
+        recording_mbid: Some(track_rec.clone()),
+        track_title: Some("Roads".to_owned()),
+        ..Target::default()
+    };
+
+    let eval_right_track = |duration_measured: bool| {
+        let file = make_file(
+            "Portishead",
+            "Roads",
+            "Roads",
+            400.0,
+            duration_measured,
+            Some(&track_rec),
+            &["USVBR2400001"],
+        );
+        let landing = Landing {
+            audio: vec![file],
+            ..Landing::default()
+        };
+        let local =
+            droppedneedle_acquire::landing::matching::local_album(&landing.audio, &track_target);
+        let scored = match_release(&local, &release, &HashMap::new());
+        let summary = MatchSummary {
+            state: MatchState::Matched,
+            found: Some(FoundRelease {
+                release: release.clone(),
+                scored,
+            }),
+            considered: Vec::new(),
+            owned: OwnedTracks::default(),
+            album_copies: HashMap::new(),
+            set_aside: HashMap::new(),
+            other_album: None,
+            preferred_group: None,
+            sibling_check: SiblingCheck::None,
+            single_from_parent: None,
+        };
+        let policy = QualityPolicy::default();
+        let subject = Subject {
+            target: &track_target,
+            landing: &landing,
+            policy: &policy,
+            matched: Some(&summary),
+            heard: None,
+        };
+        let checks = run(&match_specs(), &subject);
+        worst(&checks).cloned()
+    };
+
+    assert!(
+        eval_right_track(false).is_none(),
+        "unmeasured VBR estimate must not reject as WrongTrack: {:?}",
+        eval_right_track(false)
+    );
+    assert!(
+        matches!(
+            eval_right_track(true),
+            Some(Verdict::Reject(Rejection {
+                code: Reason::WrongTrack,
+                disposition: Disposition::Permanent,
+                ..
+            }))
+        ),
+        "measured 200s mismatch must permanently reject as WrongTrack: {:?}",
+        eval_right_track(true)
+    );
+
+    // 2. `artist_conflict` (`specs.rs:1969`):
+    //    Same track title with different artist tag and 2x duration estimate:
+    //    unmeasured does NOT trigger duration-based conflict; measured DOES.
+    let conflict_for = |measured: bool| {
+        let file = make_file(
+            "Different Artist",
+            "Roads",
+            "Roads",
+            400.0,
+            measured,
+            None,
+            &["USVBR2400001"],
+        );
+        let landing = Landing {
+            audio: vec![file],
+            ..Landing::default()
+        };
+        let album_target = Target {
+            artist_name: "Portishead".to_owned(),
+            album_title: "Roads".to_owned(),
+            release_group_mbid: rg_id.clone(),
+            release_mbid: Some(rel_id.clone()),
+            edition_mode: EditionMode::AnyOfGroup,
+            ..Target::default()
+        };
+        let local =
+            droppedneedle_acquire::landing::matching::local_album(&landing.audio, &album_target);
+        let scored = match_release(&local, &release, &HashMap::new());
+        let pair = scored.pairs.first().cloned().unwrap_or(
+            droppedneedle_library::matching::score::TrackPair {
+                local: 0,
+                track: 0,
+                distance: 0.0,
+                support: droppedneedle_library::matching::score::Support::Description,
+            },
+        );
+        let found = FoundRelease {
+            release: release.clone(),
+            scored,
+        };
+        artist_conflict(&album_target, &landing, &found, &pair)
+    };
+    assert!(
+        conflict_for(false).is_none(),
+        "unmeasured VBR duration must not trigger duration-based artist conflict"
+    );
+    assert!(
+        conflict_for(true).is_some(),
+        "measured duration mismatch must still trigger artist conflict"
+    );
+
+    // 3. `isrc_confirms` via `artist_mismatch_proof` (`specs.rs:1488`):
+    //    Matching ISRC confirms artist mismatch for unmeasured VBR (220s vs 200s,
+    //    >10s LENGTH_GRACE_SECS), while measured 220s vs 200s still fails ISRC
+    //    confirmation even though artist_only_mismatch holds for both.
+    let isrc_release = make_release("The Portishead Experience", "Roads", "Roads", 200_000);
+    let isrc_confirms_for = |measured: bool| {
+        let file = make_file(
+            "Portishead",
+            "Roads",
+            "Roads",
+            220.0,
+            measured,
+            None,
+            &["USVBR2400001"],
+        );
+        let landing = Landing {
+            audio: vec![file],
+            ..Landing::default()
+        };
+        let album_target = Target {
+            artist_name: "The Portishead Experience".to_owned(),
+            album_title: "Roads".to_owned(),
+            release_group_mbid: rg_id.clone(),
+            release_mbid: Some(rel_id.clone()),
+            edition_mode: EditionMode::AnyOfGroup,
+            ..Target::default()
+        };
+        let local =
+            droppedneedle_acquire::landing::matching::local_album(&landing.audio, &album_target);
+        let scored = match_release(&local, &isrc_release, &HashMap::new());
+        let found = FoundRelease {
+            release: isrc_release.clone(),
+            scored,
+        };
+        assert!(
+            droppedneedle_acquire::landing::specs::artist_only_mismatch(
+                &album_target,
+                &landing,
+                &found,
+            ),
+            "artist_only_mismatch must hold for measured={measured} so isrc_confirms is tested"
+        );
+        artist_mismatch_proof(&album_target, &landing, &found, None)
+    };
+    assert!(
+        isrc_confirms_for(false).is_some(),
+        "unmeasured VBR estimate must not veto ISRC artist-mismatch proof"
+    );
+    assert!(
+        isrc_confirms_for(true).is_none(),
+        "measured >10s mismatch must still veto ISRC confirmation"
+    );
+
+    // 4. `single_from_parent` (`landing/matching.rs:631`):
+    //    ISRC proof2 succeeds on unmeasured VBR (400s vs 200s) and fails on measured 400s;
+    //    untagged proof4 stays strict when unmeasured (does NOT accept without measured length).
+    let parent_rg = mb(98, 1, 2);
+    let parent_rel_id = mb(98, 2, 2);
+    let parent_rec = mb(98, 3, 2);
+    let parent_release = Release {
+        id: parent_rel_id.clone(),
+        release_group_id: parent_rg.clone(),
+        title: "Dummy".to_owned(),
+        artists: release.artists.clone(),
+        status: Some("Official".to_owned()),
+        primary_type: Some("Album".to_owned()),
+        media: vec![ReleaseMedium {
+            position: 1,
+            format: Some("CD".to_owned()),
+            title: None,
+            track_count: 2,
+        }],
+        tracks: vec![
+            ReleaseTrack {
+                id: mb(98, 4, 2),
+                recording_id: parent_rec.clone(),
+                title: "Roads".to_owned(),
+                artists: release.artists.clone(),
+                disc: 1,
+                position: 1,
+                absolute_position: 1,
+                length_ms: Some(200_000),
+                isrcs: vec!["USVBR2400001".to_owned()],
+                ..ReleaseTrack::default()
+            },
+            ReleaseTrack {
+                id: mb(98, 4, 3),
+                recording_id: mb(98, 3, 3),
+                title: "Mysterons".to_owned(),
+                artists: release.artists.clone(),
+                disc: 1,
+                position: 2,
+                absolute_position: 2,
+                length_ms: Some(300_000),
+                ..ReleaseTrack::default()
+            },
+        ],
+        ..Release::default()
+    };
+    let rig = LandingRig::new().await;
+    let sources: Arc<dyn ReleaseSource> =
+        Arc::new(Releases(vec![release.clone(), parent_release.clone()]));
+    let library = LibraryLanding::new(&rig.library, every_priority(sources));
+    let single_target = Target {
+        artist_name: "Portishead".to_owned(),
+        album_title: "Roads".to_owned(),
+        release_group_mbid: rg_id.clone(),
+        release_mbid: Some(rel_id.clone()),
+        edition_mode: EditionMode::AnyOfGroup,
+        is_track: false,
+        writes_tags: true,
+        ..Target::default()
+    };
+
+    let run_single_parent = |measured: bool, isrcs: &[&str]| {
+        let mut f = make_file("Portishead", "Roads", "Dummy", 400.0, measured, None, isrcs);
+        f.tag.musicbrainz_release_id = Some(parent_rel_id.clone());
+        let landing = Landing {
+            audio: vec![f],
+            ..Landing::default()
+        };
+        let lib = &library;
+        let tgt = &single_target;
+        async move { find(lib, tgt, &landing).await }
+    };
+
+    let isrc_unmeasured = run_single_parent(false, &["USVBR2400001"]).await;
+    assert!(
+        matches!(
+            isrc_unmeasured.single_from_parent,
+            Some(SingleFromParent::Retag { .. })
+        ),
+        "unmeasured VBR with matching ISRC must pass single_from_parent proof2: {isrc_unmeasured:?}"
+    );
+    let isrc_measured_bad = run_single_parent(true, &["USVBR2400001"]).await;
+    assert!(
+        isrc_measured_bad.single_from_parent.is_none(),
+        "measured 400s vs 200s must still fail single_from_parent proof2: {isrc_measured_bad:?}"
+    );
+    let untagged_unmeasured = run_single_parent(false, &[]).await;
+    assert!(
+        untagged_unmeasured.single_from_parent.is_none(),
+        "untagged unmeasured VBR must NOT pass proof4 without measured length: {untagged_unmeasured:?}"
+    );
+}

@@ -357,15 +357,23 @@ fn chosen_artist_identity(conn: &Connection, artist_id: &str) -> rusqlite::Resul
 
 /// Offer records `a` and `b` as one artist in an open merge candidate,
 /// for an admin to merge or tell apart.
-fn offer_merge(conn: &Connection, a: &str, b: &str, now: f64) -> rusqlite::Result<()> {
+fn offer_merge(
+    conn: &Connection,
+    a: &str,
+    b: &str,
+    prefix: &str,
+    reason_code: &str,
+    now: f64,
+) -> rusqlite::Result<()> {
     let (left, right) = if a < b { (a, b) } else { (b, a) };
     conn.prepare_cached(crate::contrib::sql::OFFER_MERGE.text())?
         .execute(params![
-            format!("provider:{left}:{right}"),
+            format!("{prefix}:{left}:{right}"),
             left,
             right,
             crate::clock::ms(now),
             MergeCandidateState::Open,
+            reason_code,
         ])?;
     Ok(())
 }
@@ -480,7 +488,14 @@ fn commit_link(
         };
         if !others.is_empty() {
             for (other, _) in &others {
-                offer_merge(conn, link.artist_id, other, now)?;
+                offer_merge(
+                    conn,
+                    link.artist_id,
+                    other,
+                    "provider",
+                    crate::reconcile::reasons::SHARED_PROVIDER_IDENTITY.code,
+                    now,
+                )?;
             }
         } else if linkable
             && let Some(actor) = actor
@@ -511,7 +526,14 @@ fn commit_link(
             })?;
             if let Err(namesakes) = written {
                 for (other, _) in &namesakes {
-                    offer_merge(conn, link.artist_id, other, now)?;
+                    offer_merge(
+                        conn,
+                        link.artist_id,
+                        other,
+                        "namesake",
+                        crate::reconcile::reasons::NAMESAKE_LINK_CONFLICT.code,
+                        now,
+                    )?;
                 }
             }
         }
@@ -1069,6 +1091,7 @@ fn album_context(
                 title: track.title,
                 artist_name: track.artist_name,
                 duration_seconds: track.duration_seconds,
+                duration_measured: track.duration_measured == Some(1),
                 availability: track.availability,
                 disc_subtitle: track.disc_subtitle,
                 relative_path: track.relative_path,

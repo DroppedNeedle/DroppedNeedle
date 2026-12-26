@@ -1356,24 +1356,25 @@ fn joined_namesakes(
     tx: &Transaction<'_>,
     artist: &str,
 ) -> rusqlite::Result<BTreeSet<(String, String)>> {
-    let namesakes: Vec<(String, String)> = tx
-        .prepare_cached(crate::identify::sql::NAMESAKES.text())?
-        .query_map(
+    let Some(own) = tx
+        .prepare_cached(crate::identify::sql::ARTIST_NAME_FOLDED.text())?
+        .query_row(
             params![artist, SENTINEL_ARTIST_IDS[0], SENTINEL_ARTIST_IDS[1]],
-            named_artist,
-        )?
-        .collect::<rusqlite::Result<_>>()?;
-    let Some((_, name)) = namesakes.iter().find(|(id, _)| id == artist) else {
+            crate::identify::sql::ArtistNameFolded::read,
+        )
+        .optional()?
+    else {
         return Ok(BTreeSet::new());
     };
-    let key = artist_name_key(name);
-    if UNKEYED_NAMES.contains(&key.as_str()) {
+    let key = artist_name_key(&own.display_name);
+    if key.is_empty() || UNKEYED_NAMES.contains(&key.as_str()) {
         return Ok(BTreeSet::new());
     }
-    let group: Vec<(String, String)> = namesakes
-        .into_iter()
-        .filter(|(_, name)| artist_name_key(name) == key)
-        .collect();
+    let Some(group) =
+        crate::corrections::artist_convergence::namesake_groups(tx, &own.folded_name)?.remove(&key)
+    else {
+        return Ok(BTreeSet::new());
+    };
     if group.len() < 2 {
         return Ok(BTreeSet::new());
     }

@@ -836,17 +836,17 @@ droppedneedle_kernel::sql! {
              AND lower(i.release_track_mbid) = lower(h.release_track_mbid) \
              ORDER BY h.local_track_id";
     /// The revisions an automatic-edition undo of the album (`?1`,
-    /// provider `?2`) is still live at: only for the row the automatic
-    /// seal wrote.
-    pub(super) LIVE_AUTOMATIC_UNDO = "SELECT u.expected_post_album_revision, \
+    /// provider `?2`) is still live at: only while the automatic seal's
+    /// identity row is still current, returning the album's live
+    /// `row_revision` so unrelated album edits do not hide the undo.
+    pub(super) LIVE_AUTOMATIC_UNDO = "SELECT a.row_revision AS album_revision, \
              u.expected_post_identity_revision FROM library_automatic_edition_undo u \
              JOIN local_albums a ON a.id = u.local_album_id \
              JOIN local_album_external_identities i \
              ON i.local_album_id = u.local_album_id AND i.provider = ?2 \
              WHERE u.local_album_id = ?1 AND u.consumed_at IS NULL \
              AND i.decision_source = 'automatic' \
-             AND i.row_revision = u.expected_post_identity_revision \
-             AND a.row_revision = u.expected_post_album_revision";
+             AND i.row_revision = u.expected_post_identity_revision";
     /// Whether the album's (`?1`, provider `?2`) choice undo still answers
     /// to its identity.
     pub(super) UNDO_AVAILABLE = "SELECT EXISTS(SELECT 1 FROM library_edition_choice_undo u \
@@ -992,7 +992,7 @@ droppedneedle_kernel::sql! {
     // -----------------------------------------------------------------
 
     pub(super) AUTOMATIC_UNDO = "SELECT id, prior_identity_json, prior_track_identities_json, \
-             expected_post_album_revision, expected_post_identity_revision \
+             expected_post_identity_revision \
              FROM library_automatic_edition_undo \
              WHERE local_album_id = ?1 AND consumed_at IS NULL";
     pub(super) ALBUM_REVISION = "SELECT row_revision FROM local_albums WHERE id = ?1";
@@ -1385,6 +1385,23 @@ droppedneedle_kernel::sql! {
     /// Whether file `?1` is still an indexed file of album `?2`.
     pub(super) INDEXED_ON = "SELECT EXISTS(SELECT 1 FROM local_tracks \
              WHERE id = ?1 AND local_album_id = ?2 AND availability = 'indexed')";
+    /// The album's (`?1`) `local_album_artists` credit rows, in credit order.
+    pub(super) ALBUM_CREDITS = "SELECT position, local_artist_id, role, credited_name, \
+             join_phrase, artist_mbid FROM local_album_artists \
+             WHERE local_album_id = ?1 ORDER BY position";
+    /// The live artist row `?1` stands for now: itself, or the survivor at the
+    /// end of its retirement chain.
+    pub(super) LIVE_ARTIST_ROW = "WITH RECURSIVE chain(id, next, depth) AS ( \
+             SELECT id, retired_into_artist_id, 0 FROM local_artists WHERE id = ?1 \
+             UNION ALL SELECT a.id, a.retired_into_artist_id, chain.depth + 1 \
+             FROM local_artists a JOIN chain ON a.id = chain.next WHERE chain.depth < 16) \
+             SELECT id FROM chain WHERE next IS NULL LIMIT 1";
+    /// Put one `local_album_artists` credit row back on album `?1` before
+    /// unretiring it (`position` `?2`, live artist `?3`, role `?4`, credited
+    /// name `?5`, join phrase `?6`, artist MBID `?7`).
+    pub(super) RESTORE_ALBUM_CREDIT = "INSERT OR IGNORE INTO local_album_artists \
+             (local_album_id, position, local_artist_id, role, credited_name, join_phrase, \
+             artist_mbid) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
     /// Bring the album `?1` back from retirement (grouping lock `?2`, at
     /// `?3`).
     pub(super) UNRETIRE_ALBUM = "UPDATE local_albums SET retired_into_album_id = NULL, \
@@ -1601,12 +1618,20 @@ droppedneedle_kernel::sql! {
         release_track_mbid: String,
     }
     pub(super) row LiveAutomaticUndo for [LIVE_AUTOMATIC_UNDO] {
-        expected_post_album_revision: i64,
+        album_revision: i64,
         expected_post_identity_revision: i64,
     }
     pub(super) row ReleaseCopy for [COPIES_ON_RELEASE, SIBLING_COPIES_FOR_GROUP] {
         local_album_id: String,
         release_mbid: String,
+    }
+    pub(super) row AlbumCreditRow for [ALBUM_CREDITS] {
+        position: i64,
+        local_artist_id: String,
+        role: String,
+        credited_name: Option<String>,
+        join_phrase: String,
+        artist_mbid: Option<String>,
     }
     pub(super) row FileMembership for [ALBUM_FILES] {
         id: String,
@@ -1708,7 +1733,6 @@ droppedneedle_kernel::sql! {
         id: String,
         prior_identity_json: Option<String>,
         prior_track_identities_json: String,
-        expected_post_album_revision: i64,
         expected_post_identity_revision: i64,
     }
     /// Highest match revision among the forgotten albums (`?1`, JSON array).

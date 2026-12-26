@@ -22,6 +22,8 @@ use crate::identity::{
 use crate::jobs::models::OperationError;
 use crate::reasons;
 use crate::reidentify::models::ReidentificationCandidate;
+use droppedneedle_kernel::runtime_config::Live;
+use droppedneedle_kernel::runtime_config::sections::LibraryManagement;
 
 pub(crate) use crate::identity::reads::mapped_track_ids;
 pub use crate::identity::reads::{identity_revision, undo_available};
@@ -250,16 +252,26 @@ fn missing_titles(candidate: &ReidentificationCandidate, held: &[String]) -> Vec
 }
 
 /// "Let DroppedNeedle choose": the edition goes back to automatic best fit
-/// ([`identity::hand_back`]) and identification looks at the album again,
-/// in the same transaction, whether or not it had an edition to hand back.
+/// ([`identity::hand_back`]) and, when [`crate::reidentify::store::retry_gate`]
+/// allows automatic lookups for the album's folder policy, identification looks
+/// at the album again in the same transaction. Albums under `LocalMetadata` or
+/// `Excluded` folders (or with zero indexed tracks) still release the manual
+/// pin cleanly without queueing a MusicBrainz lookup.
 pub fn hand_back(
     tx: &Transaction<'_>,
+    management: &Live<LibraryManagement>,
     album_id: &str,
     actor: &str,
     now: f64,
 ) -> Result<(), OperationError> {
     identity::hand_back(tx, album_id, actor, now)?;
-    queue_retry(tx, album_id, Some(actor), (now * 1000.0) as i64)?;
+    match crate::reidentify::store::retry_gate(tx, management, album_id, false) {
+        Ok(_) => {
+            queue_retry(tx, album_id, Some(actor), (now * 1000.0) as i64)?;
+        }
+        Err(OperationError::Conflict(_) | OperationError::NotFound(_)) => {}
+        Err(error) => return Err(error),
+    }
     Ok(())
 }
 

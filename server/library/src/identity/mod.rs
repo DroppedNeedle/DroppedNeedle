@@ -64,7 +64,7 @@ pub(crate) use copies::{
 pub use custom::{Custom, custom_edition};
 pub(crate) use fold::fold_legacy;
 pub use fold::{
-    FOLD_REASON, FoldUndo, Folded, TakeoverMark, fold_undoable, fold_undone, undo_fold,
+    AlbumCredit, FOLD_REASON, FoldUndo, Folded, TakeoverMark, fold_undoable, fold_undone, undo_fold,
 };
 pub use import::{ImportedFile, adopt_import, import_album};
 pub(crate) use import::{adopt_import_retargeting, save_album, save_track};

@@ -15015,3 +15015,1199 @@ async fn automatic_edition_undone_excluded_from_unsettled_edition_tag_relooks() 
         "AUTOMATIC_EDITION_UNDONE must not trigger unsettled relook"
     );
 }
+
+/// Retired albums must never block artist convergence:
+/// 1. Legacy retired albums whose `local_album_artists` / `album_artist_id`
+///    rows still point at a renamed artist do not trap that artist in
+///    `Follow::Waiting` or poison MBID convergence (`LIVE_ALBUM_CREDITS` +
+///    `STILL_CREDITED`).
+/// 2. Live `membership::retire()` deletes `local_album_artists` on the retired
+///    album immediately after `RETIRE_ALBUM`.
+/// 3. Manual grouping reset (`REVIVE_ALBUM`) revives a retired album and
+///    re-seeds its `local_album_artists` row so it never wakes up creditless.
+#[tokio::test]
+async fn retired_album_credits_do_not_block_artist_convergence() {
+    use droppedneedle_library::corrections::models::{
+        ApplyMeta, MembershipKind, MembershipRequest,
+    };
+
+    const ARTIST_MBID: &str = "11111111-2222-4333-8444-555555555551";
+    const RELEASE_A: &str = "99999999-2222-4222-8222-222222222222";
+
+    // Part 1: legacy retired album with stale `local_album_artists`
+    // and `album_artist_id` pointing at `old_artist` must not block
+    // `follow_waiting_rows` (STILL_CREDITED) or MBID convergence.
+    {
+        let rig = ArtistRig::new("retired-credits-follow-waiting");
+        rig.put_on(
+            "A/01.flac",
+            "Album A",
+            Some(RELEASE_A),
+            plain(&["Old Band"]),
+            plain(&["Old Band"]),
+        );
+        rig.put(
+            "B/01.flac",
+            "Album B",
+            plain(&["Old Band"]),
+            plain(&["Old Band"]),
+        );
+        rig.scan().await;
+
+        let db = rig.db();
+        let old_artist: String = db
+            .query_row(
+                "SELECT c.local_artist_id FROM local_track_artists c \
+                 JOIN local_tracks t ON t.id = c.local_track_id \
+                 WHERE t.relative_path = 'A/01.flac' AND c.position = 0",
+                [],
+                |row| row.get(0),
+            )
+            .expect("old artist");
+        let album_a: String = db
+            .query_row(
+                "SELECT local_album_id FROM local_tracks WHERE relative_path = 'A/01.flac'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("album a");
+        let album_b: String = db
+            .query_row(
+                "SELECT local_album_id FROM local_tracks WHERE relative_path = 'B/01.flac'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("album b");
+        assert_ne!(album_a, album_b);
+
+        // Simulate legacy retired album_b whose `local_album_artists` and
+        // `album_artist_id` still point at `old_artist`.
+        db.execute_batch(&format!(
+            "UPDATE local_tracks SET local_album_id = '{album_a}' WHERE local_album_id = '{album_b}'; \
+             UPDATE local_albums SET retired_into_album_id = '{album_a}' WHERE id = '{album_b}';"
+        ))
+        .expect("retire album_b leaving legacy credits");
+        let legacy_credits: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM local_album_artists WHERE local_album_id = ?1 AND local_artist_id = ?2",
+                rusqlite::params![&album_b, &old_artist],
+                |row| row.get(0),
+            )
+            .expect("legacy credit count");
+        assert_eq!(legacy_credits, 1);
+
+        // Retag live tracks on RELEASE_A to `New Band` with ARTIST_MBID so
+        // `album_a` updates in place to `new_artist`, leaving `old_artist`
+        // credited ONLY on retired `album_b`.
+        let new_side = Side {
+            names: &["New Band"],
+            ids: &[ARTIST_MBID],
+            listed: false,
+            sort: None,
+        };
+        rig.put_on("A/01.flac", "Album A", Some(RELEASE_A), new_side, new_side);
+        rig.put_on("B/01.flac", "Album A", Some(RELEASE_A), new_side, new_side);
+        rig.scan().await;
+
+        let new_artist: String = db
+            .query_row(
+                "SELECT c.local_artist_id FROM local_track_artists c \
+                 JOIN local_tracks t ON t.id = c.local_track_id \
+                 WHERE t.relative_path = 'A/01.flac' AND c.position = 0",
+                [],
+                |row| row.get(0),
+            )
+            .expect("new artist");
+        assert_ne!(new_artist, old_artist);
+
+        let live_album: String = db
+            .query_row(
+                "SELECT local_album_id FROM local_tracks WHERE relative_path = 'A/01.flac'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("live album");
+        assert_eq!(
+            live_album, album_a,
+            "album_a must update in place via RELEASE_A so old_artist has no live album credits"
+        );
+        let live_credits_on_old: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM local_album_artists c \
+                 JOIN local_albums a ON a.id = c.local_album_id \
+                 WHERE c.local_artist_id = ?1 AND a.retired_into_album_id IS NULL",
+                [&old_artist],
+                |row| row.get(0),
+            )
+            .expect("live credits on old");
+        assert_eq!(live_credits_on_old, 0);
+
+        // Seed an open `CREDITS_MOVED_TO_PROVEN_ROW` follow waiting for `old_artist -> new_artist`,
+        // plus a current proof on `new_artist` naming `ARTIST_MBID` so `follow_one` checks
+        // `STILL_CREDITED` on `old_artist`.
+        db.execute_batch(&format!(
+            "INSERT OR REPLACE INTO local_album_external_identities \
+             (local_album_id, provider, release_group_mbid, release_mbid, decision_source, \
+              selected_at, row_revision) \
+             VALUES ('{live_album}', 'musicbrainz', '99999999-1111-4111-8111-111111111111', \
+              '{RELEASE_A}', 'automatic', 1, 1); \
+             INSERT INTO library_artist_credit_proofs \
+             (subject_kind, subject_id, credit_position, local_album_id, local_artist_id, \
+              source_local_artist_id, artist_mbid, canonical_name, credited_name, join_phrase, \
+              release_mbid, album_identity_revision, evidence_hash, created_at, updated_at) \
+             VALUES ('album', '{live_album}', 0, '{live_album}', '{new_artist}', '{new_artist}', \
+              '{ARTIST_MBID}', 'New Band', 'New Band', '', \
+              '{RELEASE_A}', 1, \
+              '0000000000000000000000000000000000000000000000000000000000000001', 1, 1); \
+             INSERT OR REPLACE INTO local_artist_merge_candidates \
+             (id, left_artist_id, right_artist_id, reason_code, state, created_at, updated_at) \
+             VALUES ('credits-moved:{old_artist}:{ARTIST_MBID}', '{old_artist}', '{new_artist}', \
+              'CREDITS_MOVED_TO_PROVEN_ROW', 'open', 1, 1);"
+        ))
+        .expect("seed follow waiting");
+
+        rig.scan().await;
+
+        assert_eq!(
+            rig.retired_into(&old_artist).as_deref(),
+            Some(new_artist.as_str()),
+            "legacy retired album credits must not trap renamed artist in Follow::Waiting"
+        );
+    }
+
+    // Part 2: `membership::retire()` deletes `local_album_artists` on the
+    // retired album, and `REVIVE_ALBUM` (via grouping reset) re-seeds it.
+    {
+        let scratch = ScratchDir::new("retired-credits-drop-and-revive");
+        let music = scratch.join("music");
+        plant(&music, "a/01.flac", "flac_full_01.flac");
+        plant(&music, "b/01.flac", "management_full.flac");
+        let library = bundle(&scratch).await;
+        scan(&library).await;
+
+        let store = &library.scan_store;
+        let track_a = store.track_at("music", "a/01.flac").unwrap().expect("t_a");
+        let track_b = store.track_at("music", "b/01.flac").unwrap().expect("t_b");
+        let album_a = store.album_for_track(&track_a).unwrap().expect("album_a");
+        let album_b = store.album_for_track(&track_b).unwrap().expect("album_b");
+        assert_ne!(album_a, album_b);
+
+        let corrections = crate::common::library::services(&library).corrections;
+        let merge_req = MembershipRequest {
+            kind: MembershipKind::Merge,
+            album_id: None,
+            track_ids: vec![track_b.clone()],
+            expected_album_revisions: BTreeMap::new(),
+            target_album_id: Some(album_a.clone()),
+            title: None,
+            album_artist_name: None,
+            identity_choice: Default::default(),
+        };
+        let preview = corrections
+            .preview_membership(&merge_req, "admin")
+            .expect("merge preview");
+        corrections
+            .apply_membership(
+                &merge_req,
+                &ApplyMeta {
+                    preview_token: preview.token,
+                    idempotency_key: None,
+                    actor: "admin".to_owned(),
+                },
+            )
+            .expect("merge apply");
+
+        let db = droppedneedle_kernel::db::open_connection(&scratch.join("app.db")).expect("db");
+        let retired_into: Option<String> = db
+            .query_row(
+                "SELECT retired_into_album_id FROM local_albums WHERE id = ?1",
+                [&album_b],
+                |row| row.get(0),
+            )
+            .expect("retired_into");
+        assert_eq!(retired_into.as_deref(), Some(album_a.as_str()));
+
+        let credits_after_retire: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM local_album_artists WHERE local_album_id = ?1",
+                [&album_b],
+                |row| row.get(0),
+            )
+            .expect("credits after retire");
+        assert_eq!(
+            credits_after_retire, 0,
+            "membership::retire() must delete local_album_artists on the retired album"
+        );
+
+        // Resetting `track_b` revives `album_b` via REVIVE_ALBUM and must
+        // re-seed `local_album_artists` so the revived album is not creditless.
+        reset_grouping(&library, &album_a, &track_b);
+        let revived_album = store.album_for_track(&track_b).unwrap().expect("revived");
+        assert_eq!(revived_album, album_b, "reset revives retired album_b");
+        let credits_after_revive: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM local_album_artists WHERE local_album_id = ?1",
+                [&album_b],
+                |row| row.get(0),
+            )
+            .expect("credits after revive");
+        assert!(
+            credits_after_revive >= 1,
+            "REVIVE_ALBUM must re-seed local_album_artists on revived album"
+        );
+    }
+
+    // Part 3: reviving a multi-artist album via `REVIVE_ALBUM` re-seeds credit 0
+    // from `local_albums.album_artist_id` without minting a phantom combined artist.
+    {
+        use droppedneedle_library::tags::TagField;
+        use droppedneedle_library::tags::save::TagEdit;
+        use droppedneedle_library::test_support::save_tags;
+
+        let scratch = ScratchDir::new("revive-multi-artist-no-phantom");
+        let music = scratch.join("music");
+        plant(&music, "a/01.flac", "flac_full_01.flac");
+        plant(&music, "b/01.flac", "management_full.flac");
+        save_tags(
+            &music.join("b/01.flac"),
+            &[
+                TagEdit::verbatim(TagField::Title, vec!["Duet Song".to_owned()]),
+                TagEdit::verbatim(TagField::Album, vec!["Joint LP".to_owned()]),
+                TagEdit::verbatim(TagField::Artist, vec!["Artist A & Artist B".to_owned()]),
+                TagEdit::verbatim(
+                    TagField::Artists,
+                    vec!["Artist A".to_owned(), "Artist B".to_owned()],
+                ),
+                TagEdit::verbatim(
+                    TagField::AlbumArtist,
+                    vec!["Artist A & Artist B".to_owned()],
+                ),
+                TagEdit::verbatim(
+                    TagField::AlbumArtists,
+                    vec!["Artist A".to_owned(), "Artist B".to_owned()],
+                ),
+            ],
+        )
+        .expect("multi-artist tags");
+
+        let library = bundle(&scratch).await;
+        scan(&library).await;
+
+        let store = &library.scan_store;
+        let track_a = store.track_at("music", "a/01.flac").unwrap().expect("t_a");
+        let track_b = store.track_at("music", "b/01.flac").unwrap().expect("t_b");
+        let album_a = store.album_for_track(&track_a).unwrap().expect("album_a");
+        let album_b = store.album_for_track(&track_b).unwrap().expect("album_b");
+        assert_ne!(album_a, album_b);
+
+        let db = droppedneedle_kernel::db::open_connection(&scratch.join("app.db")).expect("db");
+        let primary_artist_b: String = db
+            .query_row(
+                "SELECT album_artist_id FROM local_albums WHERE id = ?1",
+                [&album_b],
+                |row| row.get(0),
+            )
+            .expect("primary artist b");
+        let artists_before: i64 = db
+            .query_row("SELECT COUNT(*) FROM local_artists", [], |row| row.get(0))
+            .expect("artists before");
+        let phantom_before: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM local_artists WHERE lower(display_name) LIKE '%artist a%artist b%'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("phantom before");
+        assert_eq!(
+            phantom_before, 0,
+            "split tags must not create a combined artist row"
+        );
+
+        let corrections = crate::common::library::services(&library).corrections;
+        let merge_req = MembershipRequest {
+            kind: MembershipKind::Merge,
+            album_id: None,
+            track_ids: vec![track_b.clone()],
+            expected_album_revisions: BTreeMap::new(),
+            target_album_id: Some(album_a.clone()),
+            title: None,
+            album_artist_name: None,
+            identity_choice: Default::default(),
+        };
+        let preview = corrections
+            .preview_membership(&merge_req, "admin")
+            .expect("merge preview");
+        corrections
+            .apply_membership(
+                &merge_req,
+                &ApplyMeta {
+                    preview_token: preview.token,
+                    idempotency_key: None,
+                    actor: "admin".to_owned(),
+                },
+            )
+            .expect("merge apply");
+
+        reset_grouping(&library, &album_a, &track_b);
+        assert_eq!(
+            store.album_for_track(&track_b).unwrap().as_deref(),
+            Some(album_b.as_str()),
+            "reset revives multi-artist album_b"
+        );
+        let artists_after: i64 = db
+            .query_row("SELECT COUNT(*) FROM local_artists", [], |row| row.get(0))
+            .expect("artists after");
+        assert_eq!(
+            artists_after, artists_before,
+            "REVIVE_ALBUM must not mint a phantom combined artist row"
+        );
+        let seeded_artist: String = db
+            .query_row(
+                "SELECT local_artist_id FROM local_album_artists \
+                 WHERE local_album_id = ?1 AND position = 0",
+                [&album_b],
+                |row| row.get(0),
+            )
+            .expect("seeded credit 0");
+        assert_eq!(
+            seeded_artist, primary_artist_b,
+            "re-seeded credit 0 must match revived album's existing album_artist_id"
+        );
+    }
+}
+
+/// Same-group retag+rename continuation:
+/// - Positive: Picard retag+rename across editions (`R1 -> R2`) in the same
+///   release group continues plays, favorites, ratings, and playlists onto `B`,
+///   retires `A -> B` with `RETAG_JOINED_SAME_GROUP`, and preserves the earlier
+///   `created_at` on `B`.
+/// - Negative guards: 2 emptied albums in the same RG, duplicate
+///   `recording_mbid` on `B`, <=50% partial overlap (even >24h old), multi-disc
+///   split (`tracks_elsewhere`), `DETACHED_BY_PERSON` /
+///   `AUTOMATIC_EDITION_UNDONE` (never resurrected), `Manual(R1)` vs
+///   `Manual(R2)` (`chosen_matches_differ` with zero plays moved), and Recycle
+///   Bin removal (`remove_track`).
+#[tokio::test]
+async fn same_group_retag_rename_continues_plays_without_resurrecting_declined() {
+    const RG: &str = "aaaaaaaa-1111-4111-8111-111111111111";
+    const R1: &str = "bbbbbbbb-1111-4111-8111-111111111111";
+    const R2: &str = "cccccccc-2222-4222-8222-222222222222";
+    const R3: &str = "dddddddd-3333-4333-8333-333333333333";
+    const REC: [&str; 4] = [
+        "10000000-0000-4000-8000-000000000001",
+        "10000000-0000-4000-8000-000000000002",
+        "10000000-0000-4000-8000-000000000003",
+        "10000000-0000-4000-8000-000000000004",
+    ];
+
+    let match_verified = |rig: &RegroupRig,
+                          album: &str,
+                          rg: &str,
+                          rel: &str,
+                          source: &str,
+                          tracks: &[(&str, &str, &str)]| {
+        rig.run(&format!(
+            "INSERT OR REPLACE INTO local_album_external_identities \
+             (local_album_id, provider, release_group_mbid, release_mbid, decision_source, selected_at) \
+             VALUES ('{album}', 'musicbrainz', '{rg}', '{rel}', '{source}', 100);"
+        ));
+        for (tid, rec, rt) in tracks {
+            rig.run(&format!(
+                "INSERT OR REPLACE INTO local_track_external_identities \
+                 (local_track_id, provider, recording_mbid, release_mbid, release_track_mbid, \
+                  decision_source, selected_at) \
+                 VALUES ('{tid}', 'musicbrainz', '{rec}', '{rel}', '{rt}', '{source}', 100);"
+            ));
+        }
+    };
+
+    // 1. Positive case: Picard retag+rename from R1 -> R2 in same RG transfers
+    //    plays, track/album hearts, ratings, playlists, and keeps earlier created_at.
+    {
+        let (mut rig, old, old_rows) = continuation_album("sg-positive", 3).await;
+        rig.run(&format!(
+            "UPDATE local_albums SET created_at = 1000000 WHERE id = '{old}';"
+        ));
+        match_verified(
+            &rig,
+            &old,
+            RG,
+            R1,
+            "automatic",
+            &[
+                (&old_rows[0], REC[0], "rt-r1-0"),
+                (&old_rows[1], REC[1], "rt-r1-1"),
+                (&old_rows[2], REC[2], "rt-r1-2"),
+            ],
+        );
+        // Seed user plays, track/album favorites, track rating, and playlist row.
+        rig.run(&format!(
+            "INSERT OR IGNORE INTO auth_users (id, display_name, role, created_at) \
+             VALUES ('fan', 'Fan', 'user', 1); \
+             INSERT INTO library_play_history \
+             (id, user_id, local_track_id, local_album_id, track_name, artist_name, played_at) \
+             VALUES ('play-1', 'fan', '{t0}', '{old}', 'Track 0', 'Artist', 5000); \
+             INSERT INTO catalog_user_favorites (user_id, item_kind, item_id, created_at) VALUES \
+             ('fan', 'track', '{t0}', 5000), ('fan', 'album', '{old}', 5000); \
+             INSERT INTO catalog_user_ratings (user_id, item_kind, item_id, rating, rated_at) \
+             VALUES ('fan', 'track', '{t0}', 5, 5000); \
+             INSERT INTO catalog_playlists (id, user_id, name, created_at, updated_at) \
+             VALUES ('pl-1', 'fan', 'Mix', 1, 1); \
+             INSERT INTO catalog_playlist_tracks \
+             (id, playlist_id, position, track_name, artist_name, album_name, album_id, \
+              library_file_id, track_source_id, source_type, created_at) \
+             VALUES ('plt-1', 'pl-1', 0, 'Track 0', 'Artist', 'Before', '{old}', '{t0}', '{t0}', \
+              'local', 5000);",
+            t0 = old_rows[0],
+        ));
+
+        let new_rows = rig
+            .replace(&[0, 1, 2], "deluxe", "After (Deluxe Edition)")
+            .await;
+        let new = rig.album_of("deluxe/t000.flac");
+        assert_ne!(new, old);
+        rig.run(&format!(
+            "UPDATE local_albums SET created_at = 9000000 WHERE id = '{new}';"
+        ));
+        match_verified(
+            &rig,
+            &new,
+            RG,
+            R2,
+            "automatic",
+            &[
+                (&new_rows[0], REC[0], "rt-r2-0"),
+                (&new_rows[1], REC[1], "rt-r2-1"),
+                (&new_rows[2], REC[2], "rt-r2-2"),
+            ],
+        );
+
+        rig.scan().await;
+
+        assert_eq!(
+            rig.retired_into(&old).as_deref(),
+            Some(new.as_str()),
+            "same-group retag+rename must retire A into B"
+        );
+        let kept_created_at: i64 = rig.count(&format!(
+            "SELECT created_at FROM local_albums WHERE id = '{new}'"
+        ));
+        assert_eq!(
+            kept_created_at, 1_000_000,
+            "JoinCause::SameGroup must preserve earlier created_at on B"
+        );
+        assert_eq!(
+            rig.count(&format!(
+                "SELECT COUNT(*) FROM library_play_history WHERE id = 'play-1' AND local_track_id = '{}'",
+                new_rows[0]
+            )),
+            1,
+            "play history must continue onto new track"
+        );
+        assert_eq!(
+            rig.stars_and_aliases(&new_rows[0]).0,
+            1,
+            "track favorite must continue onto new track"
+        );
+        assert_eq!(
+            rig.count(&format!(
+                "SELECT COUNT(*) FROM catalog_user_favorites WHERE item_kind = 'album' AND item_id = '{new}'"
+            )),
+            1,
+            "album favorite must move onto B"
+        );
+        assert_eq!(
+            rig.count(&format!(
+                "SELECT COUNT(*) FROM catalog_user_ratings WHERE item_kind = 'track' AND item_id = '{}' AND rating = 5",
+                new_rows[0]
+            )),
+            1,
+            "track rating must continue onto new track"
+        );
+        assert_eq!(
+            rig.count(&format!(
+                "SELECT COUNT(*) FROM catalog_playlist_tracks \
+                 WHERE id = 'plt-1' AND album_id = '{new}' \
+                 AND library_file_id = '{}' AND track_source_id = '{}'",
+                new_rows[0], new_rows[0]
+            )),
+            1,
+            "playlist row must repoint album_id, library_file_id, and track_source_id"
+        );
+        assert_eq!(
+            rig.count(&format!(
+                "SELECT COUNT(*) FROM library_catalog_actions \
+                 WHERE action_kind = 'merge_album' AND reason_code = 'RETAG_JOINED_SAME_GROUP' \
+                 AND local_album_id = '{new}'"
+            )),
+            1
+        );
+        assert_eq!(
+            rig.count(&format!(
+                "SELECT COUNT(*) FROM library_catalog_actions \
+                 WHERE action_kind = 'continue_tracks' AND local_album_id = '{new}' \
+                 AND after_json LIKE '%\"basis\":\"same_group\"%'"
+            )),
+            1
+        );
+    }
+
+    // 2. Negative: 2 emptied albums A1 & A2 in same RG overlapping B -> refused.
+    {
+        let (mut rig, a1, a1_rows) = continuation_album("sg-two-emptied", 2).await;
+        rig.tag(
+            &["a2/t000.flac".to_owned(), "a2/t001.flac".to_owned()],
+            "Copy Two",
+        );
+        rig.scan().await;
+        let a2 = rig.album_of("a2/t000.flac");
+        let a2_rows = rig.rows_at(&["a2/t000.flac".to_owned(), "a2/t001.flac".to_owned()]);
+        match_verified(
+            &rig,
+            &a1,
+            RG,
+            R1,
+            "automatic",
+            &[
+                (&a1_rows[0], REC[0], "rt-1-0"),
+                (&a1_rows[1], REC[1], "rt-1-1"),
+            ],
+        );
+        match_verified(
+            &rig,
+            &a2,
+            RG,
+            R3,
+            "automatic",
+            &[
+                (&a2_rows[0], REC[0], "rt-3-0"),
+                (&a2_rows[1], REC[1], "rt-3-1"),
+            ],
+        );
+        rig.run(&star(&a1_rows[0]));
+        std::fs::remove_file(rig.root.join("a2/t000.flac")).unwrap();
+        std::fs::remove_file(rig.root.join("a2/t001.flac")).unwrap();
+        let new_rows = rig.replace(&[0, 1], "b", "Deluxe Copy").await;
+        let b = rig.album_of("b/t000.flac");
+        match_verified(
+            &rig,
+            &b,
+            RG,
+            R2,
+            "automatic",
+            &[
+                (&new_rows[0], REC[0], "rt-2-0"),
+                (&new_rows[1], REC[1], "rt-2-1"),
+            ],
+        );
+        rig.scan().await;
+        rig.assert_apart(
+            &a1,
+            &a1_rows[0],
+            "two emptied albums in same RG: a1 refused",
+        );
+        assert_eq!(
+            rig.retired_into(&a2),
+            None,
+            "two emptied albums in same RG: a2 refused"
+        );
+    }
+
+    // 3. Negative: duplicate recording_mbid on B -> refused.
+    {
+        let (mut rig, old, old_rows) = continuation_album("sg-dup-rec", 2).await;
+        match_verified(
+            &rig,
+            &old,
+            RG,
+            R1,
+            "automatic",
+            &[
+                (&old_rows[0], REC[0], "rt-1-0"),
+                (&old_rows[1], REC[1], "rt-1-1"),
+            ],
+        );
+        rig.run(&star(&old_rows[0]));
+        let new_rows = rig.replace(&[0, 1], "b", "Deluxe Reprise").await;
+        let b = rig.album_of("b/t000.flac");
+        // Both tracks on B carry REC[0] (duplicate recording_mbid -> ambiguous).
+        match_verified(
+            &rig,
+            &b,
+            RG,
+            R2,
+            "automatic",
+            &[
+                (&new_rows[0], REC[0], "rt-2-0"),
+                (&new_rows[1], REC[0], "rt-2-1"),
+            ],
+        );
+        rig.scan().await;
+        rig.assert_apart(
+            &old,
+            &old_rows[0],
+            "duplicate recording_mbid on B must refuse",
+        );
+    }
+
+    // 4. Negative: <= 50% partial overlap (4-track A, 2 match B, 2 unreplaced >24h old) -> refused.
+    {
+        let (mut rig, old, old_rows) = continuation_album("sg-partial-half", 4).await;
+        match_verified(
+            &rig,
+            &old,
+            RG,
+            R1,
+            "automatic",
+            &[
+                (&old_rows[0], REC[0], "rt-1-0"),
+                (&old_rows[1], REC[1], "rt-1-1"),
+                (&old_rows[2], REC[2], "rt-1-2"),
+                (&old_rows[3], REC[3], "rt-1-3"),
+            ],
+        );
+        rig.run(&star(&old_rows[0]));
+        // Remove tracks 2 and 3 so A is emptied, and replace tracks 0 and 1 onto B.
+        std::fs::remove_file(rig.root.join("a/t002.flac")).unwrap();
+        std::fs::remove_file(rig.root.join("a/t003.flac")).unwrap();
+        let new_rows = rig.replace(&[0, 1], "b", "Half Overlap").await;
+        let b = rig.album_of("b/t000.flac");
+        match_verified(
+            &rig,
+            &b,
+            RG,
+            R2,
+            "automatic",
+            &[
+                (&new_rows[0], REC[0], "rt-2-0"),
+                (&new_rows[1], REC[1], "rt-2-1"),
+            ],
+        );
+        // Age the 2 unreplaced missing tracks past 24h so waits_for_the_rest alone wouldn't block.
+        rig.run(&format!(
+            "UPDATE local_tracks SET missing_at = 1000 WHERE id IN ('{}', '{}');",
+            old_rows[2], old_rows[3]
+        ));
+        rig.scan().await;
+        rig.assert_apart(
+            &old,
+            &old_rows[0],
+            "<=50% partial overlap (2/4) must be refused even after 24h",
+        );
+    }
+
+    // 5. Negative: multi-disc split onto B1 (R2) and B2 (R3) -> refused & TracksElsewhere recorded.
+    {
+        let (mut rig, old, old_rows) = continuation_album("sg-multidisc-split", 2).await;
+        match_verified(
+            &rig,
+            &old,
+            RG,
+            R1,
+            "automatic",
+            &[
+                (&old_rows[0], REC[0], "rt-1-0"),
+                (&old_rows[1], REC[1], "rt-1-1"),
+            ],
+        );
+        rig.run(&star(&old_rows[0]));
+        rig.tag(&["b1/t000.flac".to_owned()], "Disc One");
+        rig.tag(&["b2/t001.flac".to_owned()], "Disc Two");
+        std::fs::remove_file(rig.root.join("a/t000.flac")).unwrap();
+        std::fs::remove_file(rig.root.join("a/t001.flac")).unwrap();
+        rig.scan().await;
+        let b1 = rig.album_of("b1/t000.flac");
+        let b2 = rig.album_of("b2/t001.flac");
+        let t_b1 = rig.rows_at(&["b1/t000.flac".to_owned()])[0].clone();
+        let t_b2 = rig.rows_at(&["b2/t001.flac".to_owned()])[0].clone();
+        match_verified(&rig, &b1, RG, R2, "automatic", &[(&t_b1, REC[0], "rt-2-0")]);
+        match_verified(&rig, &b2, RG, R3, "automatic", &[(&t_b2, REC[1], "rt-3-1")]);
+        rig.scan().await;
+        assert_eq!(
+            rig.retired_into(&old),
+            None,
+            "multi-disc split must not merge"
+        );
+        assert_eq!(
+            rig.stars_and_aliases(&old_rows[0]).0,
+            1,
+            "star stays on old track"
+        );
+        assert_eq!(
+            rig.count(&format!(
+                "SELECT COUNT(*) FROM library_retag_pairs \
+                 WHERE old_album_id = '{old}' AND new_album_id IN ('{b1}', '{b2}') \
+                 AND reason = 'tracks_elsewhere'"
+            )),
+            2,
+            "multi-disc split must record tracks_elsewhere for both targets"
+        );
+    }
+
+    // 6. Negative: declined A (`DETACHED_BY_PERSON` and `AUTOMATIC_EDITION_UNDONE`)
+    //    must be excluded and never resurrected or merged.
+    for (label, reason) in [
+        ("det", "DETACHED_BY_PERSON"),
+        ("undo", "AUTOMATIC_EDITION_UNDONE"),
+    ] {
+        let (mut rig, old, old_rows) = continuation_album(&format!("sg-declined-{label}"), 2).await;
+        match_verified(
+            &rig,
+            &old,
+            RG,
+            R1,
+            "automatic",
+            &[
+                (&old_rows[0], REC[0], "rt-1-0"),
+                (&old_rows[1], REC[1], "rt-1-1"),
+            ],
+        );
+        rig.run(&format!(
+            "INSERT INTO library_album_match_state \
+             (local_album_id, state, reason_code, candidates_json, updated_at) \
+             VALUES ('{old}', 'unmatched', '{reason}', '[]', 100);"
+        ));
+        rig.run(&star(&old_rows[0]));
+        let new_rows = rig.replace(&[0, 1], "b", "Deluxe Copy").await;
+        let b = rig.album_of("b/t000.flac");
+        match_verified(
+            &rig,
+            &b,
+            RG,
+            R2,
+            "automatic",
+            &[
+                (&new_rows[0], REC[0], "rt-2-0"),
+                (&new_rows[1], REC[1], "rt-2-1"),
+            ],
+        );
+        rig.scan().await;
+        rig.assert_apart(
+            &old,
+            &old_rows[0],
+            &format!("declined {reason} must never merge"),
+        );
+    }
+
+    // 7. Negative: Manual(R1) vs Manual(R2) -> merge_retagged refuses
+    //    chosen_matches_differ FIRST and zero track plays/stars move.
+    {
+        let (mut rig, old, old_rows) = continuation_album("sg-manual-conflict", 2).await;
+        match_verified(
+            &rig,
+            &old,
+            RG,
+            R1,
+            "manual",
+            &[
+                (&old_rows[0], REC[0], "rt-1-0"),
+                (&old_rows[1], REC[1], "rt-1-1"),
+            ],
+        );
+        rig.run(&star(&old_rows[0]));
+        let new_rows = rig.replace(&[0, 1], "b", "Other Manual Edition").await;
+        let b = rig.album_of("b/t000.flac");
+        match_verified(
+            &rig,
+            &b,
+            RG,
+            R2,
+            "manual",
+            &[
+                (&new_rows[0], REC[0], "rt-2-0"),
+                (&new_rows[1], REC[1], "rt-2-1"),
+            ],
+        );
+        rig.scan().await;
+        assert_eq!(rig.retired_into(&old), None);
+        assert_eq!(
+            rig.stars_and_aliases(&old_rows[0]).0,
+            1,
+            "ChosenMatchesDiffer refusal must not move track stars prematurely"
+        );
+        assert_eq!(rig.stars_and_aliases(&new_rows[0]).0, 0);
+        assert_eq!(
+            rig.count(&format!(
+                "SELECT COUNT(*) FROM library_retag_pairs \
+                 WHERE old_album_id = '{old}' AND new_album_id = '{b}' \
+                 AND reason = 'chosen_matches_differ'"
+            )),
+            1
+        );
+    }
+
+    // 8. Negative: Recycle Bin removal (`remove_track`) -> release_join::judge returns Stayed -> refused.
+    {
+        let (mut rig, old, old_rows) = continuation_album("sg-recycle-bin", 2).await;
+        match_verified(
+            &rig,
+            &old,
+            RG,
+            R1,
+            "automatic",
+            &[
+                (&old_rows[0], REC[0], "rt-1-0"),
+                (&old_rows[1], REC[1], "rt-1-1"),
+            ],
+        );
+        rig.run(&star(&old_rows[0]));
+        let new_rows = rig.replace(&[0, 1], "b", "Redownloaded Edition").await;
+        let b = rig.album_of("b/t000.flac");
+        match_verified(
+            &rig,
+            &b,
+            RG,
+            R2,
+            "automatic",
+            &[
+                (&new_rows[0], REC[0], "rt-2-0"),
+                (&new_rows[1], REC[1], "rt-2-1"),
+            ],
+        );
+        for row in &old_rows {
+            rig.run(&format!(
+                "INSERT INTO library_catalog_actions \
+                 (id, action_kind, local_album_id, local_track_id, before_json, after_json, \
+                  reason_code, created_at) \
+                 VALUES ('recycled-{row}', 'remove_track', '{old}', '{row}', '{{}}', '{{}}', \
+                  'FILE_RECYCLED', 100);"
+            ));
+        }
+        rig.scan().await;
+        rig.assert_apart(&old, &old_rows[0], "Recycle Bin removal must be refused");
+    }
+
+    // 9. Negative: person's chosen edition on A (`Manual(R1)` or `LegacyImport(R1)`)
+    //    vs `Automatic(R2)` on B -> refused with `ChosenMatchesDiffer`, B stays on
+    //    `R2` and its `library_track_recordings` remain intact.
+    for (label, source) in [("manual", "manual"), ("legacy", "legacy_import")] {
+        let (mut rig, old, old_rows) =
+            continuation_album(&format!("sg-chosen-old-{label}"), 2).await;
+        match_verified(
+            &rig,
+            &old,
+            RG,
+            R1,
+            source,
+            &[
+                (&old_rows[0], REC[0], "rt-1-0"),
+                (&old_rows[1], REC[1], "rt-1-1"),
+            ],
+        );
+        rig.run(&star(&old_rows[0]));
+        let new_rows = rig.replace(&[0, 1], "b", "Automatic Replacement").await;
+        let b = rig.album_of("b/t000.flac");
+        match_verified(
+            &rig,
+            &b,
+            RG,
+            R2,
+            "automatic",
+            &[
+                (&new_rows[0], REC[0], "rt-2-0"),
+                (&new_rows[1], REC[1], "rt-2-1"),
+            ],
+        );
+        rig.scan().await;
+        assert_eq!(
+            rig.retired_into(&old),
+            None,
+            "{source}(R1) vs automatic(R2) must not merge"
+        );
+        assert_eq!(
+            rig.stars_and_aliases(&old_rows[0]).0,
+            1,
+            "star stays on old track when same-group merge is refused"
+        );
+        assert_eq!(rig.stars_and_aliases(&new_rows[0]).0, 0);
+        assert_eq!(
+            rig.count(&format!(
+                "SELECT COUNT(*) FROM library_retag_pairs \
+                 WHERE old_album_id = '{old}' AND new_album_id = '{b}' \
+                 AND reason = 'chosen_matches_differ'"
+            )),
+            1,
+            "{source}(R1) vs automatic(R2) must record chosen_matches_differ"
+        );
+        let b_release: (String, String) = droppedneedle_kernel::db::open_connection(&rig.db())
+            .expect("db")
+            .query_row(
+                "SELECT release_mbid, decision_source FROM local_album_external_identities \
+                 WHERE local_album_id = ?1 AND provider = 'musicbrainz'",
+                [&b],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("B identity intact");
+        assert_eq!(
+            b_release,
+            (R2.to_owned(), "automatic".to_owned()),
+            "B must remain on Automatic(R2) and never be clobbered by A's {source}(R1)"
+        );
+        assert_eq!(
+            rig.count(&format!(
+                "SELECT COUNT(*) FROM library_track_recordings r \
+                 JOIN local_tracks t ON t.id = r.local_track_id \
+                 WHERE t.local_album_id = '{b}'"
+            )),
+            2,
+            "B's library_track_recordings must remain intact"
+        );
+    }
+
+    // 10. Negative: mixed same-release + cross-edition split (`A(R1)` split across
+    //     `B1(R1)` and `B2(R2)`) -> refused & `TracksElsewhere` recorded for both.
+    {
+        let (mut rig, old, old_rows) = continuation_album("sg-mixed-r1-r2-split", 2).await;
+        match_verified(
+            &rig,
+            &old,
+            RG,
+            R1,
+            "automatic",
+            &[
+                (&old_rows[0], REC[0], "rt-1-0"),
+                (&old_rows[1], REC[1], "rt-1-1"),
+            ],
+        );
+        rig.run(&star(&old_rows[0]));
+        rig.tag(&["b1/t000.flac".to_owned()], "Same Release Half");
+        rig.tag(&["b2/t001.flac".to_owned()], "Other Edition Half");
+        std::fs::remove_file(rig.root.join("a/t000.flac")).unwrap();
+        std::fs::remove_file(rig.root.join("a/t001.flac")).unwrap();
+        rig.scan().await;
+        let b1 = rig.album_of("b1/t000.flac");
+        let b2 = rig.album_of("b2/t001.flac");
+        let t_b1 = rig.rows_at(&["b1/t000.flac".to_owned()])[0].clone();
+        let t_b2 = rig.rows_at(&["b2/t001.flac".to_owned()])[0].clone();
+        match_verified(&rig, &b1, RG, R1, "automatic", &[(&t_b1, REC[0], "rt-1-0")]);
+        match_verified(&rig, &b2, RG, R2, "automatic", &[(&t_b2, REC[1], "rt-2-1")]);
+        rig.scan().await;
+        assert_eq!(
+            rig.retired_into(&old),
+            None,
+            "mixed R1+R2 split must not merge A into B2"
+        );
+        assert_eq!(rig.stars_and_aliases(&old_rows[0]).0, 1);
+        assert_eq!(
+            rig.count(&format!(
+                "SELECT COUNT(*) FROM library_retag_pairs \
+                 WHERE old_album_id = '{old}' AND new_album_id IN ('{b1}', '{b2}') \
+                 AND reason = 'tracks_elsewhere'"
+            )),
+            2,
+            "mixed R1+R2 split must record tracks_elsewhere for both targets"
+        );
+    }
+}
+
+/// Undoing a copy join (`undo_copy_join`) or a legacy fold (`undo_fold`)
+/// restores snapshotted `local_album_artists` rows (resolving retired artists
+/// to their current live row) before `UNRETIRE_ALBUM` so co-artist album counts
+/// in `library_artist_counts` recover atomically.
+#[tokio::test]
+async fn undo_copy_join_and_undo_fold_restore_album_credits_and_co_artist_counts() {
+    use droppedneedle_library::identity::FOLD_REASON;
+
+    // Part A: `undo_copy_join` restores position 0 + co-artist credit (resolved
+    // through artist retirement chain) and restores co-artist `album_count`.
+    {
+        let rig = CopyRig::new("undo-copy-join-credits").await;
+        let kept_file = rig.plant("a", 1, true);
+        let copy_file = rig.plant("b", 2, false);
+        scan(&rig.library).await;
+        let kept = rig.accept(&[(&kept_file, 1)], 1);
+        let copy = rig.accept(&[(&copy_file, 2)], 2);
+
+        rig.run(&format!(
+            "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) \
+             VALUES ('co-old', 'Co Artist', 'co artist', 'person', 1, 1), \
+                    ('co-live', 'Co Artist Live', 'co artist live', 'person', 2, 2); \
+             INSERT INTO local_album_artists \
+             (local_album_id, position, local_artist_id, role, credited_name, join_phrase, artist_mbid) \
+             VALUES ('{copy}', 1, 'co-old', 'main', 'Co Artist', '', 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee');"
+        ));
+        let count_of = |artist_id: &str| -> i64 {
+            rig.conn
+                .query_row(
+                    "SELECT COALESCE((SELECT album_count FROM library_artist_counts \
+                     WHERE local_artist_id = ?1), 0)",
+                    [artist_id],
+                    |row| row.get(0),
+                )
+                .expect("artist count")
+        };
+        assert_eq!(count_of("co-old"), 1, "co-artist owns copy before join");
+
+        // Join `copy` into `kept`: `retire` drops `copy`'s credits.
+        scan(&rig.library).await;
+        assert_eq!(rig.retired(&copy), Some(kept.clone()));
+        assert_eq!(
+            rig.conn
+                .query_row(
+                    "SELECT COUNT(*) FROM local_album_artists WHERE local_album_id = ?1",
+                    [&copy],
+                    |row| row.get::<_, i64>(0),
+                )
+                .expect("credits after join"),
+            0,
+            "copy join retirement drops local_album_artists"
+        );
+        assert_eq!(count_of("co-old"), 0, "co-artist count drops after join");
+
+        // Retire `co-old` into `co-live` before undoing the copy join.
+        rig.run("UPDATE local_artists SET retired_into_artist_id = 'co-live' WHERE id = 'co-old';");
+
+        rig.undo(&rig.join_of(&kept));
+        assert_eq!(rig.retired(&copy), None, "copy is unretired on undo");
+
+        let restored: Vec<(i64, String, Option<String>, Option<String>)> = {
+            let mut stmt = rig
+                .conn
+                .prepare(
+                    "SELECT position, local_artist_id, credited_name, artist_mbid \
+                     FROM local_album_artists WHERE local_album_id = ?1 ORDER BY position",
+                )
+                .expect("query");
+            stmt.query_map([&copy], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .expect("rows")
+            .collect::<rusqlite::Result<_>>()
+            .expect("collect")
+        };
+        assert_eq!(
+            restored.len(),
+            2,
+            "both primary and co-artist credits return"
+        );
+        assert_eq!(restored[1].0, 1);
+        assert_eq!(
+            restored[1].1, "co-live",
+            "restored credit must resolve retired artist to live survivor"
+        );
+        assert_eq!(restored[1].2.as_deref(), Some("Co Artist"));
+        assert_eq!(
+            restored[1].3.as_deref(),
+            Some("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")
+        );
+        assert_eq!(
+            count_of("co-live"),
+            1,
+            "co-artist live survivor album_count must recover atomically on undo_copy_join"
+        );
+    }
+
+    // Part B: `undo_fold` restores primary + co-artist credits and co-artist count.
+    {
+        const SPLIT_GROUP: &str = "1d1b2a6e-8e1a-4c4f-9b7e-0f4f8c3b2a10";
+        const TAGGED_GROUP: &str = "2e2c3b7f-9f2b-4d5a-8c8f-1a5a9d4c3b21";
+        let dir = ScratchDir::new("undo-fold-credits");
+        std::fs::create_dir_all(dir.join("music")).expect("music folder");
+        let library = bundle(&dir).await;
+        let ops = crate::common::library::operations(&library);
+        let mut conn =
+            droppedneedle_kernel::db::open_connection(&dir.join("app.db")).expect("conn");
+        conn.execute_batch(&format!(
+            "INSERT INTO library_operation_jobs (id, kind, state, created_at, updated_at) \
+             VALUES ('cleanup', 'repair', 'running', 0, 0); \
+             INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) \
+             VALUES ('artist', 'Artist', 'artist', 'person', 0, 0), \
+                    ('co-fold', 'Co Fold', 'co fold', 'person', 1, 1); \
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+             album_artist_name, album_artist_name_folded, album_artist_id, grouping_source, \
+             created_at, updated_at) VALUES \
+             ('split', 'root-1', 'split', 'album', 'album', 'Artist', 'artist', 'artist', 'legacy_import', 0, 0), \
+             ('kept', 'root-1', 'kept', 'album', 'album', 'Artist', 'artist', 'artist', 'automatic', 0, 0); \
+             INSERT INTO local_album_artists (local_album_id, position, local_artist_id, role, credited_name, join_phrase) \
+             VALUES ('split', 0, 'artist', 'main', 'Artist', ' & '), \
+                    ('split', 1, 'co-fold', 'main', 'Co Fold', ''), \
+                    ('kept', 0, 'artist', 'main', 'Artist', ''); \
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+             path_hash, file_size_bytes, file_mtime_ns, stat_revision, tag_revision, title, \
+             title_folded, artist_name, album_title, album_title_folded, tag_album_title, \
+             tag_album_artist_name, embedded_release_group_mbid, disc_number, track_number, \
+             file_format, ingest_source, imported_at, membership_source) VALUES \
+             ('s1', 'split', 'root-1', '/music/a/s1.flac', 'a/s1.flac', 's1', 1, 1, 'stat', 'tag', \
+              's1', 's1', 'Artist', 'album', 'album', 'album', 'Artist', '{TAGGED_GROUP}', 1, 3, 'flac', 'scan', 0, 'automatic'), \
+             ('k1', 'kept', 'root-1', '/music/a/k1.flac', 'a/k1.flac', 'k1', 1, 1, 'stat', 'tag', \
+              'k1', 'k1', 'Artist', 'album', 'album', 'album', 'Artist', '{TAGGED_GROUP}', 1, 1, 'flac', 'scan', 0, 'automatic'); \
+             INSERT INTO local_album_external_identities (local_album_id, provider, \
+             release_group_mbid, release_mbid, decision_source, selected_at, row_revision) VALUES \
+             ('split', 'musicbrainz', '{SPLIT_GROUP}', 'release-split', 'legacy_import', 5, 1), \
+             ('kept', 'musicbrainz', '{TAGGED_GROUP}', 'release-kept', 'automatic', 5, 1); \
+             INSERT INTO local_track_external_identities (local_track_id, provider, \
+             recording_mbid, release_mbid, release_track_mbid, decision_source, selected_at, row_revision) VALUES \
+             ('s1', 'musicbrainz', 'rec-1', 'release-split', NULL, 'legacy_import', 5, 1); \
+             INSERT INTO auth_users (id, display_name, role, created_at) \
+             VALUES ('curator', 'Curator', 'admin', 0);"
+        ))
+        .expect("seed fold");
+
+        let count_of = |c: &rusqlite::Connection, artist: &str| -> i64 {
+            c.query_row(
+                "SELECT COALESCE((SELECT album_count FROM library_artist_counts \
+                 WHERE local_artist_id = ?1), 0)",
+                [artist],
+                |row| row.get(0),
+            )
+            .expect("count")
+        };
+        assert_eq!(
+            count_of(&conn, "co-fold"),
+            1,
+            "co-artist owns split before fold"
+        );
+
+        let now = 1_700_000_000.0;
+        let tx = conn.transaction().expect("tx");
+        assert!(
+            hygiene::clean_album(&tx, "split", "cleanup", now)
+                .expect("clean_album")
+                .is_some()
+        );
+        tx.commit().expect("commit");
+        assert_eq!(count_of(&conn, "co-fold"), 0, "fold drops co-artist count");
+        let credits_folded: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM local_album_artists WHERE local_album_id = 'split'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("credits folded");
+        assert_eq!(credits_folded, 0);
+
+        let action: String = conn
+            .query_row(
+                "SELECT id FROM library_catalog_actions WHERE reason_code = ?1",
+                [FOLD_REASON],
+                |row| row.get(0),
+            )
+            .expect("fold action");
+        ops.undo_fold(&action, "curator").expect("undo fold");
+
+        let restored_credits: Vec<(i64, String, String)> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT position, local_artist_id, join_phrase \
+                     FROM local_album_artists WHERE local_album_id = 'split' ORDER BY position",
+                )
+                .expect("query");
+            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .expect("rows")
+                .collect::<rusqlite::Result<_>>()
+                .expect("collect")
+        };
+        assert_eq!(
+            restored_credits,
+            vec![
+                (0, "artist".to_owned(), " & ".to_owned()),
+                (1, "co-fold".to_owned(), String::new()),
+            ]
+        );
+        assert_eq!(
+            count_of(&conn, "co-fold"),
+            1,
+            "co-artist album_count must recover atomically on undo_fold"
+        );
+    }
+}

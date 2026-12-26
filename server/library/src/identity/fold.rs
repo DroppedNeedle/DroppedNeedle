@@ -33,6 +33,67 @@ pub struct TakeoverMark {
     pub handed_back_at: Option<i64>,
 }
 
+/// One credit row of `local_album_artists`, kept so undoing a fold or copy
+/// join restores every artist credit and refreshes co-artist counts on unretire.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlbumCredit {
+    pub position: i64,
+    pub local_artist_id: String,
+    pub role: String,
+    pub credited_name: Option<String>,
+    pub join_phrase: String,
+    pub artist_mbid: Option<String>,
+}
+
+/// Snapshot the album's `local_album_artists` rows before retirement drops them.
+pub(super) fn snapshot_album_credits(
+    conn: &Connection,
+    album_id: &str,
+) -> rusqlite::Result<Vec<AlbumCredit>> {
+    conn.prepare_cached(sql::ALBUM_CREDITS.text())?
+        .query_map(params![album_id], |row| {
+            let row = sql::AlbumCreditRow::read(row)?;
+            Ok(AlbumCredit {
+                position: row.position,
+                local_artist_id: row.local_artist_id,
+                role: row.role,
+                credited_name: row.credited_name,
+                join_phrase: row.join_phrase,
+                artist_mbid: row.artist_mbid,
+            })
+        })?
+        .collect()
+}
+
+/// Re-insert snapshotted `local_album_artists` rows onto `album_id` immediately
+/// before `UNRETIRE_ALBUM`, resolving each artist id to its current live row so
+/// restored credits never point at a retired artist and `trg_artist_counts_album_update`
+/// refreshes every restored artist's counts atomically on unretire.
+pub(super) fn restore_album_credits(
+    tx: &Transaction<'_>,
+    album_id: &str,
+    credits: &[AlbumCredit],
+) -> rusqlite::Result<()> {
+    for credit in credits {
+        let live_artist: String = tx
+            .prepare_cached(sql::LIVE_ARTIST_ROW.text())?
+            .query_row(params![credit.local_artist_id], |row| row.get(0))
+            .optional()?
+            .unwrap_or_else(|| credit.local_artist_id.clone());
+        tx.prepare_cached(sql::RESTORE_ALBUM_CREDIT.text())?
+            .execute(params![
+                album_id,
+                credit.position,
+                live_artist,
+                credit.role,
+                credit.credited_name,
+                credit.join_phrase,
+                credit.artist_mbid,
+            ])?;
+    }
+    Ok(())
+}
+
 /// What a fold dropped, kept as its audit row's `before_json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Folded {
@@ -53,6 +114,9 @@ pub struct Folded {
     pub exclusion: Option<ExclusionRow>,
     /// The source album's takeover mark, moved the same way.
     pub takeover: Option<TakeoverMark>,
+    /// The source album's `local_album_artists` credits dropped on retirement.
+    #[serde(default)]
+    pub album_credits: Vec<AlbumCredit>,
 }
 
 /// Whether a fold or copy join of the album, or of an album merged into it
@@ -95,6 +159,7 @@ pub(crate) fn fold_legacy(
             })
         })
         .optional()?;
+    let album_credits = snapshot_album_credits(tx, source_album_id)?;
     delete_album_row(tx, source_album_id, Rows::Any)?;
     Ok(Folded {
         source_album_id: source_album_id.to_owned(),
@@ -106,6 +171,7 @@ pub(crate) fn fold_legacy(
         moved_track_ids: moved_track_ids.to_vec(),
         exclusion,
         takeover,
+        album_credits,
     })
 }
 
@@ -149,6 +215,7 @@ pub fn undo_fold(
         Err(outcome) => return Ok(outcome),
     };
     let source = folded.source_album_id.as_str();
+    restore_album_credits(tx, source, &folded.album_credits)?;
     tx.prepare_cached(sql::UNRETIRE_ALBUM.text())?
         .execute(params![
             source,

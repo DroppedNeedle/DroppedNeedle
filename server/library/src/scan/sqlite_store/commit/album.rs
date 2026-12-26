@@ -569,17 +569,6 @@ pub(crate) fn automatic_album_for(
             |row| row.get(0),
         )
         .optional()?;
-    if let Some(revived) = retired {
-        tx.execute(
-            crate::scan::sql::REVIVE_ALBUM.text(),
-            params![revived, crate::clock::ms(now)],
-        )?;
-        tx.execute(
-            crate::scan::sql::DROP_MERGED_ALBUM_ALIAS.text(),
-            params![revived],
-        )?;
-        return Ok(Some((revived, false)));
-    }
     // No artist id: the stored one is only the file's first album artist
     // id, which for a joined credit names one artist of it. The next scan
     // writes the ids the file holds.
@@ -590,6 +579,39 @@ pub(crate) fn automatic_album_for(
         join_phrase: String::new(),
         mbid: None,
     };
+    if let Some(revived) = retired {
+        // Retirement clears local_album_artists; re-seed credit 0 on revival
+        // from the album's existing album_artist_id (kept live by artist merges)
+        // before REVIVE_ALBUM so trg_artist_counts_album_update refreshes it
+        // and multi-artist albums never mint a phantom combined artist row.
+        if credit_rows(tx, CreditSide::Album, &revived)?.is_empty() {
+            let existing_artist_id = tx
+                .prepare_cached(crate::scan::sql::READ_ALBUM_FOR_PUBLISH_SYNC.text())?
+                .query_row(
+                    params![revived],
+                    crate::scan::sql::AlbumPublishSyncRow::read,
+                )
+                .optional()?
+                .and_then(|row| row.album_artist_id);
+            let artist_id = match existing_artist_id {
+                Some(id) => id,
+                None => album_artist_row(tx, track_id, &credit, now)?,
+            };
+            tx.execute(
+                crate::scan::sql::ADD_AUTOMATIC_ALBUM_CREDIT.text(),
+                params![revived, artist_id, stored.album_artist],
+            )?;
+        }
+        tx.execute(
+            crate::scan::sql::REVIVE_ALBUM.text(),
+            params![revived, crate::clock::ms(now)],
+        )?;
+        tx.execute(
+            crate::scan::sql::DROP_MERGED_ALBUM_ALIAS.text(),
+            params![revived],
+        )?;
+        return Ok(Some((revived, false)));
+    }
     let artist_id = album_artist_row(tx, track_id, &credit, now)?;
     tx.execute(
         crate::scan::sql::ADD_AUTOMATIC_ALBUM.text(),

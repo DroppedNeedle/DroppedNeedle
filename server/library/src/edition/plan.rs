@@ -307,9 +307,16 @@ impl EditionPlan {
             .filter(move |track| !other_versions.contains(&(track.disc, track.position)))
     }
 
-    /// Files that keep a place on the edition.
+    /// Files that keep a place on an audio disc of the edition (excluding
+    /// video discs, matching [`Self::audio_tracks`] and [`Self::missing`]).
     pub fn kept(&self) -> impl Iterator<Item = &PlanFile> {
-        self.files.iter().filter(|file| file.fate == FileFate::Keep)
+        self.files.iter().filter(|file| {
+            file.fate == FileFate::Keep
+                && !self
+                    .edition
+                    .video_discs
+                    .contains(&file.edition_track.map_or(file.disc, |(disc, _)| disc))
+        })
     }
 }
 

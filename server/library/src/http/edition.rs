@@ -511,8 +511,8 @@ impl From<PlanReading> for EditionPlanView {
             match_written,
         } = reading;
         let count = |fate: FileFate| plan.files.iter().filter(|file| file.fate == fate).count();
-        let (kept_count, duplicate_count, other_version_count, extra_count) = (
-            count(FileFate::Keep),
+        let kept_count = plan.kept().count();
+        let (duplicate_count, other_version_count, extra_count) = (
             count(FileFate::Duplicate),
             count(FileFate::OtherVersion),
             count(FileFate::Extra),

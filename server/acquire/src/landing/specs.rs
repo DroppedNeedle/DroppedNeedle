@@ -1486,7 +1486,7 @@ fn isrc_confirms(mismatch: &ArtistMismatch<'_>, landing: &Landing, found: &Found
         let track_isrcs = normalized_isrcs(&track.isrcs);
         if !file_isrcs.is_empty() && !file_isrcs.is_disjoint(&track_isrcs) {
             if let (Some(seconds), Some(length_ms)) =
-                (file.header.duration_seconds, track.length_ms)
+                (file.header.measured_duration_seconds(), track.length_ms)
                 && (seconds - length_ms as f64 / 1000.0).abs() > LENGTH_GRACE_SECS
             {
                 return false;
@@ -1966,7 +1966,7 @@ pub fn artist_conflict(
             &strip_edition_words(title),
             &strip_edition_words(&track.title),
         ) > NAME_GATE;
-    let length_off = match (file.header.duration_seconds, track.length_ms) {
+    let length_off = match (file.header.measured_duration_seconds(), track.length_ms) {
         (Some(seconds), Some(ms)) => {
             let expected = ms as f64 / 1000.0;
             (seconds - expected).abs() > (0.10 * expected).max(15.0)
@@ -2085,7 +2085,9 @@ impl ImportSpec for RightTrack {
 fn wrong_track(found: &FoundRelease, pair: &TrackPair, landing: &Landing) -> Option<String> {
     let track = found.release.tracks.get(pair.track)?;
     let file = landing.audio.get(pair.local)?;
-    let (Some(length_ms), Some(seconds)) = (track.length_ms, file.header.duration_seconds) else {
+    let (Some(length_ms), Some(seconds)) =
+        (track.length_ms, file.header.measured_duration_seconds())
+    else {
         return None;
     };
     let expected = length_ms as f64 / 1000.0;

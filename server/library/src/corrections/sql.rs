@@ -44,11 +44,18 @@ droppedneedle_kernel::sql_choice! {
 }
 
 droppedneedle_kernel::sql! {
+    /// Album credits on live (non-retired) albums only.
+    /// `CROSS JOIN` pins `credit` as outer (preserving every `(artist_mbid)` /
+    /// `(local_artist_id, artist_mbid)` index seek), and `+live_album.retired_into_album_id IS NULL`
+    /// prevents SQLite from ever selecting `idx_local_albums_retired` or scanning `local_albums`.
+    pub(super) fragment LIVE_ALBUM_CREDITS = "local_album_artists credit \
+        CROSS JOIN local_albums live_album \
+        ON live_album.id = credit.local_album_id AND +live_album.retired_into_album_id IS NULL";
     pub(super) CANDIDATE_IDS = "SELECT c.mbid FROM ( \
              SELECT artist_mbid AS mbid, local_artist_id AS artist FROM local_track_artists \
               WHERE artist_mbid IS NOT NULL \
-             UNION SELECT artist_mbid, local_artist_id FROM local_album_artists \
-              WHERE artist_mbid IS NOT NULL \
+             UNION SELECT credit.artist_mbid, credit.local_artist_id FROM " + LIVE_ALBUM_CREDITS + " \
+              WHERE credit.artist_mbid IS NOT NULL \
              UNION SELECT lower(provider_artist_id), local_artist_id \
               FROM local_artist_external_identities WHERE provider = 'musicbrainz' \
              UNION SELECT artist_mbid, source_local_artist_id FROM library_artist_credit_proofs \
@@ -188,6 +195,10 @@ droppedneedle_kernel::sql! {
     pub(super) IDENTITY_STATE = "SELECT row_revision FROM local_albums WHERE id = ?1";
     pub(super) RETIRE_ALBUM = "UPDATE local_albums SET retired_into_album_id = ?2, grouping_locked = 1, \
          updated_at = ?3, row_revision = row_revision + 1 WHERE id = ?1";
+    pub(super) DROP_ALBUM_CREDITS = "DELETE FROM local_album_artists WHERE local_album_id = ?1";
+    pub(super) PRESERVE_EARLIER_CREATED_AT = "UPDATE local_albums \
+         SET created_at = (SELECT created_at FROM local_albums WHERE id = ?1) \
+         WHERE id = ?2 AND created_at > (SELECT created_at FROM local_albums WHERE id = ?1)";
     pub(super) REPOINT_RETIRED_ALBUMS = "UPDATE local_albums SET retired_into_album_id = ?2 WHERE retired_into_album_id = ?1";
     pub(super) DROP_OPEN_RETAG_PAIRS = "DELETE FROM library_retag_pairs WHERE old_album_id = ?1 AND state = 'open'";
     pub(super) REPOINT_ALBUM_ALIASES = "UPDATE local_album_aliases SET local_album_id = ?2 WHERE local_album_id = ?1";
@@ -242,12 +253,12 @@ droppedneedle_kernel::sql! {
              AND json_extract(after_json, '$.provider_artist_id') = ?2 \
              ORDER BY created_at DESC LIMIT 1";
     pub(super) FULLY_PROVEN = "SELECT EXISTS (SELECT 1 FROM local_track_artists WHERE local_artist_id = ?1) \
-             OR EXISTS (SELECT 1 FROM local_album_artists WHERE local_artist_id = ?1)";
+             OR EXISTS (SELECT 1 FROM " + LIVE_ALBUM_CREDITS + " WHERE credit.local_artist_id = ?1)";
     pub(super) OTHER_ID = "SELECT " + MERGE_BASIS_OTHER_ID;
     pub(super) FILES_PROVE = "SELECT EXISTS (SELECT 1 FROM local_track_artists \
              WHERE local_artist_id = ?1 AND artist_mbid = ?2) \
-             OR EXISTS (SELECT 1 FROM local_album_artists \
-             WHERE local_artist_id = ?1 AND artist_mbid = ?2)";
+             OR EXISTS (SELECT 1 FROM " + LIVE_ALBUM_CREDITS + " \
+             WHERE credit.local_artist_id = ?1 AND credit.artist_mbid = ?2)";
     pub(super) LIVE_ROW = "WITH RECURSIVE chain(id, next, depth) AS ( \
          SELECT id, retired_into_artist_id, 0 FROM local_artists WHERE id = ?1 \
          UNION ALL SELECT a.id, a.retired_into_artist_id, chain.depth + 1 \
@@ -405,10 +416,10 @@ droppedneedle_kernel::sql! {
      WHERE local_artist_id = ?1 AND artist_mbid < ?2) \
      OR EXISTS(SELECT 1 FROM local_track_artists \
      WHERE local_artist_id = ?1 AND artist_mbid > ?2) \
-     OR EXISTS(SELECT 1 FROM local_album_artists \
-     WHERE local_artist_id = ?1 AND artist_mbid < ?2) \
-     OR EXISTS(SELECT 1 FROM local_album_artists \
-     WHERE local_artist_id = ?1 AND artist_mbid > ?2) \
+     OR EXISTS(SELECT 1 FROM " + LIVE_ALBUM_CREDITS + " \
+     WHERE credit.local_artist_id = ?1 AND credit.artist_mbid < ?2) \
+     OR EXISTS(SELECT 1 FROM " + LIVE_ALBUM_CREDITS + " \
+     WHERE credit.local_artist_id = ?1 AND credit.artist_mbid > ?2) \
      OR EXISTS(SELECT 1 FROM library_artist_credit_proofs p \
      WHERE p.source_local_artist_id = ?1 AND p.artist_mbid < ?2 AND (" + CURRENT_PROOF + ")) \
      OR EXISTS(SELECT 1 FROM library_artist_credit_proofs p \
@@ -432,7 +443,7 @@ droppedneedle_kernel::sql! {
       WHERE p.subject_kind = 'track' AND p.subject_id = credit.local_track_id \
       AND p.credit_position = credit.position AND p.source_local_artist_id = ?1 \
       AND p.artist_mbid = ?2 AND (" + CURRENT_PROOF + "))) \
-     AND NOT EXISTS (SELECT 1 FROM local_album_artists credit \
+     AND NOT EXISTS (SELECT 1 FROM " + LIVE_ALBUM_CREDITS + " \
      WHERE credit.local_artist_id = ?1 AND credit.artist_mbid IS NOT ?2 \
      AND NOT EXISTS (SELECT 1 FROM library_artist_credit_proofs p \
       WHERE p.subject_kind = 'album' AND p.subject_id = credit.local_album_id \
@@ -441,12 +452,12 @@ droppedneedle_kernel::sql! {
     /// Up to `?3` of artist `?1`'s credits whose file holds `?2`.
     pub(super) FILE_IDS = "SELECT 'track', local_track_id, position FROM local_track_artists \
      WHERE local_artist_id = ?1 AND artist_mbid = ?2 \
-     UNION ALL SELECT 'album', local_album_id, position FROM local_album_artists \
-     WHERE local_artist_id = ?1 AND artist_mbid = ?2 LIMIT ?3";
+     UNION ALL SELECT 'album', credit.local_album_id, credit.position FROM " + LIVE_ALBUM_CREDITS + " \
+     WHERE credit.local_artist_id = ?1 AND credit.artist_mbid = ?2 LIMIT ?3";
     /// How many of artist `?1`'s credits have a file holding `?2`.
     pub(super) FILE_ID_COUNT = "SELECT \
      (SELECT COUNT(*) FROM local_track_artists WHERE local_artist_id = ?1 AND artist_mbid = ?2) \
-     + (SELECT COUNT(*) FROM local_album_artists WHERE local_artist_id = ?1 AND artist_mbid = ?2)";
+     + (SELECT COUNT(*) FROM " + LIVE_ALBUM_CREDITS + " WHERE credit.local_artist_id = ?1 AND credit.artist_mbid = ?2)";
     /// Up to `?3` current proofs that artist `?1` is `?2`.
     pub(super) RELEASE_PROOFS = "SELECT p.evidence_hash, p.release_mbid \
      FROM library_artist_credit_proofs p WHERE p.source_local_artist_id = ?1 \
@@ -470,12 +481,14 @@ droppedneedle_kernel::sql! {
       AND EXISTS (SELECT 1 FROM local_track_artists c WHERE c.local_track_id = h.local_track_id) \
       AND NOT EXISTS (SELECT 1 FROM local_track_artists c \
        WHERE c.local_track_id = h.local_track_id AND c.local_artist_id IN (?1, ?2)))";
-    /// True when row `?1` still has a credit, or an album names it as album
-    /// artist: it follows its credits once the rest of them have moved.
-    pub(super) STILL_CREDITED = "SELECT EXISTS (SELECT 1 FROM local_album_artists \
-     WHERE local_artist_id = ?1) \
+    /// True when row `?1` still has a credit on a live album or track, or a
+    /// live album names it as album artist: it follows its credits once the
+    /// rest of them have moved.
+    pub(super) STILL_CREDITED = "SELECT EXISTS (SELECT 1 FROM " + LIVE_ALBUM_CREDITS + " \
+     WHERE credit.local_artist_id = ?1) \
      OR EXISTS (SELECT 1 FROM local_track_artists WHERE local_artist_id = ?1) \
-     OR EXISTS (SELECT 1 FROM local_albums WHERE album_artist_id = ?1)";
+     OR EXISTS (SELECT 1 FROM local_albums WHERE album_artist_id = ?1 \
+      AND +retired_into_album_id IS NULL)";
     /// Indexed rows with an embedded release-track or recording id and no
     /// identity naming a release track, on albums whose match names a release
     /// and that have no custom edition, no queued placement and no match state
@@ -689,18 +702,19 @@ droppedneedle_kernel::sql! {
     /// The MusicBrainz ids artist `?1`'s credits and proofs name.
     pub(super) NAMED_IDS = "SELECT artist_mbid FROM local_track_artists \
          WHERE local_artist_id = ?1 AND trim(COALESCE(artist_mbid, '')) <> '' \
-         UNION SELECT artist_mbid FROM local_album_artists \
-         WHERE local_artist_id = ?1 AND trim(COALESCE(artist_mbid, '')) <> '' \
+         UNION SELECT credit.artist_mbid FROM " + LIVE_ALBUM_CREDITS + " \
+         WHERE credit.local_artist_id = ?1 AND trim(COALESCE(credit.artist_mbid, '')) <> '' \
          UNION SELECT artist_mbid FROM library_artist_credit_proofs \
          WHERE local_artist_id = ?1 OR source_local_artist_id = ?1";
-    /// Whether a credit or album of artist `?1` stands under a name other
+    /// Whether a credit or live album of artist `?1` stands under a name other
     /// than `?2`. A credit with no name of its own takes the row's.
     pub(super) CREDITED_UNDER_ANOTHER_NAME = "SELECT EXISTS (SELECT 1 FROM local_track_artists \
          WHERE local_artist_id = ?1 AND trim(COALESCE(credited_name, '')) NOT IN ('', ?2)) \
-         OR EXISTS (SELECT 1 FROM local_album_artists \
-         WHERE local_artist_id = ?1 AND trim(COALESCE(credited_name, '')) NOT IN ('', ?2)) \
+         OR EXISTS (SELECT 1 FROM " + LIVE_ALBUM_CREDITS + " \
+         WHERE credit.local_artist_id = ?1 AND trim(COALESCE(credit.credited_name, '')) NOT IN ('', ?2)) \
          OR EXISTS (SELECT 1 FROM local_albums \
-         WHERE album_artist_id = ?1 AND trim(album_artist_name) IS NOT ?2)";
+         WHERE album_artist_id = ?1 AND +retired_into_album_id IS NULL \
+         AND trim(album_artist_name) IS NOT ?2)";
     /// Folded names two or more live ordinary records hold: neither
     /// sentinel (`?1`, `?2`) nor a Various Artists row.
     pub(super) NAMESAKE_NAMES = "SELECT folded_name FROM local_artists \
@@ -722,8 +736,8 @@ droppedneedle_kernel::sql! {
          COALESCE(i.decision_source IN " + PERSONS + ", 0) AS chosen, \
          (SELECT COUNT(*) FROM local_track_artists c JOIN local_tracks t ON t.id = c.local_track_id \
           WHERE c.local_artist_id = a.id AND +t.availability = 'indexed') AS track_credits, \
-         (SELECT COUNT(*) FROM local_album_artists c JOIN local_albums b ON b.id = c.local_album_id \
-          WHERE c.local_artist_id = a.id AND b.retired_into_album_id IS NULL) AS album_credits \
+         (SELECT COUNT(*) FROM " + LIVE_ALBUM_CREDITS + " \
+          WHERE credit.local_artist_id = a.id) AS album_credits \
          FROM local_artists a LEFT JOIN local_artist_external_identities i \
          ON i.local_artist_id = a.id AND i.provider = 'musicbrainz' \
          WHERE a.id = ?1 AND a.retired_into_artist_id IS NULL AND a.kind <> 'various_artists' \
@@ -742,8 +756,8 @@ droppedneedle_kernel::sql! {
     /// proofs name.
     pub(super) NAMESAKE_IDS = "SELECT artist_mbid FROM local_track_artists \
          WHERE local_artist_id = ?1 AND artist_mbid IS NOT NULL \
-         UNION SELECT artist_mbid FROM local_album_artists \
-         WHERE local_artist_id = ?1 AND artist_mbid IS NOT NULL \
+         UNION SELECT credit.artist_mbid FROM " + LIVE_ALBUM_CREDITS + " \
+         WHERE credit.local_artist_id = ?1 AND credit.artist_mbid IS NOT NULL \
          UNION SELECT p.artist_mbid FROM library_artist_credit_proofs p \
          WHERE p.source_local_artist_id = ?1 AND (" + CURRENT_PROOF + ")";
     /// Fill survivor `?1`'s sort name with `?2` while it has none.
@@ -943,6 +957,65 @@ droppedneedle_kernel::sql! {
     pub(super) ALBUM_STILL_HELD = "SELECT EXISTS(SELECT 1 FROM local_tracks t WHERE t.local_album_id = ?1 \
              AND t.id NOT IN (SELECT value FROM json_each(?2)) AND " + (holds!("t", LATEST_RUN)) + "), \
              (SELECT COUNT(*) FROM local_tracks WHERE local_album_id = ?1)";
+    /// How many non-excluded tracks album `?1` holds.
+    pub(super) ALBUM_NON_EXCLUDED_COUNT = "SELECT COUNT(*) FROM local_tracks \
+             WHERE local_album_id = ?1 AND availability <> 'excluded'";
+    /// Lowered release-group MBIDs holding an emptied accepted album with a
+    /// verified missing track (not replaced by publisher) and a live accepted
+    /// album on another release of the same group.
+    pub(super) SAME_GROUP_CANDIDATES = "SELECT DISTINCT lower(ae.release_group_mbid) \
+             FROM local_tracks o \
+             CROSS JOIN local_albums a \
+               ON a.id = o.local_album_id AND +a.retired_into_album_id IS NULL \
+               AND +a.has_indexed_track = 0 \
+             CROSS JOIN library_track_recordings or_rec ON or_rec.local_track_id = o.id \
+             CROSS JOIN local_album_external_identities ae \
+               ON ae.local_album_id = a.id AND ae.provider = 'musicbrainz' \
+             CROSS JOIN local_album_external_identities be \
+               ON be.provider = 'musicbrainz' \
+               AND lower(be.release_group_mbid) = lower(ae.release_group_mbid) \
+               AND be.local_album_id <> a.id \
+               AND lower(trim(be.release_mbid)) <> lower(trim(ae.release_mbid)) \
+             CROSS JOIN local_albums b \
+               ON b.id = be.local_album_id AND +b.retired_into_album_id IS NULL \
+               AND +b.has_indexed_track = 1 \
+             WHERE o.availability = 'missing' \
+               AND o.missing_at >= (SELECT MIN(started_at) FROM library_scan_runs) \
+               AND substr(o.relative_path, 1, length(?1)) <> ?1 \
+               AND trim(ae.release_group_mbid) <> '' \
+               AND " + (accepted!("ae")) + " AND " + (accepted!("be")) + " \
+             ORDER BY 1";
+    /// All live accepted albums in lowered release group `?1`.
+    pub(super) SAME_GROUP_ALBUMS_IN_GROUP = "SELECT a.id, lower(trim(e.release_mbid)) AS release_mbid, \
+             a.has_indexed_track = 1 AS has_indexed \
+             FROM local_album_external_identities e \
+             CROSS JOIN local_albums a \
+               ON a.id = e.local_album_id AND +a.retired_into_album_id IS NULL \
+             WHERE e.provider = 'musicbrainz' AND lower(e.release_group_mbid) = ?1 \
+               AND " + (accepted!("e")) + " \
+             ORDER BY a.id";
+    pub(super) row SameGroupAlbum for [SAME_GROUP_ALBUMS_IN_GROUP] {
+        id: String,
+        release_mbid: String,
+        has_indexed: bool,
+    }
+    /// Verified missing and indexed tracks across the album ids in JSON array `?1`.
+    pub(super) SAME_GROUP_TRACKS_IN_ALBUMS = "SELECT t.id, t.local_album_id, t.availability, \
+             r.recording_mbid, x.local_track_id AS alias_of, t.relative_path \
+             FROM local_tracks t \
+             CROSS JOIN library_track_recordings r ON r.local_track_id = t.id \
+             LEFT JOIN local_track_aliases x ON x.alias = t.id \
+             WHERE t.local_album_id IN (SELECT value FROM json_each(?1)) \
+               AND +t.availability IN ('missing', 'indexed') \
+             ORDER BY t.local_album_id, t.id";
+    pub(super) row SameGroupTrack for [SAME_GROUP_TRACKS_IN_ALBUMS] {
+        id: String,
+        local_album_id: String,
+        availability: String,
+        recording_mbid: String,
+        alias_of: Option<String>,
+        relative_path: String,
+    }
     /// Whether the new row arrived (`?1`) before the scan that marked old row `?3` gone at `?2` began, and the old row holds its album.
     pub(super) WAITS_FOR_A_SCAN = "SELECT ?1 < (SELECT MAX(started_at) FROM library_scan_runs WHERE started_at <= ?2) \
              AND EXISTS(SELECT 1 FROM local_tracks o WHERE o.id = ?3 AND " + (holds!("o", LATEST_RUN)) + ")";

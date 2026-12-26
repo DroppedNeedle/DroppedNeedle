@@ -704,19 +704,16 @@ pub fn undo_automatic(
     let Some(undo) = undo else {
         return Err(Refusal::NoAutomaticEdition.into());
     };
-    let (undo_id, post_album_revision, post_identity_revision) = (
-        undo.id,
-        undo.expected_post_album_revision,
-        undo.expected_post_identity_revision,
-    );
+    let (undo_id, post_identity_revision) = (undo.id, undo.expected_post_identity_revision);
     let album_revision: Option<i64> = tx
         .prepare_cached(sql::ALBUM_REVISION.text())?
         .query_row(params![album_id], |row| row.get(0))
         .optional()?;
     let current = album_identity_row(tx, album_id)?;
-    // Only the row the automatic seal wrote is undone here.
+    // Only the identity row the automatic seal wrote is undone here; unrelated
+    // album metadata edits bumping `local_albums.row_revision` do not invalidate
+    // the undo, while callers must still echo the current album revision.
     let fresh = album_revision == Some(asked.expected_album_revision)
-        && asked.expected_album_revision == post_album_revision
         && current.as_ref().is_some_and(|identity| {
             identity.decision_source == Some(DecisionSource::Automatic)
                 && identity.row_revision == Some(asked.expected_identity_revision)

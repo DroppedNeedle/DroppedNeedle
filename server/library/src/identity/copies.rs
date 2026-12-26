@@ -12,7 +12,9 @@ use std::collections::HashSet;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 use serde::{Deserialize, Serialize};
 
-use super::fold::{FoldUndo, TakeoverMark};
+use super::fold::{
+    AlbumCredit, FoldUndo, TakeoverMark, restore_album_credits, snapshot_album_credits,
+};
 use super::reads::{album_identity_row, track_row};
 use super::sql;
 use super::undo::{
@@ -252,6 +254,9 @@ pub struct JoinedCopy {
     /// the same way.
     #[serde(default)]
     pub retirees: Vec<String>,
+    /// The copy's `local_album_artists` credits dropped on retirement.
+    #[serde(default)]
+    pub album_credits: Vec<AlbumCredit>,
 }
 
 /// How a file was held to its album.
@@ -324,6 +329,7 @@ pub(crate) fn record_copy(
         retag_followed: queue_row.unwrap_or(false),
         aliases: ids(sql::ALBUM_ALIASES.text())?,
         retirees: ids(sql::RETIRED_INTO_ALBUM.text())?,
+        album_credits: snapshot_album_credits(conn, copy)?,
     })
 }
 
@@ -370,6 +376,7 @@ pub fn undo_copy_join(
         Err(outcome) => return Ok(outcome),
     };
     let copy = joined.retired_album_id.as_str();
+    restore_album_credits(tx, copy, &joined.album_credits)?;
     tx.prepare_cached(sql::UNRETIRE_ALBUM.text())?
         .execute(params![copy, joined.grouping_locked, crate::clock::ms(now)])?;
     // Automatic management may have moved the files into the other copy's

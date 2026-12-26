@@ -224,12 +224,7 @@ pub fn live_automatic_edition_undo(
 ) -> rusqlite::Result<Option<(i64, i64)>> {
     conn.prepare_cached(sql::LIVE_AUTOMATIC_UNDO.text())?
         .query_row(params![album_id, PROVIDER], sql::LiveAutomaticUndo::read)
-        .map(|undo| {
-            (
-                undo.expected_post_album_revision,
-                undo.expected_post_identity_revision,
-            )
-        })
+        .map(|undo| (undo.album_revision, undo.expected_post_identity_revision))
         .optional()
 }
 

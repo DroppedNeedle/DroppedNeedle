@@ -37,6 +37,11 @@ pub(crate) enum JoinCause {
     /// match and its files' matches are kept for its undo, and nothing is
     /// offered for identification.
     SameEditionCopies,
+    /// The new row's files replaced the old row's on a different accepted
+    /// edition in the same release group
+    /// ([`join_group`](super::same_group_join::join_group)). Preserves the
+    /// earlier `created_at` on `new`, and does not re-offer `new`.
+    SameGroup,
 }
 
 impl JoinCause {
@@ -46,6 +51,7 @@ impl JoinCause {
             Self::AcrossScans => "RETAG_JOINED_ACROSS_SCANS",
             Self::SameRelease => "RETAG_JOINED_SAME_RELEASE",
             Self::SameEditionCopies => crate::identity::COPIES_JOINED_REASON,
+            Self::SameGroup => "RETAG_JOINED_SAME_GROUP",
         }
     }
 }
@@ -120,7 +126,8 @@ pub(crate) fn merge_retagged(
             error: None,
         })
     };
-    if chosen_matches_differ(tx, old, new)? {
+    let chosen_release = release_chosen(tx, old)?;
+    if chosen_matches_differ(tx, old, new)? || (cause == JoinCause::SameGroup && chosen_release) {
         return refused(RetagPairReason::ChosenMatchesDiffer);
     }
     let custom: bool = tx
@@ -137,12 +144,11 @@ pub(crate) fn merge_retagged(
     if live_work(tx, old, now)? || (dst_standing_changes && live_work(tx, new, now)?) {
         return refused(RetagPairReason::LiveWork);
     }
-    let chosen_release = release_chosen(tx, old)?;
     let new_chosen = match_chosen(tx, new)?;
     let merged = savepoint(tx, "merge_album", || {
         let kept = match cause {
             JoinCause::SameEditionCopies => Some(crate::identity::record_copy(tx, old, new)?),
-            JoinCause::AcrossScans | JoinCause::SameRelease => None,
+            JoinCause::AcrossScans | JoinCause::SameRelease | JoinCause::SameGroup => None,
         };
         settle_merged_match(tx, old, new, now)?;
         drop_edition(tx, old)?;
@@ -167,6 +173,10 @@ pub(crate) fn merge_retagged(
                 .execute(params![old])?;
         }
         retire(tx, old, new, now)?;
+        if cause == JoinCause::SameGroup {
+            tx.prepare_cached(crate::corrections::sql::PRESERVE_EARLIER_CREATED_AT.text())?
+                .execute(params![old, new])?;
+        }
         let stamped = kept.is_none()
             && chosen_release
             && !new_chosen
@@ -206,7 +216,10 @@ pub(crate) fn merge_retagged(
         // The join retires an album the identification queue or review
         // list may name, so open identification views read again.
         crate::identify::queue::bump_identification_stream(tx)?;
-        if matches!(cause, JoinCause::SameRelease | JoinCause::SameEditionCopies) {
+        if matches!(
+            cause,
+            JoinCause::SameRelease | JoinCause::SameEditionCopies | JoinCause::SameGroup
+        ) {
             return Ok(MergeOutcome::Merged { offered: false });
         }
         let automatic: bool = tx

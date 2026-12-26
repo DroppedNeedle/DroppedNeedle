@@ -143,6 +143,7 @@ fn local_album(
                 track_number: u32::try_from(track.track_number).unwrap_or(0),
                 disc_number: u32::try_from(track.disc_number.max(1)).unwrap_or(1),
                 duration_secs: track.duration_seconds.filter(|_| track.duration_reliable),
+                duration_measured: track.duration_reliable,
                 recording_mbid: recording_mbids
                     .get(&track.local_track_id)
                     .cloned()

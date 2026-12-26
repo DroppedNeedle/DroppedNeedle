@@ -1041,10 +1041,7 @@ impl RepairWorker {
     }
 
     fn facts(&self, album_id: &str) -> Result<Option<LocalAlbumFacts>, OperationError> {
-        Ok(self
-            .store
-            .album_facts(album_id)?
-            .filter(|facts| !facts.tracks.is_empty()))
+        Ok(self.store.album_facts(album_id)?)
     }
 
     /// Check one album against MusicBrainz.

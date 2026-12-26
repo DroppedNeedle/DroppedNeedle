@@ -459,11 +459,12 @@ fn make_persons(
 /// "Let DroppedNeedle choose": the album's edition goes back to automatic
 /// best fit. The album row and the person's track rows become automatic
 /// (rows the tags carried keep their source), a queued placement, an
-/// active custom edition and the matches by hand go; the match state and
-/// "leave unmanaged" stay. The undo is carried through the identification
-/// the caller queues in the same transaction, so it still brings the
-/// person's edition back, matches by hand included, after DroppedNeedle
-/// has picked again. Returns false when the album has no identity at all.
+/// active custom edition, any `CHOSEN_EDITION_*` match flag and the matches by
+/// hand go; other match states and "leave unmanaged" stay. The undo is carried
+/// through the identification the caller queues in the same transaction, so it
+/// still brings the person's edition back, matches by hand and any cleared
+/// chosen-edition flag included, after DroppedNeedle has picked again. Returns
+/// false when the album has no identity at all.
 pub fn hand_back(
     tx: &Transaction<'_>,
     album_id: &str,
@@ -479,7 +480,7 @@ pub fn hand_back(
     tx.prepare_cached(sql::HAND_BACK_TRACKS.text())?
         .execute(params![album_id, crate::clock::ms(now), PROVIDER])?;
     forget_album_hand_matches(tx, album_id)?;
-    for statement in [sql::DROP_REMAP, sql::DROP_CUSTOM] {
+    for statement in [sql::DROP_REMAP, sql::DROP_CUSTOM, sql::CLEAR_CHOSEN_FLAG] {
         drop_satellite(tx, album_id, statement)?;
     }
     let action = record_action(

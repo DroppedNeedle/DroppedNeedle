@@ -39,7 +39,9 @@ pub(in crate::scan::sqlite_store) fn albums_left(
 /// 6. missing tracks continue into the tracks that took their place
 ///    (`continue_albums`, `sweep_aliases`);
 /// 7. missing tracks continue into a file moved to another folder that an
-///    earlier scan read first (`moved_track_pair`, `continue_moved_chunk`);
+///    earlier scan read first (`moved_track_pair`, `continue_moved_chunk`),
+///    and emptied accepted albums retagged+renamed onto another edition in the
+///    same release group merge and continue (`same_group_join::join_group`);
 /// 8. artist rows MusicBrainz proves to be one artist are merged, and a
 ///    row a retag emptied follows its credits where the rule allows
 ///    (`converge_ids`, `follow_waiting_rows`, `join_namesakes_of`);

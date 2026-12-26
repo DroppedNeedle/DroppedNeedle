@@ -147,6 +147,14 @@ pub struct MergeAction {
     pub can_undo: bool,
 }
 
+/// One pair of live records offered as one artist by a link conflict
+/// (`SHARED_PROVIDER_IDENTITY` or `NAMESAKE_LINK_CONFLICT`).
+#[derive(Debug, Clone)]
+pub struct SharedOffer {
+    pub members: Vec<Candidate>,
+    pub reason_code: String,
+}
+
 /// Everything the grouping rules read, loaded in one pass.
 #[derive(Debug, Clone, Default)]
 pub struct GroupInputs {
@@ -155,8 +163,8 @@ pub struct GroupInputs {
     /// in its list, followed by the records its credits went to.
     pub moved: Vec<Vec<Candidate>>,
     /// Pairs of records offered as one artist because a person's link
-    /// named a MusicBrainz artist the other holds.
-    pub shared: Vec<Vec<Candidate>>,
+    /// named a MusicBrainz artist the other holds or would join namesakes.
+    pub shared: Vec<SharedOffer>,
     pub dismissals: Vec<Dismissal>,
     /// Album artists of albums whose credit could not be split cleanly.
     pub ambiguous_artist_ids: Vec<String>,

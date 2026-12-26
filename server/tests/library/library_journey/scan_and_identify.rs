@@ -3758,9 +3758,10 @@ async fn library_contribution_seed_callback_verify_links_album() {
             "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
              path_hash, file_size_bytes, file_mtime_ns, stat_revision, tag_revision, title, \
              title_folded, artist_name, album_title, album_title_folded, track_number, \
-             duration_seconds, file_format, ingest_source, imported_at, membership_source) \
+             duration_seconds, duration_measured, file_format, ingest_source, imported_at, \
+             membership_source) \
              VALUES (?1, 'album-1', 'music', ?2, ?2, ?1, 1, 1, ?1, ?1, ?3, lower(?3), \
-             'Test Artist', 'Test Album', 'test album', ?4, 200.0, 'flac', 'scan', 1, \
+             'Test Artist', 'Test Album', 'test album', ?4, 200.0, 1, 'flac', 'scan', 1, \
              'automatic')",
             rusqlite::params![id, format!("album/{id}.flac"), title, number],
         )
@@ -4839,5 +4840,275 @@ async fn an_undone_artist_join_splits_and_stays_split() {
     let (status, body) = app.call("POST", &undo, &headers, None).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["error"]["code"], "ARTIST_JOIN_UNDONE", "{body}");
+    rig.stop().await;
+}
+
+/// Handing back a chosen edition clears any stale `CHOSEN_EDITION_*` match
+/// state (restorable via Undo) and gates the automatic retry lookup on
+/// `retry_gate`: `LocalMetadata` and `Excluded` albums still succeed in
+/// releasing the manual pin while queueing zero MB identify jobs, whereas
+/// `Automatic` albums clear the flag and enqueue a manual retry.
+#[tokio::test]
+async fn hand_back_clears_chosen_flag_and_respects_retry_gate() {
+    let rig = Rig::start("lib-hand-back-gate").await;
+    let app = &rig.app;
+    let auth = app.login_admin().await;
+    let headers = [("authorization", auth.as_str())];
+    let music = app.config.root_app_dir.join("music");
+    plant(&music, "album-local/01.flac", "flac_full_01.flac");
+    plant(&music, "album-excl/01.flac", "flac_full_02.flac");
+    plant(&music, "album-auto/01.flac", "management_full.flac");
+
+    rig.hold_identification().await;
+    app.add_library_folder("music", &music).await;
+
+    let album_for = |rel: &str| {
+        let track_id = rig
+            .scan_store
+            .track_at("music", rel)
+            .unwrap()
+            .expect("track indexed");
+        let conn = app.db();
+        conn.query_row(
+            "SELECT local_album_id FROM local_tracks WHERE id = ?1",
+            [&track_id],
+            |row| row.get::<_, String>(0),
+        )
+        .expect("album id")
+    };
+    let album_local = album_for("album-local/01.flac");
+    let album_excl = album_for("album-excl/01.flac");
+    let album_auto = album_for("album-auto/01.flac");
+    assert_ne!(album_local, album_excl);
+    assert_ne!(album_local, album_auto);
+
+    let seed_pinned_with_flag = |album_id: &str, policy: &str| {
+        let conn =
+            droppedneedle_kernel::db::open_connection(&app.config.library_db_path).expect("rw db");
+        conn.execute_batch(&format!(
+            "DELETE FROM library_identify_jobs WHERE local_album_id = '{album_id}'; \
+             UPDATE local_tracks SET applied_policy = '{policy}' WHERE local_album_id = '{album_id}'; \
+             DELETE FROM local_album_external_identities WHERE local_album_id = '{album_id}'; \
+             INSERT INTO local_album_external_identities (local_album_id, provider, \
+              release_group_mbid, release_mbid, decision_source, selected_at, row_revision) \
+              VALUES ('{album_id}', 'musicbrainz', '11111111-1111-4111-8111-111111111111', \
+              '22222222-2222-4222-8222-222222222222', 'manual', 1000, 3); \
+             INSERT OR REPLACE INTO library_album_match_state \
+              (local_album_id, state, reason_code, release_mbid, candidates_json, updated_at) \
+              VALUES ('{album_id}', 'unmatched', 'CHOSEN_EDITION_FITS_NO_FILE', \
+              '22222222-2222-4222-8222-222222222222', '[]', 1000);"
+        ))
+        .expect("seed pinned album");
+    };
+
+    seed_pinned_with_flag(&album_local, "local_metadata");
+    seed_pinned_with_flag(&album_excl, "excluded");
+    seed_pinned_with_flag(&album_auto, "automatic");
+
+    let flag_of = |album_id: &str| -> Option<String> {
+        let conn = app.db();
+        conn.query_row(
+            "SELECT reason_code FROM library_album_match_state WHERE local_album_id = ?1",
+            [album_id],
+            |row| row.get(0),
+        )
+        .ok()
+    };
+    let jobs_of = |album_id: &str| -> i64 {
+        let conn = app.db();
+        conn.query_row(
+            "SELECT COUNT(*) FROM library_identify_jobs WHERE local_album_id = ?1",
+            [album_id],
+            |row| row.get(0),
+        )
+        .expect("jobs count")
+    };
+    let source_of = |album_id: &str| -> Option<String> {
+        let conn = app.db();
+        conn.query_row(
+            "SELECT decision_source FROM local_album_external_identities \
+             WHERE local_album_id = ?1 AND provider = 'musicbrainz'",
+            [album_id],
+            |row| row.get(0),
+        )
+        .ok()
+    };
+
+    // 1. LocalMetadata: hand-back succeeds, clears CHOSEN_EDITION_FITS_NO_FILE,
+    //    drops pin to automatic, queues 0 MB jobs; undo restores pin + flag.
+    let (status, body) = app
+        .call(
+            "DELETE",
+            &format!("/api/v3/library/albums/{album_local}/edition?expected_identity_revision=3"),
+            &headers,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "local_metadata hand-back: {body}");
+    assert_eq!(source_of(&album_local).as_deref(), Some("automatic"));
+    assert_eq!(
+        flag_of(&album_local),
+        None,
+        "hand-back must clear CHOSEN_EDITION_FITS_NO_FILE"
+    );
+    assert_eq!(
+        jobs_of(&album_local),
+        0,
+        "LocalMetadata hand-back must not queue MB retry"
+    );
+
+    let rev_after: i64 = app
+        .db()
+        .query_row(
+            "SELECT row_revision FROM local_album_external_identities \
+             WHERE local_album_id = ?1 AND provider = 'musicbrainz'",
+            [&album_local],
+            |row| row.get(0),
+        )
+        .expect("identity rev");
+    let (status, body) = app
+        .call(
+            "POST",
+            &format!("/api/v3/library/albums/{album_local}/edition/undo"),
+            &headers,
+            Some(json!({ "expected_identity_revision": rev_after })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "undo restores pin + flag: {body}");
+    assert_eq!(source_of(&album_local).as_deref(), Some("manual"));
+    assert_eq!(
+        flag_of(&album_local).as_deref(),
+        Some("CHOSEN_EDITION_FITS_NO_FILE"),
+        "choice::undo must restore CHOSEN_EDITION_FITS_NO_FILE"
+    );
+
+    // 2. Excluded: hand-back succeeds, clears flag, queues 0 MB jobs.
+    let (status, body) = app
+        .call(
+            "DELETE",
+            &format!("/api/v3/library/albums/{album_excl}/edition?expected_identity_revision=3"),
+            &headers,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "excluded hand-back: {body}");
+    assert_eq!(source_of(&album_excl).as_deref(), Some("automatic"));
+    assert_eq!(flag_of(&album_excl), None);
+    assert_eq!(
+        jobs_of(&album_excl),
+        0,
+        "Excluded hand-back must not queue MB retry"
+    );
+
+    // 3. Automatic: hand-back succeeds, clears flag, AND queues a manual retry job.
+    let (status, body) = app
+        .call(
+            "DELETE",
+            &format!("/api/v3/library/albums/{album_auto}/edition?expected_identity_revision=3"),
+            &headers,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "automatic hand-back: {body}");
+    assert_eq!(source_of(&album_auto).as_deref(), Some("automatic"));
+    assert_eq!(flag_of(&album_auto), None);
+    assert_eq!(
+        jobs_of(&album_auto),
+        1,
+        "Automatic hand-back must queue retry job"
+    );
+
+    rig.stop().await;
+}
+
+/// An automatic-edition undo remains live after an unrelated edit bumps
+/// `local_albums.row_revision`: `live_automatic_edition_undo` reports the
+/// current album revision, a stale `expected_album_revision` still returns
+/// 409 `STALE_REVISION`, and the current album revision succeeds.
+#[tokio::test]
+async fn undo_automatic_survives_unrelated_album_revision_bump() {
+    use droppedneedle_library::edition::decisions::live_automatic_edition_undo;
+
+    let rig = Rig::start("lib-undo-auto-rev-bump").await;
+    let app = &rig.app;
+    let auth = app.login_admin().await;
+    let headers = [("authorization", auth.as_str())];
+    let music = app.config.root_app_dir.join("music");
+    plant(&music, "album-u/01.flac", "flac_full_01.flac");
+    plant(&music, "album-u/02.flac", "flac_full_02.flac");
+
+    rig.hold_identification().await;
+    app.add_library_folder("music", &music).await;
+    let track_id = rig
+        .scan_store
+        .track_at("music", "album-u/01.flac")
+        .unwrap()
+        .expect("track indexed");
+    let album = track_album(app, &headers, &track_id).await;
+    let release = tagged_release(&rig.identify_store, &album);
+    rig.identify.set_recall(RecallResult {
+        releases: vec![release],
+        ..RecallResult::default()
+    });
+    rig.release_identification();
+    rig.identified(&album, 1).await;
+
+    let (orig_album_rev, identity_rev) = live_automatic_edition_undo(&app.db(), &album)
+        .expect("undo reads")
+        .expect("undo live before unrelated edit");
+
+    // Simulate an unrelated album edit (e.g. grouping lock toggle / metadata edit)
+    // bumping `local_albums.row_revision`.
+    app.seed_with(
+        "UPDATE local_albums SET grouping_locked = 1, row_revision = row_revision + 1 \
+         WHERE id = ?1",
+        rusqlite::params![&album],
+    )
+    .await;
+    let bumped_album_rev = orig_album_rev + 1;
+
+    let live_after = live_automatic_edition_undo(&app.db(), &album).expect("undo reads");
+    assert_eq!(
+        live_after,
+        Some((bumped_album_rev, identity_rev)),
+        "live_automatic_edition_undo must return the current album row_revision after unrelated edit"
+    );
+
+    let undo = format!("/api/v3/library/albums/{album}/undo-automatic-edition");
+    // Stale album revision is still rejected with 409 STALE_REVISION.
+    let (status, body) = app
+        .call(
+            "POST",
+            &undo,
+            &headers,
+            Some(json!({
+                "expected_album_revision": orig_album_rev,
+                "expected_identity_revision": identity_rev,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "stale album rev: {body}");
+    assert_eq!(body["error"]["code"], json!("STALE_REVISION"));
+
+    // Current bumped album revision succeeds.
+    let (status, body) = app
+        .call(
+            "POST",
+            &undo,
+            &headers,
+            Some(json!({
+                "expected_album_revision": bumped_album_rev,
+                "expected_identity_revision": identity_rev,
+            })),
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "bumped album rev must succeed: {body}"
+    );
+    assert_eq!(body["outcome"], json!("cleared_to_review"));
+    assert!(rig.identify_store.album_identity(&album).unwrap().is_none());
+
     rig.stop().await;
 }

@@ -628,7 +628,7 @@ async fn check_single_from_parent(
             }
         }
 
-        let file_dur = file.header.duration_seconds.filter(|secs| *secs > 0.0);
+        let file_dur = file.header.measured_duration_seconds();
         let track_dur = single_track
             .length_ms
             .filter(|ms| *ms > 0)
