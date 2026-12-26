@@ -23,6 +23,8 @@
 
 use droppedneedle_auth::LibraryMode;
 
+use super::{HoldingState, songs::MarkState};
+
 /// The rows of `library_user_albums` alias `$m` a whole library hides: the
 /// one definition of "hidden from a whole library".
 #[macro_export]
@@ -186,13 +188,50 @@ macro_rules! visible_album {
     };
 }
 
-/// Whether the person's library shows track `$track`'s album. Only that:
-/// it says nothing of whether the track is live, which the caller's own
-/// rule decides.
+/// The rows of `library_user_track_marks` alias `$m` that hide their song:
+/// one taken out, one an own library never had, one waiting while asks wait.
+#[macro_export]
+macro_rules! mark_hides {
+    ($m:literal) => {
+        concat!(
+            "(",
+            $m,
+            ".state = 'removed' OR (",
+            $m,
+            ".state = 'absent' AND :view_whole = 0) OR (",
+            $m,
+            ".state = 'asked' AND :view_open = 0))"
+        )
+    };
+}
+
+/// Whether the person does not see track `$track` itself on an album their
+/// library shows. One primary-key probe; no row for a person without marks.
+#[macro_export]
+macro_rules! view_hides_track {
+    ($track:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM library_user_track_marks hm \
+             WHERE hm.user_id = :view_user AND hm.local_track_id = ",
+            $track,
+            ".id AND ",
+            $crate::mark_hides!("hm"),
+            " LIMIT 1)"
+        )
+    };
+}
+
+/// Whether the person's library shows track `$track`: its album, and not
+/// the track taken out or never theirs. Only that: it says nothing of
+/// whether the track is live, which the caller's own rule decides.
 #[macro_export]
 macro_rules! view_sees_track {
     ($track:literal) => {
-        $crate::view_sees_album!($track, "local_album_id")
+        concat!(
+            $crate::view_sees_album!($track, "local_album_id"),
+            " AND NOT ",
+            $crate::view_hides_track!($track)
+        )
     };
 }
 
@@ -281,6 +320,29 @@ macro_rules! restricted_account {
     };
 }
 
+/// Track `$c` (identity `$ci`) is the same song of its album as track `$t`
+/// (identity `$i`), opening with ` AND`: the same release track, or the same
+/// recording where one of the two names no release track.
+macro_rules! same_song {
+    ($ci:literal, $c:literal, $i:literal, $t:literal) => {
+        concat!(
+            "AND CASE WHEN ",
+            $ci,
+            ".release_track_mbid IS NOT NULL AND ",
+            $i,
+            ".release_track_mbid IS NOT NULL THEN lower(",
+            $ci,
+            ".release_track_mbid) = lower(",
+            $i,
+            ".release_track_mbid) ELSE lower(",
+            $crate::recording_mbid!($ci, $c),
+            ") = lower(",
+            $crate::recording_mbid!($i, $t),
+            ") END"
+        )
+    };
+}
+
 droppedneedle_kernel::sql_choice! {
     /// Which albums a library read keeps: every one, as everyone's read
     /// is, or the person's by the read rule.
@@ -289,6 +351,9 @@ droppedneedle_kernel::sql_choice! {
         Everything,
         /// The albums the person's library shows ([`view_sees_album!`]).
         Mine,
+        /// Those, less the songs of them the person does not see
+        /// ([`view_sees_track!`]); a read of albums keeps what `Mine` does.
+        MineSongs,
     }
 }
 
@@ -299,9 +364,13 @@ droppedneedle_kernel::sql! {
          library_mode, adds_need_approval";
     /// One account by id.
     pub(super) ACCOUNT = "SELECT " + ACCOUNT_COLUMNS + " FROM auth_users WHERE id = ?1";
-    /// One user's holding state on one album, by primary key.
-    pub(super) USER_ALBUM_STATE = "SELECT state FROM library_user_albums \
-         WHERE user_id = ?1 AND local_album_id = ?2";
+    /// Whether the person sees one of songs `:tracks` (a JSON list) while none
+    /// of them waits for an admin.
+    pub(super) SEES_LANDED = "SELECT COALESCE(MAX(" + (view_sees_track!("t")) + "), 0) = 1 \
+         AND NOT EXISTS (SELECT 1 FROM json_each(:tracks) w JOIN library_user_track_marks m \
+           ON m.user_id = :view_user AND m.local_track_id = w.value \
+           WHERE m.state = 'asked' AND :view_open = 0) \
+         FROM json_each(:tracks) j JOIN local_tracks t ON t.id = j.value";
     pub(super) row Account for [ACCOUNT] {
         id: String,
         role: String,
@@ -331,33 +400,9 @@ droppedneedle_kernel::sql! {
     pub(super) LAND_MANY = "INSERT INTO library_user_albums (user_id, local_album_id, state, \
          changed_at) SELECT DISTINCT ?1, j.value, ?4, " + NEXT_STAMP + " \
          FROM json_each(?3) j WHERE j.value IS NOT NULL " + LAND_CONFLICT;
-    /// The albums of tracks `?3` (a JSON list) join person `?1`'s library
-    /// as `?4` at `?2`, where they have no row: never over a removal.
-    pub(super) ADD_TRACK_ALBUMS = "INSERT INTO library_user_albums (user_id, local_album_id, \
-         state, changed_at) SELECT DISTINCT ?1, t.local_album_id, ?4, " + NEXT_STAMP + " \
-         FROM local_tracks t WHERE t.id IN (SELECT value FROM json_each(?3)) \
-         ON CONFLICT DO NOTHING";
-    /// Copy the `added` and `asked` rows of album `?1` onto album `?2`, where
-    /// the person has no row there, only a removal older than theirs, or, for
-    /// an `added`, only an ask.
-    pub(super) FOLLOW_ALBUM = "INSERT INTO library_user_albums (user_id, local_album_id, state, \
-         changed_at) SELECT m.user_id, ?2, m.state, m.changed_at FROM library_user_albums m \
-         WHERE m.local_album_id = ?1 AND m.state IN ('added', 'asked') \
-         ON CONFLICT (user_id, local_album_id) DO UPDATE SET state = excluded.state, \
-         changed_at = excluded.changed_at \
-         WHERE (library_user_albums.state = 'removed' \
-         AND library_user_albums.changed_at < excluded.changed_at) \
-         OR (library_user_albums.state = 'asked' AND excluded.state = 'added')";
     /// Drop album `?1`'s asks: they moved onto the album that took its place.
     pub(super) DROP_ALBUM_ASKS = "DELETE FROM library_user_albums \
          WHERE local_album_id = ?1 AND state = 'asked'";
-    /// Everyone who added album `?1` gains album `?2`, where they have no
-    /// row there.
-    pub(super) FOLLOW_MOVED_ALBUM = "INSERT INTO library_user_albums (user_id, local_album_id, \
-         state, changed_at) SELECT m.user_id, ?2, 'added', m.changed_at \
-         FROM library_user_albums m \
-         WHERE m.local_album_id = ?1 AND m.state = 'added' \
-         ON CONFLICT DO NOTHING";
     /// Person `?1` adds the albums `?3` (a JSON list) the server holds, as
     /// `?4` at `?2`: an album they have no row for joins, and one they
     /// removed comes back (as an ask again while their adds wait). An album
@@ -414,20 +459,315 @@ droppedneedle_kernel::sql! {
          changed_at) SELECT DISTINCT ?1, a.id, ?4, " + NEXT_STAMP + " \
          FROM json_each(?3) j JOIN local_albums a ON a.id = j.value \
          WHERE " + (crate::owned_album!("a")) + " ON CONFLICT DO NOTHING";
-    /// The head of person `:view_user`'s library: how many albums they
+    /// How album `?2` stands in person `?1`'s library.
+    pub(super) ALBUM_ROW = "SELECT state, changed_at FROM library_user_albums \
+         WHERE user_id = ?1 AND local_album_id = ?2";
+    pub(super) row AlbumRow for [ALBUM_ROW] {
+        state: HoldingState,
+        changed_at: i64,
+    }
+    /// The part of album `?2` person `?1` has, when it is not the whole.
+    pub(super) PARTIAL_ROW = "SELECT removed_at, moved_from, whole_asked \
+         FROM library_user_partial_albums WHERE user_id = ?1 AND local_album_id = ?2";
+    pub(super) row PartialRow for [PARTIAL_ROW] {
+        removed_at: i64,
+        moved_from: Option<String>,
+        whole_asked: bool,
+    }
+    /// Album `?3` stands as `?4` in person `?1`'s library from `?2` on.
+    pub(super) SET_ALBUM_ROW = "INSERT INTO library_user_albums (user_id, local_album_id, state, \
+         changed_at) VALUES (?1, ?3, ?4, " + NEXT_STAMP + ") \
+         ON CONFLICT (user_id, local_album_id) DO UPDATE \
+         SET state = excluded.state, changed_at = excluded.changed_at \
+         WHERE library_user_albums.state <> excluded.state";
+    /// The same as of `?2` exactly: a row that travels with its songs.
+    pub(super) CARRY_ALBUM_ROW = "INSERT INTO library_user_albums (user_id, local_album_id, \
+         state, changed_at) VALUES (?1, ?3, ?4, ?2) \
+         ON CONFLICT (user_id, local_album_id) DO UPDATE \
+         SET state = excluded.state, changed_at = excluded.changed_at";
+    /// Person `?1` has no part of album `?2` any more, nor a removal of it.
+    pub(super) DROP_ALBUM_ROW = "DELETE FROM library_user_albums \
+         WHERE user_id = ?1 AND local_album_id = ?2";
+    /// Person `?1` has only part of album `?2`.
+    pub(super) SET_PARTIAL = "INSERT INTO library_user_partial_albums (user_id, local_album_id, \
+         removed_at, moved_from, whole_asked) VALUES (?1, ?2, ?3, ?4, ?5) \
+         ON CONFLICT (user_id, local_album_id) DO UPDATE \
+         SET removed_at = excluded.removed_at, moved_from = excluded.moved_from, \
+         whole_asked = excluded.whole_asked";
+    /// Person `?1` has albums `?2` (a JSON list) whole, or not at all.
+    pub(super) DROP_PARTIALS = "DELETE FROM library_user_partial_albums \
+         WHERE user_id = ?1 AND local_album_id IN (SELECT value FROM json_each(?2))";
+    /// The same for accounts `?1` (a JSON list), answering whose rows went.
+    pub(super) DROP_PARTIALS_OF = "DELETE FROM library_user_partial_albums \
+         WHERE local_album_id IN (SELECT value FROM json_each(?2)) \
+         AND user_id IN (SELECT value FROM json_each(?1)) RETURNING user_id";
+    /// A person's own act on album `?2` ends its unfinished move.
+    pub(super) SETTLE_PARTIAL = "UPDATE library_user_partial_albums SET moved_from = NULL \
+         WHERE user_id = ?1 AND local_album_id = ?2 AND moved_from IS NOT NULL";
+    /// The songs person `?1` has no mark for on album `?2`, but `?3` (a
+    /// JSON list), are marked `?4` as of `?5`.
+    pub(super) MARK_OTHERS = "INSERT INTO library_user_track_marks (user_id, local_track_id, \
+         state, changed_at) SELECT ?1, t.id, ?4, ?5 FROM local_tracks t \
+         WHERE t.local_album_id = ?2 AND t.id NOT IN (SELECT value FROM json_each(?3)) \
+         ON CONFLICT DO NOTHING";
+    /// Songs `?2` (a JSON list) person `?1` has no mark for are marked `?3`
+    /// as of `?4`.
+    pub(super) MARK_SONGS = "INSERT INTO library_user_track_marks (user_id, local_track_id, \
+         state, changed_at) SELECT DISTINCT ?1, t.id, ?3, ?4 \
+         FROM json_each(?2) j JOIN local_tracks t ON t.id = j.value \
+         ON CONFLICT DO NOTHING";
+    /// Person `?1`'s marks in state `?3` on the songs of album `?2` go.
+    pub(super) UNMARK_ALBUM = "DELETE FROM library_user_track_marks WHERE user_id = ?1 \
+         AND local_track_id IN (SELECT id FROM local_tracks WHERE local_album_id = ?2) \
+         AND state = ?3";
+    /// The same marks turn into `?4`.
+    pub(super) REMARK_ALBUM = "UPDATE library_user_track_marks SET state = ?4 WHERE user_id = ?1 \
+         AND local_track_id IN (SELECT id FROM local_tracks WHERE local_album_id = ?2) \
+         AND state = ?3";
+    /// Person `?1` has albums `?2` (a JSON list) whole again: every mark on
+    /// their songs goes, but a song taken out by itself since `?3`, or with
+    /// the whole album since `?4`.
+    pub(super) UNMARK_WHOLE = "DELETE FROM library_user_track_marks WHERE user_id = ?1 \
+         AND local_track_id IN (SELECT t.id FROM json_each(?2) j \
+         JOIN local_tracks t ON t.local_album_id = j.value) \
+         AND NOT (state = 'removed' \
+         AND changed_at > CASE by_album WHEN 1 THEN ?4 ELSE ?3 END)";
+    /// Every mark of accounts `?1` on the songs of albums `?2` (JSON lists)
+    /// goes: an admin's add.
+    pub(super) UNMARK_WHOLE_FOR = "DELETE FROM library_user_track_marks \
+         WHERE local_track_id IN (SELECT t.id FROM json_each(?2) j \
+         JOIN local_tracks t ON t.local_album_id = j.value) \
+         AND user_id IN (SELECT value FROM json_each(?1))";
+    /// Songs `?2` (a JSON list) are person `?1`'s: their marks go, but a
+    /// song taken out since `?3`.
+    pub(super) UNMARK_SONGS = "DELETE FROM library_user_track_marks WHERE user_id = ?1 \
+         AND local_track_id IN (SELECT value FROM json_each(?2)) \
+         AND NOT (state = 'removed' AND changed_at > ?3)";
+    /// The same, for songs that wait for an admin.
+    pub(super) ASK_SONGS = "UPDATE library_user_track_marks SET state = 'asked', \
+         changed_at = ?4, by_album = 0, kept_copy = NULL WHERE user_id = ?1 \
+         AND local_track_id IN (SELECT value FROM json_each(?2)) AND state <> 'asked' \
+         AND NOT (state = 'removed' AND changed_at > ?3)";
+    /// Person `?1` took out albums `?2` (a JSON list): every song they saw
+    /// there is marked removed with it, as of the album's own row. One an own
+    /// library (`?3` is 0) never had stays as it is.
+    pub(super) REMOVE_WITH_ALBUM = "INSERT INTO library_user_track_marks (user_id, \
+         local_track_id, state, changed_at, by_album) \
+         SELECT m.user_id, t.id, 'removed', m.changed_at, 1 FROM json_each(?2) j \
+         JOIN library_user_albums m ON m.user_id = ?1 AND m.local_album_id = j.value \
+         AND m.state = 'removed' JOIN local_tracks t ON t.local_album_id = m.local_album_id \
+         WHERE true ON CONFLICT (user_id, local_track_id) DO UPDATE SET state = 'removed', \
+         changed_at = excluded.changed_at, by_album = 1, kept_copy = NULL, moved_to = NULL \
+         WHERE library_user_track_marks.state = 'asked' \
+         OR (library_user_track_marks.state = 'absent' AND ?3)";
+    /// The asks of person `?1` on the songs of albums `?2` (a JSON list) go.
+    pub(super) DROP_SONG_ASKS = "DELETE FROM library_user_track_marks WHERE user_id = ?1 \
+         AND state = 'asked' AND local_track_id IN (SELECT t.id FROM json_each(?2) j \
+         JOIN local_tracks t ON t.local_album_id = j.value)";
+    /// Person `?1` takes songs `?2` (a JSON list) out at `?3`. A song with
+    /// another copy they see on the same album, not taken out too, names it.
+    /// One an own library (`?4` is 0) never had stays as it is.
+    pub(super) REMOVE_SONGS = "INSERT INTO library_user_track_marks (user_id, local_track_id, \
+         state, changed_at, by_album, kept_copy) SELECT DISTINCT ?1, t.id, 'removed', ?3, 0, \
+         (SELECT c.id FROM local_tracks c \
+         LEFT JOIN local_track_external_identities ci ON ci.local_track_id = c.id \
+         AND ci.provider = 'musicbrainz' \
+         WHERE c.local_album_id = t.local_album_id AND c.id <> t.id \
+         AND c.availability = 'indexed' \
+         AND c.id NOT IN (SELECT value FROM json_each(?2)) " + (same_song!("ci", "c", "i", "t")) + " \
+         AND NOT EXISTS (SELECT 1 FROM library_user_track_marks cm \
+         WHERE cm.user_id = ?1 AND cm.local_track_id = c.id) ORDER BY c.id LIMIT 1) \
+         FROM json_each(?2) j JOIN local_tracks t ON t.id = j.value \
+         LEFT JOIN local_track_external_identities i ON i.local_track_id = t.id \
+         AND i.provider = 'musicbrainz' WHERE true \
+         ON CONFLICT (user_id, local_track_id) DO UPDATE SET state = 'removed', \
+         changed_at = excluded.changed_at, by_album = 0, kept_copy = excluded.kept_copy, \
+         moved_to = NULL WHERE library_user_track_marks.state = 'asked' \
+         OR (library_user_track_marks.state = 'absent' AND ?4)";
+    /// Whether person `?1` has no mark on some song of album `?2`.
+    pub(super) ANY_SONG_LEFT = "SELECT EXISTS (SELECT 1 FROM local_tracks t \
+         WHERE t.local_album_id = ?2 AND NOT EXISTS (SELECT 1 FROM library_user_track_marks m \
+         WHERE m.user_id = ?1 AND m.local_track_id = t.id \
+         AND m.state <> 'asked'))";
+    /// A person has nothing any more of album `?1` they had a part of: every
+    /// song of that part left it. Three steps, the part's row last.
+    pub(super) EMPTIED_TO_REMOVED = "UPDATE library_user_albums AS m \
+         SET state = 'removed', changed_at = p.removed_at \
+         FROM library_user_partial_albums p WHERE m.local_album_id = ?1 \
+         AND p.user_id = m.user_id AND p.local_album_id = ?1 AND p.removed_at > 0 \
+         AND m.user_id IN (" + EMPTIED_PARTS + ")";
+    pub(super) DROP_EMPTIED_ALBUMS = "DELETE FROM library_user_albums \
+         WHERE local_album_id = ?1 AND state <> 'removed' AND user_id IN (" + EMPTIED_PARTS + ")";
+    pub(super) DROP_EMPTIED_PARTS = "DELETE FROM library_user_partial_albums \
+         WHERE local_album_id = ?1 AND user_id IN (" + EMPTIED_PARTS + ")";
+    fragment EMPTIED_PARTS = "SELECT p.user_id FROM library_user_partial_albums p \
+         JOIN auth_users u ON u.id = p.user_id AND u.library_mode = 'own' \
+         WHERE p.local_album_id = ?1 AND p.whole_asked = 0 \
+         AND NOT EXISTS (SELECT 1 FROM local_tracks t WHERE t.local_album_id = ?1 \
+         AND NOT EXISTS (SELECT 1 FROM library_user_track_marks m \
+         WHERE m.user_id = p.user_id AND m.local_track_id = t.id AND m.state <> 'asked'))";
+    /// The songs `?1` (a JSON list) the server knows, each with its album.
+    pub(super) SONG_ALBUMS = "SELECT t.local_album_id, t.id FROM json_each(?1) j \
+         JOIN local_tracks t ON t.id = j.value ORDER BY t.local_album_id, t.id";
+    pub(super) ALBUM_SONGS = "SELECT id FROM local_tracks \
+         WHERE local_album_id = ?1 AND +availability = 'indexed' ORDER BY id";
+    /// Whether someone but `?1` added one of songs `?2` (a JSON list) to their
+    /// library. What a whole library shows without that counts for nobody.
+    pub(super) OTHERS_HAVE = "SELECT EXISTS (SELECT 1 FROM json_each(?2) j \
+         CROSS JOIN local_tracks t ON t.id = j.value \
+         JOIN library_user_albums m ON m.local_album_id = t.local_album_id AND m.state = 'added' \
+         WHERE m.user_id <> ?1 AND NOT EXISTS (SELECT 1 FROM library_user_track_marks k \
+           WHERE k.user_id = m.user_id AND k.local_track_id = t.id))";
+    /// The indexed songs someone took out, alone or with their album, that no
+    /// account has or waits for: a whole library has all it did not take
+    /// out, an own one what it added.
+    pub(super) TAKEN_OUT_BY_ALL = "SELECT t.id FROM (\
+           SELECT local_track_id AS id FROM library_user_track_marks WHERE state = 'removed' \
+           UNION SELECT s.id FROM library_user_albums r \
+             CROSS JOIN local_tracks s ON s.local_album_id = r.local_album_id \
+             WHERE r.state = 'removed') g \
+         CROSS JOIN local_tracks t ON t.id = g.id AND +t.availability = 'indexed' \
+         WHERE NOT EXISTS (SELECT 1 FROM auth_users u \
+           LEFT JOIN library_user_albums m \
+             ON m.user_id = u.id AND m.local_album_id = t.local_album_id \
+           LEFT JOIN library_user_track_marks k \
+             ON k.user_id = u.id AND k.local_track_id = t.id \
+           WHERE CASE u.library_mode WHEN 'whole' \
+             THEN COALESCE(m.state, '') <> 'removed' AND COALESCE(k.state, '') <> 'removed' \
+             ELSE m.state IN ('added', 'asked') \
+               AND COALESCE(k.state, '') NOT IN ('removed', 'absent') END) \
+         ORDER BY t.id";
+    /// The songs of album `?2` person `?1` took out (`?3` = 1), or those they
+    /// have no mark against (`?3` = 0).
+    pub(super) SONGS_MARKED = "SELECT t.id FROM local_tracks t \
+         LEFT JOIN library_user_track_marks m ON m.user_id = ?1 AND m.local_track_id = t.id \
+         WHERE t.local_album_id = ?2 AND CASE ?3 WHEN 1 THEN COALESCE(m.state = 'removed', 0) \
+         ELSE m.state IS NULL END ORDER BY t.id";
+    /// Whether album `?1` still has a streamable song.
+    pub(super) HAS_SONGS = "SELECT EXISTS (SELECT 1 FROM local_tracks \
+         WHERE local_album_id = ?1 AND availability = 'indexed')";
+    /// The songs that changed album since the libraries last followed.
+    pub(super) MOVED_SONGS = "SELECT v.from_album_id, t.local_album_id AS to_album_id, t.id \
+         FROM library_track_moves v CROSS JOIN local_tracks t ON t.id = v.local_track_id \
+         ORDER BY v.from_album_id, t.local_album_id, t.id";
+    pub(super) row MovedSong for [MOVED_SONGS] {
+        from_album_id: String,
+        to_album_id: String,
+        id: String,
+    }
+    /// They have been followed.
+    pub(super) FORGET_MOVES = "DELETE FROM library_track_moves";
+    /// How many of albums `?2` (a JSON list) person `?1` has in part.
+    pub(super) COUNT_PARTIALS = "SELECT COUNT(*) FROM library_user_partial_albums \
+         WHERE user_id = ?1 AND local_album_id IN (SELECT value FROM json_each(?2))";
+    /// Whether person `?1` has no mark on one of songs `?2` (a JSON list); a
+    /// whole library (`?3` is 1) sees one its part lacks.
+    pub(super) ANY_UNMARKED = "SELECT EXISTS (SELECT 1 FROM json_each(?2) j \
+         WHERE NOT EXISTS (SELECT 1 FROM library_user_track_marks m \
+         WHERE m.user_id = ?1 AND m.local_track_id = j.value \
+         AND NOT (m.state = 'absent' AND ?3)))";
+    /// Which of albums `?2` (a JSON list) person `?1`'s library shows: a
+    /// whole library (`?3` is 1) also the ones it has no row for.
+    pub(super) SHOWN = "SELECT DISTINCT j.value FROM json_each(?2) j \
+         LEFT JOIN library_user_albums m ON m.user_id = ?1 AND m.local_album_id = j.value \
+         WHERE COALESCE(m.state <> 'removed', ?3)";
+    /// Songs on album `?1` marked by taking another album out are marked on
+    /// their own account, for person `?2` or everyone (NULL), where the album
+    /// shows whole: only the marks of an album taken out are its own.
+    pub(super) MARKS_STAND_ALONE = "UPDATE library_user_track_marks AS m SET by_album = 0 \
+         WHERE m.by_album = 1 AND (?2 IS NULL OR m.user_id = ?2) AND m.local_track_id IN \
+           (SELECT t.id FROM local_tracks t WHERE t.local_album_id = ?1) \
+         AND NOT EXISTS (SELECT 1 FROM library_user_albums r WHERE r.user_id = m.user_id \
+           AND r.local_album_id = ?1 AND r.state = 'removed') \
+         AND NOT EXISTS (SELECT 1 FROM library_user_partial_albums p \
+           WHERE p.user_id = m.user_id AND p.local_album_id = ?1)";
+    /// Song `?1` has been.
+    pub(super) FORGET_MOVED_SONG = "DELETE FROM library_track_moves WHERE local_track_id = ?1";
+    /// Songs `?2` (a JSON list) are on an album person `?1` has whole.
+    pub(super) UNMARK_ABSENT = "DELETE FROM library_user_track_marks WHERE user_id = ?1 \
+         AND state = 'absent' AND local_track_id IN (SELECT value FROM json_each(?2))";
+    /// Everyone with a row for album `?1` or `?2`.
+    pub(super) PEOPLE_ON = "SELECT user_id FROM library_user_albums WHERE local_album_id = ?1 \
+         UNION SELECT user_id FROM library_user_albums WHERE local_album_id = ?2";
+    /// Songs on album `?3` that are the same song as one person `?1` has
+    /// unmarked on album `?2`.
+    pub(super) SAME_SONGS = "SELECT DISTINCT c.id FROM local_tracks t \
+         LEFT JOIN local_track_external_identities i ON i.local_track_id = t.id \
+         AND i.provider = 'musicbrainz' \
+         JOIN local_tracks c ON c.local_album_id = ?3 \
+         LEFT JOIN local_track_external_identities ci ON ci.local_track_id = c.id \
+         AND ci.provider = 'musicbrainz' \
+         WHERE t.local_album_id = ?2 " + (same_song!("ci", "c", "i", "t")) + " \
+         AND NOT EXISTS (SELECT 1 FROM library_user_track_marks m \
+         WHERE m.user_id = ?1 AND m.local_track_id = t.id)";
+    /// Rows gone from album of track `?1` that were the same song as it and
+    /// that someone has a mark for, or has only part of the album of.
+    pub(super) GONE_SAME_SONGS = "SELECT o.id FROM local_tracks n \
+         LEFT JOIN local_track_external_identities i ON i.local_track_id = n.id \
+         AND i.provider = 'musicbrainz' \
+         JOIN local_tracks o ON o.local_album_id = n.local_album_id AND o.id <> n.id \
+         AND o.availability <> 'indexed' \
+         LEFT JOIN local_track_external_identities ci ON ci.local_track_id = o.id \
+         AND ci.provider = 'musicbrainz' \
+         WHERE n.id = ?1 " + (same_song!("ci", "o", "i", "n")) + " \
+         AND (EXISTS (SELECT 1 FROM library_user_track_marks m WHERE m.local_track_id = o.id) \
+         OR EXISTS (SELECT 1 FROM library_user_partial_albums p \
+         WHERE p.local_album_id = n.local_album_id)) ORDER BY o.id";
+    /// Everyone's marks on tracks `?1` and `?2`.
+    pub(super) MARKS_ON = "SELECT user_id, local_track_id, state, changed_at, by_album, \
+         kept_copy, moved_to FROM library_user_track_marks WHERE local_track_id IN (?1, ?2) \
+         ORDER BY user_id";
+    pub(super) row MarkRow for [MARKS_ON] {
+        user_id: String,
+        local_track_id: String,
+        state: MarkState,
+        changed_at: i64,
+        by_album: bool,
+        kept_copy: Option<String>,
+        moved_to: Option<String>,
+    }
+    /// Person `?1`'s mark on track `?2`, whatever it was.
+    pub(super) SET_MARK = "INSERT INTO library_user_track_marks (user_id, local_track_id, state, \
+         changed_at, by_album, kept_copy, moved_to) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+         ON CONFLICT (user_id, local_track_id) DO UPDATE SET state = excluded.state, \
+         changed_at = excluded.changed_at, by_album = excluded.by_album, \
+         kept_copy = excluded.kept_copy, moved_to = excluded.moved_to";
+    /// Person `?1` has no mark on track `?2`.
+    pub(super) DROP_MARK = "DELETE FROM library_user_track_marks \
+         WHERE user_id = ?1 AND local_track_id = ?2";
+    /// Track `?1` of album `?3` was continued into `?2`: whoever has only
+    /// part of the album has the new row, and the old one no longer counts.
+    pub(super) RETIRE_MARK = "INSERT INTO library_user_track_marks (user_id, local_track_id, \
+         state, changed_at, moved_to) SELECT p.user_id, ?1, 'absent', 0, ?2 \
+         FROM library_user_partial_albums p WHERE p.local_album_id = ?3 ON CONFLICT DO NOTHING";
+    /// A kept copy `?1` was continued into `?2`.
+    pub(super) KEPT_COPY_MOVED = "UPDATE library_user_track_marks SET kept_copy = ?2 \
+         WHERE kept_copy = ?1";
+    /// The album of track `?1`.
+    pub(super) ALBUM_OF_SONG = "SELECT local_album_id FROM local_tracks WHERE id = ?1";
+    /// Whether track `?2` is streamable and person `?1` has no mark on it.
+    pub(super) STILL_SEEN = "SELECT EXISTS (SELECT 1 FROM local_tracks t WHERE t.id = ?2 \
+         AND t.availability = 'indexed' AND NOT EXISTS (SELECT 1 FROM library_user_track_marks m \
+         WHERE m.user_id = ?1 AND m.local_track_id = t.id))";
+    /// The head of person `:view_user`'s library: whether they do not see
+    /// every song of the albums it shows (`marks`), how many albums they
     /// removed, how many are their own, and their monotonic change revision
     /// (no row before their first holding). Read from the trigger-kept
     /// `library_user_stats` table by primary key so a list read with it
     /// agrees on one snapshot in O(1). The revision advances on every
     /// non-no-op holding mutation, and a memo keyed by it also keys
-    /// `catalog_revision`.
+    /// `catalog_revision`. `marks` says whether any song has a mark of theirs.
     pub HEAD = "SELECT s.removed_rows AS removed, \
          s.added_rows + CASE WHEN :view_open = 1 THEN s.asked_rows ELSE 0 END AS members, \
-         s.revision AS stamp \
+         s.revision AS stamp, \
+         (EXISTS (SELECT 1 FROM library_user_partial_albums p WHERE p.user_id = s.user_id) \
+         OR EXISTS (SELECT 1 FROM library_user_track_marks hm WHERE hm.user_id = s.user_id \
+         AND hm.by_album = 0 AND " + (mark_hides!("hm")) + ")) AS marks \
          FROM library_user_stats s WHERE s.user_id = :view_user";
     pub row Head for [HEAD] {
         removed: i64,
         members: i64,
         stamp: i64,
+        marks: bool,
     }
 }

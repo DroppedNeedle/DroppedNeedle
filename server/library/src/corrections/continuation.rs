@@ -461,7 +461,6 @@ fn pass(
             log.pairs.push(pair_json(old, new, true));
         }
     }
-    let mut moved_albums: Vec<(String, String)> = Vec::new();
     for old in &moving {
         let (new, moves_overrides): (String, bool) = tx.query_row(
             crate::corrections::sql::TRACK_ALIAS_TARGET.text(),
@@ -471,10 +470,6 @@ fn pass(
         at.old = Some(old.clone());
         at.new = Some(new.clone());
         let album = album_of(tx, old)?;
-        let new_album = album_of(tx, &new)?;
-        if album != new_album {
-            moved_albums.push((album.clone(), new_album));
-        }
         at.album = Some(album.clone());
         let log = logs.entry(album).or_default();
         let is_new = new_pairs.contains(&(old.clone(), new.clone()));
@@ -496,8 +491,6 @@ fn pass(
         }
         log.pairs.push(pair);
     }
-    moved_albums.dedup();
-    crate::holdings::follow_moved_albums(tx, moved_albums)?;
 
     record_logs(tx, logs, now)?;
     Ok(more)
@@ -586,13 +579,8 @@ pub(crate) fn continue_albums(
         return Ok(());
     }
     let mut logs: BTreeMap<String, AlbumLog> = BTreeMap::new();
-    let mut moved_albums: Vec<(String, String)> = Vec::new();
     for (old, new) in &made {
         let album = album_of(tx, old)?;
-        let new_album = album_of(tx, new)?;
-        if album != new_album {
-            moved_albums.push((album.clone(), new_album));
-        }
         let log = logs.entry(album).or_default();
         log.new_pairs += 1;
         let entry = sweep(tx, old, new, true, now, &mut log.moved, retargeter)?;
@@ -606,8 +594,6 @@ pub(crate) fn continue_albums(
         }
         log.pairs.push(pair);
     }
-    moved_albums.dedup();
-    crate::holdings::follow_moved_albums(tx, moved_albums)?;
     record_logs(tx, logs, now)
 }
 
@@ -621,7 +607,6 @@ pub(crate) fn sweep_aliases(
     retargeter: &dyn TrackRetargeter,
 ) -> rusqlite::Result<()> {
     let mut logs: BTreeMap<String, AlbumLog> = BTreeMap::new();
-    let mut moved_albums: Vec<(String, String)> = Vec::new();
     for old in aliases {
         let target: Option<(String, bool)> = tx
             .prepare_cached(crate::corrections::sql::DEAD_ALIAS_TARGET.text())?
@@ -631,10 +616,6 @@ pub(crate) fn sweep_aliases(
             continue;
         };
         let album = album_of(tx, old)?;
-        let new_album = album_of(tx, &new)?;
-        if album != new_album {
-            moved_albums.push((album.clone(), new_album));
-        }
         let log = logs.entry(album).or_default();
         let entry = sweep(
             tx,
@@ -655,8 +636,6 @@ pub(crate) fn sweep_aliases(
         }
         log.pairs.push(pair);
     }
-    moved_albums.dedup();
-    crate::holdings::follow_moved_albums(tx, moved_albums)?;
     record_logs(tx, logs, now)
 }
 
@@ -678,13 +657,8 @@ pub(crate) fn continue_moved_chunk(
         }
     }
     let mut logs: BTreeMap<String, AlbumLog> = BTreeMap::new();
-    let mut moved_albums: Vec<(String, String)> = Vec::new();
     for (old, new) in &made {
         let album = album_of(tx, old)?;
-        let new_album = album_of(tx, new)?;
-        if album != new_album {
-            moved_albums.push((album.clone(), new_album));
-        }
         let log = logs.entry(album).or_default();
         log.new_pairs += 1;
         let entry = sweep(tx, old, new, true, now, &mut log.moved, retargeter)?;
@@ -699,8 +673,6 @@ pub(crate) fn continue_moved_chunk(
         }
         log.pairs.push(pair);
     }
-    moved_albums.dedup();
-    crate::holdings::follow_moved_albums(tx, moved_albums)?;
     record_logs(tx, logs, now)
 }
 
@@ -878,6 +850,9 @@ fn sweep(
         })?
         .collect::<rusqlite::Result<_>>()?;
     retarget_references(tx, "track", old, new)?;
+    // What each person had of the old row they have of the new one, on
+    // whichever album it is.
+    crate::holdings::songs::follow_track(tx, old, new, false)?;
     let playback_events = retargeter.retarget_track_in_tx(tx, old, new)?;
 
     let entries = strings(

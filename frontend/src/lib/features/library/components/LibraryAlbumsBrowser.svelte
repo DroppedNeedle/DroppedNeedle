@@ -641,7 +641,8 @@
 			size={compact ? 'badge-xs' : 'badge-sm'}
 		/>{:else if column === 'tracks'}{trackCountLabel(
 			album.track_count,
-			album.expected_track_count
+			album.expected_track_count,
+			album.mine_track_count
 		)}{#if album.unowned_count}<span aria-hidden="true">&nbsp;·&nbsp;</span>{album.unowned_count} missing{/if}{:else if column === 'serverPlays'}{#if serverPlays !== undefined}{compact
 				? `Server plays ${serverPlays.toLocaleString()}`
 				: serverPlays.toLocaleString()}{/if}{:else if album.date_added == null}Unknown{:else}{compact

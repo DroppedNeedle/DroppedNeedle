@@ -69,6 +69,7 @@ describe('album removal mutation', () => {
 		expect(call?.query.get('expected_listing_revision')).toBe('6');
 		expect(call?.query.get('delete_files')).toBe('true');
 		expect(call?.query.get('stop_wanted')).toBe('true');
+		expect(call?.query.get('for_everyone')).toBe('false');
 
 		expect(removeMbid).toHaveBeenCalledWith('release-1');
 		expect(removeMbid).toHaveBeenCalledWith('rg-1');

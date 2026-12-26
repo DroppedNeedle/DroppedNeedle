@@ -18,9 +18,9 @@ use crate::local::sql::{
 use droppedneedle_library::holdings::sql::Keep;
 use droppedneedle_library::identity::owns_group_exists;
 use droppedneedle_library::{
-    hidden_from_whole, in_nobodys_library, member_rows, view_own_in_album, view_own_sees_album,
-    view_sees_album, view_sees_row, view_whole_hides_album, view_whole_not_in_album,
-    view_whole_sees_album, whole_hidden_album_ids,
+    hidden_from_whole, in_nobodys_library, mark_hides, member_rows, view_hides_track,
+    view_own_in_album, view_own_sees_album, view_sees_album, view_sees_row, view_whole_hides_album,
+    view_whole_not_in_album, view_whole_sees_album, whole_hidden_album_ids,
 };
 
 pub use super::albums::sql::*;
@@ -39,16 +39,38 @@ droppedneedle_kernel::sql_choice! {
         NotMine,
         /// The ones no account's library shows.
         Nobody,
+        /// [`Self::Mine`] for a person who does not see every song of the
+        /// albums their library shows.
+        MineSongs,
+        /// [`Self::NotMine`] for such a person: also the songs of their
+        /// albums they do not see.
+        NotMineSongs,
     }
 }
 
 impl ViewRule {
+    /// The rule on the track alias `track`, as ` AND ...`.
+    pub(crate) fn on_track(self, track: &str) -> String {
+        let album = format!("{track}.local_album_id");
+        match self {
+            Self::Everything | Self::Mine | Self::NotMine | Self::Nobody => self.on(&album),
+            Self::MineSongs => format!("{} AND NOT {}", self.on(&album), hides_track(track)),
+            Self::NotMineSongs => format!(
+                " AND (NOT ({}) OR {})",
+                SEES.replace("@.id", &album),
+                hides_track(track)
+            ),
+        }
+    }
+
     /// The rule on the album id column `album_id`, as ` AND ...`.
     pub fn on(self, album_id: &str) -> String {
         match self {
             Self::Everything => String::new(),
-            Self::Mine => format!(" AND {}", SEES.replace("@.id", album_id)),
-            Self::NotMine => format!(" AND NOT ({})", SEES.replace("@.id", album_id)),
+            Self::Mine | Self::MineSongs => format!(" AND {}", SEES.replace("@.id", album_id)),
+            Self::NotMine | Self::NotMineSongs => {
+                format!(" AND NOT ({})", SEES.replace("@.id", album_id))
+            }
             Self::Nobody => format!(
                 " AND {}",
                 in_nobodys_library!("@").replace("@.id", album_id)
@@ -74,6 +96,12 @@ droppedneedle_kernel::sql_choice! {
         Removed,
         /// Every album no account's library shows.
         Nobody,
+        /// [`Self::Walk`], [`Self::Members`] and [`Self::Rest`] over single
+        /// songs, for a person who does not see every song of the albums
+        /// their library shows. Track lists only.
+        WalkSongs,
+        MembersSongs,
+        RestSongs,
     }
 }
 
@@ -85,6 +113,20 @@ impl ViewLead {
             Self::Walk | Self::Members => ViewRule::Mine,
             Self::Rest | Self::RestAlbums | Self::Removed => ViewRule::NotMine,
             Self::Nobody => ViewRule::Nobody,
+            Self::WalkSongs | Self::MembersSongs => ViewRule::MineSongs,
+            Self::RestSongs => ViewRule::NotMineSongs,
+        }
+    }
+
+    /// The lead that keeps the same tracks song by song. The albums a person
+    /// does not see hold only a part of the songs they do not see, so every
+    /// lead over those becomes a walk.
+    pub(crate) fn songs(self) -> Self {
+        match self {
+            Self::Everything | Self::Nobody => self,
+            Self::Walk | Self::WalkSongs => Self::WalkSongs,
+            Self::Members | Self::MembersSongs => Self::MembersSongs,
+            Self::Rest | Self::RestAlbums | Self::Removed | Self::RestSongs => Self::RestSongs,
         }
     }
 
@@ -92,11 +134,14 @@ impl ViewLead {
     /// end of the `WHERE`. The caller keeps its own owned-album test.
     pub fn albums(self) -> (&'static str, String) {
         match self {
-            Self::Everything | Self::Walk | Self::Rest | Self::Nobody => {
-                ("local_albums a", self.rule().on("a.id"))
-            }
+            Self::Everything
+            | Self::Walk
+            | Self::Rest
+            | Self::Nobody
+            | Self::WalkSongs
+            | Self::RestSongs => ("local_albums a", self.rule().on("a.id")),
             Self::RestAlbums => (REST_ALBUMS, self.rule().on("a.id")),
-            Self::Members => (
+            Self::Members | Self::MembersSongs => (
                 PERSONS_ALBUMS,
                 concat!(" AND ", member_rows!("mine")).to_owned(),
             ),
@@ -108,8 +153,8 @@ impl ViewLead {
     /// keeps its own live-track test.
     pub fn tracks(self) -> (&'static str, String) {
         match self {
-            Self::Everything | Self::Walk | Self::Rest => {
-                ("local_tracks t", self.rule().on("t.local_album_id"))
+            Self::Everything | Self::Walk | Self::Rest | Self::WalkSongs | Self::RestSongs => {
+                ("local_tracks t", self.rule().on_track("t"))
             }
             Self::RestAlbums => (
                 REST_ALBUMS_TRACKS,
@@ -122,6 +167,13 @@ impl ViewLead {
             Self::Members => (
                 PERSONS_TRACKS,
                 concat!(" AND ", member_rows!("mine")).to_owned(),
+            ),
+            Self::MembersSongs => (
+                PERSONS_TRACKS,
+                format!(
+                    concat!(" AND ", member_rows!("mine"), " AND NOT {}"),
+                    hides_track("t")
+                ),
             ),
             Self::Removed => (PERSONS_TRACKS, REMOVED_ROWS.to_owned()),
         }
@@ -142,6 +194,12 @@ droppedneedle_kernel::sql_choice! {
         Removed,
         /// Every album no account's library shows.
         Nobody,
+        /// Song by song, for a person who does not see every song of the
+        /// albums their library shows: theirs from their own albums, theirs
+        /// or the others from every track.
+        MembersSongs,
+        WalkSongs,
+        RestSongs,
     }
 }
 
@@ -154,6 +212,9 @@ impl ViewTally {
             Self::RestAlbums => ViewLead::RestAlbums,
             Self::Removed => ViewLead::Removed,
             Self::Nobody => ViewLead::Nobody,
+            Self::MembersSongs => ViewLead::MembersSongs,
+            Self::WalkSongs => ViewLead::WalkSongs,
+            Self::RestSongs => ViewLead::RestSongs,
         }
     }
 }
@@ -182,6 +243,13 @@ droppedneedle_kernel::sql_choice! {
         NotMine,
         /// Albums in nobody's library.
         Nobody,
+        /// [`Self::WalkOwn`], [`Self::WalkWhole`], [`Self::NotMineOwn`] and
+        /// [`Self::NotMineWhole`] for a person who does not see every song
+        /// of the albums their library shows.
+        WalkOwnSongs,
+        WalkWholeSongs,
+        NotMineOwnSongs,
+        NotMineWholeSongs,
     }
 }
 
@@ -200,7 +268,7 @@ impl ViewWalkRule {
         let col = format!("{table}.{column}");
         match self {
             Self::Everything => String::new(),
-            Self::WalkOwn => format!(
+            Self::WalkOwn | Self::WalkOwnSongs => format!(
                 " AND {}",
                 view_own_sees_album!("@", "id").replace("@.id", &col)
             ),
@@ -208,7 +276,7 @@ impl ViewWalkRule {
                 " AND {}",
                 view_own_in_album!("@", "id").replace("@.id", &col)
             ),
-            Self::WalkWhole => format!(
+            Self::WalkWhole | Self::WalkWholeSongs => format!(
                 " AND {}",
                 view_whole_sees_album!("@", "id").replace("@.id", &col)
             ),
@@ -216,16 +284,67 @@ impl ViewWalkRule {
                 " AND {}",
                 view_whole_not_in_album!("@", "id").replace("@.id", &col)
             ),
-            Self::NotMineOwn => format!(
+            Self::NotMineOwn | Self::NotMineOwnSongs => format!(
                 " AND NOT {}",
                 view_own_sees_album!("@", "id").replace("@.id", &col)
             ),
-            Self::NotMineWhole => format!(
+            Self::NotMineWhole | Self::NotMineWholeSongs => format!(
                 " AND {}",
                 view_whole_hides_album!("@", "id").replace("@.id", &col)
             ),
             Self::NotMine => ViewRule::NotMine.on(&col),
             Self::Nobody => ViewRule::Nobody.on(&col),
+        }
+    }
+
+    /// The rule on the track alias `track`, as ` AND ...`.
+    pub(crate) fn on_track(self, track: &str) -> String {
+        let album = self.on(track, "local_album_id");
+        match self {
+            Self::WalkOwnSongs | Self::WalkWholeSongs => {
+                format!("{album} AND NOT {}", hides_track(track))
+            }
+            Self::NotMineOwnSongs | Self::NotMineWholeSongs => format!(
+                " AND ({} OR {})",
+                album.trim_start_matches(" AND "),
+                hides_track(track)
+            ),
+            _ => album,
+        }
+    }
+
+    /// Whether the rule keeps a person's songs one by one.
+    fn by_song(self) -> bool {
+        matches!(self, Self::WalkOwnSongs | Self::WalkWholeSongs)
+    }
+
+    /// The streamable songs of album alias `album` the rule keeps.
+    pub(crate) fn album_tracks(self, album: &str) -> String {
+        if self.by_song() {
+            seen_album_tracks(album)
+        } else {
+            format!("{album}.indexed_track_count")
+        }
+    }
+
+    /// The songs of the kept credit pair `credit`
+    /// (`library_artist_album_credits`) the rule keeps.
+    pub(crate) fn credit_tracks(self, credit: &str) -> String {
+        if self.by_song() {
+            seen_credit_tracks(credit)
+        } else {
+            format!("{credit}.indexed_tracks")
+        }
+    }
+
+    /// The rule on the credit pair `credit`, as ` AND ...`: its album, and
+    /// song by song one of the artist's songs there.
+    pub(crate) fn on_credit(self, credit: &str, hidden: bool) -> String {
+        let album = self.on_with_hidden(credit, "local_album_id", hidden);
+        if self.by_song() {
+            format!("{album} AND {} > 0", seen_credit_tracks(credit))
+        } else {
+            album
         }
     }
 
@@ -263,7 +382,7 @@ impl ViewWalkRule {
         format!(
             "EXISTS (SELECT 1 FROM library_artist_album_credits pa \
              WHERE pa.local_artist_id = {artist} AND pa.appearance = 1{})",
-            self.on_with_hidden("pa", "local_album_id", hidden),
+            self.on_credit("pa", hidden),
         )
     }
 
@@ -289,16 +408,37 @@ droppedneedle_kernel::sql_choice! {
         WalkWhole,
         /// An own library (`EXISTS`).
         WalkOwn,
+        /// [`Self::WalkWhole`] and [`Self::WalkOwn`] for a person who does
+        /// not see every song of the albums their library shows.
+        WalkWholeSongs,
+        WalkOwnSongs,
     }
 }
 
 impl MineRule {
+    /// Whether it is a whole library less what it removed.
+    pub(crate) fn is_whole(self) -> bool {
+        matches!(self, Self::WalkWhole | Self::WalkWholeSongs)
+    }
+
+    /// Whether it is an own library.
+    pub(crate) fn is_own(self) -> bool {
+        matches!(self, Self::WalkOwn | Self::WalkOwnSongs)
+    }
+
+    /// The rule on the track alias `track`, as ` AND ...`.
+    pub(crate) fn on_track(self, track: &str) -> String {
+        self.walk().on_track(track)
+    }
+
     /// The same rule as a list walk applies it.
     pub fn walk(self) -> ViewWalkRule {
         match self {
             Self::Everything => ViewWalkRule::Everything,
             Self::WalkWhole => ViewWalkRule::WalkWhole,
             Self::WalkOwn => ViewWalkRule::WalkOwn,
+            Self::WalkWholeSongs => ViewWalkRule::WalkWholeSongs,
+            Self::WalkOwnSongs => ViewWalkRule::WalkOwnSongs,
         }
     }
 
@@ -441,7 +581,7 @@ impl ViewPageLead {
 
     pub fn tracks(self) -> (&'static str, String) {
         if let Some(rule) = self.walk_rule() {
-            return ("local_tracks t", rule.on("t", "local_album_id"));
+            return ("local_tracks t", rule.on_track("t"));
         }
         match self {
             Self::Members => ViewLead::Members.tracks(),
@@ -725,6 +865,50 @@ droppedneedle_kernel::sql! {
          WHERE m.user_id = u.id AND " + (hidden_from_whole!("m")) + "))";
     /// The album ids a whole library hides, read once per request.
     pub VIEW_HIDDEN_ALBUM_IDS = (whole_hidden_album_ids!());
+    /// Which of a JSON list of tracks (`?`) the person does not see though
+    /// their library shows the album, and whether each waits for an admin.
+    pub(super) HIDDEN_AMONG = (concat!(
+        "SELECT t.id AS track_id, hm.state = 'asked' AS asked FROM json_each(?) q \
+         CROSS JOIN library_user_track_marks hm \
+         ON hm.user_id = :view_user AND hm.local_track_id = q.value \
+         JOIN local_tracks t ON t.id = hm.local_track_id WHERE ",
+        mark_hides!("hm"),
+        " AND ",
+        view_sees_album!("t", "local_album_id")
+    ));
+    pub(super) row HiddenTrack for [HIDDEN_AMONG] {
+        track_id: String,
+        asked: bool,
+    }
+    /// The streamable songs of each of a JSON list of albums (`?`) the person
+    /// does not see though their library shows the album.
+    pub(super) HIDDEN_ON_ALBUMS = (concat!(
+        "SELECT t.local_album_id AS album_id, COUNT(*) AS tracks, \
+         COALESCE(SUM(t.duration_seconds), 0.0) AS seconds, \
+         COALESCE(SUM(t.file_size_bytes), 0) AS bytes \
+         FROM json_each(?) q CROSS JOIN local_tracks t \
+         INDEXED BY idx_local_tracks_album_availability \
+         ON t.local_album_id = q.value AND t.availability = 'indexed' WHERE ",
+        view_hides_track!("t"),
+        " AND ",
+        view_sees_album!("t", "local_album_id"),
+        " GROUP BY t.local_album_id"
+    ));
+    pub(super) row HiddenSongs for [HIDDEN_ON_ALBUMS] {
+        album_id: String,
+        tracks: i64,
+        seconds: f64,
+        bytes: i64,
+    }
+    /// The albums with a song the person does not see, read once a
+    /// statement: the rest need no look at their songs.
+    fragment MARKED_ALBUMS = (concat!(
+        "(SELECT mt.local_album_id FROM library_user_track_marks km \
+         CROSS JOIN local_tracks mt ON mt.id = km.local_track_id \
+         WHERE km.user_id = :view_user AND ",
+        mark_hides!("km"),
+        ")"
+    ));
     /// The albums an own library holds, read once per request.
     pub VIEW_MEMBER_ALBUM_IDS = (concat!(
         "SELECT vm.local_album_id FROM library_user_albums vm WHERE ",
@@ -759,12 +943,50 @@ droppedneedle_kernel::sql! {
     ));
 }
 
+/// Whether the person does not see the track alias `track` itself on an album
+/// their library shows.
+fn hides_track(track: &str) -> String {
+    view_hides_track!("@").replace("@.id", &format!("{track}.id"))
+}
+
+/// The streamable songs of album alias `album` the person sees.
+pub(crate) fn seen_album_tracks(album: &str) -> String {
+    format!(
+        "({album}.indexed_track_count - CASE WHEN {album}.id IN {MARKED_ALBUMS} THEN \
+         (SELECT COUNT(*) FROM local_tracks ht INDEXED BY idx_local_tracks_album_availability \
+          WHERE ht.local_album_id = {album}.id AND ht.availability = 'indexed' AND {}) ELSE 0 END)",
+        hides_track("ht")
+    )
+}
+
+/// The songs of the kept credit pair `credit` the person sees.
+fn seen_credit_tracks(credit: &str) -> String {
+    format!(
+        "({credit}.indexed_tracks - CASE WHEN {credit}.local_album_id IN {MARKED_ALBUMS} THEN \
+         (SELECT COUNT(*) FROM local_tracks ht INDEXED BY idx_local_tracks_album_availability \
+          WHERE ht.local_album_id = {credit}.local_album_id AND ht.availability = 'indexed' \
+          AND EXISTS (SELECT 1 FROM local_track_artists ha WHERE ha.local_track_id = ht.id \
+          AND ha.local_artist_id = {credit}.local_artist_id) AND {}) ELSE 0 END)",
+        hides_track("ht")
+    )
+}
+
+/// What a player read keeps of the tracks `track`: every one, or those the
+/// reader's library shows (as ` AND ...`).
+pub(crate) fn kept_track(keep: Keep, track: &str) -> String {
+    match keep {
+        Keep::Everything => String::new(),
+        Keep::Mine => ViewRule::Mine.on_track(track),
+        Keep::MineSongs => ViewRule::MineSongs.on_track(track),
+    }
+}
+
 /// What a player read keeps of the albums on column `album_id`: every one,
 /// or those the reader's library shows (as ` AND ...`).
 pub fn kept_on(keep: Keep, album_id: &str) -> String {
     match keep {
         Keep::Everything => String::new(),
-        Keep::Mine => ViewRule::Mine.on(album_id),
+        Keep::Mine | Keep::MineSongs => ViewRule::Mine.on(album_id),
     }
 }
 

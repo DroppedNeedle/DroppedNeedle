@@ -13,7 +13,10 @@ use axum::{
     response::IntoResponse,
 };
 use droppedneedle_auth::{Curator, User};
-use droppedneedle_catalog::local::models::{LibraryAddResponse, LibraryAlbumIds};
+use droppedneedle_catalog::local::models::{
+    LibraryAddResponse, LibraryAlbumIds, LibraryRemoveResponse, LibraryRestore, LibraryTrackIds,
+    LibraryTracksResponse,
+};
 use droppedneedle_kernel::error::ApiError;
 use droppedneedle_kernel::extract::{ValidJson, ValidQuery};
 
@@ -326,14 +329,15 @@ pub async fn add_to_library_handler(
 /// `DELETE /api/v3/me/library/albums`. 1-100 album ids. Files never move:
 /// the albums stay on the server, and Add brings them back. An ask still
 /// waiting for an admin is cancelled. Ids the server holds nothing of are
-/// left out.
+/// left out. Answers what the caller had of each album, which
+/// `POST /api/v3/me/library/restore` puts back.
 #[utoipa::path(
     delete,
     tag = "library",
     path = "/api/v3/me/library/albums",
     request_body = LibraryAlbumIds,
     responses(
-        (status = 204, description = "Removed"),
+        (status = 200, description = "Removed; what the caller had of each", body = LibraryRemoveResponse),
         (status = 400, description = "No album ids, or more than 100 (INVALID_INPUT)"),
         (status = 404, description = "The server holds none of the albums named (NOT_FOUND)"),
     )
@@ -342,9 +346,92 @@ pub async fn remove_from_library_handler(
     State(state): State<RequestsState>,
     User(principal): User,
     ValidJson(body): ValidJson<LibraryAlbumIds>,
-) -> Result<StatusCode, ApiError> {
-    RequestsService::new(&state)
-        .remove_from_library(&principal, &body.album_ids)
-        .await?;
-    Ok(StatusCode::NO_CONTENT)
+) -> Result<Json<LibraryRemoveResponse>, ApiError> {
+    Ok(Json(
+        RequestsService::new(&state)
+            .remove_from_library(&principal, &body.album_ids)
+            .await?,
+    ))
+}
+
+/// Undo taking albums out of the caller's library.
+/// `POST /api/v3/me/library/restore`. The entries
+/// `DELETE /api/v3/me/library/albums` answered, 1-100: a whole album comes
+/// back without the songs the caller had taken out of it, a part with the
+/// songs it had. Nothing downloads. It waits for an admin when the
+/// caller's adds need approval.
+#[utoipa::path(
+    post,
+    tag = "library",
+    path = "/api/v3/me/library/restore",
+    request_body = LibraryRestore,
+    responses(
+        (status = 200, body = LibraryAddResponse),
+        (status = 400, description = "No albums, or more than 100 (INVALID_INPUT)"),
+    )
+)]
+pub async fn restore_to_library_handler(
+    State(state): State<RequestsState>,
+    User(principal): User,
+    ValidJson(body): ValidJson<LibraryRestore>,
+) -> Result<Json<LibraryAddResponse>, ApiError> {
+    Ok(Json(
+        RequestsService::new(&state)
+            .restore_to_library(&principal, &body.albums)
+            .await?,
+    ))
+}
+
+/// Add songs the server holds to the caller's library.
+/// `POST /api/v3/me/library/tracks`. 1-500 track ids. Only those songs
+/// join: an album the caller had nothing of shows with them alone, and
+/// songs that reach it later stay out. Nothing downloads. They wait for an
+/// admin when the caller's adds need approval.
+#[utoipa::path(
+    post,
+    tag = "library",
+    path = "/api/v3/me/library/tracks",
+    request_body = LibraryTrackIds,
+    responses(
+        (status = 200, body = LibraryTracksResponse),
+        (status = 400, description = "No track ids, or more than 500 (INVALID_INPUT)"),
+    )
+)]
+pub async fn add_tracks_to_library_handler(
+    State(state): State<RequestsState>,
+    User(principal): User,
+    ValidJson(body): ValidJson<LibraryTrackIds>,
+) -> Result<Json<LibraryTracksResponse>, ApiError> {
+    Ok(Json(
+        RequestsService::new(&state)
+            .add_tracks_to_library(&principal, &body.track_ids)
+            .await?,
+    ))
+}
+
+/// Take songs out of the caller's library.
+/// `DELETE /api/v3/me/library/tracks`. 1-500 track ids. Files never move
+/// and nobody else's library changes; the rest of the album stays. Adding
+/// the songs, or the whole album, brings them back.
+#[utoipa::path(
+    delete,
+    tag = "library",
+    path = "/api/v3/me/library/tracks",
+    request_body = LibraryTrackIds,
+    responses(
+        (status = 200, body = LibraryTracksResponse),
+        (status = 400, description = "No track ids, or more than 500 (INVALID_INPUT)"),
+        (status = 404, description = "The server knows none of the songs named (NOT_FOUND)"),
+    )
+)]
+pub async fn remove_tracks_from_library_handler(
+    State(state): State<RequestsState>,
+    User(principal): User,
+    ValidJson(body): ValidJson<LibraryTrackIds>,
+) -> Result<Json<LibraryTracksResponse>, ApiError> {
+    Ok(Json(
+        RequestsService::new(&state)
+            .remove_tracks_from_library(&principal, &body.track_ids)
+            .await?,
+    ))
 }

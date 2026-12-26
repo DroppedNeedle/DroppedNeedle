@@ -75,6 +75,112 @@ async fn removal_recycles_files_and_rescan_targets_the_album() {
     );
 }
 
+/// What someone else added stays on the server, song by song, until an
+/// admin says it goes for everyone. A whole library that merely shows it
+/// is nobody's word for it.
+#[tokio::test]
+async fn what_others_have_is_not_removed_from_the_server() {
+    use droppedneedle_library::removal::{Doomed, MutationError, Mutations, OTHERS_HAVE_IT};
+
+    let (_scratch, library, music) = bare_library("lib-others-have").await;
+    let songs = ["01", "02"].map(|name| {
+        plant(&music, &format!("Band/LP/{name}.flac"), "flac_full_01.flac");
+        format!("Band/LP/{name}.flac")
+    });
+    add_music_root(&library, &music).await;
+    let [first, second] = songs.map(|path| {
+        library
+            .scan_store
+            .track_at("music", &path)
+            .unwrap()
+            .expect("track indexed")
+    });
+    let db = library.scan_store.db();
+    db.run_sql(&format!(
+        "INSERT INTO auth_users (id, display_name, role, created_at) \
+           VALUES ('admin', 'A', 'admin', 0), ('bob', 'B', 'user', 0); \
+         INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+           SELECT 'bob', local_album_id, 'added', 1 FROM local_tracks WHERE id = '{first}'; \
+         INSERT INTO library_user_track_marks (user_id, local_track_id, state, changed_at) \
+           VALUES ('bob', '{second}', 'removed', 1);"
+    ))
+    .expect("seeds");
+    let album: String = db
+        .read_blocking("test.album", |conn| {
+            conn.query_row(
+                "SELECT local_album_id FROM local_tracks WHERE id = ?1",
+                [&first],
+                |row| row.get(0),
+            )
+            .map_err(droppedneedle_kernel::db::DbError::from)
+        })
+        .expect("album id");
+    let mutations = Mutations::new(&library);
+    let refused = |what: Doomed<'_>, actor: &str, for_everyone: bool| match mutations.check_others(
+        what,
+        actor,
+        for_everyone,
+    ) {
+        Ok(()) => false,
+        Err(MutationError::Conflict(reason)) if reason == OTHERS_HAVE_IT => true,
+        Err(other) => panic!("another refusal: {other:?}"),
+    };
+    let song = std::slice::from_ref;
+    assert!(refused(Doomed::Tracks(song(&first)), "admin", false));
+    assert!(refused(Doomed::Album(&album), "admin", false));
+    assert!(!refused(Doomed::Tracks(song(&second)), "admin", false));
+    assert!(!refused(Doomed::Album(&album), "bob", false));
+    assert!(!refused(Doomed::Album(&album), "admin", true));
+}
+
+/// The clean-up recycles the songs it is given and no other, and the album
+/// as one when they are all it has left.
+#[tokio::test]
+async fn upkeep_recycles_single_songs_then_the_album() {
+    use droppedneedle_library::removal::Mutations;
+
+    let (_scratch, library, music) = bare_library("lib-recycle-songs").await;
+    let files = ["01", "02", "03"]
+        .map(|name| plant(&music, &format!("Band/LP/{name}.flac"), "flac_full_01.flac"));
+    add_music_root(&library, &music).await;
+    let songs = ["01", "02", "03"].map(|name| {
+        library
+            .scan_store
+            .track_at("music", &format!("Band/LP/{name}.flac"))
+            .unwrap()
+            .expect("track indexed")
+    });
+    let album: String = library
+        .scan_store
+        .db()
+        .read_blocking("test.album", |conn| {
+            conn.query_row(
+                "SELECT local_album_id FROM local_tracks WHERE id = ?1",
+                [&songs[0]],
+                |row| row.get(0),
+            )
+            .map_err(droppedneedle_kernel::db::DbError::from)
+        })
+        .expect("album id");
+    let mutations = Mutations::new(&library);
+    let on_disk = || files.each_ref().map(|file| file.exists());
+
+    let gone = mutations
+        .recycle_songs(&album, &songs[..1], "system")
+        .expect("one song goes");
+    assert_eq!((gone, on_disk()), (1, [false, true, true]));
+
+    let gone = mutations
+        .recycle_songs(&album, &songs, "system")
+        .expect("the rest goes");
+    assert_eq!((gone, on_disk()), (2, [false; 3]));
+    assert_eq!(
+        mutations.album_removals(&album).expect("reads").len(),
+        2,
+        "both removals can be put back"
+    );
+}
+
 /// The bin Library Management names is the one removals use. While it
 /// can't be reached a removal is refused, saying so, the file stays and no
 /// `.recycle` stands in; once it can be, the file lands in that folder.

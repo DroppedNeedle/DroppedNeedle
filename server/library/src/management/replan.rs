@@ -611,7 +611,12 @@ impl Management {
                         item.block(multi_track_recycle_incoming_reason());
                         continue;
                     }
-                    self.apply_recycle_incoming_plan(item);
+                    let kept = item
+                        .desired
+                        .plan
+                        .as_ref()
+                        .map(|plan| (plan.dest_root.clone(), plan.dest_rel.clone()));
+                    self.apply_recycle_incoming_plan(item, kept);
                 }
                 DuplicateAction::RecycleExistingKeepIncoming => {
                     let Some(plan) = item.desired.plan.as_ref() else {

@@ -140,11 +140,11 @@ const VIEW_ALBUM_WALKS: &[&str] = &[
     "droppedneedle_catalog::local::rules::sql::SMART_TRACK_CATALOG_LETTERS_WORDS [RestAlbums|Nobody]",
     "droppedneedle_catalog::local::rules::sql::SMART_TRACK_CATALOG_COUNT_LIKE [RestAlbums|Nobody]",
     "droppedneedle_catalog::local::rules::sql::SMART_TRACK_CATALOG_COUNT_WORDS [RestAlbums|Nobody]",
-    "droppedneedle_catalog::local::rules::artists::sql::SMART_ARTIST_CATALOG_PAGE [RestAlbums|LessRestAlbums|Nobody]",
-    "droppedneedle_catalog::local::rules::artists::sql::SMART_ARTIST_CATALOG_KEY_AT [RestAlbums|LessRestAlbums|Nobody]",
-    "droppedneedle_catalog::local::rules::artists::sql::SMART_ARTIST_CATALOG_LETTERS [RestAlbums|LessRestAlbums|Nobody]",
-    "droppedneedle_catalog::local::rules::artists::sql::SMART_ARTIST_CATALOG_SCOPE_COUNT [RestAlbums|LessRestAlbums|Nobody]",
-    "droppedneedle_catalog::local::rules::artists::sql::SMART_ARTIST_CATALOG_TOTALS [RestAlbums|LessRestAlbums|Nobody]",
+    "droppedneedle_catalog::local::rules::artists::sql::SMART_ARTIST_CATALOG_PAGE [WalkSongs|RestAlbums|LessRestAlbums|Nobody]",
+    "droppedneedle_catalog::local::rules::artists::sql::SMART_ARTIST_CATALOG_KEY_AT [WalkSongs|RestAlbums|LessRestAlbums|Nobody]",
+    "droppedneedle_catalog::local::rules::artists::sql::SMART_ARTIST_CATALOG_LETTERS [WalkSongs|RestAlbums|LessRestAlbums|Nobody]",
+    "droppedneedle_catalog::local::rules::artists::sql::SMART_ARTIST_CATALOG_SCOPE_COUNT [WalkSongs|RestAlbums|LessRestAlbums|Nobody]",
+    "droppedneedle_catalog::local::rules::artists::sql::SMART_ARTIST_CATALOG_TOTALS [WalkSongs|RestAlbums|LessRestAlbums|Nobody]",
     "droppedneedle_catalog::local::view::albums::sql::VIEW_ALBUM_COUNT [RestAlbums]",
     "droppedneedle_catalog::local::view::albums::sql::VIEW_ALBUM_LETTERS [RestAlbums]",
     "droppedneedle_catalog::local::view::albums::sql::VIEW_ALBUM_FEW_REMOVED_OFFSET_PAGE [WalkWholeNotIn]",
@@ -152,8 +152,8 @@ const VIEW_ALBUM_WALKS: &[&str] = &[
     "droppedneedle_catalog::local::view::albums::sql::VIEW_ALBUM_FILTERED_PAGE [WalkOwn|WalkOwnIn|WalkWhole|WalkWholeNotIn|RestOwn]",
     "droppedneedle_catalog::local::view::albums::sql::VIEW_ALBUM_FORMAT_PAGE [WalkOwn|WalkOwnIn|WalkWhole|WalkWholeNotIn|RestOwn]",
     "droppedneedle_catalog::local::view::albums::sql::VIEW_ALBUM_Q_PAGE [WalkOwn|WalkOwnIn|WalkWhole|WalkWholeNotIn|RestOwn]",
-    "droppedneedle_catalog::local::view::tallies::sql::VIEW_ALBUM_FORMATS [Everything|RestAlbums|Nobody]",
-    "droppedneedle_catalog::local::view::albums::sql::VIEW_ALBUM_OVERFETCH_PAGE [Everything|WalkOwn|WalkOwnIn|WalkWhole|WalkWholeNotIn|NotMineOwn|NotMineWhole|NotMine|Nobody]",
+    "droppedneedle_catalog::local::view::tallies::sql::VIEW_ALBUM_FORMATS [Everything|WalkSongs|RestAlbums|RestSongs|Nobody]",
+    "droppedneedle_catalog::local::view::albums::sql::VIEW_ALBUM_OVERFETCH_PAGE [Everything|WalkOwn|WalkOwnIn|WalkOwnSongs|WalkWhole|WalkWholeNotIn|WalkWholeSongs|NotMineOwn|NotMineOwnSongs|NotMineWhole|NotMineWholeSongs|NotMine|Nobody]",
     "droppedneedle_catalog::local::view::albums::sql::VIEW_ALBUM_PAGE [WalkOwn|WalkOwnIn|WalkWhole|WalkWholeNotIn|RestOwn]",
     "droppedneedle_catalog::local::view::artists::sql::VIEW_ARTIST_COUNT_PAGE [LessRestAlbums]",
     "droppedneedle_catalog::local::view::tallies::sql::VIEW_DECADE_COVER [RestAlbums]",
@@ -166,10 +166,13 @@ const VIEW_ALBUM_WALKS: &[&str] = &[
     "droppedneedle_catalog::local::view::sql::VIEW_RECENT_ALBUM_IDS",
 ];
 
-/// The genres' `Everything` combination, which is `GENRES`, plus the lean
-/// narrowed track walks (`Walk*|Rest`) that stop at a full page on their sort index.
+/// The genres' `Everything` combination, which is `GENRES`, the tallies of
+/// someone who took out or lacks single songs, which test song by song
+/// (`*Songs`), plus the lean narrowed track walks (`Walk*|Rest`) that stop at
+/// a full page on their sort index.
 const VIEW_TRACK_WALKS: &[&str] = &[
-    "droppedneedle_catalog::local::view::tallies::sql::VIEW_GENRES [Everything]",
+    "droppedneedle_catalog::local::view::tallies::sql::VIEW_GENRES [Everything|WalkSongs|RestSongs]",
+    "droppedneedle_catalog::local::view::tallies::sql::VIEW_TRACK_FORMATS [WalkSongs|RestSongs]",
     "droppedneedle_catalog::local::view::tracks::sql::VIEW_TRACK_FEW_REMOVED_OFFSET_PAGE [WalkWholeNotIn]",
     "droppedneedle_catalog::local::view::tracks::sql::VIEW_TRACK_FORMAT_PAGE [WalkOwn|WalkOwnIn|WalkWhole|WalkWholeNotIn|RestOwn]",
     "droppedneedle_catalog::local::view::tracks::sql::VIEW_TRACK_KEY_AT [WalkOwn|WalkOwnIn|WalkWhole|WalkWholeNotIn|RestOwn]",

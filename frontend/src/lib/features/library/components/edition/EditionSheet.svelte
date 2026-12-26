@@ -18,6 +18,7 @@
 	import Modal from '$lib/ui/Modal.svelte';
 	import AsyncButton from '$lib/ui/AsyncButton.svelte';
 	import Button from '$lib/ui/Button.svelte';
+	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
@@ -26,6 +27,8 @@
 	import { toastStore } from '$lib/stores/toast';
 	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 	import type { AlbumView } from '$lib/features/library/queries/types';
+	import { FOR_EVERYONE } from '$lib/features/library/state/place';
+	import { isOthersHaveIt } from '$lib/api/errors';
 	import { createSetAlbumGroupingLockMutation } from '$lib/features/library/queries/LibraryCatalogMutations.svelte';
 	import { getLibraryAlbumDetailQuery } from '$lib/features/library/queries/LibraryQueries.svelte';
 	import { getReleaseEditionSearchQuery } from '$lib/features/library/queries/LibraryEditionQueries.svelte';
@@ -764,15 +767,25 @@
 		}
 	}
 
-	async function moveExtras(trackIds: string[]): Promise<void> {
+	// The extras someone else has too, for an admin to remove for everyone.
+	let everyonesExtras = $state<string[]>([]);
+	let confirmEveryone = $state(false);
+
+	async function moveExtras(trackIds: string[], forEveryone = false): Promise<void> {
 		actionError = null;
 		try {
 			await removeExtras.mutateAsync({
 				localId: copyId,
 				trackIds,
-				identityRevision: selectedPlan?.identity_revision ?? 0
+				identityRevision: selectedPlan?.identity_revision ?? 0,
+				forEveryone
 			});
 		} catch (error) {
+			if (isOthersHaveIt(error) && authStore.isAdmin) {
+				everyonesExtras = trackIds;
+				confirmEveryone = true;
+				return;
+			}
 			actionError = failureSentence(error, "The files couldn't be moved.");
 		}
 	}
@@ -1155,7 +1168,7 @@
 							primary={primaryKind ? primaryAction : undefined}
 							{actionError}
 							putBackCount={lastRemoval?.files ?? null}
-							onremoveextras={moveExtras}
+							onremoveextras={(trackIds) => moveExtras(trackIds)}
 							onputback={putBack}
 							{sourceReady}
 							bind:getMissing
@@ -1348,6 +1361,15 @@
 		</div>
 	</div>
 {/snippet}
+
+<ConfirmDialog
+	bind:open={confirmEveryone}
+	title="Remove for everyone?"
+	message={FOR_EVERYONE}
+	confirmLabel="Remove for everyone"
+	tone="danger"
+	onconfirm={() => moveExtras(everyonesExtras, true)}
+/>
 
 {#snippet pickAction()}
 	{#if selected === null && request && !request.requested}

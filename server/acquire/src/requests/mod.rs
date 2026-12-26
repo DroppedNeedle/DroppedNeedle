@@ -59,6 +59,11 @@ pub fn routes() -> Routes<RequestsState> {
         .user(routes!(wanted_remove_handler))
         .user(routes!(wanted_clear_finished_handler))
         .user(routes!(add_to_library_handler, remove_from_library_handler))
+        .user(routes!(restore_to_library_handler))
+        .user(routes!(
+            add_tracks_to_library_handler,
+            remove_tracks_from_library_handler
+        ))
         .admin(routes!(approvals_handler))
         .admin(routes!(approvals_count_handler))
         .admin(routes!(approval_cards_handler))

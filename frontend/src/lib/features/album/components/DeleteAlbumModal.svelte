@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { getLibraryManagementSettingsQuery } from '$lib/features/library-management/queries/LibraryManagementQueries.svelte';
-	import { isStaleRevision } from '$lib/api/errors';
+	import { isOthersHaveIt, isStaleRevision } from '$lib/api/errors';
 	import { useQueryClient } from '@tanstack/svelte-query';
 	import {
 		getLibraryAlbumDetailQuery,
@@ -8,6 +8,7 @@
 		getLibraryAlbumStatusQuery
 	} from '$lib/features/library/queries/LibraryQueries.svelte';
 	import { createRemoveLibraryAlbumMutation } from '$lib/features/library/queries/LibraryMutations.svelte';
+	import { FOR_EVERYONE } from '$lib/features/library/state/place';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 
@@ -30,6 +31,8 @@
 	let open = $state(true);
 	let removing = $state(false);
 	let stopWanted = $state(true);
+	// Someone else has it: the next Remove takes it from everyone.
+	let forEveryone = $state(false);
 	const removal = createRemoveLibraryAlbumMutation();
 	// Callers may know an album only by its release group: the status names the
 	// local album, whose detail gives the revisions the removal is checked
@@ -91,9 +94,14 @@
 				albumId: album.id,
 				expectedRevision: album.row_revision,
 				expectedListingRevision: album.listing_revision,
-				stopWanted
+				stopWanted,
+				forEveryone
 			});
 		} catch (e) {
+			if (isOthersHaveIt(e)) {
+				forEveryone = true;
+				throw new Error(FOR_EVERYONE, { cause: e });
+			}
 			if (isStaleRevision(e)) throw new Error(await whatChanged(e.message), { cause: e });
 			throw new Error(e instanceof Error && e.message ? e.message : "Couldn't remove this album", {
 				cause: e
@@ -108,7 +116,7 @@
 <ConfirmDialog
 	bind:open
 	title="Remove Album"
-	confirmLabel="Remove"
+	confirmLabel={forEveryone ? 'Remove for everyone' : 'Remove'}
 	tone="danger"
 	pending={status.isLoading || detail.isLoading}
 	onconfirm={handleRemove}

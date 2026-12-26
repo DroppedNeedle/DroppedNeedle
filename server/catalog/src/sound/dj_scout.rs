@@ -80,8 +80,8 @@ fn candidate_may_offer(
 /// - Tier 2 (YouTube off + `include_previews != false` + Discover pool): `DiscoverPreview`
 /// - Tier 3 (`include_previews == false` or Discover pool empty): nearest unowned
 ///   `ServerTrack` strictly gated by `may_play_on` (for restricted users),
-///   `USER_REMOVED_ALBUMS` (for Whole-mode users), `Feedback`, `SkipProfile`,
-///   and `min_rating`.
+///   `USER_REMOVED_ALBUMS` (for Whole-mode users), `USER_REMOVED_SONGS`,
+///   `Feedback`, `SkipProfile`, and `min_rating`.
 ///
 /// Makes ZERO outbound HTTP calls.
 #[allow(clippy::too_many_arguments)]
@@ -132,19 +132,24 @@ pub(super) async fn scout_picks(
         });
     }
 
-    let removed_albums: HashSet<String> = if caller.library_mode() == LibraryMode::Whole {
-        let user = caller.user_id().to_owned();
-        deps.db
-            .read("sound.dj.scout.removed", move |conn| {
-                conn.prepare_cached(sql::USER_REMOVED_ALBUMS.text())?
-                    .query_map([user], |row| row.get::<_, String>(0))?
-                    .collect::<rusqlite::Result<HashSet<String>>>()
-                    .map_err(DbError::from)
-            })
-            .await?
-    } else {
-        HashSet::new()
-    };
+    let user = caller.user_id().to_owned();
+    let whole = caller.library_mode() == LibraryMode::Whole;
+    let (removed_albums, removed_songs) = deps
+        .db
+        .read("sound.dj.scout.removed", move |conn| {
+            let ids = |statement: &'static str| -> rusqlite::Result<HashSet<String>> {
+                conn.prepare_cached(statement)?
+                    .query_map([&user], |row| row.get(0))?
+                    .collect()
+            };
+            let albums = if whole {
+                ids(sql::USER_REMOVED_ALBUMS.text())?
+            } else {
+                HashSet::new()
+            };
+            Ok::<_, DbError>((albums, ids(sql::USER_REMOVED_SONGS.text())?))
+        })
+        .await?;
 
     let cur_owned = cur_id.to_owned();
     let excl = exclude.clone();
@@ -162,11 +167,12 @@ pub(super) async fn scout_picks(
             let mut scored: Vec<(f32, f32, usize)> = Vec::new();
             for (pos, track) in idx.tracks().iter().enumerate() {
                 // Must be outside caller's own library and never explicitly removed.
-                if own_allow.allows(track.album_idx) {
+                if own_allow.allows_track(track) {
                     continue;
                 }
                 let album = idx.album(track.album_idx);
                 if removed_albums.contains(&album.id)
+                    || removed_songs.contains(&track.track_id)
                     || excl.contains(&track.track_id)
                     || skips_clone.is_rested(&track.track_id)
                     || track.same_song(cur_track)

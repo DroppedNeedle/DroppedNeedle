@@ -8091,7 +8091,8 @@ export interface paths {
          *     `DELETE /api/v3/me/library/albums`. 1-100 album ids. Files never move:
          *     the albums stay on the server, and Add brings them back. An ask still
          *     waiting for an admin is cancelled. Ids the server holds nothing of are
-         *     left out.
+         *     left out. Answers what the caller had of each album, which
+         *     `POST /api/v3/me/library/restore` puts back.
          */
         delete: operations["remove_from_library_handler"];
         options?: never;
@@ -8117,6 +8118,59 @@ export interface paths {
          */
         post: operations["add_my_library_from_view"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/me/library/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Undo taking albums out of the caller's library.
+         *     `POST /api/v3/me/library/restore`. The entries
+         *     `DELETE /api/v3/me/library/albums` answered, 1-100: a whole album comes
+         *     back without the songs the caller had taken out of it, a part with the
+         *     songs it had. Nothing downloads. It waits for an admin when the
+         *     caller's adds need approval.
+         */
+        post: operations["restore_to_library_handler"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/me/library/tracks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add songs the server holds to the caller's library.
+         *     `POST /api/v3/me/library/tracks`. 1-500 track ids. Only those songs
+         *     join: an album the caller had nothing of shows with them alone, and
+         *     songs that reach it later stay out. Nothing downloads. They wait for an
+         *     admin when the caller's adds need approval.
+         */
+        post: operations["add_tracks_to_library_handler"];
+        /**
+         * Take songs out of the caller's library.
+         *     `DELETE /api/v3/me/library/tracks`. 1-500 track ids. Files never move
+         *     and nobody else's library changes; the rest of the album stays. Adding
+         *     the songs, or the whole album, brings them back.
+         */
+        delete: operations["remove_tracks_from_library_handler"];
         options?: never;
         head?: never;
         patch?: never;
@@ -13754,6 +13808,13 @@ export interface components {
              * @default 6
              */
             store_prune_interval_hours: number;
+            /**
+             * Format: int64
+             * @description Days until a song people took out of their libraries, and nobody has
+             *     any more, goes to the recycle bin. 0 keeps every song.
+             * @default 0
+             */
+            unheld_songs_retention_days: number;
         };
         /**
          * @description Which roots a scan run covers.
@@ -14484,6 +14545,13 @@ export interface components {
             identity_state: string;
             /** @description True for compilations and various-artists sets. */
             is_compilation: boolean;
+            /**
+             * Format: int64
+             * @description How many of them the caller's library holds, when that is fewer though
+             *     the album is `yours`: they have only some of its songs, or took some
+             *     out.
+             */
+            mine_track_count?: number | null;
             /**
              * @description Where the album stands in the caller's library; `not_held` for one
              *     with no streamable track.
@@ -22906,6 +22974,12 @@ export interface components {
             asked_at: string;
             /** @description The album's cover route. */
             cover_url: string;
+            /**
+             * Format: int32
+             * @description How many single songs of it they asked for; absent for the whole
+             *     album.
+             */
+            songs?: number | null;
             /** @description Album title. */
             title: string;
         };
@@ -23783,6 +23857,11 @@ export interface components {
             /** @description Non-blocking warnings. */
             warnings: string[];
         };
+        /** @description What a Remove took out: the albums that were in the caller's library. */
+        LibraryRemoveResponse: {
+            /** @description Each as it was, to undo the Remove with. */
+            removed: components["schemas"]["RemovedAlbum"][];
+        };
         /** @description A removed library root that still has indexed tracks in the catalog. */
         LibraryRemovedRoot: {
             /**
@@ -23827,6 +23906,11 @@ export interface components {
             policy_revision: string;
             /** @description Restorable roots, sorted by id. */
             restorable_roots: components["schemas"]["LibraryRestorableRoot"][];
+        };
+        /** @description Albums to put back as a Remove answered them, 1-100. */
+        LibraryRestore: {
+            /** @description The `removed` entries of the Remove to undo. */
+            albums: components["schemas"]["RemovedAlbum"][];
         };
         /** @description Restore request: put every removed root back. */
         LibraryRestoreRootsRequest: {
@@ -24007,6 +24091,19 @@ export interface components {
              *     `mp3_192`, or `low`.
              */
             current_tier: string;
+        };
+        /** @description Songs to add to or take out of the caller's library, 1-500. */
+        LibraryTrackIds: {
+            /** @description Local track ids, 1-500. */
+            track_ids: string[];
+        };
+        /**
+         * @description What adding or taking out songs did, one entry per song named, in the
+         *     order given.
+         */
+        LibraryTracksResponse: {
+            /** @description Each song and where it stands now. */
+            tracks: components["schemas"]["TrackPlace"][];
         };
         /**
          * @description Which part of the server's albums a list shows.
@@ -27709,7 +27806,10 @@ export interface components {
                 genre?: string | null;
                 /** @description Local track id. */
                 id: string;
-                /** @description Where the owning album stands in the caller's library. */
+                /**
+                 * @description Where the song stands in the caller's library: as its album does, but
+                 *     for a song they took out, lack or wait for.
+                 */
                 place: components["schemas"]["LibraryPlace"];
                 /** @description Linked MusicBrainz recording, when identified. */
                 recording_mbid?: string | null;
@@ -30905,6 +31005,11 @@ export interface components {
              * @description The `identity_revision` the edition plan showed.
              */
             expected_identity_revision: number;
+            /**
+             * @description Remove it even when someone else has it in their library. An admin's
+             *     word only: ignored for anyone else, who is refused (OTHERS_HAVE_IT).
+             */
+            for_everyone?: boolean;
             /** @description Local track ids the album's edition plan marks anything but `keep`. */
             track_ids: string[];
         };
@@ -30925,6 +31030,21 @@ export interface components {
             removed: number;
             /** @description Always "ok". */
             status: string;
+        };
+        /** @description What a person had of an album they took out: what an Undo sends back. */
+        RemovedAlbum: {
+            /** @description The album. */
+            album_id: string;
+            /**
+             * @description Of a whole album the songs they had taken out of it, of a part the
+             *     songs they had.
+             */
+            track_ids: string[];
+            /**
+             * @description They had the whole album, so songs that reach it later were theirs
+             *     too; else only a part of it.
+             */
+            whole: boolean;
         };
         /** @description Reorder body. */
         ReorderBody: {
@@ -35525,6 +35645,16 @@ export interface components {
              */
             verified_track_ids: string[];
         };
+        /** @description Where one song stands in the caller's library. */
+        TrackPlace: {
+            /** @description The track id as given. */
+            id: string;
+            /**
+             * @description `yours`, `waiting`, `on_server`, or `not_held` for an id the server
+             *     cannot play (nothing was written for it).
+             */
+            place: components["schemas"]["LibraryPlace"];
+        };
         /**
          * @description Which flames a person's album pages show on popular tracks.
          * @enum {string}
@@ -35760,7 +35890,10 @@ export interface components {
             genre?: string | null;
             /** @description Local track id. */
             id: string;
-            /** @description Where the owning album stands in the caller's library. */
+            /**
+             * @description Where the song stands in the caller's library: as its album does, but
+             *     for a song they took out, lack or wait for.
+             */
             place: components["schemas"]["LibraryPlace"];
             /** @description Linked MusicBrainz recording, when identified. */
             recording_mbid?: string | null;
@@ -49393,7 +49526,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description The edition changed since the plan was read (STALE_REVISION), the library is busy or off, or a file is outside the library folders */
+            /** @description Someone else has a picked file in their library (OTHERS_HAVE_IT), the edition changed since the plan was read (STALE_REVISION), the library is busy or off, or a file is outside the library folders */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -51088,6 +51221,11 @@ export interface operations {
                  *     replacement: a fulfilled watch starts watching again.
                  */
                 stop_wanted?: boolean;
+                /**
+                 * @description Remove it even when someone else has it in their library. An admin's
+                 *     word only: ignored for anyone else, who is refused (OTHERS_HAVE_IT).
+                 */
+                for_everyone?: boolean;
             };
             header?: never;
             path: {
@@ -51143,7 +51281,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description The album or its tracks changed since the values sent, the library is busy or off, or a file is outside the library folders */
+            /** @description Someone else has the album or a song of it in their library (OTHERS_HAVE_IT), it changed since the values sent, the library is busy or off, or a file is outside the library folders */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -58893,6 +59031,11 @@ export interface operations {
                 expected_revision: number;
                 /** @description Move the track's file into the recycle bin too. On by default. */
                 delete_file?: boolean;
+                /**
+                 * @description Remove it even when someone else has it in their library. An admin's
+                 *     word only: ignored for anyone else, who is refused (OTHERS_HAVE_IT).
+                 */
+                for_everyone?: boolean;
             };
             header?: never;
             path: {
@@ -58948,7 +59091,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description The track changed since the revision sent, the library is busy or off, or the file is outside the library folders */
+            /** @description Someone else has the track in their library (OTHERS_HAVE_IT), it changed since the revision sent, the library is busy or off, or the file is outside the library folders */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -60738,12 +60881,14 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Removed */
-            204: {
+            /** @description Removed; what the caller had of each */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["LibraryRemoveResponse"];
+                };
             };
             /** @description No album ids, or more than 100 (INVALID_INPUT) */
             400: {
@@ -60789,6 +60934,111 @@ export interface operations {
             };
             /** @description Invalid filter or exclusion count (INVALID_INPUT) */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    restore_to_library_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LibraryRestore"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryAddResponse"];
+                };
+            };
+            /** @description No albums, or more than 100 (INVALID_INPUT) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    add_tracks_to_library_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LibraryTrackIds"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryTracksResponse"];
+                };
+            };
+            /** @description No track ids, or more than 500 (INVALID_INPUT) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    remove_tracks_from_library_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LibraryTrackIds"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryTracksResponse"];
+                };
+            };
+            /** @description No track ids, or more than 500 (INVALID_INPUT) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The server knows none of the songs named (NOT_FOUND) */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -1519,6 +1519,37 @@ async fn journey_acquire_transactional_event_hooks() {
         approval_before_held + 1
     );
 
+    // A single song asked for alerts once, and asking for it again does not.
+    app.seed(
+        "INSERT INTO local_albums \
+         (id, root_id, grouping_key, title, title_folded, album_artist_id, grouping_source, created_at, updated_at) \
+         VALUES ('alb-carol-3', 'r', 'gk-carol-3', 'Premiers', 'premiers', '00000000-0000-4000-8000-000000000002', 'automatic', 1, 1); \
+         INSERT INTO local_tracks \
+         (id, local_album_id, root_id, file_path, relative_path, path_hash, file_size_bytes, file_mtime_ns, \
+          stat_revision, title, title_folded, album_title, album_title_folded, file_format, ingest_source, \
+          imported_at, membership_source, availability) \
+         VALUES ('trk-carol-3', 'alb-carol-3', 'r', '/m/c3.flac', 'c3.flac', 'hc3', 1, 1, 's', 'T3', 't3', 'Premiers', 'premiers', 'flac', 'scan', 1, 'automatic', 'indexed');",
+    )
+    .await;
+    let approval_before_song = count_outbox(&admin_target_id, "approval_waiting");
+    for _ in 0..2 {
+        let (st, res) = app
+            .call(
+                "POST",
+                "/api/v3/me/library/tracks",
+                &carol_h,
+                Some(json!({ "track_ids": ["trk-carol-3"] })),
+            )
+            .await;
+        assert_eq!(st, StatusCode::OK, "{res}");
+        assert_eq!(res["tracks"][0]["place"], "waiting", "{res}");
+        assert_eq!(
+            count_outbox(&admin_target_id, "approval_waiting"),
+            approval_before_song + 1
+        );
+    }
+    let approval_before_held = count_outbox(&admin_target_id, "approval_waiting") - 1;
+
     // holdings::land via on_task_settled for restricted user carol:
     // Partial -> Completed lands 'alb-carol-2' as 'asked', suppresses request_ready, emits approval_waiting.
     app.seed_with(

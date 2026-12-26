@@ -88,7 +88,7 @@
 			<p class="flex flex-wrap items-center gap-x-1 font-mono text-xs leading-tight text-muted">
 				<Music class="size-3 shrink-0" aria-hidden="true" />
 				<span class="whitespace-nowrap">
-					{trackCountLabel(album.track_count, album.expected_track_count)}
+					{trackCountLabel(album.track_count, album.expected_track_count, album.mine_track_count)}
 				</span>
 				{#if kind}
 					<span class="whitespace-nowrap">

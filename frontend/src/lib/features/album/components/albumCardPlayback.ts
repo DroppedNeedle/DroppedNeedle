@@ -3,6 +3,7 @@ import {
 	fetchRemoteAlbumMatch
 } from '$lib/features/album/queries/albumMatch.svelte';
 import { readIntegrationStatus } from '$lib/features/home/queries/home.svelte';
+import { songsToPlay } from '$lib/features/library/state/place';
 import { playerStore } from '$lib/features/player/state/player.svelte';
 import { toastStore } from '$lib/stores/toast';
 import {
@@ -45,10 +46,11 @@ export async function fetchAlbumQueueItems(
 		probes.push(
 			fetchLocalAlbumMatch(meta.mbid, signal)
 				.then((data) => {
-					if (!data?.found || data.tracks.length === 0) return null;
+					const songs = data?.found ? songsToPlay(data.tracks) : [];
+					if (songs.length === 0) return null;
 					return {
 						source: 'local' as const,
-						items: buildQueueItemsFromLocal(data.tracks, trackMeta(meta))
+						items: buildQueueItemsFromLocal(songs, trackMeta(meta))
 					};
 				})
 				.catch(() => null)

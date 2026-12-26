@@ -71,6 +71,10 @@ const NO_VIEW: &[(&[&str], &str)] = &[
         "acquisition decides what the server holds",
     ),
     (
+        &["droppedneedle_library::holdings::sql::TAKEN_OUT_BY_ALL"],
+        "the clean-up looks for songs no library has",
+    ),
+    (
         &["droppedneedle_acquire::requests::sql::LIBRARY_BYTES"],
         "the storage quota counts the server",
     ),
@@ -79,8 +83,8 @@ const NO_VIEW: &[(&[&str], &str)] = &[
         "the storage quota counts a person's downloads",
     ),
     (
-        &["droppedneedle_acquire::requests::sql::TASK_PLACED_ALBUMS"],
-        "a landing reads the albums its task placed",
+        &["droppedneedle_acquire::requests::sql::TASK_PLACED"],
+        "a landing reads the songs its task placed",
     ),
     (
         &[
@@ -88,10 +92,12 @@ const NO_VIEW: &[(&[&str], &str)] = &[
             "droppedneedle_acquire::requests::sql::ALBUMS_TO_ADD",
             "droppedneedle_acquire::requests::sql::LIVE_ALBUMS",
             "droppedneedle_acquire::requests::sql::ALBUM_TITLE",
+            "droppedneedle_acquire::requests::sql::HELD_SONGS",
+            "droppedneedle_acquire::requests::sql::END_SONG_WAITS",
             "droppedneedle_acquire::requests::sql::LIBRARY_ADDS",
             "droppedneedle_acquire::requests::sql::LIBRARY_ADDS_PEOPLE",
         ],
-        "the held door and a person's Add read albums by id, and the Approvals card reads \
+        "the held door and a person's Add or Remove read albums and songs by id, and the Approvals card reads \
          asks by person, whatever anyone's library shows",
     ),
     (
@@ -106,6 +112,7 @@ const NO_VIEW: &[(&[&str], &str)] = &[
     (
         &[
             "droppedneedle_catalog::local::admin_library::sql::SEED_ALBUMS",
+            "droppedneedle_catalog::local::admin_library::sql::SEED_SONGS",
             "droppedneedle_catalog::local::admin_library::sql::ALBUM_PEOPLE",
             "droppedneedle_catalog::local::admin_library::sql::HELD_ALBUM_IDS",
         ],
@@ -470,8 +477,8 @@ fn every_library_read_keeps_the_readers_view() {
 }
 
 /// Reads whose rows come from taste builds, Discover weekly sets/picks/pools,
-/// or live event feeds, which the sentinel does not seed: each still keeps
-/// only its album whenever it answers. Stale entries that begin returning rows
+/// live event feeds or songs taken out one by one, which the sentinel does not
+/// seed: each still keeps only its album whenever it answers. Stale entries that begin returning rows
 /// fail the test until removed here.
 const QUIET: &[&str] = &[
     "::WHOLE_FEED",
@@ -481,6 +488,8 @@ const QUIET: &[&str] = &[
     "::PAST_WEEKS_PAGE",
     "::PAST_WEEKS_RECORD",
     "::SET_PICKS",
+    "::HIDDEN_AMONG",
+    "::HIDDEN_ON_ALBUMS",
 ];
 
 /// Where each bind `?` or `?N` of `text` sits, outside quoted literals,
@@ -518,11 +527,12 @@ pub(super) fn label_items(label: &str) -> Vec<&str> {
 
 /// Which albums a statement keeps, from the view choice in its label: the
 /// rule, and whether a whole library and an own one each pick it. A plain
-/// statement (no label) keeps the person's albums.
+/// statement (no label) keeps the person's albums. A `*Songs` choice keeps
+/// the albums its plain one does.
 fn label_keeps(label: &str) -> Option<(&'static str, bool, bool)> {
     let kept = label_items(label)
         .into_iter()
-        .filter_map(|item| match item {
+        .filter_map(|item| match item.replace("Songs", "").as_str() {
             "Mine" | "Walk" => Some(("Mine", true, true)),
             "Members" | "MembersOfYears" | "PlayerMembers" | "LessRestAlbums" | "WalkOwn"
             | "WalkOwnIn" => Some(("Mine", true, false)),
@@ -541,6 +551,9 @@ fn label_keeps(label: &str) -> Option<(&'static str, bool, bool)> {
     }
 }
 
+/// The song on the ruby album its reader took out by itself.
+const STRAY: &str = "jade-stray";
+
 /// Run each statement of `kept` for every view it serves, over a library
 /// of ruby (2 albums, 3 tracks, 2 artists) and three jade albums, with each
 /// person's rows set so the view keeps ruby alone. Paired ruby/jade fixtures
@@ -549,6 +562,7 @@ fn label_keeps(label: &str) -> Option<(&'static str, bool, bool)> {
 /// rather than vacuously empty. No row may name a jade album, artist or genre,
 /// or count past ruby's three tracks, and every non-`QUIET` family must answer
 /// a row somewhere (while any `QUIET` entry that answers fails as stale).
+/// The reads of someone who took one song out of ruby run once more over it.
 fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
     let dir = ScratchDir::new("view-sentinel");
     let path = dir.join("app.db");
@@ -714,18 +728,75 @@ fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
     };
     let rubies = ["ruby", "ruby2"];
     let jades = ["jade", "jade2", "jade3"];
-    // Who reads, whether their library is whole, the rule, and the rows
-    // that make it keep ruby alone.
+    // A jade song on the ruby album, played and rated like the others, that
+    // `user` took out by itself.
+    let stray = |user: &str| {
+        format!(
+            "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+             path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+             artist_name, artist_name_folded, album_title, album_title_folded, \
+             album_artist_name, album_artist_name_folded, disc_number, track_number, year, \
+             duration_seconds, file_format, availability, ingest_source, imported_at, \
+             membership_source) VALUES ('{STRAY}', 'ruby', 'r1', '/m/{STRAY}', '{STRAY}', \
+             'h-{STRAY}', 1, 1, 's', '{STRAY}', '{STRAY}', 'jade-artist', 'jade-artist', 'ruby', \
+             'ruby', 'ruby-artist', 'ruby-artist', 1, 3, 1994, 480.0, 'flac', 'indexed', 'scan', \
+             1, 'automatic'); \
+             INSERT INTO local_track_artists (local_track_id, position, local_artist_id, role) \
+             VALUES ('{STRAY}', 0, 'jade-artist', 'main'); \
+             INSERT INTO local_track_genres (local_track_id, position, name, folded_name, source) \
+             VALUES ('{STRAY}', 0, 'jade genre', 'jade genre', 'local'), \
+             ('{STRAY}', 1, 'common genre', 'common genre', 'local'); \
+             INSERT INTO catalog_user_favorites (user_id, item_kind, item_id, created_at) \
+             VALUES ('{user}', 'track', '{STRAY}', 3); \
+             INSERT INTO catalog_user_ratings (user_id, item_kind, item_id, rating, rated_at) \
+             VALUES ('{user}', 'track', '{STRAY}', 5, 3); \
+             INSERT INTO library_play_history (id, user_id, local_track_id, local_album_id, \
+             local_artist_id, track_name, artist_name, album_name, played_at) \
+             VALUES ('{user}-p-stray', '{user}', '{STRAY}', 'ruby', 'jade-artist', '{STRAY}', \
+             'jade-artist', 'ruby', 1000); \
+             INSERT INTO library_user_track_marks (user_id, local_track_id, state, changed_at) \
+             VALUES ('{user}', '{STRAY}', 'removed', 1);"
+        )
+    };
+    // Who reads, whether their library is whole, the rule, whether they took
+    // a single song out, and the rows that make it keep ruby alone.
     let views = [
-        ("own", false, "Mine", rows("own", "added", &rubies)),
-        ("own", false, "NotMine", rows("own", "added", &jades)),
-        ("whole", true, "Mine", rows("whole", "removed", &jades)),
-        ("whole", true, "NotMine", rows("whole", "removed", &rubies)),
+        ("own", false, "Mine", false, rows("own", "added", &rubies)),
+        ("own", false, "NotMine", false, rows("own", "added", &jades)),
+        (
+            "whole",
+            true,
+            "Mine",
+            false,
+            rows("whole", "removed", &jades),
+        ),
+        (
+            "whole",
+            true,
+            "NotMine",
+            false,
+            rows("whole", "removed", &rubies),
+        ),
         (
             "own",
             false,
             "Nobody",
+            false,
             rows("own", "added", &jades) + &rows("whole", "removed", &rubies),
+        ),
+        (
+            "own",
+            false,
+            "Mine",
+            true,
+            rows("own", "added", &rubies) + &stray("own"),
+        ),
+        (
+            "whole",
+            true,
+            "Mine",
+            true,
+            rows("whole", "removed", &jades) + &stray("whole"),
         ),
     ];
     let limit = Regex::new(r"\b(LIMIT|OFFSET)$").unwrap();
@@ -733,7 +804,7 @@ fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
     let mut answered: BTreeMap<&str, bool> = BTreeMap::new();
     let mut wrong = Vec::new();
     let (shown, hidden) = ("ruby", "jade");
-    for (user, whole, view_rule, seed) in &views {
+    for (user, whole, view_rule, by_song, seed) in &views {
         db.execute_batch(&format!("SAVEPOINT view; {seed}"))
             .expect("the rows seed");
         for (name, choices, text) in kept {
@@ -744,6 +815,10 @@ fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
                 wrong.push(format!("{name} {choices}: no one view choice in its label"));
                 continue;
             };
+            // Someone who took a single song out reads by the `*Songs` choices.
+            if *by_song && !choices.is_empty() && !choices.contains("Songs") {
+                continue;
+            }
             if *view_rule != rule
                 || (rule != "Nobody" && if *whole { !for_whole } else { !for_own })
             {
@@ -765,6 +840,7 @@ fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
                 Some("ANNIVERSARY_ALBUMS") if nth == 0 => int_of(1994),
                 Some("RADIO_TRACKS_OF_ALBUMS") if nth == 0 => text_of(&format!("{shown}-group")),
                 Some("RADIO_TRACKS_BY_IDS") if nth == 0 => text_of(&format!("{shown}-t")),
+                Some("RADIO_TRACKS_BY_IDS") if nth == 1 => text_of(STRAY),
                 Some("OWNED_ARTISTS" | "RADIO_TRACKS_BY_ARTISTS") if nth < 2 => {
                     text_of(&format!("{shown}-artist-mbid"))
                 }
@@ -783,7 +859,7 @@ fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
                     r#"["{shown}-artist","{shown}-guest","{hidden}-artist","{hidden}-guest"]"#
                 )),
                 Some("MIX_TRACKS_BY_ID" | "TRACK_DISPLAYS" | "SOUND_TRACKS_BY_IDS") if nth == 0 => {
-                    text_of(&format!(r#"["{shown}-t","{hidden}-t"]"#))
+                    text_of(&format!(r#"["{shown}-t","{hidden}-t","{STRAY}"]"#))
                 }
                 Some("APP_LIST_ALBUM_TRACKS" | "SOUND_ALBUMS_BY_IDS") => {
                     text_of(&format!(r#"["{shown}","{hidden}"]"#))

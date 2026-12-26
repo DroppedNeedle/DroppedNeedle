@@ -205,6 +205,7 @@ fn state_columns() -> Vec<StateColumn> {
     use droppedneedle_auth::session::store::SessionKind;
     use droppedneedle_auth::users::models::{ApiKeyScope, LibraryMode};
     use droppedneedle_library::holdings::HoldingState;
+    use droppedneedle_library::holdings::songs::MarkState;
     use droppedneedle_auth::users::roles::Role;
     use droppedneedle_catalog::collections::models::{AlbumPick, FiledKind, SourceAlbumKind};
     use droppedneedle_catalog::collections::rotation::RotationIdea;
@@ -450,6 +451,7 @@ fn state_columns() -> Vec<StateColumn> {
         state("library_scan_runs", "state", &ScanState::ALL, ScanState::as_str),
         state("library_scan_runs", "trigger", &ScanTrigger::ALL, ScanTrigger::as_str),
         state("library_user_albums", "state", &HoldingState::ALL, HoldingState::as_str),
+        state("library_user_track_marks", "state", &MarkState::ALL, MarkState::as_str),
         state("local_album_aliases", "kind", &AlbumAliasKind::ALL, AlbumAliasKind::as_str),
         state("local_album_artwork", "source", &ArtworkSource::ALL, ArtworkSource::as_str),
         state("local_album_external_identities", "decision_source", &DecisionSource::ALL, DecisionSource::as_str),

@@ -260,6 +260,24 @@ droppedneedle_kernel::sql! {
          WHERE ",
         crate::member_rows!("vm")
     ));
+    /// The songs the person does not see one by one, whatever their album.
+    pub(super) HIDDEN_SONGS = (concat!(
+        "SELECT hm.local_track_id FROM library_user_track_marks hm \
+         WHERE hm.user_id = :view_user AND ",
+        crate::mark_hides!("hm")
+    ));
+    /// Which of the tracks in `:track_ids` (JSON array) the person does not see
+    /// one by one, and whether each waits for an admin.
+    pub(super) SOUND_HIDDEN_AMONG = (concat!(
+        "SELECT hm.local_track_id AS track_id, hm.state = 'asked' AS asked \
+         FROM json_each(:track_ids) q CROSS JOIN library_user_track_marks hm \
+         ON hm.user_id = :view_user AND hm.local_track_id = q.value WHERE ",
+        crate::mark_hides!("hm")
+    ));
+    pub(super) row SoundHiddenTrackRow for [SOUND_HIDDEN_AMONG] {
+        track_id: String,
+        asked: bool,
+    }
     /// Where each album in JSON array `?1` stands in the caller's library.
     /// Where each album in `:album_ids` (JSON array) stands in `:view_user`'s
     /// library (`seen` and `asked` flags). Uses a named parameter so it never
@@ -413,6 +431,7 @@ pub(super) fn bench_seed(kept: Keep) -> String {
 fn keep(kept: Keep) -> &'static str {
     match kept {
         Keep::Everything => "",
-        Keep::Mine => concat!(" AND ", crate::view_sees_track!("t")),
+        Keep::Mine => concat!(" AND ", crate::view_sees_album!("t", "local_album_id")),
+        Keep::MineSongs => concat!(" AND ", crate::view_sees_track!("t")),
     }
 }

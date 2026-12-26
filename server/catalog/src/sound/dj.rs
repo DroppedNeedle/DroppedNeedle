@@ -426,7 +426,7 @@ async fn freeze_picks(
             };
             let mut scored: Vec<(f32, f32, usize)> = Vec::new();
             for (pos, track) in idx.tracks().iter().enumerate() {
-                if !allow.allows(track.album_idx)
+                if !allow.allows_track(track)
                     || excl.contains(&track.track_id)
                     || track.track_id == anc_owned
                     || skips_clone.is_rested(&track.track_id)
@@ -604,7 +604,7 @@ async fn deep_cut_picks(
             let mut normal: Vec<(f32, usize)> = Vec::new();
             let mut skits: Vec<(f32, usize)> = Vec::new();
             for (pos, track) in idx.tracks().iter().enumerate() {
-                if !allow.allows(track.album_idx)
+                if !allow.allows_track(track)
                     || track.album_idx == cur_track.album_idx
                     || excl.contains(&track.track_id)
                     || skips_clone.is_rested(&track.track_id)

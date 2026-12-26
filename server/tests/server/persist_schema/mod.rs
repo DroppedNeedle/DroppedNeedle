@@ -105,13 +105,13 @@ fn query_plan_lines(connection: &Connection, sql: &str) -> Vec<String> {
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 243);
+    assert_eq!(table_names(&connection).len(), 248);
     assert_eq!(
         scalar(
             &connection,
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger'"
         ),
-        112
+        117
     );
 
     let catalog: (i64, i64) = connection
@@ -611,6 +611,13 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("media_history_imports", "user_id", "auth_users", "CASCADE"),
     ("media_imported_listens", "user_id", "auth_users", "CASCADE"),
     ("media_navidrome_folder_preferences", "user_id", "auth_users", "CASCADE"),
+    ("acquire_unheld_songs", "local_track_id", "local_tracks", "CASCADE"),
+    ("acquire_wait_origins", "request_key, user_id", "acquire_album_waits", "CASCADE"),
+    ("library_track_moves", "local_track_id", "local_tracks", "CASCADE"),
+    ("library_user_partial_albums", "local_album_id", "local_albums", "CASCADE"),
+    ("library_user_partial_albums", "user_id", "auth_users", "CASCADE"),
+    ("library_user_track_marks", "local_track_id", "local_tracks", "CASCADE"),
+    ("library_user_track_marks", "user_id", "auth_users", "CASCADE"),
     ("media_playback_events", "user_id", "auth_users", "CASCADE"),
     ("media_scrobble_status", "user_id", "auth_users", "CASCADE"),
     ("media_scrobbler_links", "scrobbler_id", "media_scrobblers", "CASCADE"),
@@ -634,8 +641,8 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
 ];
 
 /// Every foreign key in the schema is listed in [`FOREIGN_KEYS`] with its
-/// ON DELETE action, the list names no other key, and no key sets an
-/// ON UPDATE action.
+/// ON DELETE action, the list names no other key, and only the listed one
+/// sets an ON UPDATE action.
 #[test]
 fn every_foreign_key_keeps_its_delete_action() {
     let connection = migrated();
@@ -667,9 +674,11 @@ fn every_foreign_key_keeps_its_delete_action() {
                 .push(column);
         }
         for (parent, columns, on_update, on_delete) in keys.into_values() {
+            // A wait's facts follow its key, which a Retry changes.
+            let follows = table == "acquire_wait_origins" && parent == "acquire_album_waits";
             assert_eq!(
                 on_update,
-                "NO ACTION",
+                if follows { "CASCADE" } else { "NO ACTION" },
                 "{table}({}) sets ON UPDATE; list it here first",
                 columns.join(", ")
             );

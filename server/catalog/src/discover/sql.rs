@@ -1117,7 +1117,7 @@ pub(super) fn mix_artist_tracks(rule: MineRule) -> String {
     rule.text(format!(
         "SELECT * FROM ({MIX_TRACK_SELECT}{}) WHERE artist_mbid IN (SELECT value FROM json_each(?1)) \
          OR album_artist_mbid IN (SELECT value FROM json_each(?1)) ORDER BY id",
-        rule.on("a", "id")
+        rule.on_track("t")
     ))
 }
 
@@ -1125,7 +1125,7 @@ pub(super) fn mix_artist_tracks(rule: MineRule) -> String {
 pub(super) fn mix_tracks_by_id(rule: MineRule) -> String {
     rule.text(format!(
         "SELECT * FROM ({MIX_TRACK_SELECT}{}) WHERE id IN (SELECT value FROM json_each(?1)) ORDER BY id",
-        rule.on("a", "id")
+        rule.on_track("t")
     ))
 }
 

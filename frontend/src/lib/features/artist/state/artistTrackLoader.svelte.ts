@@ -5,6 +5,7 @@ import {
 import type { QueueItem } from '$lib/features/player/playback/types';
 import type { SourceType } from '$lib/features/player/playback/types';
 import type { ReleaseGroup } from '$lib/features/album/queries/types';
+import { songsToPlay } from '$lib/features/library/state/place';
 import {
 	buildQueueItemsFromLocal,
 	buildRemoteQueueItems
@@ -55,7 +56,7 @@ async function fetchAlbumTracksForSource(
 		if (source === 'local') {
 			const match = await fetchLocalAlbumMatch(mbid, signal);
 			if (!match?.found || !match.tracks.length) return [];
-			return buildQueueItemsFromLocal(match.tracks, meta);
+			return buildQueueItemsFromLocal(songsToPlay(match.tracks), meta);
 		}
 		const match = await fetchRemoteAlbumMatch(source, mbid, hints, signal);
 		if (!match.found || !match.tracks.length) return [];

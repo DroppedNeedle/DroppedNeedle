@@ -9,6 +9,7 @@ import {
 	playlistTrackToQueueItem
 } from '$lib/features/player/playback/queueHelpers';
 import type { QueueItem, TrackView } from '$lib/features/player/playback/types';
+import { songsToPlay } from '$lib/features/library/state/place';
 import { playerStore } from '$lib/features/player/state/player.svelte';
 import { toPageTrack } from '$lib/features/playlists/queries/playlistV3Adapter';
 import { applyEffects, favoritesChanged, ratingsChanged } from '$lib/queries/effects';
@@ -124,7 +125,7 @@ async function resolvePlayableQueue(ref: DnEntityRef, signal?: AbortSignal): Pro
 				v3('/api/v3/library/albums/{id}/tracks', { path: { id }, query: { limit: 200 } }),
 				{ signal }
 			);
-			return buildDiscoveryQueueFromLocal(page.items as TrackView[]);
+			return buildDiscoveryQueueFromLocal(songsToPlay(page.items as TrackView[]));
 		}
 		case 'track': {
 			const albumId = ref.album_id ? validateId(ref.album_id) : null;

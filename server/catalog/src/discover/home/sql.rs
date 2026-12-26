@@ -196,7 +196,7 @@ fn marks(len: ListLen) -> String {
 /// `RECENT_ALBUMS`: binds the limit. An own library walks its rows by when
 /// each joined it, as its Recently added list does.
 pub(in crate::discover) fn recent_albums(rule: MineRule) -> String {
-    let text = if rule == MineRule::WalkOwn {
+    let text = if rule.is_own() {
         format!(
             "{HOME_ALBUM_COLUMNS}FROM library_user_albums mine \
              INDEXED BY idx_library_user_albums_changed \
@@ -255,7 +255,7 @@ pub(in crate::discover) fn top_artists(rule: MineRule) -> String {
              ORDER BY s.album_count_neg, s.folded_name, s.local_artist_id LIMIT ?1"
         );
     }
-    if rule == MineRule::WalkWhole {
+    if rule.is_whole() {
         return rule.text(format!(
             "WITH lim(n) AS (SELECT COALESCE(?1, 1000)), \
              removed_albums AS MATERIALIZED ( \
@@ -359,7 +359,7 @@ pub(super) fn genre_artists(rule: MineRule) -> String {
          FROM genre_credits gc JOIN local_artists ar ON ar.id = gc.local_artist_id \
          WHERE ar.retired_into_artist_id IS NULL \
          GROUP BY ar.id ORDER BY ar.display_name COLLATE NOCASE, ar.id LIMIT ?2",
-        rule.on("track", "local_album_id")
+        rule.on_track("track")
     ))
 }
 

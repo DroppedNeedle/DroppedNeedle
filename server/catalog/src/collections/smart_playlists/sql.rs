@@ -65,7 +65,7 @@ droppedneedle_kernel::sql! {
          FROM catalog_user_ratings ur INDEXED BY idx_catalog_user_ratings_user_kind_rating \
          CROSS JOIN local_tracks t ON t.id = ur.item_id AND t.availability = 'indexed' \
          CROSS JOIN local_albums a ON a.id = t.local_album_id AND a.retired_into_album_id IS NULL";
-    /// What follows the album's own test.
+    /// What follows the song's own test.
     fragment SMART_RATING_SUMMARY_TAIL = " LEFT JOIN local_album_artwork w \
            ON w.local_album_id = a.id AND w.source IN ('folder', 'embedded') \
          LEFT JOIN local_album_external_identities ae \
@@ -122,7 +122,7 @@ droppedneedle_kernel::sql! {
 pub fn smart_rating_summary(rule: MineRule) -> String {
     rule.text(format!(
         "{SMART_RATING_SUMMARY_HEAD}{}{SMART_RATING_SUMMARY_TAIL}",
-        rule.on("a", "id")
+        rule.on_track("t")
     ))
 }
 
@@ -139,6 +139,6 @@ pub fn artists_by_folded_name(rule: MineRule) -> String {
              SELECT 1 FROM local_track_artists lta \
              CROSS JOIN local_tracks lt ON lt.id = lta.local_track_id \
              WHERE lta.local_artist_id = a.id AND lt.availability = 'indexed'{} ))",
-        rule.on("lt", "local_album_id")
+        rule.on_track("lt")
     )
 }

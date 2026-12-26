@@ -160,7 +160,7 @@ impl<A: Choice, B: Choice, C: Choice, D: Choice, E: Choice> Choice for (A, B, C,
 }
 
 /// The most statements one family may make. A family over more is split.
-pub const MAX_COMBINATIONS: usize = 4096;
+pub const MAX_COMBINATIONS: usize = 8192;
 
 /// One statement of a family: the choices it was built for, as `Debug`
 /// writes them, and its text.

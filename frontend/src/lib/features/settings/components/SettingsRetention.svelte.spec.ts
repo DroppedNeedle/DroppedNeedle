@@ -18,7 +18,8 @@ const stored: AdvancedSettings = {
 	ignored_releases_retention_days: 365,
 	prefer_local_cover_art: true,
 	request_history_retention_days: 180,
-	store_prune_interval_hours: 6
+	store_prune_interval_hours: 6,
+	unheld_songs_retention_days: 0
 };
 
 describe('Retention', () => {
@@ -37,9 +38,16 @@ describe('Retention', () => {
 		await expect.element(interval).toHaveValue(6);
 		await expect.element(interval).toHaveAttribute('max', '168');
 
+		const unheld = page.getByRole('spinbutton', { name: 'Songs Nobody Has (days)' });
+		await expect.element(unheld).toHaveValue(0);
+		await unheld.fill('30');
 		await history.fill('90');
 		await page.getByRole('button', { name: 'Save' }).click();
 		await expect.element(page.getByText('Saved.', { exact: true })).toBeVisible();
-		expect(api.calls(SAVE)[0].body).toEqual({ ...stored, request_history_retention_days: 90 });
+		expect(api.calls(SAVE)[0].body).toEqual({
+			...stored,
+			request_history_retention_days: 90,
+			unheld_songs_retention_days: 30
+		});
 	});
 });

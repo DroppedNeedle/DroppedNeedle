@@ -7,7 +7,8 @@ use droppedneedle_library::{copy_of_group, named_group_guess, restricted_account
 /// playlist someone other than `?1` owns that `?1` may read (public or
 /// shared with them, as collections' `READABLE` reads it; the two change
 /// together), and that owner may play it: they are not restricted, or the
-/// album is `added` in their library.
+/// song is `added` in their library: its album is, and they have no mark
+/// against the song itself.
 macro_rules! in_others_playlist {
     ($track:literal, $album:literal) => {
         concat!(
@@ -21,10 +22,13 @@ macro_rules! in_others_playlist {
              WHERE pm.playlist_id = p.id AND pm.user_id = ?1)) \
              AND (NOT ",
             restricted_account!("o"),
-            " OR EXISTS (SELECT 1 FROM library_user_albums om WHERE om.user_id = o.id \
+            " OR (EXISTS (SELECT 1 FROM library_user_albums om WHERE om.user_id = o.id \
              AND om.local_album_id = ",
             $album,
-            " AND om.state = 'added')))"
+            " AND om.state = 'added') AND NOT EXISTS (SELECT 1 FROM library_user_track_marks ok \
+             WHERE ok.user_id = o.id AND ok.local_track_id = ",
+            $track,
+            "))))"
         )
     };
 }
@@ -65,9 +69,12 @@ droppedneedle_kernel::sql! {
     pub(super) TRACK_ALIAS_PLAY_INFO = "SELECT t.id, t.local_album_id, t.availability \
          FROM local_track_aliases x JOIN local_tracks t ON t.id = x.local_track_id \
          WHERE x.alias = ?1";
-    /// Playback rule arm 1: album `?2` is `added` in person `?1`'s library.
-    pub(super) MAY_PLAY_OWN_ALBUM = "SELECT 1 FROM library_user_albums \
-         WHERE user_id = ?1 AND local_album_id = ?2 AND state = 'added'";
+    /// Playback rule arm 1: track `?3` on album `?2` is `added` in person
+    /// `?1`'s library.
+    pub(super) MAY_PLAY_OWN_SONG = "SELECT 1 FROM library_user_albums \
+         WHERE user_id = ?1 AND local_album_id = ?2 AND state = 'added' \
+         AND NOT EXISTS (SELECT 1 FROM library_user_track_marks k \
+         WHERE k.user_id = ?1 AND k.local_track_id = ?3)";
     /// Playback rule arm 2a: the live Jam person `?1` is currently joined to
     /// at `?2` (ms), if any (`idx_catalog_jam_people_one_jam`).
     pub(super) USER_LIVE_JAM = "SELECT jp.jam_id FROM catalog_jam_people jp \
@@ -118,11 +125,11 @@ droppedneedle_kernel::sql! {
     /// B-tree: `local_track_aliases.alias` references `local_tracks(id)`, so
     /// an indexed track skips the alias table completely. One of three, each
     /// an indexed probe:
-    /// 1. the track's album is `added` in their own library;
+    /// 1. the song is `added` in their own library;
     /// 2. it is placed in the queue of the live Jam they are in;
     /// 3. it is in a playlist someone else owns that they may read (public
     ///    or shared with them), and that owner may play it: the owner is
-    ///    not restricted, or the album is `added` in theirs.
+    ///    not restricted, or the song is `added` in theirs.
     pub(super) MAY_PLAY = "SELECT j.value FROM json_each(?2) j \
          CROSS JOIN local_tracks orig ON orig.id = j.value \
          LEFT JOIN local_track_aliases x \
@@ -130,7 +137,8 @@ droppedneedle_kernel::sql! {
          LEFT JOIN local_tracks dest ON dest.id = x.local_track_id \
          WHERE EXISTS (SELECT 1 FROM library_user_albums m WHERE m.user_id = ?1 \
          AND m.local_album_id = COALESCE(dest.local_album_id, orig.local_album_id) \
-         AND m.state = 'added') \
+         AND m.state = 'added') AND NOT EXISTS (SELECT 1 FROM library_user_track_marks k \
+         WHERE k.user_id = ?1 AND k.local_track_id = COALESCE(dest.id, orig.id)) \
          OR EXISTS (SELECT 1 FROM catalog_jam_people jp \
          JOIN catalog_jams jj ON jj.id = jp.jam_id AND jj.expires_at > ?3 \
          JOIN catalog_jam_songs s ON s.jam_id = jj.id AND s.place IS NOT NULL \

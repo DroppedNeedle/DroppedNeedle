@@ -55,7 +55,8 @@
 	import FavoriteHeart from '$lib/features/library/components/FavoriteHeart.svelte';
 	import AlbumPlaceActions from './AlbumPlaceActions.svelte';
 	import PlaceMark from './PlaceMark.svelte';
-	import { mayPlay } from '$lib/features/library/state/place';
+	import SongPlaceActions from '$lib/features/library/components/SongPlaceActions.svelte';
+	import { mayPlay, songsToPlay } from '$lib/features/library/state/place';
 	import { createSetFavoriteMutation } from '$lib/features/library/queries/FavoriteMutations.svelte';
 	import { getDownloadAccessQuery } from '$lib/features/album/queries/DownloadAccessQuery.svelte';
 	import { createTrackPopularity } from '../state/trackPopularity.svelte';
@@ -96,6 +97,7 @@
 	} from '$lib/features/library/queries/LibraryMutations.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { artistHref, libraryAlbumHref } from '$lib/utils/entityRoutes';
+	import { trackCountLabel } from '$lib/utils/trackCount';
 
 	interface Props {
 		albumId: string;
@@ -118,7 +120,9 @@
 	);
 	const canForget = $derived(Boolean(album && !hasFiles && album.can_forget && authStore.isAdmin));
 	const playable = $derived(mayPlay(album?.place));
+	const playing = $derived(playable ? songsToPlay(tracks) : []);
 	let placeMenu = $state<{ items: () => MenuItem[] } | null>(null);
+	let songPlace = $state<SongPlaceActions>();
 	// The download buttons follow the admin's "Library downloads" setting.
 	const downloadAccessQuery = getDownloadAccessQuery(() => authStore.user?.id);
 	const downloadAllowed = $derived(downloadAccessQuery.data?.allowed === true);
@@ -160,8 +164,7 @@
 	);
 
 	function play(shuffle: boolean): void {
-		if (!playable) return;
-		const queue = buildDiscoveryQueueFromLocal(tracks);
+		const queue = buildDiscoveryQueueFromLocal(playing);
 		if (!queue.length) return;
 		playerStore.playQueue(withPlayedFrom(queue, { kind: 'album', id: albumId }), 0, shuffle);
 	}
@@ -210,7 +213,7 @@
 		const items = getTrackContextMenuItems(
 			{ position: track.track_number, disc_number: track.disc_number, title: track.title },
 			albumForMenu,
-			resolvedLocal,
+			playable && mayPlay(track.place) ? resolvedLocal : null,
 			null,
 			null,
 			null,
@@ -219,7 +222,8 @@
 			undefined,
 			shareLink.can ? () => void shareLink.share('track', track.id) : undefined,
 			verifiedTrackIds.has(track.id) ? () => (copiesTrackId = track.id) : undefined,
-			integrations.current.sound_analysis
+			integrations.current.sound_analysis,
+			songPlace?.items(track)
 		);
 		if (authStore.isAdmin) {
 			items.push({
@@ -430,7 +434,7 @@
 				<span class="opacity-50" aria-hidden="true">•</span>
 				<span>{album.year ?? 'Year unknown'}</span>
 				<span class="opacity-50" aria-hidden="true">•</span>
-				<span>{album.track_count} {album.track_count === 1 ? 'track' : 'tracks'}</span>
+				<span>{trackCountLabel(album.track_count, null, album.mine_track_count)}</span>
 				{#if album.total_duration_seconds}
 					<span class="opacity-50" aria-hidden="true">•</span>
 					<span>{formatTotalDurationSec(album.total_duration_seconds)}</span>
@@ -482,7 +486,7 @@
 							variant="primary"
 							icon={Play}
 							class="min-w-28 [&_svg]:fill-current"
-							disabled={!tracks.length}
+							disabled={!playing.length}
 							onclick={() => play(false)}
 						>
 							Play
@@ -494,6 +498,11 @@
 						title={album.title}
 						artist={album.artist_name}
 						place={album.place}
+						part={album.mine_track_count != null}
+						songsHere={album.release_group_mbid &&
+						(album.expected_track_count ?? 0) > album.track_count
+							? tracks.map((track) => track.id)
+							: []}
 					/>
 					{#if album.place === 'yours'}
 						<PlaceMark place="yours" long size="md" />
@@ -559,7 +568,7 @@
 								<AlbumSourceBar
 									sourceLabel="Local Files"
 									sourceColor="var(--color-accent)"
-									trackCount={tracks.length}
+									trackCount={playing.length}
 									totalTracks={tracks.length}
 									extraBadge={formatLabel}
 									onPlayAll={() => play(false)}
@@ -578,7 +587,8 @@
 							framed={false}
 							{playable}
 							notes={fileNotes}
-							getTrackMenuItems={playable ? getLocalTrackMenuItems : undefined}
+							onAddSong={album.place === 'yours' ? (trackId) => songPlace?.add(trackId) : undefined}
+							getTrackMenuItems={getLocalTrackMenuItems}
 							trackRatings={ratingsQuery.data?.tracks}
 							onRateTrack={(trackId, rating) =>
 								rate.mutate({ kind: 'track', itemId: trackId, rating })}
@@ -657,6 +667,10 @@
 			/>
 		{/if}
 		<AddToPlaylistModal bind:this={playlistModal} />
+		<SongPlaceActions
+			bind:this={songPlace}
+			album={{ id: album.id, title: album.title, songs: tracks }}
+		/>
 		<ShareLinkModal link={shareLink} />
 		{#if copiesTrackId}
 			<TrackCopiesDialog trackId={copiesTrackId} onclose={() => (copiesTrackId = '')} />

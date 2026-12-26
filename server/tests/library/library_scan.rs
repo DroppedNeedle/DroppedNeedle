@@ -6005,8 +6005,9 @@ async fn albums_a_retag_joins_are_not_followed() {
         assert_eq!(match_of(&rig, &one), matched("rel-1", "manual"), "{name}");
     }
 
-    // Chained moves in one window carry `added` holdings in file order,
-    // even when the middle album's id sorts below the first album's.
+    // Chained moves in one window take each person's own songs along and no
+    // others, whichever album's id sorts first: whoever had A has 01.flac on
+    // B, and never had 02.flac, which went on to C.
     {
         let mut rig = RegroupRig::new("scan-chained-holdings");
         let anchor_1 = vec!["a/91.flac".to_owned()];
@@ -6048,15 +6049,15 @@ async fn albums_a_retag_joins_are_not_followed() {
 
         assert_eq!(rig.album_of("a/01.flac"), id_b);
         assert_eq!(rig.album_of("a/02.flac"), id_c);
-        for (label, album) in [("B", &id_b), ("C", &id_c)] {
+        for (label, album, state) in [("B", &id_b, Some("added")), ("C", &id_c, None)] {
             assert_eq!(
                 rig.text(&format!(
                     "SELECT state FROM library_user_albums \
                      WHERE user_id = 'u1' AND local_album_id = '{album}'"
                 ))
                 .as_deref(),
-                Some("added"),
-                "chained scan move must carry added holding onto {label}"
+                state,
+                "what a chained scan move carries onto {label}"
             );
         }
     }

@@ -20,6 +20,7 @@ vi.mock('$lib/features/player/state/player.svelte', () => ({
 import LocalAlbumPage from './LocalAlbumPage.svelte';
 import { goto } from '$app/navigation';
 import { clearCoverRefresh } from '$lib/media/coverRefresh.svelte';
+import { playerStore } from '$lib/features/player/state/player.svelte';
 import { toastStore } from '$lib/stores/toast';
 import { applyEffects, ratingSharingChanged, ratingsChanged } from '$lib/queries/effects';
 import { withBasePath } from '$lib/utils/basePath';
@@ -134,7 +135,7 @@ describe('an album on the server, for a person whose adds wait', () => {
 			},
 			'DELETE /api/v3/me/library/albums': () => {
 				place = 'on_server';
-				return undefined;
+				return { removed: [{ album_id: album.id, whole: true, track_ids: [] }] };
 			}
 		});
 		// The switch waits adds only on an own library: a whole one adds and plays.
@@ -174,6 +175,200 @@ describe('an album on the server, for a person whose adds wait', () => {
 			.poll(() => toast.mock.calls.at(-1)?.[0])
 			.toEqual({ message: 'Removed from your library.', type: 'info', action: undefined });
 		toast.mockRestore();
+	});
+});
+
+describe('an album they have a part of', () => {
+	const song = (id: string, title: string, place: typeof track.place): typeof track => ({
+		...track,
+		id,
+		title,
+		place
+	});
+	const tracksPage = (items: (typeof track)[]) => ({
+		items,
+		total: items.length,
+		offset: 0,
+		limit: 100,
+		verified_track_ids: []
+	});
+
+	async function songMenu(title: string) {
+		await page
+			.getByRole('listitem')
+			.filter({ hasText: title })
+			.getByLabelText('More actions')
+			.click();
+	}
+
+	it('counts, plays and removes the songs they have, and adds one they lack', async () => {
+		const api = fakeLibrary({ downloadAllowed: true });
+		api.use({
+			'GET /api/v3/library/albums/{id}': { ...album, track_count: 3, mine_track_count: 2 },
+			'GET /api/v3/library/albums/{id}/tracks': tracksPage([
+				song('t-1', 'Opener', 'yours'),
+				song('t-2', 'Interlude', 'on_server'),
+				song('t-3', 'Closer', 'yours')
+			]),
+			'POST /api/v3/me/library/tracks': { tracks: [{ id: 't-2', place: 'yours' }] },
+			'DELETE /api/v3/me/library/tracks': { tracks: [{ id: 't-1', place: 'on_server' }] },
+			'POST /api/v3/me/library/albums': { albums: [{ id: album.id, place: 'yours' }] }
+		});
+		const played = vi.mocked(playerStore.playQueue);
+		played.mockClear();
+		const playedIds = () => played.mock.calls.at(-1)?.[0].map((item) => item.trackSourceId);
+		await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+
+		await expect.element(page.getByText('2 of 3 songs')).toBeVisible();
+		await page.getByRole('button', { name: 'Play', exact: true }).click();
+		expect(playedIds()).toEqual(['t-1', 't-3']);
+
+		// A song they lack plays from its own row, with the ones they have.
+		const lacked = page.getByRole('listitem').filter({ hasText: 'Interlude' });
+		await expect.element(lacked.getByText('On the server')).toBeVisible();
+		await page.getByRole('button', { name: 'Play Interlude' }).click();
+		expect(playedIds()).toEqual(['t-1', 't-2', 't-3']);
+		expect(played.mock.calls.at(-1)?.[1]).toBe(1);
+
+		await page.getByRole('button', { name: 'Add Interlude to your library' }).click();
+		await expect
+			.poll(() => api.calls('POST /api/v3/me/library/tracks').map((call) => call.body))
+			.toEqual([{ track_ids: ['t-2'] }]);
+
+		const toast = vi.spyOn(toastStore, 'show');
+		await songMenu('Opener');
+		await page.getByRole('menuitem', { name: 'Remove from my library' }).click();
+		await expect
+			.poll(() => api.calls('DELETE /api/v3/me/library/tracks').map((call) => call.body))
+			.toEqual([{ track_ids: ['t-1'] }]);
+		await expect
+			.poll(() => toast.mock.calls.at(-1)?.[0].message)
+			.toBe('Removed from your library.');
+		await toast.mock.calls.at(-1)?.[0].action?.run();
+		expect(api.calls('POST /api/v3/me/library/tracks').at(-1)?.body).toEqual({
+			track_ids: ['t-1']
+		});
+		toast.mockRestore();
+
+		await page.getByLabelText('More album actions').click();
+		await page.getByRole('menuitem', { name: 'Add the whole album' }).click();
+		await expect
+			.poll(() => api.calls('POST /api/v3/me/library/albums').map((call) => call.body))
+			.toEqual([{ album_ids: [album.id] }]);
+	});
+
+	it('takes the album out with its last song, and Undo puts back exactly that', async () => {
+		const api = fakeLibrary({ downloadAllowed: true });
+		const removed = [{ album_id: album.id, whole: false, track_ids: ['t-1'] }];
+		api.use({
+			'GET /api/v3/library/albums/{id}': { ...album, track_count: 2, mine_track_count: 1 },
+			'GET /api/v3/library/albums/{id}/tracks': tracksPage([
+				song('t-1', 'Opener', 'yours'),
+				song('t-2', 'Interlude', 'on_server')
+			]),
+			'DELETE /api/v3/me/library/albums': { removed },
+			'POST /api/v3/me/library/restore': { albums: [{ id: album.id, place: 'yours' }] }
+		});
+		const toast = vi.spyOn(toastStore, 'show');
+		await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+
+		await expect.element(page.getByText('Opener')).toBeVisible();
+		await songMenu('Opener');
+		await page.getByRole('menuitem', { name: 'Remove from my library' }).click();
+		await expect.element(page.getByText(/Opener is the last song of/)).toBeVisible();
+		await page.getByRole('button', { name: 'Remove album' }).click();
+		await expect
+			.poll(() => api.calls('DELETE /api/v3/me/library/albums').map((call) => call.body))
+			.toEqual([{ album_ids: [album.id] }]);
+		expect(api.calls('DELETE /api/v3/me/library/tracks')).toHaveLength(0);
+
+		await expect
+			.poll(() => toast.mock.calls.at(-1)?.[0].message)
+			.toBe('Removed from your library.');
+		await toast.mock.calls.at(-1)?.[0].action?.run();
+		expect(api.calls('POST /api/v3/me/library/restore').map((call) => call.body)).toEqual([
+			{ albums: removed }
+		]);
+		toast.mockRestore();
+	});
+
+	it('asks for a song they lack when their adds wait, and confirms a Remove without Undo', async () => {
+		const api = fakeLibrary({ downloadAllowed: true });
+		api.use({
+			'GET /api/v3/library/albums/{id}': { ...album, track_count: 4, mine_track_count: 2 },
+			'GET /api/v3/library/albums/{id}/tracks': tracksPage([
+				song('t-1', 'Opener', 'yours'),
+				song('t-2', 'Interlude', 'on_server'),
+				song('t-3', 'Closer', 'yours'),
+				song('t-4', 'Encore', 'waiting')
+			]),
+			'POST /api/v3/me/library/tracks': { tracks: [{ id: 't-2', place: 'waiting' }] },
+			'DELETE /api/v3/me/library/tracks': { tracks: [{ id: 't-1', place: 'on_server' }] }
+		});
+		signInAs('user', { adds_need_approval: true, library_mode: 'own' });
+		const toast = vi.spyOn(toastStore, 'show');
+		await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+
+		await expect.element(page.getByRole('button', { name: 'Play Interlude' })).toBeDisabled();
+		await expect.element(page.getByRole('button', { name: 'Play Encore' })).toBeDisabled();
+		await page.getByRole('button', { name: 'Ask to add Interlude to your library' }).click();
+		await expect
+			.poll(() => toast.mock.calls.at(-1)?.[0])
+			.toEqual({ message: 'Waiting for approval.', type: 'info' });
+
+		await songMenu('Opener');
+		await page.getByRole('menuitem', { name: 'Remove from my library' }).click();
+		await expect
+			.element(page.getByRole('dialog').getByText("Adding it back will need an admin's approval."))
+			.toBeVisible();
+		expect(api.calls('DELETE /api/v3/me/library/tracks')).toHaveLength(0);
+		await page.getByRole('dialog').getByRole('button', { name: 'Remove', exact: true }).click();
+		await expect
+			.poll(() => toast.mock.calls.at(-1)?.[0])
+			.toEqual({ message: 'Removed from your library.', type: 'info', action: undefined });
+
+		await songMenu('Encore');
+		await page.getByRole('menuitem', { name: 'Cancel ask' }).click();
+		await expect
+			.poll(() => api.calls('DELETE /api/v3/me/library/tracks').at(-1)?.body)
+			.toEqual({ track_ids: ['t-4'] });
+		toast.mockRestore();
+	});
+
+	it('offers only the songs that are here when the copy on the server is short', async () => {
+		const api = fakeLibrary({ downloadAllowed: true });
+		const short = {
+			...album,
+			release_group_mbid: 'rg-1',
+			place: 'on_server' as const,
+			track_count: 2
+		};
+		api.use({
+			'GET /api/v3/library/albums/{id}': { ...short, expected_track_count: 9 },
+			'GET /api/v3/library/albums/{id}/tracks': tracksPage([
+				song('t-1', 'Opener', 'on_server'),
+				song('t-2', 'Interlude', 'on_server')
+			]),
+			'POST /api/v3/me/library/tracks': {
+				tracks: [
+					{ id: 't-1', place: 'yours' },
+					{ id: 't-2', place: 'yours' }
+				]
+			}
+		});
+		const view = await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+
+		await expect.element(page.getByRole('button', { name: 'Add to my library' })).toBeVisible();
+		await page.getByRole('button', { name: 'Add only the 2 songs here' }).click();
+		await expect
+			.poll(() => api.calls('POST /api/v3/me/library/tracks').map((call) => call.body))
+			.toEqual([{ track_ids: ['t-1', 't-2'] }]);
+		view.unmount();
+
+		api.use({ 'GET /api/v3/library/albums/{id}': { ...short, expected_track_count: 2 } });
+		await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+		await expect.element(page.getByRole('button', { name: 'Add to my library' })).toBeVisible();
+		expect(page.getByRole('button', { name: /Add only/ }).elements()).toHaveLength(0);
 	});
 });
 

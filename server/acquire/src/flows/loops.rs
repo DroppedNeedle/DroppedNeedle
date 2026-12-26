@@ -45,6 +45,7 @@ use droppedneedle_kernel::runtime_config::secret_sections::AdvancedSettings;
 use droppedneedle_kernel::runtime_config::sections::{
     DownloadPolicy, EditionPreferences, UserPreferences, WantedWatcher,
 };
+use droppedneedle_library::removal::Mutations;
 
 /// Wanted-watcher sweep cadence in seconds.
 pub const WANTED_INTERVAL: Duration = Duration::from_secs(900);
@@ -1276,6 +1277,9 @@ pub struct PruneSettings {
     pub retention_days: u64,
     /// Hours between prunes.
     pub interval_hours: u64,
+    /// Days until a song nobody has any more goes to the recycle bin;
+    /// `None` keeps them all.
+    pub unheld_days: Option<u64>,
 }
 
 impl PruneSettings {
@@ -1284,6 +1288,10 @@ impl PruneSettings {
         Self {
             retention_days: crate::settings::clamp_u64(section.request_history_retention_days),
             interval_hours: crate::settings::clamp_u64(section.store_prune_interval_hours),
+            unheld_days: Some(crate::settings::clamp_u64(
+                section.unheld_songs_retention_days,
+            ))
+            .filter(|days| *days > 0),
         }
     }
 }
@@ -1300,6 +1308,8 @@ pub struct PruneDeps {
     pub watches: WantedStore,
     /// Manual album searches.
     pub search_jobs: JobStore,
+    /// Moves songs nobody has any more to the recycle bin.
+    pub albums: Mutations,
 }
 
 /// What one prune removed.
@@ -1317,6 +1327,8 @@ pub struct PruneSummary {
     pub new_release_feed: u64,
     /// Old terminal drop-import jobs deleted.
     pub drop_import_jobs: u64,
+    /// Songs nobody had any more moved to the recycle bin.
+    pub unheld_songs: u64,
 }
 
 /// One prune at `now`: terminal requests and stopped or fulfilled watches
@@ -1332,9 +1344,8 @@ pub async fn prune_tick(now: i64, deps: &PruneDeps) -> Result<PruneSummary, Requ
     let Some(section) = deps.settings.read() else {
         return Ok(PruneSummary::default());
     };
-    let days = PruneSettings::from_section(&section)
-        .retention_days
-        .clamp(30, 3650);
+    let settings = PruneSettings::from_section(&section);
+    let days = settings.retention_days.clamp(30, 3650);
     let cutoff = u64::try_from(now)
         .unwrap_or(0)
         .saturating_sub(days * 86_400);
@@ -1348,6 +1359,7 @@ pub async fn prune_tick(now: i64, deps: &PruneDeps) -> Result<PruneSummary, Requ
     let retention = super::retention::prune_operational_history(&deps.db, now)
         .await
         .map_err(|cause| RequestsError::internal(&cause.to_string()))?;
+    let unheld_songs = super::unheld::recycle_unheld(deps, settings.unheld_days, now).await?;
     Ok(PruneSummary {
         requests,
         watches,
@@ -1355,6 +1367,7 @@ pub async fn prune_tick(now: i64, deps: &PruneDeps) -> Result<PruneSummary, Requ
         orphaned_download_attempts: retention.orphaned_download_attempts,
         new_release_feed: retention.new_release_feed,
         drop_import_jobs: retention.drop_import_jobs,
+        unheld_songs,
     })
 }
 
