@@ -66,6 +66,9 @@ const INCOMING_DIR: &str = "_incoming";
 /// How one item's run ended.
 pub(super) enum Ran {
     Done,
+    /// Its files name several albums: each is an item of its own now, still
+    /// to run.
+    Split(Vec<(i64, extract::Unit)>),
     /// The database closed for a shutdown; the job goes no further.
     Stopped,
 }

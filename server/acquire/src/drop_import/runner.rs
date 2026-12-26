@@ -1,6 +1,6 @@
 //! Drop-import job runner, stale-upload sweep, folder execution, and album organisation.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use super::extract;
@@ -185,15 +185,22 @@ impl DropImports {
             .add_items(&job.id, units.iter().map(item_paths).collect())
             .await
             .map_err(|error| error.to_string())?;
-        let items: Vec<_> = ids.into_iter().zip(units).collect();
+        let mut items: VecDeque<_> = ids.into_iter().zip(units).collect();
         self.publish(job.user_id.as_deref(), &job.id);
-        let count = items.len();
-        for (id, unit) in items {
+        let mut count = 0;
+        while let Some((id, unit)) = items.pop_front() {
+            count += 1;
             match self
                 .process_item(job, id, &unit.folder_name, unit.files)
                 .await
             {
                 Ok(Ran::Done) => {}
+                Ok(Ran::Split(parts)) => {
+                    count -= 1;
+                    for part in parts.into_iter().rev() {
+                        items.push_front(part);
+                    }
+                }
                 // Nothing more is written and nothing is tidied: the files
                 // stay staged for the next start's sweep.
                 Ok(Ran::Stopped) => return Ok(None),
@@ -262,6 +269,11 @@ impl DropImports {
         }
         match identify::identify(library.as_ref(), &landing, folder).await {
             Outcome::Matched(summary) => {
+                if identify::holds_another_album(&landing, &summary)
+                    && let Some((tagged, rest)) = identify::parts_by_album(&landing)
+                {
+                    return self.split_upload(&item, folder, tagged, rest).await;
+                }
                 let organised = self
                     .organise(
                         job,
@@ -321,6 +333,42 @@ impl DropImports {
             Outcome::Closed => return Ok(Ran::Stopped),
         }
         Ok(Ran::Done)
+    }
+
+    /// Queue an upload's folder that matched one album but holds songs of
+    /// another as the albums its files' tags name, so none is filed beside
+    /// the match as an extra.
+    async fn split_upload(
+        &self,
+        item: &ItemRecord,
+        folder: &str,
+        tagged: Vec<Vec<&Path>>,
+        rest: Option<Vec<&Path>>,
+    ) -> Result<Ran, String> {
+        let units: Vec<extract::Unit> = tagged
+            .into_iter()
+            .chain(rest)
+            .map(|files| extract::Unit {
+                folder_name: folder.to_owned(),
+                files: files.into_iter().map(Path::to_path_buf).collect(),
+            })
+            .collect();
+        let parts: Vec<super::store::SplitPart> = units
+            .iter()
+            .map(|unit| super::store::SplitPart {
+                files: item_paths(unit).1,
+                folder_name: None,
+            })
+            .collect();
+        let Some(ids) = self
+            .store
+            .split_item(item.id, &parts)
+            .await
+            .map_err(|error| error.to_string())?
+        else {
+            return Ok(Ran::Done);
+        };
+        Ok(Ran::Split(ids.into_iter().zip(units).collect()))
     }
 
     /// Run one album of the import folder `folder` (its real path, checked
