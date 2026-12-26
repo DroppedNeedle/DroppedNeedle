@@ -42,6 +42,10 @@ pub enum QueueError {
 pub const SETTINGS_UNREADABLE: &str =
     "Download settings can't be read. Save Settings, Sources again.";
 
+/// Settled tasks hidden per Clear write: each write is one short foreground
+/// turn, inside the request-path budget (`contracts/database.md`).
+const CLEAR_HISTORY_CHUNK: usize = 500;
+
 fn unavailable(error: impl std::fmt::Display) -> QueueError {
     QueueError::Unavailable(error.to_string())
 }
@@ -205,10 +209,12 @@ impl DownloadQueue {
     }
 
     /// Hide the viewer's settled tasks that will not run again from the
-    /// Downloads page (`DownloadStore::clear_history`), either for one album
-    /// when `release_group_mbid` is given or for the whole queue otherwise;
-    /// nothing is deleted. While the download settings do not read, nothing
-    /// is hidden: which failures still retry cannot be told.
+    /// Downloads page (`DownloadStore::clear_history_candidates` and
+    /// `hide_history_tasks`), either for one album when `release_group_mbid`
+    /// is given or for the whole queue otherwise; nothing is deleted. The
+    /// list is read first and hidden in bounded foreground writes, so a long
+    /// history still finishes. While the download settings do not read,
+    /// nothing is hidden: which failures still retry cannot be told.
     pub async fn clear(
         &self,
         viewer: &Viewer,
@@ -222,19 +228,31 @@ impl DownloadQueue {
         let owner = viewer.owner_filter().map(str::to_owned);
         let release_group_mbid = release_group_mbid.map(str::to_owned);
         let clock = self.journal.db().clock().clone();
-        let cleared = self
+        let now = crate::db::unix_secs_f64(clock.as_ref());
+        let candidates = self
             .journal
-            .run_foreground("downloads.clear", move |store| {
-                store.clear_history(
+            .read_long("downloads.clear", move |store| {
+                store.clear_history_candidates(
                     owner.as_deref(),
                     release_group_mbid.as_deref(),
                     i64::from(policy.auto_retry_max()),
                     |task| will_auto_retry(&policy, task, false).is_some(),
-                    crate::db::unix_secs_f64(clock.as_ref()),
                 )
             })
             .await
             .map_err(unavailable)?;
+        let mut cleared = 0;
+        for chunk in candidates.chunks(CLEAR_HISTORY_CHUNK) {
+            let task_ids = chunk.to_vec();
+            let hidden = self
+                .journal
+                .run_foreground("downloads.clear", move |store| {
+                    store.hide_history_tasks(&task_ids, now)
+                })
+                .await
+                .map_err(unavailable)?;
+            cleared += hidden;
+        }
         if cleared > 0 {
             tracing::info!(user_id = %viewer.user_id, cleared, "downloads hidden by clear");
         }

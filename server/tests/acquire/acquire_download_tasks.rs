@@ -1495,6 +1495,76 @@ async fn clear_refuses_while_the_download_settings_do_not_read() {
     assert_eq!((task_count(journal.db()), hidden), (4, 0), "nothing hidden");
 }
 
+// Clearing a long history hides every settled task across several short
+// foreground writes: one write over the whole history outlasts the
+// request-path budget and rolls back, leaving the whole page unchanged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clear_hides_a_long_history_in_bounded_writes() {
+    use droppedneedle_kernel::db::{Budget, DbConfig, LaneLimits, open_runtime};
+
+    const TASKS: usize = 20_000;
+    let dir = crate::common::ScratchDir::new("clear-long-history");
+    let path = dir.join("journal.db");
+    crate::common::migrated_db(&path);
+    let clock = Arc::new(droppedneedle_kernel::clock::SystemClock);
+    let runtime = open_runtime(
+        &DbConfig::new(&path, clock.clone()).with_lane_limits(LaneLimits {
+            foreground: Budget {
+                warn: Duration::from_millis(20),
+                abort: Duration::from_millis(100),
+            },
+            background: Budget {
+                warn: Duration::from_secs(10),
+                abort: Duration::from_secs(60),
+            },
+            ..LaneLimits::default()
+        }),
+    )
+    .await
+    .expect("runtime opens");
+    let db = AcquireDb::new(runtime.db().clone(), clock);
+    db.add_user("u-ada", "Ada", "user").await.unwrap();
+    let journal = Arc::new(Journal::new(db.clone(), quiet_ticks()));
+    let now_ms = (now_f64() * 1000.0) as i64;
+    db.write_background("test.seed", move |tx| {
+        let mut insert = tx.prepare(
+            "INSERT INTO download_tasks (id, user_id, release_group_mbid, artist_name, \
+               album_title, status, created_at, completed_at, updated_at, retry_count, origin) \
+             VALUES (?1, 'u-ada', ?2, 'artist', 'album', 'failed', ?3, ?3, ?3, 99, 'user')",
+        )?;
+        for n in 0..TASKS {
+            insert.execute(rusqlite::params![
+                format!("large-{n:05}"),
+                format!("rg-large-{n:05}"),
+                now_ms,
+            ])?;
+        }
+        Ok(())
+    })
+    .await
+    .expect("seed");
+    let settings = droppedneedle_acquire::test_support::scratch_settings(&dir.join("settings"))
+        .expect("settings open");
+    let (worker, _) = worker_over(
+        &db,
+        journal.clone(),
+        &settings,
+        dir.join("staging").join("slskd"),
+        Arc::new(FixedAlbums::default()),
+        None,
+        droppedneedle_kernel::events::EventHub::new(),
+    )
+    .await;
+    let (status, body) = send_to(worker, post("/api/v3/downloads/clear", USER)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["cleared"].as_u64(), Some(TASKS as u64), "{body}");
+    let hidden: i64 = db.db().one(
+        "SELECT COUNT(*) FROM download_tasks WHERE cleared_at IS NOT NULL",
+        [],
+    );
+    assert_eq!(hidden, TASKS as i64, "every settled task is hidden");
+}
+
 // A settled task's file counts say what landed, not what the last poll
 // saw: the files imported, out of those plus what is still missing.
 // A task that imported nothing keeps its poll's counts.
