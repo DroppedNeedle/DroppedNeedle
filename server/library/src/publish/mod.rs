@@ -146,7 +146,7 @@ pub use undo::{BaselineRestorePlan, UndoItem, UndoPlan, plan_baseline_restore, p
 pub const HIDDEN_PREFIX: &str = ".droppedneedle-management-";
 
 /// Maximum catalog subjects planned per transaction batch.
-pub const MAX_PLAN_SUBJECTS: usize = 500;
+pub const MAX_PLAN_SUBJECTS: usize = 1000;
 
 /// Maximum recoverable bundles at startup before mutable runtime
 /// refuses to start.

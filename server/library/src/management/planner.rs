@@ -2625,7 +2625,7 @@ fn commit_claimed_bundle(
 }
 
 /// Most files one album's ReplayGain analysis covers.
-const MAX_REPLAYGAIN_TRACKS: usize = 500;
+const MAX_REPLAYGAIN_TRACKS: usize = 1000;
 
 /// Measure the album's ReplayGain when the profile writes it and some file
 /// needs it. A file with a stored measurement of its current bytes uses it;
