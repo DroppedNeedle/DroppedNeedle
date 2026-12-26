@@ -1092,6 +1092,23 @@ async fn a_leftover_that_changed_is_looked_at_again() {
     .expect("looked at again and listed");
     assert_ne!(again.id, first.id, "the old row went");
     assert!(odd.is_file());
+
+    // One held before folders were split into albums and songs gets one look
+    // by those rules, and no more.
+    rig.acquire
+        .db
+        .write("test.older_hold", |tx| {
+            Ok(tx.execute("UPDATE acquire_held_entries SET retry_tries = 1", [])?)
+        })
+        .await
+        .expect("an older hold");
+    let mut looks = vec![again.id];
+    for _ in 0..2 {
+        rig.pass().await;
+        let entries = rig.acquire.held.list(&admin(), None, None, false).await;
+        looks.push(listed(entries.expect("list")).expect("still listed").id);
+    }
+    assert!(looks[0] != looks[1] && looks[1] == looks[2], "{looks:?}");
 }
 
 /// Switching the import folder leaves the old one's leftover as it is: a

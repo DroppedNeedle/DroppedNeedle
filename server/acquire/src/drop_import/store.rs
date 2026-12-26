@@ -585,7 +585,8 @@ impl DropStore {
     /// working on or has still to remove and every file an open entry of the
     /// held list holds there, become one job, read and written in one
     /// transaction so nothing is queued twice. A held file that changed since
-    /// it was listed is not the file a person was shown: while nobody acts on
+    /// it was listed is not the file a person was shown, and one left before
+    /// folders were split gets one look by those rules: while nobody acts on
     /// its entry, its row goes and the file is new work. Answers how many
     /// albums were queued.
     pub async fn queue_folder(
@@ -601,7 +602,8 @@ impl DropStore {
             .write_background("drop_import.queue_folder", move |tx| {
                 let now = clock.now_ms();
                 let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
-                let mut changed: Vec<(i64, i64)> = Vec::new();
+                let mut again: std::collections::BTreeMap<i64, Vec<i64>> =
+                    std::collections::BTreeMap::new();
                 {
                     let mut statement = tx.prepare(sql::FOLDER_TAKEN.text())?;
                     let rows =
@@ -611,7 +613,7 @@ impl DropStore {
                             serde_json::from_str::<Vec<String>>(&paths?).unwrap_or_default(),
                         );
                     }
-                    type Held = (i64, i64, String, Option<i64>, Option<i64>, bool);
+                    type Held = (i64, i64, String, Option<i64>, Option<i64>, bool, bool);
                     let mut statement = tx.prepare(crate::held::sql::IMPORT_FOLDER_HELD.text())?;
                     let rows = statement.query_map(params![folder], |row| {
                         Ok::<Held, _>((
@@ -621,28 +623,29 @@ impl DropStore {
                             row.get(3)?,
                             row.get(4)?,
                             row.get(5)?,
+                            row.get(6)?,
                         ))
                     })?;
                     for row in rows {
-                        let (file_id, entry_id, path, size, modified, waiting) = row?;
+                        let (file_id, entry_id, path, size, modified, waiting, look) = row?;
                         let differs = match (size, modified, listed.get(&path)) {
                             (Some(size), Some(modified), Some(now_is)) => {
                                 (size, modified) != *now_is
                             }
                             _ => false,
                         };
-                        if differs && waiting {
-                            changed.push((entry_id, file_id));
+                        if (differs || look) && waiting && listed.contains_key(&path) {
+                            again.entry(entry_id).or_default().push(file_id);
                         } else {
                             taken.insert(path);
                         }
                     }
                 }
                 let rows = HeldRows::new(tx);
-                for (entry_id, file_id) in changed {
+                for (entry_id, file_ids) in again {
                     rows.resolve(
                         entry_id,
-                        &[file_id],
+                        &file_ids,
                         crate::held::store::FileState::Discarded,
                         now,
                     )?;
