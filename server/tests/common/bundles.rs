@@ -9,6 +9,7 @@ use droppedneedle_acquire::flows::seams::{FlowEvent, TickSink};
 use droppedneedle_acquire::landing::library::LibraryLanding;
 use droppedneedle_acquire::landing::ports::LandingLibrary;
 use droppedneedle_acquire::plugin_events::FlowTicks;
+use droppedneedle_acquire::target::lookup::AlbumLookup;
 use droppedneedle_acquire::wiring::{AcquirePorts, AcquireStores};
 use droppedneedle_auth::users::UsersDeps;
 use droppedneedle_catalog::artwork::warm::CoverWarm;
@@ -162,6 +163,48 @@ pub fn acquire_hosted(
     landing: Arc<dyn LandingLibrary>,
     plugins: Arc<PluginHost>,
 ) -> AcquireSetup {
+    acquire_over(
+        platform,
+        users,
+        library,
+        collections,
+        landing,
+        plugins,
+        None,
+    )
+}
+
+/// As [`acquire_landing_at`], with a recording's releases read from
+/// `albums`.
+pub fn acquire_knowing(
+    platform: &Platform,
+    users: UsersDeps,
+    library: &LibrarySetup,
+    collections: &Stores,
+    landing: Arc<dyn LandingLibrary>,
+    albums: Arc<dyn AlbumLookup>,
+) -> AcquireSetup {
+    let plugins = idle_host(platform, library.core.clone());
+    acquire_over(
+        platform,
+        users,
+        library,
+        collections,
+        landing,
+        plugins,
+        Some(albums),
+    )
+}
+
+fn acquire_over(
+    platform: &Platform,
+    users: UsersDeps,
+    library: &LibrarySetup,
+    collections: &Stores,
+    landing: Arc<dyn LandingLibrary>,
+    plugins: Arc<PluginHost>,
+    albums: Option<Arc<dyn AlbumLookup>>,
+) -> AcquireSetup {
     let outbound = super::closed_outbound();
     let providers = Arc::new(Providers::build(
         platform,
@@ -182,10 +225,12 @@ pub fn acquire_hosted(
         AcquirePorts {
             library: landing,
             edition_plans: Arc::new(crate::common::library::operations(library)),
-            album_lookup: Arc::new(droppedneedle_acquire::target::lookup::live_albums(
-                &providers,
-                mb_source.clone(),
-            )),
+            album_lookup: albums.unwrap_or_else(|| {
+                Arc::new(droppedneedle_acquire::target::lookup::live_albums(
+                    &providers,
+                    mb_source.clone(),
+                ))
+            }),
             release_poll: Arc::new(droppedneedle_acquire::search::live_release_poll(
                 &providers, mb_source,
             )),

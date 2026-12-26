@@ -45,6 +45,8 @@ pub struct FixedAlbums {
     pub releases: HashMap<String, AlbumRelease>,
     /// Release-group MBID to its first release date.
     pub first_release_dates: HashMap<String, String>,
+    /// The recording MusicBrainz does not answer for now.
+    pub unanswered: std::sync::Mutex<Option<String>>,
 }
 
 impl AlbumLookup for FixedAlbums {
@@ -53,7 +55,12 @@ impl AlbumLookup for FixedAlbums {
         recording_mbid: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<Option<Vec<ReleaseCandidate>>, LookupError>> + Send + 'a>>
     {
-        Box::pin(async move { Ok(self.recordings.get(recording_mbid).cloned()) })
+        Box::pin(async move {
+            if self.unanswered.lock().expect("outage").as_deref() == Some(recording_mbid) {
+                return Err(LookupError("no answer".to_owned()));
+            }
+            Ok(self.recordings.get(recording_mbid).cloned())
+        })
     }
 
     fn release<'a>(

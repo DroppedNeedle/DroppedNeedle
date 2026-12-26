@@ -233,6 +233,13 @@ droppedneedle_kernel::sql! {
              SET retry_tries = MAX(retry_tries, 1) \
              WHERE id = (SELECT entry_id FROM acquire_held_files \
                  WHERE id = ?1 AND root IN ('drop', 'import'))";
+    /// Entry `?1`, when the import folder left it, was left by the rules
+    /// that split a folder into its albums and songs: it never waits for a
+    /// look by them.
+    pub(super) MARK_SPLIT = "UPDATE acquire_held_entries \
+             SET retry_tries = MAX(retry_tries, 2) WHERE id = ?1 \
+             AND EXISTS (SELECT 1 FROM acquire_held_files WHERE entry_id = ?1 \
+                 AND root = 'import' AND reason IN ('no_album_match', 'too_many_files'))";
     /// Whether entry `?1` still has a file retried by itself, and its
     /// tries so far.
     pub(super) RETRY_STATE = "SELECT EXISTS (SELECT 1 FROM acquire_held_files f \
@@ -245,11 +252,15 @@ droppedneedle_kernel::sql! {
     /// Entries an action had claimed.
     pub(super) PLACING_ENTRIES = ENTRY_ROW + " WHERE state = 'placing' ORDER BY id";
     /// Every file of import folder `?1` (root `import`) an open entry still
-    /// holds, as listed, and whether its entry waits for a person (rather
-    /// than being acted on): the import folder leaves them where they are.
-    /// Leftovers of another folder neither hold nor lose a path here.
+    /// holds, as listed, whether its entry waits for a person (rather
+    /// than being acted on): the import folder leaves them where they are,
+    /// and whether it was left before [`MARK_SPLIT`]'s rules, so it gets one
+    /// look by them. Leftovers of another folder neither hold nor lose a
+    /// path here.
     pub(crate) IMPORT_FOLDER_HELD = "SELECT f.id, f.entry_id, f.path, f.file_size, \
-             f.file_modified_at, e.state = 'held' FROM acquire_held_files f \
+             f.file_modified_at, e.state = 'held', e.retry_tries < 2 \
+                 AND f.reason IN ('no_album_match', 'too_many_files') \
+             FROM acquire_held_files f \
              JOIN acquire_held_entries e ON e.id = f.entry_id \
              JOIN drop_import_items i ON i.id = e.drop_item_id \
              JOIN drop_import_jobs j ON j.id = i.job_id \

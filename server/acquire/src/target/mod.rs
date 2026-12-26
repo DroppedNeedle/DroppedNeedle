@@ -24,14 +24,17 @@ pub mod soulseek;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use droppedneedle_library::matching::decide::COMPLETE_TRACK;
 use droppedneedle_library::matching::model::is_video_format;
+use droppedneedle_library::matching::score::{NAME_GATE, SAME_MASTER_SECS};
+use droppedneedle_library::matching::strings::{artist_dist, artist_subset, string_dist};
 
-use self::lookup::{AlbumLookup, AlbumRelease};
+use self::lookup::{AlbumLookup, AlbumRelease, ReleaseCandidate};
 use self::reasons::TrackReason;
 use super::downloads::journal::Journal;
 use super::downloads::plan::{ExpectedTrack, TaskPlan, TrackAlbum, TrackPosition};
 use super::downloads::store::{TaskDetails, TaskRow, TrackAlbumColumns};
-use super::edition::{EditionBasis, EditionMode, chosen_edition, library_holds};
+use super::edition::{ChosenEdition, EditionBasis, EditionMode, chosen_edition, library_holds};
 use super::requests::ledger::{RequestRecord, WantedWatch};
 use crate::dispatch::DispatchOrigin;
 use crate::usenet::policy::QualityTier;
@@ -41,6 +44,9 @@ use droppedneedle_providers::RequestPriority;
 
 /// Release lookups tried for one recording before giving up on an album.
 const MAX_RELEASES_TRIED: usize = 4;
+
+/// Recordings heard in one loose song whose releases are read, at most.
+const MAX_RECORDINGS_HEARD: usize = 3;
 
 /// The single track a track task wants.
 #[derive(Debug, Clone, PartialEq)]
@@ -102,6 +108,41 @@ pub enum TargetError {
     Unavailable(TrackReason),
     /// Our side failed: the journal, or a plan that does not read.
     LocalFault(String),
+}
+
+/// A song no album names, as its tags and header give it.
+#[derive(Debug, Clone, Copy)]
+pub struct LooseSong<'a> {
+    pub title: &'a str,
+    pub artist: &'a str,
+    /// Its length when it was measured, never an estimate.
+    pub seconds: Option<f64>,
+}
+
+impl LooseSong<'_> {
+    /// Whether `release` is by the song's artist and lists one of the
+    /// recordings `heard` in it under its title and at its length.
+    fn is_on(&self, release: &AlbumRelease, heard: &[String]) -> bool {
+        (artist_dist(self.artist, &release.artist) <= NAME_GATE
+            || artist_subset(self.artist, &release.artist))
+            && release.tracks.iter().any(|track| {
+                heard.contains(&track.recording_mbid)
+                    && string_dist(self.title, &track.title) <= COMPLETE_TRACK
+                    && track.duration_seconds.is_none_or(|expected| {
+                        self.seconds
+                            .is_some_and(|seconds| (seconds - expected).abs() <= SAME_MASTER_SECS)
+                    })
+            })
+    }
+}
+
+/// The album a loose song belongs on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SongAlbum {
+    pub release_group_mbid: String,
+    pub title: String,
+    /// The credited album artist.
+    pub artist: String,
 }
 
 /// The album page's edition could not be read.
@@ -667,20 +708,7 @@ impl Targets {
             None => return Ok(lone(TrackReason::RecordingUnknown)),
             Some(candidates) => candidates,
         };
-        let mut library = HashMap::new();
-        for group in choose::groups_to_check(&candidates) {
-            match chosen_edition(self.journal.db().db(), &group).await {
-                Ok(Some(edition)) => {
-                    library.insert(group, edition);
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    return Err(TargetError::LocalFault(format!(
-                        "read the library edition: {error}"
-                    )));
-                }
-            }
-        }
+        let library = self.library_editions(&candidates).await?;
         let order = choose::release_order(&candidates, &library, details.release_mbid.as_deref());
         for (release_mbid, basis) in order.into_iter().take(MAX_RELEASES_TRIED) {
             let Some(release) = lookup.release(&release_mbid).await.map_err(unavailable)? else {
@@ -704,6 +732,75 @@ impl Targets {
                 .await;
         }
         Ok(lone(TrackReason::NoAlbumForRecording))
+    }
+
+    /// The editions the library keeps of the albums `candidates` are on.
+    async fn library_editions(
+        &self,
+        candidates: &[ReleaseCandidate],
+    ) -> Result<HashMap<String, ChosenEdition>, TargetError> {
+        let mut library = HashMap::new();
+        for group in choose::groups_to_check(candidates) {
+            match chosen_edition(self.journal.db().db(), &group).await {
+                Ok(Some(edition)) => {
+                    library.insert(group, edition);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    return Err(TargetError::LocalFault(format!(
+                        "read the library edition: {error}"
+                    )));
+                }
+            }
+        }
+        Ok(library)
+    }
+
+    /// The album `song` belongs on when only its sound names it, `heard`
+    /// being the recordings AcoustID hears in it: the album a request for
+    /// it would take, an edition the library keeps first, else the artist's
+    /// own ([`choose::own_releases`]). It must list one of the recordings
+    /// under the song's own title and at its length, and be by its artist:
+    /// the tags and the sound prove it together, never one alone.
+    pub async fn album_of_song(
+        &self,
+        heard: &[String],
+        song: &LooseSong<'_>,
+    ) -> Result<Option<SongAlbum>, TargetError> {
+        let unavailable = |error: lookup::LookupError| {
+            tracing::warn!(%error, "loose song album lookup failed");
+            TargetError::Unavailable(TrackReason::AlbumLookupUnavailable)
+        };
+        let heard: Vec<String> = heard
+            .iter()
+            .take(MAX_RECORDINGS_HEARD)
+            .map(|recording| recording.trim().to_ascii_lowercase())
+            .collect();
+        let mut candidates = Vec::new();
+        for recording in &heard {
+            let releases = self.lookup.recording_releases(recording).await;
+            candidates.extend(releases.map_err(unavailable)?.unwrap_or_default());
+        }
+        let library = self.library_editions(&candidates).await?;
+        let own = choose::own_releases(&candidates);
+        let order = choose::release_order(&candidates, &library, None)
+            .into_iter()
+            .filter(|(id, basis)| *basis != EditionBasis::BestOfficial || own.contains(id.as_str()))
+            .take(MAX_RELEASES_TRIED);
+        for (release_mbid, _) in order {
+            let found = self.lookup.release(&release_mbid).await;
+            let Some(release) = found.map_err(unavailable)? else {
+                continue;
+            };
+            if song.is_on(&release, &heard) {
+                return Ok(Some(SongAlbum {
+                    release_group_mbid: release.release_group_mbid,
+                    title: release.title,
+                    artist: release.artist,
+                }));
+            }
+        }
+        Ok(None)
     }
 
     /// Write a track's album to the task row and its plan in one

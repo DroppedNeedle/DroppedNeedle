@@ -16,6 +16,7 @@ use super::sql;
 use crate::db::{AcquireDb, ms_from_secs_f64 as ms, secs_f64_from_ms as secs};
 use crate::held::store::{EntryOrigin, GroupKey, HeldRows, NewEntry, NewFile};
 use crate::reason::Reason;
+use crate::target::SongAlbum;
 use droppedneedle_library::holdings::Holder;
 use serde::Serialize;
 use utoipa::ToSchema;
@@ -121,6 +122,15 @@ pub struct ItemRecord {
     /// names them below the import folder, and keeps the ones that went in
     /// once settled, until they have left the folder.
     pub staging_paths: Vec<String>,
+}
+
+/// Part of an import-folder folder, run as an item of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderPart {
+    /// Its files, below the import folder.
+    pub files: Vec<String>,
+    /// The album one song's sound proved it belongs on.
+    pub album: Option<SongAlbum>,
 }
 
 /// Store failure: the database could not be read or written. The text
@@ -335,6 +345,68 @@ impl DropStore {
             .map_err(write_error)
     }
 
+    /// Queue import-folder item `item`, still to run, as one item for each
+    /// of `parts`, in one transaction: it keeps the first part, and the
+    /// others follow it.
+    pub async fn split_folder_item(
+        &self,
+        item: &ItemRecord,
+        parts: Vec<FolderPart>,
+    ) -> Result<(), StoreError> {
+        let item = item.clone();
+        let clock = self.db.clock().clone();
+        self.db
+            .write_background("drop_import.split_folder_item", move |tx| {
+                let at = clock.now_ms();
+                for (index, FolderPart { files, album }) in parts.iter().enumerate() {
+                    let total = i64::try_from(files.len()).unwrap_or(i64::MAX);
+                    let files = serde_json::to_string(files).unwrap_or_else(|_| "[]".to_owned());
+                    let group = album.as_ref().map(|album| &album.release_group_mbid);
+                    let title = album.as_ref().map(|album| &album.title);
+                    let artist = album.as_ref().map(|album| &album.artist);
+                    if index == 0 {
+                        tx.execute(
+                            sql::KEEP_PART.text(),
+                            params![item.id, total, files, at, group, title, artist],
+                        )?;
+                    } else {
+                        tx.execute(
+                            sql::INSERT_PART.text(),
+                            params![
+                                item.job_id,
+                                item.folder_name,
+                                total,
+                                files,
+                                at,
+                                group,
+                                title,
+                                artist
+                            ],
+                        )?;
+                    }
+                }
+                Ok(())
+            })
+            .await
+            .map_err(write_error)
+    }
+
+    /// Whether `item_id`'s folder was queued as several items, so its other
+    /// files (covers, cue sheets) belong to none of them in particular.
+    pub async fn shares_folder(&self, item_id: i64) -> Result<bool, StoreError> {
+        self.db
+            .db()
+            .read("drop_import.shares_folder", move |conn| {
+                Ok(
+                    conn.query_row(sql::SHARES_FOLDER.text(), params![item_id], |row| {
+                        row.get(0)
+                    })?,
+                )
+            })
+            .await
+            .map_err(read_error)
+    }
+
     /// Claim a review item for a person's match: `needs_review` to
     /// `processing`, so a second click or a discard cannot race it.
     pub async fn claim_review(&self, item_id: i64) -> Result<bool, StoreError> {
@@ -513,7 +585,8 @@ impl DropStore {
     /// working on or has still to remove and every file an open entry of the
     /// held list holds there, become one job, read and written in one
     /// transaction so nothing is queued twice. A held file that changed since
-    /// it was listed is not the file a person was shown: while nobody acts on
+    /// it was listed is not the file a person was shown, and one left before
+    /// folders were split gets one look by those rules: while nobody acts on
     /// its entry, its row goes and the file is new work. Answers how many
     /// albums were queued.
     pub async fn queue_folder(
@@ -529,7 +602,8 @@ impl DropStore {
             .write_background("drop_import.queue_folder", move |tx| {
                 let now = clock.now_ms();
                 let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
-                let mut changed: Vec<(i64, i64)> = Vec::new();
+                let mut again: std::collections::BTreeMap<i64, Vec<i64>> =
+                    std::collections::BTreeMap::new();
                 {
                     let mut statement = tx.prepare(sql::FOLDER_TAKEN.text())?;
                     let rows =
@@ -539,7 +613,7 @@ impl DropStore {
                             serde_json::from_str::<Vec<String>>(&paths?).unwrap_or_default(),
                         );
                     }
-                    type Held = (i64, i64, String, Option<i64>, Option<i64>, bool);
+                    type Held = (i64, i64, String, Option<i64>, Option<i64>, bool, bool);
                     let mut statement = tx.prepare(crate::held::sql::IMPORT_FOLDER_HELD.text())?;
                     let rows = statement.query_map(params![folder], |row| {
                         Ok::<Held, _>((
@@ -549,28 +623,29 @@ impl DropStore {
                             row.get(3)?,
                             row.get(4)?,
                             row.get(5)?,
+                            row.get(6)?,
                         ))
                     })?;
                     for row in rows {
-                        let (file_id, entry_id, path, size, modified, waiting) = row?;
+                        let (file_id, entry_id, path, size, modified, waiting, look) = row?;
                         let differs = match (size, modified, listed.get(&path)) {
                             (Some(size), Some(modified), Some(now_is)) => {
                                 (size, modified) != *now_is
                             }
                             _ => false,
                         };
-                        if differs && waiting {
-                            changed.push((entry_id, file_id));
+                        if (differs || look) && waiting && listed.contains_key(&path) {
+                            again.entry(entry_id).or_default().push(file_id);
                         } else {
                             taken.insert(path);
                         }
                     }
                 }
                 let rows = HeldRows::new(tx);
-                for (entry_id, file_id) in changed {
+                for (entry_id, file_ids) in again {
                     rows.resolve(
                         entry_id,
-                        &[file_id],
+                        &file_ids,
                         crate::held::store::FileState::Discarded,
                         now,
                     )?;

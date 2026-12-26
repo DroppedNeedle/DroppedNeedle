@@ -16,7 +16,7 @@ mod place;
 
 use std::path::PathBuf;
 
-pub use self::place::{place, place_local};
+pub use self::place::{measured_seconds, place, place_local};
 use crate::downloads::plan::PlannedAlbum;
 use crate::landing::probe::LandedFile;
 use crate::landing::specs::Check;

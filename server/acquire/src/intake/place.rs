@@ -809,7 +809,7 @@ fn extra_file(file: &LandedFile) -> ExtraFile {
 
 /// A file's length when it was measured; an estimate never vouches for a
 /// track against its fingerprint.
-fn measured_seconds(header: &droppedneedle_library::tags::read::HeaderInfo) -> Option<f64> {
+pub fn measured_seconds(header: &droppedneedle_library::tags::read::HeaderInfo) -> Option<f64> {
     header.duration_seconds.filter(|_| header.duration_measured)
 }
 
