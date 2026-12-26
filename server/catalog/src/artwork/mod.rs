@@ -173,21 +173,21 @@ impl<'a> KnownMissing<'a> {
     }
 
     /// Whether the release-group route answers 404 for the 250 and 500
-    /// px covers: the archive's "no art" answer for the 500 file (which
-    /// both sizes share) is fresh and no TheAudioDB thumbnail stands in.
-    /// Local art of the group's albums is the caller's to check.
+    /// px covers: the archive's "no art" answer for the 500 file or the
+    /// release group's shared miss marker is fresh and no TheAudioDB
+    /// thumbnail stands in. Local art of the group's albums is the caller's
+    /// to check.
     #[must_use]
     pub fn release_group_cover(&self, mbid: &str) -> bool {
         let mbid = mbid.trim().to_ascii_lowercase();
         let Some(cache) = self.cache else {
             return false;
         };
+        let key_500 = caa_key(EntityKind::ReleaseGroup, &mbid, DownloadSize::Size500);
         is_valid_mbid(&mbid)
-            && cache.knows_missing(&caa_key(
-                EntityKind::ReleaseGroup,
-                &mbid,
-                DownloadSize::Size500,
-            ))
+            && !cache.holds(&key_500)
+            && (cache.knows_missing(&key_500)
+                || cache.knows_missing(&caa_miss_key(EntityKind::ReleaseGroup, &mbid)))
             && !cache.holds(&audiodb_cover_key(&mbid))
     }
 
@@ -828,9 +828,35 @@ impl ArtworkService {
         .then_some(None)
     }
 
-    /// Whether TheAudioDB's thumbnail for a release group is settled.
-    pub async fn audiodb_cover_cached(&self, mbid: &str) -> bool {
-        self.settled(&audiodb_cover_key(mbid)).await
+    /// Whether each release group's AudioDB cover fallback is already settled
+    /// in memory: either AudioDB itself holds an image/fresh miss/unreachable,
+    /// or Cover Art Archive already holds a cover (AudioDB is only consulted
+    /// when both local art and CAA are absent).
+    pub async fn audiodb_albums_settled(&self, mbids: &[&str]) -> Vec<bool> {
+        self.cache.ensure_index().await;
+        mbids
+            .iter()
+            .map(|raw| {
+                let mbid = raw.trim().to_ascii_lowercase();
+                let adb = audiodb_cover_key(&mbid);
+                if self.cache.holds(&adb)
+                    || self.cache.knows_missing(&adb)
+                    || self.cache.knows_unreachable(&adb)
+                {
+                    return true;
+                }
+                [
+                    DownloadSize::Size500,
+                    DownloadSize::Size1200,
+                    DownloadSize::Full,
+                ]
+                .into_iter()
+                .any(|size| {
+                    self.cache
+                        .holds(&caa_key(EntityKind::ReleaseGroup, &mbid, size))
+                })
+            })
+            .collect()
     }
 
     /// Download and keep TheAudioDB's thumbnail for a release group, which
@@ -1150,9 +1176,9 @@ impl ArtworkService {
     /// under no version or rendition key, so no page holds on to it.
     async fn serve_local(&self, art: &LocalArt, size: Option<&str>) -> Option<CoverBytes> {
         let stamp_key = match size.and_then(|size| size.parse::<u32>().ok()) {
-            Some(max) => local_art_stamp(art)
+            Some(max) => local_art_revision(art)
                 .await
-                .map(|stamp| local_rendition_key(art, &stamp, max)),
+                .map(|rev| local_rendition_key(art, &rev, max)),
             None => None,
         };
         if let Some(key) = &stamp_key
@@ -1201,8 +1227,8 @@ impl ArtworkService {
     async fn artist_mosaic(&self, arts: Vec<LocalArt>, size: Option<&str>) -> Option<CoverBytes> {
         let mut candidates = Vec::new();
         for art in arts {
-            if let Some(stamp) = local_art_stamp(&art).await {
-                candidates.push((art, stamp));
+            if let Some(rev) = local_art_revision(&art).await {
+                candidates.push((art, rev));
             }
         }
         if candidates.len() < 2 {
@@ -1690,11 +1716,30 @@ fn failure_marker(error: &ProviderError) -> Marker {
 /// rendition made by the old rule misses and is made again.
 const RENDITION_VERSION: u32 = 2;
 
-/// Cache key of a local art rendition: the file and the stat it had when the
-/// rendition was made, so a replaced image misses and is read again.
-fn local_rendition_key(art: &LocalArt, stamp: &str, max: u32) -> String {
+/// Revision stamp for a local art row: always verifies the file still exists
+/// beneath the library root via one `stat`, then keys embedded art by its
+/// scanned `content_hash` (when non-empty) so non-art tag edits and renames
+/// reuse the cached rendition without decoding audio, while folder images stay
+/// stat-keyed so on-disk replacements bust the cache immediately.
+async fn local_art_revision(art: &LocalArt) -> Option<String> {
+    let stat = local_art_stamp(art).await?;
+    if art.source == "embedded"
+        && let Some(hash) = art.content_hash.as_deref().filter(|hash| !hash.is_empty())
+    {
+        return Some(format!("hash:{hash}"));
+    }
+    Some(stat)
+}
+
+/// Cache key of a local art rendition: embedded art keyed by content hash
+/// omits the file path so renames and non-art tag edits stay warm; folder art
+/// keeps path + stat so replaced images miss and re-encode.
+fn local_rendition_key(art: &LocalArt, rev: &str, max: u32) -> String {
+    if art.source == "embedded" && rev.starts_with("hash:") {
+        return format!("local:{RENDITION_VERSION}:embedded:{rev}:{max}");
+    }
     format!(
-        "local:{RENDITION_VERSION}:{}:{}:{stamp}:{max}",
+        "local:{RENDITION_VERSION}:{}:{}:{rev}:{max}",
         art.source,
         art.path.to_string_lossy()
     )
@@ -1988,5 +2033,157 @@ impl CoverArt for ArtworkService {
         target: RefreshCoverTarget,
     ) -> BoxFuture<'a, Result<RefreshCoverResult, RefreshCoverError>> {
         Box::pin(ArtworkService::refresh_album_cover(self, target))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use droppedneedle_kernel::db::Db;
+    use droppedneedle_kernel::runtime_config::{ConfigStore, Crypto};
+    use droppedneedle_kernel::test_support::{ManualClock, ScratchDir};
+
+    struct NoopRemoteCovers;
+    impl RemoteCovers for NoopRemoteCovers {
+        fn front<'a>(
+            &'a self,
+            _entity: EntityKind,
+            _mbid: &'a str,
+            _size: DownloadSize,
+            _priority: RequestPriority,
+        ) -> BoxFuture<'a, Result<Option<ArtworkBytes>, ProviderError>> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    struct NoopRemoteImages;
+    impl RemoteImages for NoopRemoteImages {
+        fn fetch<'a>(
+            &'a self,
+            _url: &'a str,
+            _priority: RequestPriority,
+        ) -> BoxFuture<'a, ImageFetch> {
+            Box::pin(async { ImageFetch::Unusable })
+        }
+    }
+
+    struct NoopArtistImages;
+    impl ArtistImageSource for NoopArtistImages {
+        fn candidates<'a>(
+            &'a self,
+            _artist_mbid: &'a str,
+            _priority: RequestPriority,
+        ) -> BoxFuture<'a, ArtistImageCandidates> {
+            Box::pin(async { ArtistImageCandidates::default() })
+        }
+
+        fn fill<'a>(&'a self, _artist_mbid: &'a str) -> BoxFuture<'a, bool> {
+            Box::pin(async { false })
+        }
+    }
+
+    #[tokio::test]
+    async fn known_missing_release_group_cover_checks_shared_caa_miss_key() {
+        const RG: &str = "b1392450-e666-3926-a536-22c65f834433";
+        let dir = ScratchDir::new("artwork-known-missing").expect("scratch");
+        let clock = Arc::new(ManualClock::at(1_000_000));
+        let cache = ArtworkCache::new(dir.path().join("covers"), 1024 * 1024, clock);
+        // Simulate a Size1200 404: writes Size1200 miss and shared caa_miss_key, not Size500.
+        cache
+            .put_miss(
+                &caa_key(EntityKind::ReleaseGroup, RG, DownloadSize::Size1200),
+                600,
+            )
+            .await;
+        cache
+            .put_miss(&caa_miss_key(EntityKind::ReleaseGroup, RG), 600)
+            .await;
+
+        assert!(
+            KnownMissing::from_cache(&cache).release_group_cover(RG),
+            "shared caa_miss_key must report release-group cover known missing"
+        );
+
+        // If an AudioDB cover stands in, release_group_cover must report false.
+        cache
+            .put(
+                Some(&audiodb_cover_key(RG)),
+                b"thumb".to_vec(),
+                "image/jpeg",
+            )
+            .await;
+        assert!(
+            !KnownMissing::from_cache(&cache).release_group_cover(RG),
+            "held AudioDB fallback must prevent known_missing"
+        );
+
+        // If Size500 is held (without AudioDB), release_group_cover must also report false.
+        cache.forget_keys(&[audiodb_cover_key(RG)]).await;
+        cache
+            .put(
+                Some(&caa_key(
+                    EntityKind::ReleaseGroup,
+                    RG,
+                    DownloadSize::Size500,
+                )),
+                b"cover".to_vec(),
+                "image/jpeg",
+            )
+            .await;
+        assert!(
+            !KnownMissing::from_cache(&cache).release_group_cover(RG),
+            "held Size500 cover must prevent known_missing"
+        );
+    }
+
+    #[tokio::test]
+    async fn embedded_art_rendition_key_stays_warm_across_non_art_file_changes() {
+        let dir = ScratchDir::new("artwork-embedded-hash-key").expect("scratch");
+        let music_root = dir.path().join("music");
+        std::fs::create_dir_all(&music_root).unwrap();
+        let track = music_root.join("01.flac");
+        let fixture = format!(
+            "{}/../tests/fixtures/library/management_full.flac",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::copy(&fixture, &track).expect("copy flac fixture");
+
+        let clock = Arc::new(ManualClock::at(1_000_000));
+        let cache = ArtworkCache::new(dir.path().join("covers"), 8 * 1024 * 1024, clock);
+        let db = Db::scratch("artwork-embedded-hash-key").expect("db");
+        let crypto = Crypto::from_key_bytes(&[3u8; 32]).expect("crypto");
+        let settings = ConfigStore::scratch(&dir.path().join("cfg"), crypto).expect("cfg");
+        let service = ArtworkService::new(
+            cache,
+            LocalArtwork::new(db),
+            Arc::new(NoopRemoteCovers),
+            settings.live(),
+            Arc::new(NoopRemoteImages),
+            Arc::new(NoopArtistImages),
+        );
+
+        let art = LocalArt {
+            album_id: "alb-1".to_owned(),
+            source: "embedded".to_owned(),
+            path: track.clone(),
+            root: Some(music_root.clone()),
+            content_hash: Some("deadbeef01234567".to_owned()),
+            version: 1,
+            stand_in_track: None,
+        };
+        let first = service
+            .serve_local(&art, Some("250"))
+            .await
+            .expect("first embedded render");
+
+        // Mutate the file's size and contents (simulating non-art tag rewrite)
+        // while keeping the embedded art content_hash unchanged: if the cache
+        // keys on file stat, it will miss and fail to decode the dummy bytes.
+        std::fs::write(&track, b"not-audio-but-file-still-exists").unwrap();
+        let second = service.serve_local(&art, Some("250")).await.expect(
+            "embedded art must hit cached rendition by content_hash without re-reading audio",
+        );
+        assert_eq!(first.bytes, second.bytes);
+        assert_eq!(first.hash, second.hash);
     }
 }

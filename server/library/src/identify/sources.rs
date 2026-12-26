@@ -1386,24 +1386,28 @@ impl ReleaseSource for CachedMusicBrainz {
             else {
                 return self.view.canonical_release_group(&asked).await;
             };
-            let key = CacheKey::new(
-                CacheSource::MusicBrainz,
-                &[&namespace, "identify_rg_merge", &asked],
-            );
-            let view = self.view.clone();
-            self.cache
-                .get_or_fetch(
-                    &key,
-                    Policy::MERGED_ID,
-                    self.priority,
-                    move |_| async move {
-                        Ok(match view.canonical_release_group(&asked).await? {
-                            Some(canonical) => Fetched::Found(canonical),
-                            None => Fetched::Missing,
-                        })
-                    },
-                )
-                .await
+            match droppedneedle_providers::musicbrainz::cache::cached_release_group(
+                &self.cache,
+                &self.view,
+                &namespace,
+                &asked,
+            )
+            .await
+            {
+                Ok(outcome) => Ok(outcome
+                    .value
+                    .map(|lookup| lookup.entity.id.trim().to_ascii_lowercase())
+                    .filter(|id| is_valid_mbid(id))),
+                Err(error) if unanswered_group_error(&error) => Err(SourceError(error.to_string())),
+                Err(error) => {
+                    tracing::info!(
+                        release_group = asked,
+                        %error,
+                        "MusicBrainz refused a release group lookup; the files' group is set aside"
+                    );
+                    Ok(None)
+                }
+            }
         })
     }
 
@@ -1420,26 +1424,43 @@ impl ReleaseSource for CachedMusicBrainz {
             else {
                 return self.view.canonical_artist(&asked).await;
             };
-            let key = CacheKey::new(
-                CacheSource::MusicBrainz,
-                &[&namespace, "identify_artist", &asked],
-            );
-            let view = self.view.clone();
-            let cached = self
-                .cache
-                .get_or_fetch(
-                    &key,
-                    Policy::MUSICBRAINZ_ENTITY,
-                    self.priority,
-                    move |_| async move {
-                        Ok(match view.canonical_artist(&asked).await? {
-                            ArtistAnswer::Missing => Fetched::Missing,
-                            answer => Fetched::Found(answer),
-                        })
-                    },
-                )
-                .await?;
-            Ok(cached.unwrap_or(ArtistAnswer::Missing))
+            match droppedneedle_providers::musicbrainz::cache::cached_artist(
+                &self.cache,
+                &self.view,
+                &namespace,
+                &asked,
+            )
+            .await
+            {
+                Ok(outcome) => Ok(match outcome.value {
+                    Some(lookup) => {
+                        let id = lookup.entity.id.trim().to_ascii_lowercase();
+                        if id == asked {
+                            ArtistAnswer::Current {
+                                disambiguation: lookup
+                                    .entity
+                                    .disambiguation
+                                    .map(|text| text.trim().to_owned())
+                                    .filter(|text| !text.is_empty()),
+                            }
+                        } else if is_valid_mbid(&id) {
+                            ArtistAnswer::MergedInto(id)
+                        } else {
+                            ArtistAnswer::Refused(format!("the answer names {id:?}"))
+                        }
+                    }
+                    None => ArtistAnswer::Missing,
+                }),
+                Err(
+                    error @ (ProviderError::BadRequest { status: 400, .. }
+                    | ProviderError::Redirect { .. }
+                    | ProviderError::Payload {
+                        kind: PayloadKind::Contract,
+                        ..
+                    }),
+                ) => Ok(ArtistAnswer::Refused(error.to_string())),
+                Err(error) => Err(unanswered_from_provider(error)),
+            }
         })
     }
 
@@ -1456,28 +1477,67 @@ impl ReleaseSource for CachedMusicBrainz {
             else {
                 return self.view.release_answer(&asked).await;
             };
-            let key = CacheKey::new(
-                CacheSource::MusicBrainz,
-                &[&namespace, "identify_release", &asked],
-            );
-            let view = self.view.clone();
-            let cached = self
-                .cache
-                .get_or_fetch(
-                    &key,
-                    Policy::MUSICBRAINZ_ENTITY,
-                    self.priority,
-                    move |_| async move {
-                        Ok(match view.release_answer(&asked).await? {
-                            ReleaseAnswer::Missing => Fetched::Missing,
-                            answer => Fetched::Found(answer),
-                        })
-                    },
-                )
-                .await?;
-            Ok(cached.unwrap_or(ReleaseAnswer::Missing))
+            match droppedneedle_providers::musicbrainz::cache::cached_release(
+                &self.cache,
+                &self.view,
+                &namespace,
+                &asked,
+            )
+            .await
+            {
+                Ok(outcome) => match outcome.value {
+                    None => Ok(ReleaseAnswer::Missing),
+                    Some(lookup) => {
+                        let old_ids = release_old_ids(&asked, &lookup.entity.id, &lookup.redirects);
+                        match release_from_wire(lookup.entity, old_ids) {
+                            Ok(release) => Ok(ReleaseAnswer::Found(Box::new(release))),
+                            Err(error) => Ok(ReleaseAnswer::Refused(error.0)),
+                        }
+                    }
+                },
+                Err(
+                    error @ (ProviderError::BadRequest { status: 400, .. }
+                    | ProviderError::Redirect { .. }
+                    | ProviderError::Payload {
+                        kind: PayloadKind::Contract | PayloadKind::TooLarge,
+                        ..
+                    }),
+                ) => Ok(ReleaseAnswer::Refused(error.to_string())),
+                Err(error) => Err(unanswered_from_provider(error)),
+            }
         })
     }
+}
+
+fn unanswered_from_provider(error: ProviderError) -> Unanswered {
+    let retry_after_secs = match &error {
+        ProviderError::RateLimited { retry_after, .. }
+        | ProviderError::Unavailable { retry_after, .. } => {
+            retry_after.map(|wait| wait.as_secs_f64())
+        }
+        _ => None,
+    };
+    Unanswered {
+        error: SourceError(error.to_string()),
+        retry_after_secs,
+    }
+}
+
+fn release_old_ids(
+    requested: &str,
+    canonical_id: &str,
+    redirects: &[droppedneedle_providers::musicbrainz::RedirectHop],
+) -> Vec<String> {
+    let mut old_ids: Vec<String> = redirects
+        .iter()
+        .filter(|hop| hop.entity == "release")
+        .map(|hop| hop.from_mbid.to_ascii_lowercase())
+        .collect();
+    let requested = requested.trim().to_ascii_lowercase();
+    if !requested.eq_ignore_ascii_case(canonical_id) && !old_ids.contains(&requested) {
+        old_ids.push(requested);
+    }
+    old_ids
 }
 
 /// An error that says nothing about whether a named release group exists:
@@ -1558,16 +1618,7 @@ async fn fetch_release(
     let Some(lookup) = found else {
         return Ok(None);
     };
-    let mut old_ids: Vec<String> = lookup
-        .redirects
-        .iter()
-        .filter(|hop| hop.entity == "release")
-        .map(|hop| hop.from_mbid.to_ascii_lowercase())
-        .collect();
-    let requested = mbid.trim().to_ascii_lowercase();
-    if !requested.eq_ignore_ascii_case(&lookup.entity.id) && !old_ids.contains(&requested) {
-        old_ids.push(requested);
-    }
+    let old_ids = release_old_ids(mbid, &lookup.entity.id, &lookup.redirects);
     release_from_wire(lookup.entity, old_ids)
         .map(Some)
         .map_err(ReleaseFailure::Wire)

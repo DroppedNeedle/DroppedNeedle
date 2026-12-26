@@ -1,13 +1,19 @@
 //! Artist pages: header, biography, discography and store links.
 
 use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 
 use droppedneedle_providers::audiodb;
 use droppedneedle_providers::degradation::scoped;
 use droppedneedle_providers::musicbrainz::{
-    Criticality, MAX_PAGE_LIMIT, MbArtist, ReleaseGroupRef,
+    Criticality, MAX_PAGE_LIMIT, MbArtist,
+    cache::{
+        CachedArtistReleaseGroups, CachedReleaseGroupItem, artist_key, artist_release_groups_key,
+        cached_artist, credited_artist_name,
+    },
 };
 use droppedneedle_providers::wikidata::ArtistPictureIds;
 use droppedneedle_providers::{CacheKey, Fetched, Policy, ProviderError, RequestPriority, Source};
@@ -129,50 +135,8 @@ impl ArtistDetail {
     }
 }
 
-/// One release group kept for discography pages.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ReleaseGroupItem {
-    /// Release-group MBID.
-    pub id: String,
-    /// Title.
-    pub title: Option<String>,
-    /// Primary type.
-    pub primary_type: Option<String>,
-    /// Secondary types.
-    pub secondary_types: Vec<String>,
-    /// First release date.
-    pub first_release_date: Option<String>,
-    /// Credited artist name, for "more by" rows.
-    pub artist_name: Option<String>,
-    /// MusicBrainz ids of every credited artist, in credit order. Empty
-    /// when not known: lists kept before these were read, and groups found
-    /// through the artist's releases.
-    #[serde(default)]
-    pub credited_artist_mbids: Vec<String>,
-}
-
-impl ReleaseGroupItem {
-    fn from_wire(group: ReleaseGroupRef) -> Self {
-        let artist_name = group
-            .artist_credit
-            .first()
-            .map(|_| mapping::first_credit(&group.artist_credit).0);
-        let credited_artist_mbids = group
-            .artist_credit
-            .iter()
-            .map(|credit| credit.artist.id.to_ascii_lowercase())
-            .collect();
-        Self {
-            id: group.id,
-            title: group.title,
-            primary_type: group.primary_type,
-            secondary_types: group.secondary_types,
-            first_release_date: group.first_release_date,
-            artist_name,
-            credited_artist_mbids,
-        }
-    }
-}
+/// One release group kept for discography pages (shared canonical wire shape).
+pub type ReleaseGroupItem = CachedReleaseGroupItem;
 
 /// An artist's release groups. `complete` is false while the rest of a
 /// large discography is still being fetched.
@@ -185,10 +149,41 @@ pub struct ReleaseGroupList {
     /// Release groups MusicBrainz lists for the artist, before filtering.
     #[serde(default)]
     pub total: u64,
+    /// Canonical artist name matching the queried artist MBID in credits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist_name: Option<String>,
+    /// True once an empty `/release-group` browse ran the `/release` fallback.
+    #[serde(default)]
+    pub release_fallback_checked: bool,
     /// Whether the walker is still fetching the rest (or cooling down after a
     /// failure). True for in-memory warming page 0, which is never stored.
     #[serde(skip)]
     pub walking: bool,
+}
+
+impl From<CachedArtistReleaseGroups> for ReleaseGroupList {
+    fn from(cached: CachedArtistReleaseGroups) -> Self {
+        Self {
+            items: cached.items,
+            complete: cached.complete,
+            total: cached.total,
+            artist_name: cached.artist_name,
+            release_fallback_checked: cached.release_fallback_checked,
+            walking: false,
+        }
+    }
+}
+
+impl From<ReleaseGroupList> for CachedArtistReleaseGroups {
+    fn from(list: ReleaseGroupList) -> Self {
+        Self {
+            items: list.items,
+            complete: list.complete,
+            total: list.total,
+            artist_name: list.artist_name,
+            release_fallback_checked: list.release_fallback_checked,
+        }
+    }
 }
 
 /// In-memory page 0 held while a large discography walks or cools down after a
@@ -317,19 +312,13 @@ impl Catalog {
     /// Cache key of the MusicBrainz artist detail.
     pub(super) fn artist_detail_key(&self, mbid: &str) -> CacheKey {
         let (_, namespace) = self.upstream().musicbrainz(RequestPriority::UserInitiated);
-        CacheKey::new(
-            Source::MusicBrainz,
-            &[&namespace, "artist", &mbid.to_ascii_lowercase()],
-        )
+        artist_key(&namespace, mbid)
     }
 
     /// Cache key of the artist's release-group list.
     pub(super) fn release_groups_key(&self, mbid: &str) -> CacheKey {
         let (_, namespace) = self.upstream().musicbrainz(RequestPriority::UserInitiated);
-        CacheKey::new(
-            Source::MusicBrainz,
-            &[&namespace, "artist_rgs", &mbid.to_ascii_lowercase()],
-        )
+        artist_release_groups_key(&namespace, mbid)
     }
 
     /// Cache key for Wikidata artist ids (`P18` + `P2850`).
@@ -428,31 +417,17 @@ impl Catalog {
         mbid: &str,
         priority: RequestPriority,
     ) -> Result<ArtistCore, CatalogError> {
-        let key = self.artist_detail_key(mbid);
-        let catalog = self.clone();
-        let mbid = mbid.to_owned();
-        self.cached(
-            &key,
-            Policy::MUSICBRAINZ_ENTITY,
-            priority,
-            move |priority| async move {
-                let (client, _) = catalog.upstream().musicbrainz(priority);
-                let found = client
-                    .lookup_artist(
-                        &mbid,
-                        &["aliases", "tags", "url-rels"],
-                        Criticality::IdentityCritical,
-                    )
-                    .await;
-                catalog.count_page(priority).await;
-                let found = found.map_err(mb_error)?;
-                Ok(match found {
-                    None => Fetched::Missing,
-                    Some(lookup) => Fetched::Found(ArtistDetail::from_wire(lookup.entity)),
-                })
-            },
-        )
-        .await
+        let (client, namespace) = self.upstream().musicbrainz(priority);
+        let outcome = cached_artist(self.upstream().cache(), &client, &namespace, mbid).await;
+        match &outcome {
+            Ok(outcome) if !outcome.from_cache => self.count_page(priority).await,
+            Err(error) if !crate::discover::facts::unsent(error) => self.count_page(priority).await,
+            _ => {}
+        }
+        let outcome = outcome.map_err(mb_error)?;
+        Ok(outcome
+            .value
+            .map(|lookup| ArtistDetail::from_wire(lookup.entity)))
     }
 
     /// `GET /artists/{artist_mbid}`: the header, the discography in three
@@ -811,47 +786,44 @@ impl Catalog {
             .cached(&key, BIOGRAPHY, priority, move |priority| async move {
                 let wiki = catalog.upstream().wikidata();
                 // When wiki_url points at the same Wikidata entity as wikidata_id,
-                // read sitelink, P18 and P2850 in one EntityData round-trip instead
-                // of making separate wbgetclaims calls.
+                // read sitelink, P18 and P2850 in one narrowed wbgetentities call.
                 let shared_qid = detail
                     .wiki_url
                     .as_deref()
                     .and_then(droppedneedle_providers::wikidata::extract_wikidata_id)
                     .filter(|qid| detail.wikidata_id.as_deref() == Some(qid.as_str()));
-                let (description, image) = if let Some(qid) = shared_qid {
+                let (description, image, image_failed_override) = if let Some(qid) = shared_qid {
                     match wiki
                         .entity_sitelink_and_image(&qid, BIO_LANGUAGE, priority)
                         .await
                     {
-                        Ok((title, maybe_ids)) => {
+                        Ok(Some((title, ids))) => {
                             let description = match title {
                                 Some(title) => {
                                     wiki.wikipedia_extract(&title, BIO_LANGUAGE, priority).await
                                 }
                                 None => Ok(None),
                             };
-                            let image = match maybe_ids {
-                                Some(ids) => {
-                                    catalog.upstream().cache().keep(
-                                        &Self::artist_picture_ids_key(&qid),
-                                        BIOGRAPHY,
-                                        &Fetched::Found(ids.clone()),
-                                    );
-                                    match ids.commons_file {
-                                        Some(filename) => {
-                                            wiki.commons_image(&filename, priority).await
-                                        }
-                                        None => Ok(None),
-                                    }
-                                }
-                                None => wiki.get_artist_image(&qid, priority).await,
+                            catalog.upstream().cache().keep(
+                                &Self::artist_picture_ids_key(&qid),
+                                BIOGRAPHY,
+                                &Fetched::Found(ids.clone()),
+                            );
+                            let image = match ids.commons_file {
+                                Some(filename) => wiki.commons_image(&filename, priority).await,
+                                None => Ok(None),
                             };
-                            (description, image)
+                            (description, image, false)
                         }
-                        Err(error) => {
-                            let image = wiki.get_artist_image(&qid, priority).await;
-                            (Err(error), image)
+                        Ok(None) => {
+                            catalog.upstream().cache().keep::<ArtistPictureIds>(
+                                &Self::artist_picture_ids_key(&qid),
+                                BIOGRAPHY,
+                                &Fetched::Missing,
+                            );
+                            (Ok(None), Ok(None), false)
                         }
+                        Err(error) => (Err(error), Ok(None), true),
                     }
                 } else {
                     let description = match &detail.wiki_url {
@@ -862,13 +834,13 @@ impl Catalog {
                         Some(id) => wiki.get_artist_image(id, priority).await,
                         None => Ok(None),
                     };
-                    (description, image)
+                    (description, image, false)
                 };
-                let failed = description.is_err() || image.is_err();
+                let failed = description.is_err() || image.is_err() || image_failed_override;
                 if let Some(error) = description.as_ref().err().or(image.as_ref().err()) {
                     tracing::debug!(artist = %detail.mbid, %error, "artist biography incomplete");
                 }
-                let image_failed = image.is_err();
+                let image_failed = image.is_err() || image_failed_override;
                 let portrait = image.ok().flatten().map(ArtistImageCandidate::commons);
                 let biography = Biography {
                     description: description.ok().flatten().filter(|text| !text.is_empty()),
@@ -897,65 +869,108 @@ impl Catalog {
         let catalog = self.clone();
         let artist = mbid.to_owned();
         let store_key = key.clone();
-        self.cached(
-            &key,
-            Policy::DISCOGRAPHY,
-            priority,
-            move |priority| async move {
-                if let Some(list) = catalog.warming_discography(&store_key) {
-                    return Ok(Fetched::Partial(list));
-                }
-                // A walker may finish and queue the complete row between
-                // `get_or_fetch`'s cache read and this spawned flight running.
-                if let Some(bytes) = catalog.upstream().cache().get_bytes(&store_key).await
-                    && let Ok(list) = serde_json::from_slice::<ReleaseGroupList>(&bytes)
-                {
-                    return Ok(Fetched::Found(list));
-                }
-                let (client, _) = catalog.upstream().musicbrainz(priority);
-                let page = client
-                    .browse_artist_release_groups(
-                        &artist,
-                        MAX_PAGE_LIMIT,
-                        0,
-                        Criticality::IdentityCritical,
-                    )
-                    .await;
-                catalog.count_page(priority).await;
-                let page = page.map_err(mb_search_error)?;
-                if page.count == 0 && page.items.is_empty() {
-                    return catalog.release_groups_of_releases(&artist, priority).await;
-                }
-                let total = page.count;
-                let mut seen = HashSet::new();
-                let items: Vec<ReleaseGroupItem> = page
-                    .items
-                    .into_iter()
-                    .filter(|group| seen.insert(group.id.to_ascii_lowercase()))
-                    .map(ReleaseGroupItem::from_wire)
-                    .collect();
-                if total <= items.len() as u64 {
-                    return Ok(Fetched::Found(ReleaseGroupList {
+        let returned_partial = Arc::new(AtomicBool::new(false));
+        let partial_flag = Arc::clone(&returned_partial);
+        let cached = self
+            .upstream()
+            .cache()
+            .get_or_fetch::<CachedArtistReleaseGroups, ProviderError, _, _>(
+                &key,
+                Policy::DISCOGRAPHY,
+                priority,
+                move |priority| async move {
+                    if let Some(list) = catalog.warming_discography(&store_key) {
+                        partial_flag.store(true, Ordering::Relaxed);
+                        return Ok(Fetched::Partial(CachedArtistReleaseGroups::from(list)));
+                    }
+                    // A walker may finish and queue the complete row between
+                    // `get_or_fetch`'s cache read and this spawned flight running.
+                    if let Some(bytes) = catalog.upstream().cache().get_bytes(&store_key).await
+                        && let Ok(list) =
+                            serde_json::from_slice::<CachedArtistReleaseGroups>(&bytes)
+                    {
+                        return Ok(Fetched::Found(list));
+                    }
+                    let (client, _) = catalog.upstream().musicbrainz(priority);
+                    let page = client
+                        .browse_artist_release_groups(
+                            &artist,
+                            MAX_PAGE_LIMIT,
+                            0,
+                            Criticality::IdentityCritical,
+                        )
+                        .await;
+                    catalog.count_page(priority).await;
+                    let page = page?;
+                    if page.count == 0 && page.items.is_empty() {
+                        return catalog.release_groups_of_releases(&artist, priority).await;
+                    }
+                    let total = page.count;
+                    let mut seen = HashSet::new();
+                    let mut artist_name = None;
+                    let mut items = Vec::with_capacity(page.items.len());
+                    for group in page.items {
+                        if artist_name.is_none() {
+                            artist_name = credited_artist_name(&group.artist_credit, &artist);
+                        }
+                        if seen.insert(group.id.to_ascii_lowercase()) {
+                            items.push(ReleaseGroupItem::from_wire(group));
+                        }
+                    }
+                    if total <= items.len() as u64 {
+                        return Ok(Fetched::Found(CachedArtistReleaseGroups {
+                            items,
+                            complete: true,
+                            total,
+                            artist_name,
+                            release_fallback_checked: false,
+                        }));
+                    }
+                    // The first page stands in, unstored, until the walker
+                    // stores the whole list.
+                    let page0 = ReleaseGroupList {
                         items,
-                        complete: true,
+                        complete: false,
                         total,
-                        walking: false,
-                    }));
-                }
-                // The first page stands in, unstored, until the walker
-                // stores the whole list.
-                let page0 = ReleaseGroupList {
-                    items,
-                    complete: false,
-                    total,
-                    walking: true,
-                };
-                catalog.spawn_discography_walker(artist, store_key, page0.clone());
-                Ok(Fetched::Partial(page0))
-            },
-        )
-        .await
-        .map(Option::unwrap_or_default)
+                        artist_name,
+                        release_fallback_checked: false,
+                        walking: true,
+                    };
+                    catalog.spawn_discography_walker(artist, store_key, page0.clone());
+                    partial_flag.store(true, Ordering::Relaxed);
+                    Ok(Fetched::Partial(CachedArtistReleaseGroups::from(page0)))
+                },
+            )
+            .await
+            .map_err(mb_search_error)?;
+        let Some(cached) = cached else {
+            return Ok(ReleaseGroupList::default());
+        };
+        // If another caller (such as follow polling) cached an empty browse
+        // without checking release-level credits, run the release fallback now.
+        if cached.items.is_empty()
+            && cached.complete
+            && !cached.release_fallback_checked
+            && let Fetched::Found(updated) = self
+                .release_groups_of_releases(mbid, priority)
+                .await
+                .map_err(mb_search_error)?
+        {
+            self.upstream().cache().keep(
+                &key,
+                Policy::DISCOGRAPHY,
+                &Fetched::Found(updated.clone()),
+            );
+            return Ok(ReleaseGroupList::from(updated));
+        }
+        // Only in-memory partial fetches or an active warming/cooldown entry
+        // count as walking; stored rows with `complete: false` (e.g. a
+        // follow-poll browse that hit the page cap) have no walker running.
+        let walking =
+            returned_partial.load(Ordering::Relaxed) || self.warming_discography(&key).is_some();
+        let mut list = ReleaseGroupList::from(cached);
+        list.walking = walking;
+        Ok(list)
     }
 
     /// An artist's discography at `priority`, through the row the artist
@@ -980,13 +995,13 @@ impl Catalog {
         &self,
         artist: &str,
         priority: RequestPriority,
-    ) -> Result<Fetched<ReleaseGroupList>, CatalogError> {
+    ) -> Result<Fetched<CachedArtistReleaseGroups>, ProviderError> {
         let (client, _) = self.upstream().musicbrainz(priority);
         let page = client
             .browse_artist_releases(artist, MAX_PAGE_LIMIT, 0, Criticality::IdentityCritical)
             .await;
         self.count_page(priority).await;
-        let page = page.map_err(mb_search_error)?;
+        let page = page?;
         let complete = page.count <= page.releases.len() as u64;
         let mut seen = HashSet::new();
         let items: Vec<ReleaseGroupItem> = page
@@ -1002,11 +1017,12 @@ impl Catalog {
                 ..item
             })
             .collect();
-        let list = ReleaseGroupList {
+        let list = CachedArtistReleaseGroups {
             total: items.len() as u64,
             items,
             complete,
-            walking: false,
+            artist_name: None,
+            release_fallback_checked: true,
         };
         // Cache the first page even when the artist has >100 release-level
         // credits (no walker runs for releases, so leaving it unstored would
@@ -1056,7 +1072,7 @@ impl Catalog {
     /// Each page is counted against Discover's daily ceiling.
     fn spawn_discography_walker(&self, artist: String, key: CacheKey, page0: ReleaseGroupList) {
         let now_ms = self.upstream().cache().clock().now_ms();
-        let (seed, total) = {
+        let (seed, total, artist_name) = {
             let mut warming = self
                 .inner
                 .warming_discographies
@@ -1088,8 +1104,9 @@ impl Catalog {
             }
             let seed = page0.items.clone();
             let total = page0.total;
+            let artist_name = page0.artist_name.clone();
             warming.insert(key.as_str().to_owned(), WarmingDiscography::Running(page0));
-            (seed, total)
+            (seed, total, artist_name)
         };
         let guard = WarmingGuard {
             catalog: self.clone(),
@@ -1098,7 +1115,10 @@ impl Catalog {
         };
         let catalog = self.clone();
         tokio::spawn(async move {
-            match catalog.walk_discography(&artist, &key, seed, total).await {
+            match catalog
+                .walk_discography(&artist, &key, seed, total, artist_name)
+                .await
+            {
                 Ok(()) => guard.complete(),
                 Err(error) => {
                     tracing::warn!(artist = %artist, %error, "discography walk failed; nothing stored");
@@ -1114,6 +1134,7 @@ impl Catalog {
         key: &CacheKey,
         mut items: Vec<ReleaseGroupItem>,
         total: u64,
+        mut artist_name: Option<String>,
     ) -> Result<(), CatalogError> {
         let (client, _) = self.upstream().musicbrainz(RequestPriority::BackgroundSync);
         let mut seen: HashSet<String> = items
@@ -1138,25 +1159,26 @@ impl Catalog {
             if page.items.is_empty() {
                 break;
             }
-            items.extend(
-                page.items
-                    .into_iter()
-                    .filter(|group| seen.insert(group.id.to_ascii_lowercase()))
-                    .map(ReleaseGroupItem::from_wire),
-            );
+            for group in page.items {
+                if artist_name.is_none() {
+                    artist_name = credited_artist_name(&group.artist_credit, artist);
+                }
+                if seen.insert(group.id.to_ascii_lowercase()) {
+                    items.push(ReleaseGroupItem::from_wire(group));
+                }
+            }
             offset += MAX_PAGE_LIMIT;
         }
-        let list = ReleaseGroupList {
+        let list = CachedArtistReleaseGroups {
             items,
             complete: true,
             total,
-            walking: false,
+            artist_name,
+            release_fallback_checked: false,
         };
-        let bytes = serde_json::to_vec(&list)
-            .map_err(|error| CatalogError::Internal(format!("discography encode: {error}")))?;
         self.upstream()
             .cache()
-            .set_bytes(key, bytes, Policy::DISCOGRAPHY.fresh);
+            .keep(key, Policy::DISCOGRAPHY, &Fetched::Found(list));
         Ok(())
     }
 

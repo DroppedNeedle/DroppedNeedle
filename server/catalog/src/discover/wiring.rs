@@ -72,6 +72,8 @@ pub struct DiscoverInputs {
     pub collections: crate::collections::CollectionsState,
     /// Server default timezone for Time-of-Day mixes when a user saved none.
     pub timezone: crate::year::ServerZone,
+    /// Process-wide kept facts and ListenBrainz background read budget.
+    pub facts: Arc<facts::KeptFacts>,
 }
 
 /// The live listening reads production makes.
@@ -122,7 +124,7 @@ fn deps_with(
     network: Arc<dyn ListeningNetwork>,
     catalog: Catalog,
 ) -> DiscoverDeps {
-    let kept = facts::KeptFacts::new(inputs.db.clone(), Arc::clone(&inputs.clock));
+    let kept = (*inputs.facts).clone();
     let listening = ListeningData::new(
         Arc::clone(&network),
         inputs.providers.cache.clone(),
@@ -317,7 +319,7 @@ fn reads_catalog(inputs: &DiscoverInputs, config: &ConfigStore) -> Catalog {
             purchase_links: Arc::new(NoPurchaseLinks),
             details: Arc::new(NoDetails),
             cover_warm: inputs.warm.clone(),
-            facts: facts::KeptFacts::new(inputs.db.clone(), Arc::clone(&inputs.clock)),
+            facts: (*inputs.facts).clone(),
         },
     )
 }

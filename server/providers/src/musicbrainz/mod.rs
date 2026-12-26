@@ -8,6 +8,8 @@
 //! only after a lookup proves the redirect).
 //!
 //! Layout:
+//! - [`cache`]: canonical cross-crate MusicBrainz cache keys, include
+//!   supersets, and singleflight helpers.
 //! - [`client`]: the [`MusicBrainzClient`] with its three executors
 //!   (official, BrainzMash, a self-hosted mirror) and the
 //!   [`MusicBrainzView`] callers read through (status semantics,
@@ -19,6 +21,7 @@
 //! cools down and records health. Redirect hops are returned to the
 //! caller, never persisted here.
 
+pub mod cache;
 pub mod client;
 pub mod models;
 pub mod redirects;

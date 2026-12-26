@@ -537,6 +537,12 @@ impl ListeningData {
         self.network.accounts(user_id).await
     }
 
+    /// The user's ListenBrainz username without resolving unrelated media-server
+    /// connections.
+    pub async fn listenbrainz_account(&self, user_id: &str) -> Option<String> {
+        self.network.listenbrainz_account(user_id).await
+    }
+
     /// The user's accounts with the services' health: which one answers.
     pub async fn policy(&self, user_id: &str) -> SourcePolicy {
         let user = self.accounts(user_id).await;

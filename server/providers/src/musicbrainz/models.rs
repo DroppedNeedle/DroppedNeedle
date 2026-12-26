@@ -102,102 +102,118 @@ pub struct MbGenre {
 }
 
 /// Label reference inside label-info entries.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LabelRef {
     /// Label MBID: required identity.
     pub id: String,
     /// Label name.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
 
 /// One label-info entry: catalogue number plus a nullable label object.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LabelInfo {
     /// Catalogue number; explicitly null on some entries even when the
     /// label object is present (live 2026-07-28, Anthony Green _Avalon_).
-    #[serde(rename = "catalog-number", default)]
+    #[serde(
+        rename = "catalog-number",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub catalog_number: Option<String>,
     /// The label, or null.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<LabelRef>,
 }
 
 /// Medium summary inside releases.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Medium {
     /// Medium position within the release.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<u32>,
     /// Medium title, when set.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// Format (`CD`, `Vinyl`, ...); sparse on search summaries.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
     /// Track count; sparse on search summaries.
-    #[serde(rename = "track-count", default)]
+    #[serde(
+        rename = "track-count",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub track_count: Option<u32>,
     /// Tracks, present only with the `recordings` include.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tracks: Vec<Track>,
 }
 
 /// Recording reference inside release tracks.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RecordingRef {
     /// Recording MBID: required identity, distinct from the track id.
     pub id: String,
     /// Recording title: fallback only; edition surfaces prefer the
     /// release-track title (live 2026-07-29: Avalon track 14 differs from
     /// its recording by one word).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// Recording length in milliseconds.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub length: Option<u64>,
     /// Recording artist credit: fallback only; a present release-track
     /// credit wins (live 2026-07-31: Bach on the track, Gould on the
     /// recording of the same Goldberg track).
-    #[serde(rename = "artist-credit", default)]
+    #[serde(
+        rename = "artist-credit",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub artist_credit: Vec<ArtistCreditName>,
     /// ISRCs, under `inc=isrcs`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub isrcs: Vec<String>,
     /// Community genres, under the `genres` include.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub genres: Vec<MbGenre>,
     /// Relationships, under the relation includes. Absent (not empty)
     /// when the request did not ask for them, so a missing key never
     /// reads as "MusicBrainz has none".
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relations: Option<Vec<Relation>>,
 }
 
 /// One release track. The release-track `id` is not the recording MBID:
 /// management retains both and never derives one from the other (live
 /// 2026-07-21, management notes).
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Track {
     /// Release-track MBID: required identity.
     pub id: String,
     /// Numeric position within the medium.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<u32>,
     /// Display number (`"A1"`, `"14"`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub number: Option<String>,
     /// Release-track title: preferred over the recording title.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// Track length in milliseconds.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub length: Option<u64>,
     /// Release-track credit, when the release carries its own.
-    #[serde(rename = "artist-credit", default)]
+    #[serde(
+        rename = "artist-credit",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub artist_credit: Option<Vec<ArtistCreditName>>,
     /// Linked recording, with the `recordings` include.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording: Option<RecordingRef>,
 }
 
@@ -226,28 +242,28 @@ impl Track {
 }
 
 /// Linked work reference inside relationships.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WorkRef {
     /// Work MBID: required identity.
     pub id: String,
     /// Work title.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// Work type display string; explicitly null on some linked works.
-    #[serde(rename = "type", default)]
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
     pub work_type: Option<String>,
     /// Work type MBID; explicitly null alongside it (live 2026-08-03) and
     /// must not fail decoding of an otherwise valid release.
-    #[serde(rename = "type-id", default)]
+    #[serde(rename = "type-id", default, skip_serializing_if = "Option::is_none")]
     pub type_id: Option<String>,
     /// The work's own relationships (composer, lyricist), under
     /// `work-level-rels`; absent when not asked for.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relations: Option<Vec<Relation>>,
 }
 
 /// Generic entity pointer for relationship targets.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EntityRef {
     /// Target MBID: required identity.
     pub id: String,
@@ -265,7 +281,7 @@ pub struct EntityRef {
 /// (`release_relations_*.json`). `target-credit` is an empty string when the
 /// artist is credited under their own name, and `attributes` is always a
 /// list, empty when there are none.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Relation {
     /// Relationship type name.
     #[serde(rename = "type")]
@@ -274,32 +290,44 @@ pub struct Relation {
     #[serde(rename = "type-id")]
     pub type_id: String,
     /// What the relationship links to (`artist`, `work`, `url`, ...).
-    #[serde(rename = "target-type", default)]
+    #[serde(
+        rename = "target-type",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub target_type: Option<String>,
     /// `forward` or `backward`, from the entity that carries the list.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direction: Option<String>,
     /// Attributes (`piano`, `guest`, `lead vocals`, `live`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attributes: Vec<String>,
     /// The name the artist is credited as here; empty when it is their
     /// own name.
-    #[serde(rename = "target-credit", default)]
+    #[serde(
+        rename = "target-credit",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub target_credit: Option<String>,
     /// Linked work, for work relationships.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work: Option<WorkRef>,
     /// Linked artist, for artist relationships.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artist: Option<ArtistRef>,
     /// Linked release, for release relationships.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release: Option<EntityRef>,
     /// Linked release group, for release-group relationships.
-    #[serde(rename = "release-group", default)]
+    #[serde(
+        rename = "release-group",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub release_group: Option<EntityRef>,
     /// Linked URL, for URL relationships (`url-rels` include).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<UrlRef>,
     /// Whether the relationship has ended (a dead store page, an old
     /// homepage).
@@ -308,19 +336,19 @@ pub struct Relation {
 }
 
 /// Linked URL inside a URL relationship.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UrlRef {
     /// The URL itself: the only field a URL relationship is useful for.
     pub resource: String,
 }
 
 /// One folksonomy tag with its vote count.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Tag {
     /// Tag text.
     pub name: String,
     /// Vote count, when sent.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<i64>,
 }
 
@@ -363,59 +391,71 @@ pub struct Alias {
 /// `artist-credits+isrcs+recordings+release-groups` and
 /// `isrcs+recordings+release-groups` are subsets of that include set, so that
 /// answer covers them as recorded.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MbRelease {
     /// Release MBID: required identity.
     pub id: String,
     /// Release title.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// Disambiguation comment (`"deluxe edition"`, `"remaster"`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disambiguation: Option<String>,
     /// Status; explicitly null on some releases (live 2026-08-15: "I
     /// Fought the Law" returned null `status` and `status-id`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     /// Status MBID; nullable for the same reason.
-    #[serde(rename = "status-id", default)]
+    #[serde(rename = "status-id", default, skip_serializing_if = "Option::is_none")]
     pub status_id: Option<String>,
     /// Release date.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub date: Option<String>,
     /// Release country.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub country: Option<String>,
     /// Barcode.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub barcode: Option<String>,
     /// Amazon identifier, when present.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asin: Option<String>,
     /// Packaging display string; explicitly null on several releases.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub packaging: Option<String>,
     /// Packaging MBID; explicitly null alongside it (live 2026-07-28).
-    #[serde(rename = "packaging-id", default)]
+    #[serde(
+        rename = "packaging-id",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub packaging_id: Option<String>,
     /// Release artist credit.
-    #[serde(rename = "artist-credit", default)]
+    #[serde(
+        rename = "artist-credit",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub artist_credit: Vec<ArtistCreditName>,
     /// Label info entries.
-    #[serde(rename = "label-info", default)]
+    #[serde(rename = "label-info", default, skip_serializing_if = "Vec::is_empty")]
     pub label_info: Vec<LabelInfo>,
     /// Media, with track detail under the `recordings` include.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub media: Vec<Medium>,
     /// Release group: present only with the `release-groups` include (live
     /// 2026-08-10: Clairo _Immunity_ omits it without that include).
-    #[serde(rename = "release-group", default)]
+    #[serde(
+        rename = "release-group",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub release_group: Option<ReleaseGroupRef>,
     /// Relationships, under the relation includes.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relations: Vec<Relation>,
     /// Community genres, under the `genres` include.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub genres: Vec<MbGenre>,
 }
 
@@ -427,66 +467,86 @@ pub struct MbRelease {
 /// lookups with `inc=artist-credits+media+releases+url-rels` and
 /// `inc=artist-credits+releases+tags+url-rels` are subsets of that include set,
 /// so that answer covers them as recorded.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MbReleaseGroup {
     /// Release-group MBID: required identity.
     pub id: String,
     /// Group title.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// First release date.
-    #[serde(rename = "first-release-date", default)]
+    #[serde(
+        rename = "first-release-date",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub first_release_date: Option<String>,
     /// Primary type; nullable (live 2026-08-15).
-    #[serde(rename = "primary-type", default)]
+    #[serde(
+        rename = "primary-type",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub primary_type: Option<String>,
     /// Primary-type MBID; nullable (live 2026-08-15).
-    #[serde(rename = "primary-type-id", default)]
+    #[serde(
+        rename = "primary-type-id",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub primary_type_id: Option<String>,
     /// Secondary types.
-    #[serde(rename = "secondary-types", default)]
+    #[serde(
+        rename = "secondary-types",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub secondary_types: Vec<String>,
     /// Artist credit.
-    #[serde(rename = "artist-credit", default)]
+    #[serde(
+        rename = "artist-credit",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub artist_credit: Vec<ArtistCreditName>,
     /// Sibling releases, under the `releases` include.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub releases: Vec<MbRelease>,
     /// Disambiguation comment.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disambiguation: Option<String>,
     /// Tags, under the `tags` include.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<Tag>,
     /// Community genres, under the `genres` include.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub genres: Vec<MbGenre>,
     /// Relationships, under the relation includes.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relations: Vec<Relation>,
 }
 
 /// Area reference on artists.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AreaRef {
     /// Area MBID: required identity.
     pub id: String,
     /// Area name.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
 
 /// Artist life span.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LifeSpan {
     /// Begin date, partial shapes allowed.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub begin: Option<String>,
     /// End date, partial shapes allowed.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<String>,
     /// Whether the artist has ended (a split band, a deceased person).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<bool>,
 }
 
@@ -503,42 +563,42 @@ pub struct LifeSpan {
 /// `inc=aliases+tags+url-rels` (BrainzMash mirror). The lookup with
 /// `inc=url-rels` is a subset of that include set, so that answer covers it as
 /// recorded.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MbArtist {
     /// Artist MBID: required identity.
     pub id: String,
     /// Canonical name.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Sort name.
-    #[serde(rename = "sort-name", default)]
+    #[serde(rename = "sort-name", default, skip_serializing_if = "Option::is_none")]
     pub sort_name: Option<String>,
     /// Disambiguation comment.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disambiguation: Option<String>,
     /// Artist type (`Person`, `Group`, ...).
-    #[serde(rename = "type", default)]
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
     pub artist_type: Option<String>,
     /// Gender, for persons.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gender: Option<String>,
     /// Home area.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub area: Option<AreaRef>,
     /// Life span.
-    #[serde(rename = "life-span", default)]
+    #[serde(rename = "life-span", default, skip_serializing_if = "Option::is_none")]
     pub life_span: Option<LifeSpan>,
     /// ISO country code.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub country: Option<String>,
     /// Tags, under the `tags` include.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<Tag>,
     /// Aliases, under the `aliases` include.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<Alias>,
     /// Relationships, under the `url-rels` include.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relations: Vec<Relation>,
 }
 

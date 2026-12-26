@@ -14,29 +14,51 @@ use std::collections::HashMap;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
-/// A Special:EntityData answer, `GET /wiki/Special:EntityData/<id>.json`.
+/// A `wbgetentities` answer, `GET /w/api.php?action=wbgetentities&ids=<id>&props=...&redirects=yes&format=json`.
 ///
-/// Verified against www.wikidata.org/wiki/Special:EntityData/Q44190.json on 2026-10-20: tests/fixtures/wikidata/entity_found.json.
-/// A redirected id, whose one entity is its target under the target's id: tests/fixtures/wikidata/entity_redirect.json.
+/// Server-side `redirects=yes` resolves merged items in one call (under the
+/// target's QID), and `props` + `sitefilter` limit the response to only the
+/// sitelink and/or claims needed instead of every language.
 #[derive(Debug, Clone, Deserialize)]
-pub struct EntityData {
-    /// Entities keyed by id. The client reads the one it asked for, or the
-    /// single target of a redirect.
-    pub entities: HashMap<String, Entity>,
+#[serde(untagged)]
+pub enum WbEntitiesAnswer {
+    /// Entities keyed by id (or target id when redirected).
+    Entities {
+        /// Entities map returned by `wbgetentities`.
+        entities: HashMap<String, WbEntity>,
+    },
+    /// An API error answer sent with HTTP 200.
+    Refused {
+        /// What the API refused.
+        error: WikidataError,
+    },
 }
 
-/// One entity. Its id, sitelinks and (when included) claims are read.
+/// One entity entry in a `wbgetentities` answer.
 #[derive(Debug, Clone, Deserialize)]
-pub struct Entity {
-    /// The entity id. Required: an entity without it fails decoding. A
-    /// redirected id's answer names its target here.
-    pub id: String,
-    /// Sitelinks keyed by wiki id ("enwiki", ...).
-    #[serde(default)]
-    pub sitelinks: HashMap<String, Sitelink>,
-    /// Claims keyed by property id ("P18", ...), present in full Special:EntityData answers.
-    #[serde(default)]
-    pub claims: HashMap<String, Vec<Claim>>,
+#[serde(untagged)]
+pub enum WbEntity {
+    /// Missing item marker (`"missing": ""`). MUST come before `Found` so
+    /// `"missing": ""` is not ignored as an unknown field on `Found`.
+    Missing {
+        #[allow(dead_code)]
+        #[serde(default)]
+        id: Option<String>,
+        #[allow(dead_code)]
+        missing: IgnoredAny,
+    },
+    /// Existing item with optional requested sitelinks and claims.
+    Found {
+        /// Required identity: omitting `id` fails with `PayloadKind::Decode`.
+        #[allow(dead_code)]
+        id: String,
+        /// Sitelinks keyed by wiki id ("enwiki", ...).
+        #[serde(default)]
+        sitelinks: HashMap<String, Sitelink>,
+        /// Claims keyed by property id ("P18", ...).
+        #[serde(default)]
+        claims: HashMap<String, Vec<Claim>>,
+    },
 }
 
 /// One sitelink.
@@ -44,34 +66,6 @@ pub struct Entity {
 pub struct Sitelink {
     /// The page title on that wiki.
     pub title: Option<String>,
-}
-
-/// A claims answer, `GET /w/api.php?action=wbgetclaims` on www.wikidata.org,
-/// for one property or, with no `property`, for all of them. `wbgetclaims`
-/// takes one property or none: `property=P18|P2850` is refused with an error
-/// answer, so the artist picture lookup reads every claim in one call.
-///
-/// Verified against www.wikidata.org/w/api.php on 2026-10-20: tests/fixtures/wikidata/claims_p18_found.json.
-/// Every claim of an item: tests/fixtures/wikidata/claims_all.json.
-/// A property with no statement: tests/fixtures/wikidata/claims_no_statement.json.
-/// An id that names no entity: tests/fixtures/wikidata/claims_no_such_entity.json.
-/// An id the id builder refuses: tests/fixtures/wikidata/claims_invalid_id.json.
-/// A merged item: tests/fixtures/wikidata/claims_unresolved_redirect.json.
-/// That item's target, Q1, for `property=P18`, recorded on 2026-10-30:
-/// tests/fixtures/wikidata/claims_redirect_target_p18.json.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(untagged)]
-pub enum ClaimsAnswer {
-    /// The statements by property. A property with none is not in the map.
-    Claims {
-        /// Statements keyed by property id ("P18", ...).
-        claims: HashMap<String, Vec<Claim>>,
-    },
-    /// An error answer. The API sends it with status 200.
-    Refused {
-        /// What the API refused.
-        error: WikidataError,
-    },
 }
 
 /// The error object of a Wikidata API answer.

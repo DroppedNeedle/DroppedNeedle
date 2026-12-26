@@ -5,6 +5,65 @@
 use std::path::{Path, PathBuf};
 
 use crate::landing::canonical_dirs;
+use droppedneedle_kernel::config::AppConfig;
+use droppedneedle_kernel::runtime_config::secret_sections::SlskdConnection;
+use droppedneedle_kernel::runtime_config::sections::DeemixConnection;
+
+/// The download folders no recycle bin may overlap: the staging folder,
+/// slskd's downloads and incomplete folders while slskd is set up,
+/// each Usenet client's completed-downloads folder, each enabled download
+/// plugin's folders, and Deemix's downloads folder while Deemix is set up.
+/// An empty folder setting names no folder, so it guards nothing.
+pub(crate) fn download_trees(
+    staging_root: &Path,
+    slskd: Option<(PathBuf, PathBuf)>,
+    usenet_mounts: Vec<PathBuf>,
+    plugins: Vec<PathBuf>,
+    deemix: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    std::iter::once(staging_root.to_owned())
+        .chain(
+            slskd
+                .into_iter()
+                .flat_map(|(downloads, incomplete)| [downloads, incomplete]),
+        )
+        .chain(usenet_mounts)
+        .chain(plugins)
+        .chain(deemix)
+        .filter(|tree| !tree.as_os_str().is_empty())
+        .collect()
+}
+
+/// slskd's downloads mount (`slskd_downloads`, the whole of it, whatever
+/// subfolder slskd saves to) and incomplete folder, while slskd is set up.
+pub(crate) fn slskd_trees(
+    section: &SlskdConnection,
+    slskd_downloads: &Path,
+) -> Option<(PathBuf, PathBuf)> {
+    (!section.url.is_empty()).then(|| {
+        (
+            slskd_downloads.to_owned(),
+            PathBuf::from(section.slskd_incomplete_mount.trim()),
+        )
+    })
+}
+
+/// Deemix's downloads folder, while Deemix is set up.
+pub(crate) fn deemix_tree(section: &DeemixConnection) -> Option<PathBuf> {
+    (!section.url.is_empty()).then(|| PathBuf::from(section.downloads_mount.trim()))
+}
+
+/// The cache, config and database folders.
+pub fn app_dirs(config: &AppConfig) -> Vec<PathBuf> {
+    [
+        Some(config.cache_dir.clone()),
+        Some(config.config_dir.clone()),
+        config.library_db_path.parent().map(Path::to_path_buf),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
 
 /// Checks `real`, a folder's real path, against each set in order. Returns
 /// the kind of the first set holding a folder that `real` is, holds or sits

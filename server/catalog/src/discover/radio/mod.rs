@@ -983,28 +983,22 @@ impl LiveRadio {
             Ok(found) => {
                 skip_name_fallback = found.configured
                     && found.needs_account.contains(&ListenSource::Listenbrainz)
-                    && self
-                        .catalog
-                        .keyless_itunes_top_songs_settled(mbid, TRACKS_PER_ARTIST as u32)
-                        .await;
+                    && self.catalog.keyless_itunes_top_songs_settled(mbid).await;
             }
             Err(error) => tracing::debug!(%error, "radio top songs unavailable"),
         }
         if skip_name_fallback || name.is_empty() {
             return Vec::new();
         }
-        let key = CacheKey::hashed(
-            Source::Previews,
-            "itunes_artist_top_tracks",
-            &[name, &TRACKS_PER_ARTIST.to_string()],
-        );
+        const ITUNES_NAME_TOP_POOL: usize = 20;
+        let key = CacheKey::hashed(Source::Previews, "itunes_artist_top_tracks", &[name]);
         let name = name.to_owned();
         self.preview_titles(
             key,
             Policy::ITUNES_TOP_SONGS,
             move |previews, priority| async move {
                 let tracks = previews
-                    .artist_top_tracks_strict(&name, TRACKS_PER_ARTIST, priority)
+                    .artist_top_tracks_strict(&name, ITUNES_NAME_TOP_POOL, priority)
                     .await?;
                 Ok(if tracks.is_empty() {
                     Fetched::Missing
@@ -1020,6 +1014,7 @@ impl LiveRadio {
         )
         .await
         .into_iter()
+        .take(TRACKS_PER_ARTIST)
         .map(|(title, artist)| track(title, artist, None))
         .collect()
     }

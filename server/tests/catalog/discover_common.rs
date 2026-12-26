@@ -482,6 +482,7 @@ pub fn discover_inputs(rig: &AuthRig, dir: &Path, providers: Providers) -> Disco
         ),
         collections: crate::common::bundles::collections_at(platform).wired(),
         timezone: droppedneedle_catalog::year::ServerZone::utc(),
+        facts: Arc::new(KeptFacts::new(platform.db.clone(), platform.clock.clone())),
     }
 }
 

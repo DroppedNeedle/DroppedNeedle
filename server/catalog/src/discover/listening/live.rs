@@ -205,6 +205,18 @@ impl ListeningNetwork for LiveNetwork {
         })
     }
 
+    fn listenbrainz_account<'a>(&'a self, user_id: &'a str) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            if !self.listenbrainz_ready() {
+                return None;
+            }
+            self.listening
+                .listenbrainz_link(user_id)
+                .await
+                .map(|link| link.username)
+        })
+    }
+
     fn listenbrainz_ready(&self) -> bool {
         self.upstream.settings().listenbrainz_enabled()
     }

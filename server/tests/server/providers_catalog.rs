@@ -81,10 +81,19 @@ const LRCLIB_FOUND: &str = include_str!("../fixtures/lrclib/get_found.json");
 /// Verified against lrclib.net/api/get/36210 on 2026-11-21: tests/fixtures/lrclib/get_found_words.json.
 const LRCLIB_WORDS: &str = include_str!("../fixtures/lrclib/get_found_words.json");
 
-const ENTITY: &str = "http://fake/data/wiki/Special:EntityData/Q44190.json";
+const ENTITY: &str = "http://fake/data/w/api.php";
 const EXTRACT: &str = "http://fake/en.wiki/w/api.php";
 const CLAIMS: &str = "http://fake/data/w/api.php";
 const COMMONS: &str = "http://fake/commons/w/api.php";
+
+fn wb_entity_from_claims(id: &str, claims_json: &str) -> String {
+    let mut obj: serde_json::Value =
+        serde_json::from_str(claims_json).expect("recorded claims fixture parses");
+    obj.as_object_mut()
+        .expect("claims fixture is a JSON object")
+        .insert("id".to_owned(), serde_json::Value::String(id.to_owned()));
+    serde_json::json!({ "entities": { id: obj } }).to_string()
+}
 
 fn release_url(id: &str) -> String {
     format!("{DISCOGS}/releases/{id}")
@@ -298,7 +307,7 @@ async fn recorded_catalog_answers_read_as_answered() {
     // A redirected id answers with its target under the target's own id, and
     // the target's title is the one read.
     let wire = scripted(
-        "http://fake/data/wiki/Special:EntityData/Q13165295.json",
+        CLAIMS,
         &[(
             200,
             &[],
@@ -344,9 +353,12 @@ async fn recorded_catalog_answers_read_as_answered() {
             .claim_string("Q44190", "P18", PRIORITY)
             .await
     };
-    let no_statement = include_str!("../fixtures/wikidata/claims_no_statement.json");
+    let no_statement = wb_entity_from_claims(
+        "Q44190",
+        include_str!("../fixtures/wikidata/claims_no_statement.json"),
+    );
     assert_eq!(
-        claim(scripted(CLAIMS, &[(200, &[], no_statement)]))
+        claim(scripted(CLAIMS, &[(200, &[], no_statement.as_str())]))
             .await
             .unwrap(),
         None,
@@ -368,14 +380,11 @@ async fn recorded_catalog_answers_read_as_answered() {
         None,
         "wikidata claims, invalid id"
     );
-    let wire = scripted(
-        CLAIMS,
-        &[(
-            200,
-            &[],
-            include_str!("../fixtures/wikidata/claims_p18_found.json"),
-        )],
+    let p18_entity = wb_entity_from_claims(
+        "Q44190",
+        include_str!("../fixtures/wikidata/claims_p18_found.json"),
     );
+    let wire = scripted(CLAIMS, &[(200, &[], p18_entity.as_str())]);
     wire.answer(
         COMMONS,
         200,
@@ -389,30 +398,14 @@ async fn recorded_catalog_answers_read_as_answered() {
         .unwrap();
     assert_eq!(image, None, "commons file without image info");
 
-    // An artist whose link names a merged item still gets its picture: the
-    // claims endpoint refuses the merged id, so it is resolved to its target
-    // through Special:EntityData and the target's image is read.
-    let wire = scripted(
-        CLAIMS,
-        &[
-            (
-                200,
-                &[],
-                include_str!("../fixtures/wikidata/claims_unresolved_redirect.json"),
-            ),
-            (
-                200,
-                &[],
-                include_str!("../fixtures/wikidata/claims_redirect_target_p18.json"),
-            ),
-        ],
+    // An artist whose link names a merged item still gets its picture in one
+    // Wikidata call via `wbgetentities` with `redirects=yes` returning the
+    // target entity (`Q1`) directly.
+    let redirected_claims = wb_entity_from_claims(
+        "Q1",
+        include_str!("../fixtures/wikidata/claims_redirect_target_p18.json"),
     );
-    wire.answer(
-        "http://fake/data/wiki/Special:EntityData/Q13165295.json",
-        200,
-        &[],
-        include_str!("../fixtures/wikidata/entity_redirect.json"),
-    );
+    let wire = scripted(CLAIMS, &[(200, &[], redirected_claims.as_str())]);
     wire.answer(
         COMMONS,
         200,
@@ -426,15 +419,15 @@ async fn recorded_catalog_answers_read_as_answered() {
         .unwrap();
     assert!(image.is_some(), "merged item");
     let sent = wire.sent();
-    let claims: Vec<_> = sent
+    let entity_calls: Vec<_> = sent
         .iter()
-        .filter(|request| request.query("action").as_deref() == Some("wbgetclaims"))
-        .map(|request| request.query("entity"))
+        .filter(|request| request.query("action").as_deref() == Some("wbgetentities"))
+        .map(|request| (request.query("ids"), request.query("redirects")))
         .collect();
     assert_eq!(
-        claims,
-        [Some("Q13165295".to_owned()), Some("Q1".to_owned())],
-        "merged item"
+        entity_calls,
+        [(Some("Q13165295".to_owned()), Some("yes".to_owned()))],
+        "merged item resolves in one wbgetentities call"
     );
     assert_eq!(
         sent.last()
@@ -1129,7 +1122,9 @@ async fn wikidata_quirk_bio_hop() {
     );
     let sent = wire.sent();
     assert_eq!(sent.len(), 2);
-    assert_eq!(sent[0].url.as_str(), ENTITY);
+    assert!(sent[0].url.as_str().starts_with(ENTITY));
+    assert_eq!(sent[0].query("action").as_deref(), Some("wbgetentities"));
+    assert_eq!(sent[0].query("ids").as_deref(), Some("Q44190"));
     assert!(sent[1].url.as_str().starts_with(EXTRACT));
     assert_eq!(sent[1].query("titles").as_deref(), Some("Radiohead"));
 
@@ -1230,15 +1225,29 @@ async fn wikidata_artist_picture_matches_by_exact_id() {
         ("99999999999999999999999", None),
     ];
     for (value, id) in apple_ids {
-        let body = serde_json::json!({"claims": {"P2850": [claim(value.into(), "normal")]}});
+        let body = serde_json::json!({
+            "entities": {
+                "Q11649": {
+                    "id": "Q11649",
+                    "claims": {"P2850": [claim(value.into(), "normal")]}
+                }
+            }
+        });
         let ids = picture_ids(body.to_string()).await;
         assert_eq!(ids.apple_music_artist, id, "P2850 {value:?}");
     }
-    let body = serde_json::json!({"claims": {"P2850": [
-        claim("1".into(), "deprecated"),
-        claim(serde_json::json!({"id": "Q1"}), "normal"),
-        claim("112018".into(), "normal"),
-    ]}});
+    let body = serde_json::json!({
+        "entities": {
+            "Q11649": {
+                "id": "Q11649",
+                "claims": {"P2850": [
+                    claim("1".into(), "deprecated"),
+                    claim(serde_json::json!({"id": "Q1"}), "normal"),
+                    claim("112018".into(), "normal"),
+                ]}
+            }
+        }
+    });
     let ids = picture_ids(body.to_string()).await;
     assert_eq!(
         ids.apple_music_artist,
@@ -1246,14 +1255,11 @@ async fn wikidata_artist_picture_matches_by_exact_id() {
         "deprecated and non-text claims are skipped"
     );
 
-    let wire = scripted(
-        CLAIMS,
-        &[(
-            200,
-            &[],
-            include_str!("../fixtures/wikidata/claims_all.json"),
-        )],
+    let claims_all_entity = wb_entity_from_claims(
+        "Q11649",
+        include_str!("../fixtures/wikidata/claims_all.json"),
     );
+    let wire = scripted(CLAIMS, &[(200, &[], claims_all_entity.as_str())]);
     let ids = catalog_providers(&wire)
         .wikidata
         .artist_picture_ids("Q11649", PRIORITY)
@@ -1263,9 +1269,14 @@ async fn wikidata_artist_picture_matches_by_exact_id() {
     assert_eq!(ids.apple_music_artist, Some(112_018));
     assert_eq!(ids.commons_file.as_deref(), Some("Nirvana around 1992.jpg"));
     assert_eq!(
-        wire.sent()[0].query("property"),
-        None,
-        "one call reads both"
+        wire.sent()[0].query("action").as_deref(),
+        Some("wbgetentities"),
+        "one wbgetentities call reads both"
+    );
+    assert_eq!(
+        wire.sent()[0].query("props").as_deref(),
+        Some("claims"),
+        "one call reads claims only"
     );
 }
 

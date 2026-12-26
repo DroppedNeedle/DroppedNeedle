@@ -151,7 +151,7 @@ pub struct KeptFacts {
     clock: Arc<dyn Clock>,
     /// Per-(kind, artist) fetch locks so concurrent page reads coalesce on one
     /// upstream fetch instead of racing.
-    flights: Arc<std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    pub(crate) flights: Arc<std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
 }
 
 impl std::fmt::Debug for KeptFacts {

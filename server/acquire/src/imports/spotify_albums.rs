@@ -68,9 +68,6 @@ const RECORDING_SEARCH_LIMIT: u32 = 25;
 /// proves a group: one is enough when MusicBrainz knows the album.
 pub(crate) const ISRC_SEARCHES: usize = 2;
 
-/// The includes a candidate is proven with.
-const PROOF_INCLUDES: [&str; 3] = ["isrcs", "recordings", "release-groups"];
-
 /// Songs of one file album the listing proof searches for, in file order.
 const FILE_SONGS: usize = 5;
 
@@ -301,33 +298,20 @@ impl IsrcReads {
         Ok(found.unwrap_or_default())
     }
 
-    /// One release's proof fields, cached in `ProviderCacheStore` under the
-    /// MusicBrainz source namespace.
+    /// One release's proof fields, read from the canonical MusicBrainz release
+    /// cache under the source namespace.
     async fn proof_release(&self, release_id: &str) -> Result<Option<ProofRelease>, ProviderError> {
         let id = normalize_mb_id(release_id);
-        let key = CacheKey::new(
-            Source::MusicBrainz,
-            &[&self.namespace, "spotify_proof_release", &id],
-        );
-        let view = self.view.clone();
-        self.cache
-            .get_or_fetch(
-                &key,
-                Policy::MUSICBRAINZ_ENTITY,
-                self.priority,
-                move |_| async move {
-                    let found = view
-                        .lookup_release(&id, &PROOF_INCLUDES, Criticality::IdentityCritical)
-                        .await?;
-                    Ok(
-                        match found.and_then(|r| ProofRelease::from_wire(r.entity)) {
-                            Some(proof) => Fetched::Found(proof),
-                            None => Fetched::Missing,
-                        },
-                    )
-                },
-            )
-            .await
+        let outcome = droppedneedle_providers::musicbrainz::cache::cached_release(
+            &self.cache,
+            &self.view,
+            &self.namespace,
+            &id,
+        )
+        .await?;
+        Ok(outcome
+            .value
+            .and_then(|lookup| ProofRelease::from_wire(lookup.entity)))
     }
 }
 
@@ -534,10 +518,11 @@ impl AlbumResolver {
         priority: RequestPriority,
         cancel: &CancellationToken,
     ) -> Result<Option<HashMap<String, ProvenArtist>>, ProviderError> {
+        const CACHE_BATCH_SIZE: usize = 500;
         let reads = self.isrc_reads(priority)?;
         let mut proven = HashMap::new();
         let mut seen = BTreeSet::new();
-        let mut uncached = Vec::new();
+        let mut valid_ids = Vec::new();
 
         for raw in spotify_ids {
             let id = raw.trim();
@@ -547,22 +532,26 @@ impl AlbumResolver {
             {
                 continue;
             }
-            let key = CacheKey::new(
-                Source::MusicBrainz,
-                &[&reads.namespace, "spotify_artist_proof", id],
-            );
-            if let Some(cached) = self
+            valid_ids.push(id.to_owned());
+        }
+
+        let mut uncached = Vec::new();
+        for chunk in valid_ids.chunks(CACHE_BATCH_SIZE) {
+            let (held, missing) = self
                 .cache
-                .get_bytes(&key)
-                .await
-                .and_then(|bytes| serde_json::from_slice::<Option<ProvenArtist>>(&bytes).ok())
-            {
+                .held_each::<Option<ProvenArtist>>(chunk, |id| {
+                    CacheKey::new(
+                        Source::MusicBrainz,
+                        &[&reads.namespace, "spotify_artist_proof", id],
+                    )
+                })
+                .await;
+            for (id, cached) in held {
                 if let Some(artist) = cached {
-                    proven.insert(id.to_owned(), artist);
+                    proven.insert(id, artist);
                 }
-            } else {
-                uncached.push(id.to_owned());
             }
+            uncached.extend(missing);
         }
 
         for chunk in uncached.chunks(MAX_URL_BATCH) {
@@ -595,14 +584,10 @@ impl AlbumResolver {
                     Source::MusicBrainz,
                     &[&reads.namespace, "spotify_artist_proof", id],
                 );
-                let ttl = if artist.is_some() {
-                    ISRC_POLICY.fresh
-                } else {
-                    ISRC_POLICY.miss
-                };
-                if let Ok(bytes) = serde_json::to_vec(&artist) {
-                    self.cache.set_bytes(&key, bytes, ttl);
-                }
+                let fetched = artist
+                    .as_ref()
+                    .map_or(Fetched::Missing, |found| Fetched::Found(found.clone()));
+                self.cache.keep(&key, ISRC_POLICY, &fetched);
                 if let Some(artist) = artist {
                     proven.insert(id.clone(), artist);
                 }
@@ -2666,5 +2651,116 @@ mod tests {
             calls_after_first,
             "same Spotify album ID on a second playlist must hit cache with 0 MB calls"
         );
+    }
+
+    #[tokio::test]
+    async fn spotify_artists_batches_over_500_ids_and_preserves_24h_miss_ttl() {
+        use droppedneedle_kernel::runtime_config::{ConfigStore, Crypto, sections::MbSourceMode};
+        use droppedneedle_kernel::test_support::{ManualClock, ScratchDir};
+
+        let dir = ScratchDir::new("spotify-artists-batch-500").expect("scratch dir");
+        let crypto = Crypto::from_key_bytes(&[9; 32]).expect("crypto");
+        let store = ConfigStore::scratch(dir.path(), crypto).expect("config store");
+        store
+            .save(MusicBrainzSettings {
+                source_mode: MbSourceMode::Official,
+                selected_source_mode: MbSourceMode::Official,
+                ..MusicBrainzSettings::default()
+            })
+            .await
+            .expect("mb settings save");
+
+        let clock = Arc::new(ManualClock::at(1_700_000_000_000));
+        let wire = Arc::new(ScriptedWire::new());
+        let providers = Providers::over_wire(
+            wire.clone(),
+            clock.clone(),
+            droppedneedle_providers::ProviderEndpoints {
+                musicbrainz: MB_ROOT.to_owned(),
+                ..droppedneedle_providers::ProviderEndpoints::closed()
+            },
+        );
+        let resolver = AlbumResolver::new(&providers, store.live());
+        let cancel = CancellationToken::new();
+
+        // Pre-seed 515 valid Spotify artist IDs in cache (spanning two 500-key
+        // chunks) and leave 1 miss + 1 live ID to verify URL resolution and
+        // 24h miss expiry (`ISRC_POLICY.miss`, not 30d `keep_until`).
+        let settings = store
+            .live::<MusicBrainzSettings>()
+            .read()
+            .expect("settings");
+        let ns = format!("{}:g{}", settings.source_id, settings.generation);
+        let mut ids: Vec<String> = (0..515).map(|i| format!("spArtist{i:04}")).collect();
+        for (i, id) in ids.iter().enumerate() {
+            let key = CacheKey::new(Source::MusicBrainz, &[&ns, "spotify_artist_proof", id]);
+            let artist = ProvenArtist {
+                mbid: format!("11111111-1111-4111-8111-{i:012}"),
+                name: format!("Artist {i}"),
+            };
+            providers
+                .cache
+                .keep(&key, ISRC_POLICY, &Fetched::Found(artist));
+        }
+        ids.push("spMissed01".to_owned());
+
+        // Queue both answers up front (ScriptedWire retains the last queued
+        // answer when queue.len() == 1): call #1 returns 404 (24h miss), call
+        // #2 after 25h returns the recovered artist.
+        wire.answer(
+            &format!("{MB_ROOT}/url"),
+            404,
+            JSON_HEADER,
+            r#"{"error":"Not Found"}"#,
+        );
+        wire.answer(
+            &format!("{MB_ROOT}/url"),
+            200,
+            JSON_HEADER,
+            r#"{"resource":"https://open.spotify.com/artist/spMissed01","relations":[{"type":"free streaming","type-id":"769085a1-c2f7-4c24-a532-2375a77693bd","artist":{"id":"22222222-2222-4222-8222-222222222222","name":"Recovered Artist"}}]}"#,
+        );
+        let found = resolver
+            .spotify_artists(&ids, RequestPriority::BackgroundSync, &cancel)
+            .await
+            .expect("batch resolves")
+            .expect("not cancelled");
+        assert_eq!(
+            found.len(),
+            515,
+            "all 515 cached artists decoded across >500 chunks"
+        );
+        assert_eq!(
+            wire.sent().len(),
+            1,
+            "only the 1 uncached artist dialed out"
+        );
+
+        // Immediately repeating hits the 24h negative cache (0 new calls).
+        let repeat = resolver
+            .spotify_artists(&ids, RequestPriority::BackgroundSync, &cancel)
+            .await
+            .expect("repeat resolves")
+            .expect("not cancelled");
+        assert_eq!(repeat.len(), 515);
+        assert_eq!(
+            wire.sent().len(),
+            1,
+            "negative cache avoids re-query within 24h"
+        );
+
+        // Advance 25 hours (past 24h ISRC_POLICY.miss, well inside 30d keep_until):
+        // spMissed01 must be queried again while the 515 hits stay cached.
+        clock.advance(25 * 3_600 * 1_000);
+        let after_25h = resolver
+            .spotify_artists(&ids, RequestPriority::BackgroundSync, &cancel)
+            .await
+            .expect("post-24h resolves")
+            .expect("not cancelled");
+        assert_eq!(after_25h.len(), 516, "expired miss must re-query after 24h");
+        assert_eq!(
+            after_25h.get("spMissed01").map(|a| a.name.as_str()),
+            Some("Recovered Artist")
+        );
+        assert_eq!(wire.sent().len(), 2, "only expired miss dialed out at 25h");
     }
 }

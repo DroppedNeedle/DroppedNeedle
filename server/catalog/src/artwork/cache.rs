@@ -188,6 +188,8 @@ struct Index {
     last_full_clean: Option<Instant>,
     /// "No art" markers by key record, with the second they expire.
     misses: HashMap<KeyId, u64>,
+    /// "Source unreachable" markers by key record, with the second they expire.
+    unreachables: HashMap<KeyId, u64>,
     /// Key records that point at an image, with the image they name.
     held: HashMap<KeyId, Digest>,
     /// Images a write is storing or naming right now, by how many writes.
@@ -287,6 +289,9 @@ fn automatic_bound(albums: u64, free: u64, cached: u64) -> u64 {
     wanted.min(room).max(AUTO_MINIMUM)
 }
 
+/// Minimum gap in ms between repeated cover-cache write failure warnings.
+const WRITE_WARN_COOLDOWN_MS: i64 = 60_000;
+
 /// The bounded disk cache. Cheap to clone.
 #[derive(Clone)]
 pub struct ArtworkCache {
@@ -301,6 +306,8 @@ pub struct ArtworkCache {
     /// Set once a key walk's read error has been logged, until a walk reads
     /// cleanly.
     walk_error_logged: Arc<AtomicBool>,
+    /// Last write-failure warning timestamp (unix ms), or `i64::MIN` before any.
+    last_write_warn_ms: Arc<AtomicI64>,
     /// Monotonic generation per key, preventing stale fetches from writing
     /// over a key after `forget_keys` or `clear`.
     generations: Arc<Mutex<KeyGenerations>>,
@@ -393,8 +400,35 @@ impl ArtworkCache {
             load_started: Arc::new(AtomicBool::new(false)),
             pass_running: Arc::new(AtomicBool::new(false)),
             walk_error_logged: Arc::new(AtomicBool::new(false)),
+            last_write_warn_ms: Arc::new(AtomicI64::new(i64::MIN)),
             generations: Arc::new(Mutex::new(KeyGenerations::default())),
             key_io: Arc::new(std::array::from_fn(|_| Mutex::new(()))),
+        }
+    }
+
+    fn warn_write_failed(&self, context: &str, error: &std::io::Error) {
+        if self.should_warn_write(self.clock.now_ms()) {
+            tracing::warn!(%error, "{context}");
+        } else {
+            tracing::debug!(%error, "{context}");
+        }
+    }
+
+    fn should_warn_write(&self, now_ms: i64) -> bool {
+        let mut prev = self.last_write_warn_ms.load(Ordering::Relaxed);
+        loop {
+            if prev != i64::MIN && now_ms.saturating_sub(prev) < WRITE_WARN_COOLDOWN_MS {
+                return false;
+            }
+            match self.last_write_warn_ms.compare_exchange_weak(
+                prev,
+                now_ms,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return true,
+                Err(actual) => prev = actual,
+            }
         }
     }
 
@@ -433,6 +467,20 @@ impl ArtworkCache {
         let now = self.unix_now();
         self.lock().as_ref().is_some_and(|index| {
             !index.held.contains_key(&id) && index.misses.get(&id).is_some_and(|until| *until > now)
+        })
+    }
+
+    /// Whether `key` holds an "unreachable" marker that has not expired, and
+    /// no image. False while the index is not loaded.
+    pub fn knows_unreachable(&self, key: &str) -> bool {
+        let id = key_id(key);
+        let now = self.unix_now();
+        self.lock().as_ref().is_some_and(|index| {
+            !index.held.contains_key(&id)
+                && index
+                    .unreachables
+                    .get(&id)
+                    .is_some_and(|until| *until > now)
         })
     }
 
@@ -487,6 +535,7 @@ impl ArtworkCache {
                 if let Some(index) = lock_index(&index).as_mut() {
                     index.held.remove(&id);
                     index.misses.remove(&id);
+                    index.unreachables.remove(&id);
                     if pass_running.load(Ordering::Acquire) {
                         index.forgotten_during_clean.insert(id);
                     }
@@ -658,6 +707,7 @@ impl ArtworkCache {
                         index.total += size;
                     }
                     index.misses.remove(&id);
+                    index.unreachables.remove(&id);
                     index.held.insert(id, digest);
                 }
             } else if let Some(index) = lock_index(&index_arc).as_mut() {
@@ -687,7 +737,7 @@ impl ArtworkCache {
             }
             Some(Ok(false)) => None,
             Some(Err(error)) => {
-                tracing::warn!(%error, "cover cache write failed; serving without caching");
+                self.warn_write_failed("cover cache write failed; serving without caching", &error);
                 if let Some(index) = self.lock().as_mut() {
                     index.end_write(&digest);
                 }
@@ -735,6 +785,7 @@ impl ArtworkCache {
                 index.end_write(&digest);
                 index.touch(&digest);
                 index.misses.remove(&id);
+                index.unreachables.remove(&id);
                 index.held.insert(id, digest);
             }
             Ok(())
@@ -743,7 +794,7 @@ impl ArtworkCache {
         match written {
             Some(Ok(())) => {}
             Some(Err(error)) => {
-                tracing::warn!(%error, "cover cache key not written");
+                self.warn_write_failed("cover cache key not written", &error);
                 if let Some(index) = self.lock().as_mut() {
                     index.end_write(&digest);
                 }
@@ -824,42 +875,48 @@ impl ArtworkCache {
         let index_arc = Arc::clone(&self.index);
         let generations = Arc::clone(&self.generations);
         let key_io = Arc::clone(&self.key_io);
-        let written = blocking(move || -> bool {
+        let (written, write_error) = blocking(move || -> (bool, Option<std::io::Error>) {
             let _io = lock_key_io(&key_io, &id);
             if let Some(expected) = expected_generation
                 && lock_generations(&generations).get(&id) != expected
             {
-                return false;
+                return (false, None);
             }
             let target = key_file(&root, &id);
             if let Ok(existing) = std::fs::read_to_string(&target)
                 && let Some(KeyEntry::Hit { hash, .. }) = parse_key(&existing)
                 && parse_hex(&hash).is_some_and(|digest| blob_path(&root, &digest).is_file())
             {
-                return false;
+                return (false, None);
             }
-            let ok = match write_atomic(&target, text.as_bytes()) {
-                Ok(()) => true,
-                Err(error) => {
-                    tracing::warn!(%error, "cover cache miss marker not written");
-                    false
-                }
+            let (ok, write_error) = match write_atomic(&target, text.as_bytes()) {
+                Ok(()) => (true, None),
+                Err(error) => (false, Some(error)),
             };
             if let Some(index) = lock_index(&index_arc).as_mut() {
                 index.held.remove(&id);
                 match marker {
                     Marker::Miss if ok => {
+                        index.unreachables.remove(&id);
                         index.misses.insert(id, until);
+                    }
+                    Marker::Unreachable if ok => {
+                        index.misses.remove(&id);
+                        index.unreachables.insert(id, until);
                     }
                     _ => {
                         index.misses.remove(&id);
+                        index.unreachables.remove(&id);
                     }
                 }
             }
-            ok
+            (ok, write_error)
         })
         .await
-        .unwrap_or(false);
+        .unwrap_or((false, None));
+        if let Some(error) = write_error {
+            self.warn_write_failed("cover cache miss marker not written", &error);
+        }
         let due = written
             && self.lock().as_ref().is_some_and(|index| {
                 index
@@ -914,7 +971,7 @@ impl ArtworkCache {
     }
 
     /// Load the blob index from disk once, by scanning the blob folders.
-    async fn ensure_index(&self) {
+    pub(crate) async fn ensure_index(&self) {
         if self.lock().is_some() {
             return;
         }
@@ -977,15 +1034,29 @@ impl ArtworkCache {
     /// held images and misses are never left out of the index for an hour.
     /// `None` if the walk's task failed.
     async fn walk_keys(&self, snapshot: Snapshot) -> Option<Walk> {
-        if let Some(index) = self.lock().as_mut() {
-            index.forgotten_during_clean.clear();
-        }
+        let known = {
+            let mut guard = self.lock();
+            if let Some(index) = guard.as_mut() {
+                index.forgotten_during_clean.clear();
+                KnownKeys {
+                    held: index.held.clone(),
+                    misses: index.misses.clone(),
+                    unreachables: index.unreachables.clone(),
+                }
+            } else {
+                KnownKeys::default()
+            }
+        };
         let root = self.root.clone();
         let now = self.unix_now();
+        let index_arc = Arc::clone(&self.index);
+        let key_io = Arc::clone(&self.key_io);
         let walked = blocking(move || {
             let mut pass = KeyPass::default();
             for dir in KeyDir::ALL {
-                clean_key_files(&root, dir, &snapshot, now, &mut pass);
+                clean_key_files(
+                    &root, dir, &snapshot, &known, &index_arc, &key_io, now, &mut pass,
+                );
             }
             (snapshot, pass)
         })
@@ -1005,9 +1076,18 @@ impl ArtworkCache {
             // the stale disk read.
             let forgotten = std::mem::take(&mut index.forgotten_during_clean);
             index.misses.retain(|_, until| *until > now);
+            index.unreachables.retain(|_, until| *until > now);
             for (id, until) in pass.misses {
                 if !forgotten.contains(&id) && !index.held.contains_key(&id) {
                     index.misses.entry(id).or_insert(until);
+                }
+            }
+            for (id, until) in pass.unreachables {
+                if !forgotten.contains(&id)
+                    && !index.held.contains_key(&id)
+                    && !index.misses.contains_key(&id)
+                {
+                    index.unreachables.entry(id).or_insert(until);
                 }
             }
             for (id, digest) in &pass.held {
@@ -1429,6 +1509,13 @@ fn is_hash(value: &str) -> bool {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_atomic_with(path, |temp| std::fs::write(temp, bytes))
+}
+
+fn write_atomic_with(
+    path: &Path,
+    write_temp: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let Some(dir) = path.parent() else {
         return Err(std::io::Error::other("cache path has no parent"));
     };
@@ -1442,10 +1529,21 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     let temp = dir.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
-    std::fs::write(&temp, bytes)?;
+    write_temp(&temp).inspect_err(|_| {
+        let _ = std::fs::remove_file(&temp);
+    })?;
     std::fs::rename(&temp, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&temp);
     })
+}
+
+/// Snapshot of known in-memory key records cloned before a key-walk pass so
+/// unchanged keys skip `fs::read` completely.
+#[derive(Default)]
+struct KnownKeys {
+    held: HashMap<KeyId, Digest>,
+    misses: HashMap<KeyId, u64>,
+    unreachables: HashMap<KeyId, u64>,
 }
 
 /// What a full pass's walk of the key records leaves for its removal step.
@@ -1467,6 +1565,8 @@ struct KeyPass {
     held: Vec<(KeyId, Digest)>,
     /// Every "no art" marker kept, with its expiry.
     misses: Vec<(KeyId, u64)>,
+    /// Every "unreachable" marker kept, with its expiry.
+    unreachables: Vec<(KeyId, u64)>,
     /// Folders and records that could not be read. The top folder not
     /// existing is not one.
     errors: usize,
@@ -1485,11 +1585,17 @@ impl KeyPass {
 
 /// Delete the key records in `dir` that point at a blob neither in
 /// `snapshot` (sorted by hash) nor on disk, expired markers, and records
-/// that do not parse, and list what is kept in `pass`.
+/// that do not parse, and list what is kept in `pass`. Already-indexed keys
+/// skip `fs::read` completely; expired known markers re-check under
+/// `key_io -> index` before unlinking.
+#[allow(clippy::too_many_arguments)]
 fn clean_key_files(
     root: &Path,
     dir: KeyDir,
     snapshot: &[(Digest, u64)],
+    known: &KnownKeys,
+    index_arc: &Mutex<Option<Index>>,
+    key_io: &[Mutex<()>; KEY_LOCK_SHARDS],
     now: u64,
     pass: &mut KeyPass,
 ) {
@@ -1548,6 +1654,30 @@ fn clean_key_files(
                 name: key_hash,
             };
             let path = file.path();
+            if let Some(&digest) = known.held.get(&id)
+                && snapshot
+                    .binary_search_by(|(held, _)| held.cmp(&digest))
+                    .is_ok()
+            {
+                pass.held.push((id, digest));
+                continue;
+            }
+            if let Some(&until) = known.misses.get(&id) {
+                if until > now {
+                    pass.misses.push((id, until));
+                } else {
+                    expire_known_marker(id, &path, index_arc, key_io, now, pass);
+                }
+                continue;
+            }
+            if let Some(&until) = known.unreachables.get(&id) {
+                if until > now {
+                    pass.unreachables.push((id, until));
+                } else {
+                    expire_known_marker(id, &path, index_arc, key_io, now, pass);
+                }
+                continue;
+            }
             let bytes = match std::fs::read(&path) {
                 Ok(bytes) => bytes,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -1576,13 +1706,58 @@ fn clean_key_files(
                     }
                     until <= now
                 }
-                Some(KeyEntry::Unreachable { until }) => until <= now,
+                Some(KeyEntry::Unreachable { until }) => {
+                    if until > now {
+                        pass.unreachables.push((id, until));
+                    }
+                    until <= now
+                }
                 None => true,
             };
             if stale && std::fs::remove_file(&path).is_ok() {
                 pass.removed += 1;
             }
         }
+    }
+}
+
+/// Re-verify under `key_io -> index` that an expired in-memory marker was not
+/// replaced with a hit or refreshed while the walk ran, then remove it from
+/// the index and unlink its file without reading it.
+fn expire_known_marker(
+    id: KeyId,
+    path: &Path,
+    index_arc: &Mutex<Option<Index>>,
+    key_io: &[Mutex<()>; KEY_LOCK_SHARDS],
+    now: u64,
+    pass: &mut KeyPass,
+) {
+    let _io = lock_key_io(key_io, &id);
+    {
+        let mut guard = lock_index(index_arc);
+        if let Some(index) = guard.as_mut() {
+            if let Some(&digest) = index.held.get(&id) {
+                pass.held.push((id, digest));
+                return;
+            }
+            if let Some(&until) = index.misses.get(&id)
+                && until > now
+            {
+                pass.misses.push((id, until));
+                return;
+            }
+            if let Some(&until) = index.unreachables.get(&id)
+                && until > now
+            {
+                pass.unreachables.push((id, until));
+                return;
+            }
+            index.misses.remove(&id);
+            index.unreachables.remove(&id);
+        }
+    }
+    if std::fs::remove_file(path).is_ok() {
+        pass.removed += 1;
     }
 }
 
@@ -2053,6 +2228,107 @@ mod tests {
         assert!(
             !on_disk(&cache, &orphan),
             "clean walk still reaps orphan blobs"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn full_clean_uses_in_memory_index_without_reading_known_key_files() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = temp_root("skip-known-reads");
+        let clock = Arc::new(droppedneedle_kernel::test_support::ManualClock::at(
+            1_000_000,
+        ));
+        let cache = ArtworkCache::new(root.clone(), 1024 * 1024, clock.clone());
+        let hit_key = "caa:release-group:known-hit:500";
+        let miss_key = "caa:release-group:known-miss:500";
+        let hit_hash = cache
+            .put(Some(hit_key), b"cover-bytes".to_vec(), "image/jpeg")
+            .await;
+        cache.put_miss(miss_key, 60).await;
+        let orphan = cache
+            .put(None, b"orphan-bytes".to_vec(), "image/jpeg")
+            .await;
+
+        let hit_path = cache.key_path(hit_key);
+        let miss_path = cache.key_path(miss_key);
+        // Strip read permissions on both already-indexed key files: if
+        // full_clean reads them from disk, it records walk errors and refuses
+        // to reap the orphan blob.
+        std::fs::set_permissions(&hit_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::set_permissions(&miss_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        cache.full_clean().await;
+        assert!(
+            !on_disk(&cache, &orphan),
+            "full_clean must skip fs::read for known keys so walk stays clean and reaps orphans"
+        );
+        assert!(on_disk(&cache, &hit_hash), "known hit blob stays");
+        assert!(miss_path.exists(), "unexpired known miss stays");
+
+        // Advance past the miss TTL: full_clean must unlink the expired marker
+        // using its in-memory expiry without reading the file.
+        clock.advance(61_000);
+        cache.full_clean().await;
+        assert!(
+            !miss_path.exists(),
+            "expired in-memory miss must be unlinked without reading file"
+        );
+        assert!(!cache.knows_missing(miss_key));
+
+        let _ = std::fs::set_permissions(&hit_path, std::fs::Permissions::from_mode(0o644));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn write_atomic_unlinks_temp_on_error_and_warns_at_most_once_per_60s() {
+        let root = temp_root("atomic-tmp-cleanup");
+        std::fs::create_dir_all(&root).unwrap();
+        let target = root.join("entry.bin");
+
+        let err = write_atomic_with(&target, |temp| {
+            std::fs::write(temp, b"partial-data")?;
+            Err(std::io::Error::new(
+                std::io::ErrorKind::StorageFull,
+                "simulated no space left on device",
+            ))
+        })
+        .expect_err("simulated write failure must propagate");
+        assert_eq!(err.kind(), std::io::ErrorKind::StorageFull);
+        assert!(!target.exists(), "target must not exist after failed write");
+        let leftovers: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "partial .tmp file must be unlinked on write error, left: {leftovers:?}"
+        );
+
+        let clock = Arc::new(droppedneedle_kernel::test_support::ManualClock::at(
+            1_000_000,
+        ));
+        let cache = ArtworkCache::new(root.clone(), 1024 * 1024, clock.clone());
+        assert!(
+            cache.should_warn_write(clock.now_ms()),
+            "first failure warns"
+        );
+        clock.advance(30_000);
+        assert!(
+            !cache.should_warn_write(clock.now_ms()),
+            "repeated failure inside 60s cooldown is suppressed"
+        );
+        clock.advance(29_999);
+        assert!(
+            !cache.should_warn_write(clock.now_ms()),
+            "still inside 60s cooldown at 59.999s"
+        );
+        clock.advance(1);
+        assert!(
+            cache.should_warn_write(clock.now_ms()),
+            "warning allowed again once 60s elapsed"
         );
         let _ = std::fs::remove_dir_all(root);
     }

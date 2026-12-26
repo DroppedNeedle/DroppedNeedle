@@ -437,11 +437,12 @@ impl droppedneedle_kernel::jobs::precache_phases::PrecacheSources for ScriptedLi
         Box::pin(async move { self.record(format!("audiodb:{}", artist.mbid)) })
     }
 
-    fn audiodb_album_cached<'a>(
+    fn uncached_audiodb_albums<'a>(
         &'a self,
-        _album: &'a droppedneedle_kernel::jobs::precache_phases::LibraryAlbum,
-    ) -> droppedneedle_kernel::jobs::BoxFuture<'a, bool> {
-        Box::pin(async { false })
+        albums: &'a [droppedneedle_kernel::jobs::precache_phases::LibraryAlbum],
+    ) -> droppedneedle_kernel::jobs::BoxFuture<'a, Vec<usize>> {
+        let len = albums.len();
+        Box::pin(async move { (0..len).collect() })
     }
 
     fn warm_audiodb_album<'a>(

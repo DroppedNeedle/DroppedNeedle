@@ -2232,3 +2232,359 @@ async fn stop_task_tombstones_before_wanted_sweep() {
         "incomplete user request watch must still enrol after stopping an upgrade task"
     );
 }
+
+#[tokio::test]
+async fn canonical_mb_cache_shared_across_catalog_acquire_identify_and_follow_poll() {
+    use droppedneedle_acquire::flows::seams::ReleasePoll as _;
+    use droppedneedle_acquire::search::MusicBrainzReleasePoll;
+    use droppedneedle_acquire::target::lookup::{AlbumLookup as _, MusicBrainzAlbums};
+    use droppedneedle_catalog::enrichment::library::LiveEnrichment;
+    use droppedneedle_catalog::metadata::{
+        Catalog, library::LocalCatalog, upstream::LiveCatalogSettings, upstream::Upstream,
+    };
+    use droppedneedle_kernel::runtime_config::sections::{MbSourceMode, MusicBrainzSettings};
+    use droppedneedle_library::identify::sources::{
+        CachedMusicBrainz, ReleaseAnswer, ReleaseSource as _,
+    };
+    use droppedneedle_library::management::enrich::{CachePeek, EnrichmentPort as _};
+    use droppedneedle_providers::ProviderEndpoints;
+
+    const MB: &str = "http://mb.shared.test/ws/2";
+    const ARTIST: &str = "a74b1b7f-71a5-4011-9441-d0b5e4122711";
+    const RG: &str = "b1392450-e666-3926-a536-22c65f834433";
+    const REL: &str = "7ce871a0-34b2-40e0-a77e-39b1268f1f61";
+
+    let dir = crate::common::ScratchDir::new("canonical-mb-shared");
+    let clock = Arc::new(droppedneedle_kernel::test_support::ManualClock::at(
+        NOW * 1_000,
+    ));
+    let db = droppedneedle_kernel::db::Db::scratch("canonical-mb-shared").unwrap();
+    let config = ConfigStore::scratch(
+        &dir.join("cfg"),
+        droppedneedle_kernel::runtime_config::Crypto::from_key_bytes(&[5u8; 32]).unwrap(),
+    )
+    .unwrap();
+    let crypto = droppedneedle_kernel::runtime_config::Crypto::from_key_bytes(&[5u8; 32]).unwrap();
+    config
+        .save(MusicBrainzSettings {
+            source_mode: MbSourceMode::Official,
+            selected_source_mode: MbSourceMode::Official,
+            ..MusicBrainzSettings::default()
+        })
+        .await
+        .unwrap();
+
+    let wire = Arc::new(ScriptedWire::new());
+    let json_hdr = [("content-type", "application/json")];
+    wire.answer(
+        &format!("{MB}/release/{REL}"),
+        200,
+        &json_hdr,
+        include_str!("../fixtures/musicbrainz/release_lookup_classical.json"),
+    );
+    wire.answer(
+        &format!("{MB}/release-group/{RG}"),
+        200,
+        &json_hdr,
+        serde_json::json!({
+            "id": RG,
+            "title": "OK Computer",
+            "first-release-date": "1997-05-21",
+            "primary-type": "Album",
+            "artist-credit": [{"name": "Radiohead", "joinphrase": "", "artist": {"id": ARTIST, "name": "Radiohead"}}],
+            "releases": [{"id": REL, "title": "OK Computer", "status": "Official", "date": "1997-05-21", "media": [{"format": "CD", "track-count": 7}]}],
+            "tags": [{"name": "alternative rock", "count": 42}],
+            "genres": [{"id": "g-1", "name": "art rock", "count": 55}],
+            "relations": []
+        })
+        .to_string(),
+    );
+    wire.answer(
+        &format!("{MB}/artist/{ARTIST}"),
+        200,
+        &json_hdr,
+        serde_json::json!({
+            "id": ARTIST,
+            "name": "Radiohead",
+            "disambiguation": "UK rock band",
+            "aliases": [],
+            "tags": [],
+            "relations": []
+        })
+        .to_string(),
+    );
+    wire.answer(
+        &format!("{MB}/release-group"),
+        200,
+        &json_hdr,
+        serde_json::json!({
+            "release-group-count": 1,
+            "release-group-offset": 0,
+            "release-groups": [{
+                "id": RG,
+                "title": "OK Computer",
+                "primary-type": "Album",
+                "secondary-types": [],
+                "first-release-date": "1997-05-21",
+                "artist-credit": [{"name": "Radiohead", "joinphrase": "", "artist": {"id": ARTIST, "name": "Radiohead"}}]
+            }]
+        })
+        .to_string(),
+    );
+    // Second browse response after day 7 expiry:
+    wire.answer(
+        &format!("{MB}/release-group"),
+        200,
+        &json_hdr,
+        serde_json::json!({
+            "release-group-count": 1,
+            "release-group-offset": 0,
+            "release-groups": [{
+                "id": RG,
+                "title": "OK Computer",
+                "primary-type": "Album",
+                "secondary-types": [],
+                "first-release-date": "1997-05-21",
+                "artist-credit": [{"name": "Radiohead", "joinphrase": "", "artist": {"id": ARTIST, "name": "Radiohead"}}]
+            }]
+        })
+        .to_string(),
+    );
+
+    let providers = Arc::new(droppedneedle_providers::Providers::unpaced_on(
+        wire.clone(),
+        clock.clone(),
+        ProviderEndpoints {
+            musicbrainz: MB.to_owned(),
+            ..ProviderEndpoints::closed()
+        },
+    ));
+    let mb_source = providers.musicbrainz.live_source(config.live());
+    let listening = droppedneedle_media::playback::listening::ListeningStore::new(
+        db.clone(),
+        Arc::new(crypto),
+        clock.clone(),
+    );
+    let upstream = Upstream::new(
+        providers.clone(),
+        Arc::new(LiveCatalogSettings::new(&config)),
+        listening,
+    );
+    let catalog = Catalog::new(
+        upstream.clone(),
+        LocalCatalog::new(db.clone()),
+        crate::common::bundles::quiet_page_sources(&db, clock.clone()),
+    );
+    let acquire_albums = MusicBrainzAlbums::new(
+        providers
+            .musicbrainz
+            .live(mb_source.clone(), RequestPriority::BackgroundSync),
+        providers.cache.clone(),
+    );
+    let identify_mb = CachedMusicBrainz::new(
+        &providers.musicbrainz,
+        mb_source.clone(),
+        providers.cache.clone(),
+        RequestPriority::BackgroundSync,
+    );
+    let poll = MusicBrainzReleasePoll::new(
+        providers
+            .musicbrainz
+            .live(mb_source, RequestPriority::BackgroundSync),
+        providers.cache.clone(),
+        clock.clone(),
+    );
+    let artwork = droppedneedle_catalog::artwork::ArtworkService::new(
+        droppedneedle_catalog::artwork::cache::ArtworkCache::new(
+            dir.join("covers"),
+            1024 * 1024,
+            clock.clone(),
+        ),
+        droppedneedle_catalog::artwork::local::LocalArtwork::new(db.clone()),
+        Arc::new(providers.coverart.clone()),
+        config.live(),
+        Arc::new(providers.images.clone()),
+        Arc::new(droppedneedle_catalog::metadata::precache::CatalogArtistImages(catalog.clone())),
+    );
+    let enrichment = LiveEnrichment::new(
+        upstream,
+        artwork,
+        droppedneedle_catalog::lyrics::OnlineLyrics::new(&providers, config.live()),
+        providers.acoustid.clone(),
+        config.live(),
+    );
+
+    let view = droppedneedle_catalog::local::view::LibraryView::of_app(
+        "user-1",
+        Role::User,
+        LibrarySetting::WHOLE,
+    );
+
+    // 1. Release group shared across catalog -> enrichment -> acquire -> identify = 1 HTTP call.
+    let _basic = catalog.album_basic(&view, RG).await.unwrap();
+    let peeked = enrichment.peek_musicbrainz_release_group_tags(RG).await;
+    assert!(
+        matches!(peeked, CachePeek::Hit(ref tags) if !tags.is_empty()),
+        "enrichment must read canonical rg cache: {peeked:?}"
+    );
+    let first_date = acquire_albums.first_release_date(RG).await.unwrap();
+    assert_eq!(first_date.as_deref(), Some("1997-05-21"));
+    let canonical_rg = identify_mb.canonical_release_group(RG).await.unwrap();
+    assert_eq!(canonical_rg.as_deref(), Some(RG));
+    let rg_calls = wire
+        .sent()
+        .iter()
+        .filter(|r| r.url.path() == format!("/ws/2/release-group/{RG}"))
+        .count();
+    assert_eq!(
+        rg_calls, 1,
+        "catalog + enrichment + acquire + identify must share 1 release-group call"
+    );
+
+    // 2. Release shared across catalog -> acquire -> identify = 1 HTTP call with canonical 7 includes.
+    let _tracks = catalog.edition_tracks(REL).await.unwrap();
+    let purchase = catalog.album_purchase_options(RG).await.unwrap();
+    assert!(
+        !purchase.digital.is_empty(),
+        "canonical release cache must retain url-rels for release-level purchase options"
+    );
+    let acq_rel = acquire_albums
+        .release(REL)
+        .await
+        .unwrap()
+        .expect("acquire release");
+    assert_eq!(acq_rel.barcode.as_deref(), Some("888880520562"));
+    assert_eq!(acq_rel.tracks[0].isrcs, vec!["DEE860800220"]);
+    let id_rel = identify_mb.release_answer(REL).await.unwrap();
+    let ReleaseAnswer::Found(identified) = id_rel else {
+        panic!("expected ReleaseAnswer::Found, got {id_rel:?}");
+    };
+    assert_eq!(
+        identified.release_group_id,
+        "94416ade-2459-4d90-af9e-0a8615e9177f"
+    );
+    let rel_calls: Vec<_> = wire
+        .sent()
+        .iter()
+        .filter(|r| r.url.path() == format!("/ws/2/release/{REL}"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        rel_calls.len(),
+        1,
+        "catalog + acquire + identify must share 1 release call"
+    );
+    assert_eq!(
+        rel_calls[0].query("inc").as_deref(),
+        Some("artist-credits+genres+isrcs+labels+recordings+release-groups+url-rels")
+    );
+
+    // 2b. Merged/redirected release MBID follows real 301 Location hops
+    // (OLD_REL -> MID_REL -> REL) and persists intermediate hops in
+    // `CachedLookup.redirects` through `metadata-cache.db`.
+    const OLD_REL: &str = "11111111-1111-4111-8111-111111111111";
+    const MID_REL: &str = "22222222-2222-4222-8222-222222222222";
+    let loc_mid = format!("{MB}/release/{MID_REL}");
+    let loc_rel = format!("{MB}/release/{REL}");
+    wire.answer(
+        &format!("{MB}/release/{OLD_REL}"),
+        301,
+        &[("location", loc_mid.as_str())],
+        "",
+    );
+    wire.answer(
+        &format!("{MB}/release/{MID_REL}"),
+        301,
+        &[("location", loc_rel.as_str())],
+        "",
+    );
+    let _ = catalog.edition_tracks(OLD_REL).await.unwrap();
+    let calls_before_identify = wire.sent().len();
+    let redirected = identify_mb.release_answer(OLD_REL).await.unwrap();
+    let ReleaseAnswer::Found(redirected_rel) = redirected else {
+        panic!("expected ReleaseAnswer::Found on merged release, got {redirected:?}");
+    };
+    assert_eq!(redirected_rel.id, REL);
+    assert!(
+        redirected_rel.old_ids.contains(&OLD_REL.to_owned()),
+        "canonical cache must preserve initial redirect id: {:?}",
+        redirected_rel.old_ids
+    );
+    assert!(
+        redirected_rel.old_ids.contains(&MID_REL.to_owned()),
+        "canonical cache must persist intermediate 301 hop in CachedLookup.redirects: {:?}",
+        redirected_rel.old_ids
+    );
+    assert_eq!(
+        wire.sent().len(),
+        calls_before_identify,
+        "identify must read merged release + redirect hops from metadata-cache.db with 0 HTTP calls"
+    );
+    let old_rel_calls = wire
+        .sent()
+        .iter()
+        .filter(|r| r.url.path() == format!("/ws/2/release/{OLD_REL}"))
+        .count();
+    let mid_rel_calls = wire
+        .sent()
+        .iter()
+        .filter(|r| r.url.path() == format!("/ws/2/release/{MID_REL}"))
+        .count();
+    assert_eq!(old_rel_calls, 1);
+    assert_eq!(mid_rel_calls, 1);
+
+    // 3. Artist detail shared across catalog -> identify = 1 HTTP call, and
+    // artist discography shared with follow_poll at day 4 (stale for 3d DISCOGRAPHY, fresh for 7d follow_poll).
+    let _artist = catalog.artist(&view, ARTIST).await.unwrap();
+    let id_artist = identify_mb.canonical_artist(ARTIST).await.unwrap();
+    assert!(
+        matches!(
+            id_artist,
+            droppedneedle_library::identify::sources::ArtistAnswer::Current {
+                disambiguation: Some(ref d)
+            } if d == "UK rock band"
+        ),
+        "identify must reuse canonical artist cache: {id_artist:?}"
+    );
+    let artist_calls = wire
+        .sent()
+        .iter()
+        .filter(|r| r.url.path() == format!("/ws/2/artist/{ARTIST}"))
+        .count();
+    assert_eq!(
+        artist_calls, 1,
+        "catalog + identify must share 1 canonical artist call"
+    );
+    let browse_after_catalog = wire
+        .sent()
+        .iter()
+        .filter(|r| r.url.path() == "/ws/2/release-group")
+        .count();
+    assert_eq!(browse_after_catalog, 1);
+
+    clock.advance(4 * 86_400 * 1_000);
+    let polled_day4 = poll.poll_releases(ARTIST).await.unwrap();
+    assert!(
+        polled_day4.from_cache,
+        "day-4 follow_poll must hit canonical artist_rgs"
+    );
+    assert_eq!(polled_day4.artist_name.as_deref(), Some("Radiohead"));
+    assert_eq!(polled_day4.releases.len(), 1);
+    let browse_day4 = wire
+        .sent()
+        .iter()
+        .filter(|r| r.url.path() == "/ws/2/release-group")
+        .count();
+    assert_eq!(browse_day4, 1, "day-4 follow_poll must make 0 MB calls");
+
+    // Day 8 (past 7d): follow_poll refreshes from MusicBrainz.
+    clock.advance(4 * 86_400 * 1_000);
+    let polled_day8 = poll.poll_releases(ARTIST).await.unwrap();
+    assert!(!polled_day8.from_cache, "day-8 follow_poll must refresh");
+    let browse_day8 = wire
+        .sent()
+        .iter()
+        .filter(|r| r.url.path() == "/ws/2/release-group")
+        .count();
+    assert_eq!(browse_day8, 2, "day-8 follow_poll refreshes once");
+}

@@ -346,7 +346,7 @@ impl CompatLibrary {
                 db.clone(),
                 platform.clock.clone(),
             ),
-            facts: KeptFacts::new(db.clone(), platform.clock.clone()),
+            facts: catalog_setup.metadata.catalog.facts().clone(),
             catalog: catalog_setup.local.catalog.clone(),
             collections: catalog_setup.collections.clone(),
             jams: catalog_setup.jams.clone(),

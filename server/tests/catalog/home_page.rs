@@ -1469,3 +1469,215 @@ async fn home_layout_skipping_zero_lb_calls_local_covers_and_24_row_cap() {
         "still zero ListenBrainz calls across all checks"
     );
 }
+
+#[tokio::test]
+async fn your_top_albums_skips_accounts_and_jellyfin_resolution() {
+    use droppedneedle_catalog::discover::charts::LiveCharts;
+    use droppedneedle_catalog::discover::listening::band_links::BandLink;
+    use droppedneedle_catalog::discover::listening::{
+        JellyfinList, ListenSource, ListeningNetwork, LovedTrack, PlayedArtist, Read,
+        SourceContext, StatsRange, TagAlbum, UserMusic, WeeklyPlaylist,
+    };
+    use droppedneedle_catalog::discover::ports::BoxFuture;
+    use droppedneedle_catalog::metadata::artist::ReleaseGroupItem;
+    use droppedneedle_providers::RequestPriority;
+    use droppedneedle_providers::listenbrainz::{
+        ArtistPopularity, ReleaseGroupCounts, ScoredSimilarArtist,
+    };
+    use std::collections::HashMap;
+
+    struct LbOnlyNetwork(Arc<Script>);
+
+    impl ListeningNetwork for LbOnlyNetwork {
+        fn source(&self) -> SourceContext {
+            self.0.source()
+        }
+        fn accounts<'a>(&'a self, _user_id: &'a str) -> BoxFuture<'a, UserMusic> {
+            panic!("your_top_albums must use listenbrainz_account instead of accounts()")
+        }
+        fn listenbrainz_account<'a>(&'a self, _user_id: &'a str) -> BoxFuture<'a, Option<String>> {
+            Box::pin(async { Some("ada".to_owned()) })
+        }
+        fn listenbrainz_ready(&self) -> bool {
+            self.0.listenbrainz_ready()
+        }
+        fn sitewide_artists(
+            &self,
+            range: StatsRange,
+            count: u32,
+            offset: u32,
+            priority: RequestPriority,
+        ) -> Read<'_, Vec<ArtistRow>> {
+            self.0.sitewide_artists(range, count, offset, priority)
+        }
+        fn sitewide_albums(
+            &self,
+            range: StatsRange,
+            count: u32,
+            offset: u32,
+            priority: RequestPriority,
+        ) -> Read<'_, Vec<ListenedAlbum>> {
+            self.0.sitewide_albums(range, count, offset, priority)
+        }
+        fn user_artists<'a>(
+            &'a self,
+            username: &'a str,
+            range: StatsRange,
+            count: u32,
+            offset: u32,
+            priority: RequestPriority,
+        ) -> Read<'a, Vec<ArtistRow>> {
+            self.0
+                .user_artists(username, range, count, offset, priority)
+        }
+        fn user_albums<'a>(
+            &'a self,
+            username: &'a str,
+            range: StatsRange,
+            count: u32,
+            offset: u32,
+            priority: RequestPriority,
+        ) -> Read<'a, Vec<ListenedAlbum>> {
+            self.0.user_albums(username, range, count, offset, priority)
+        }
+        fn scored_similar<'a>(
+            &'a self,
+            artist_mbid: &'a str,
+            priority: RequestPriority,
+        ) -> Read<'a, Vec<ScoredSimilarArtist>> {
+            self.0.scored_similar(artist_mbid, priority)
+        }
+        fn artist_listeners<'a>(
+            &'a self,
+            artist_mbids: &'a [String],
+            priority: RequestPriority,
+        ) -> Read<'a, HashMap<String, ArtistPopularity>> {
+            self.0.artist_listeners(artist_mbids, priority)
+        }
+        fn discography<'a>(
+            &'a self,
+            artist_mbid: &'a str,
+            priority: RequestPriority,
+        ) -> Read<'a, Option<Vec<ReleaseGroupItem>>> {
+            self.0.discography(artist_mbid, priority)
+        }
+        fn band_links<'a>(
+            &'a self,
+            artist_mbid: &'a str,
+            priority: RequestPriority,
+        ) -> Read<'a, Option<Vec<BandLink>>> {
+            self.0.band_links(artist_mbid, priority)
+        }
+        fn release_group_counts<'a>(
+            &'a self,
+            release_group_mbids: &'a [String],
+            priority: RequestPriority,
+        ) -> Read<'a, HashMap<String, ReleaseGroupCounts>> {
+            self.0.release_group_counts(release_group_mbids, priority)
+        }
+        fn genres<'a>(
+            &'a self,
+            username: &'a str,
+            priority: RequestPriority,
+        ) -> Read<'a, Vec<(String, i64)>> {
+            self.0.genres(username, priority)
+        }
+        fn loved<'a>(
+            &'a self,
+            username: &'a str,
+            count: u32,
+            priority: RequestPriority,
+        ) -> Read<'a, Vec<LovedTrack>> {
+            self.0.loved(username, count, priority)
+        }
+        fn weekly_playlist<'a>(
+            &'a self,
+            user_id: &'a str,
+            username: &'a str,
+            priority: RequestPriority,
+        ) -> Read<'a, Option<WeeklyPlaylist>> {
+            self.0.weekly_playlist(user_id, username, priority)
+        }
+        fn recording_groups<'a>(
+            &'a self,
+            user_id: &'a str,
+            recording_mbids: &'a [String],
+            priority: RequestPriority,
+        ) -> Read<'a, HashMap<String, String>> {
+            self.0.recording_groups(user_id, recording_mbids, priority)
+        }
+        fn tag_albums<'a>(
+            &'a self,
+            tag: &'a str,
+            limit: u32,
+            offset: u32,
+            priority: RequestPriority,
+        ) -> Read<'a, Vec<TagAlbum>> {
+            self.0.tag_albums(tag, limit, offset, priority)
+        }
+        fn tag_artists<'a>(
+            &'a self,
+            tag: &'a str,
+            limit: u32,
+            offset: u32,
+            priority: RequestPriority,
+        ) -> Read<'a, Vec<ArtistRow>> {
+            self.0.tag_artists(tag, limit, offset, priority)
+        }
+        fn release_group_of<'a>(
+            &'a self,
+            release_mbid: &'a str,
+            priority: RequestPriority,
+        ) -> Read<'a, Option<String>> {
+            self.0.release_group_of(release_mbid, priority)
+        }
+        fn jellyfin_artists<'a>(
+            &'a self,
+            user_id: &'a str,
+            list: JellyfinList,
+            limit: u32,
+        ) -> Read<'a, Vec<ArtistRow>> {
+            self.0.jellyfin_artists(user_id, list, limit)
+        }
+        fn jellyfin_plays<'a>(
+            &'a self,
+            user_id: &'a str,
+            limit: u32,
+        ) -> Read<'a, Vec<PlayedArtist>> {
+            self.0.jellyfin_plays(user_id, limit)
+        }
+    }
+
+    let dir = crate::common::ScratchDir::new("charts-lb-only-account");
+    let runtime = crate::common::scratch_runtime(&dir.join("app.db")).await;
+    let db = runtime.db().clone();
+    let clock: Arc<dyn droppedneedle_kernel::clock::Clock> = Arc::new(SystemClock);
+    let script = Arc::new(Script {
+        user_albums: vec![ListenedAlbum {
+            release_group_mbid: Some(OTHER_RG.to_owned()),
+            title: "Kid A".to_owned(),
+            artist_name: "Radiohead".to_owned(),
+            artist_mbid: Some(OTHER_ARTIST.to_owned()),
+            listen_count: 42,
+        }],
+        ..home_script()
+    });
+    let listening = ListeningData::new(
+        Arc::new(LbOnlyNetwork(script)),
+        droppedneedle_providers::Providers::closed().cache,
+        KeptFacts::new(db.clone(), clock.clone()),
+    );
+    let charts = LiveCharts::new(listening, db, clock);
+    let page = charts
+        .your_top_albums(
+            &crate::common::whole_view("user-1"),
+            StatsRange::ThisMonth,
+            10,
+            0,
+            ListenSource::Listenbrainz,
+        )
+        .await
+        .expect("your_top_albums succeeds without calling accounts()");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].title, "Kid A");
+}

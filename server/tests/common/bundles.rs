@@ -195,6 +195,7 @@ pub fn acquire_hosted(
             providers,
             albums: droppedneedle_library::removal::Mutations::new(library),
             listening: super::listening_store(platform),
+            facts: Arc::new(KeptFacts::new(platform.db.clone(), platform.clock.clone())),
         },
         droppedneedle_kernel::jobs::queue::JobQueue::new(
             platform.db.clone(),
@@ -262,6 +263,7 @@ pub fn catalog_setup_at(
             playback,
             history: super::history_store(platform),
             sound: library.sound.search().clone(),
+            facts: Arc::new(KeptFacts::new(platform.db.clone(), platform.clock.clone())),
         },
     )
 }
@@ -772,11 +774,11 @@ impl droppedneedle_kernel::jobs::precache_phases::PrecacheSources for NothingToW
         Box::pin(async {})
     }
 
-    fn audiodb_album_cached<'a>(
+    fn uncached_audiodb_albums<'a>(
         &'a self,
-        _album: &'a droppedneedle_kernel::jobs::precache_phases::LibraryAlbum,
-    ) -> droppedneedle_kernel::jobs::BoxFuture<'a, bool> {
-        Box::pin(async { true })
+        _albums: &'a [droppedneedle_kernel::jobs::precache_phases::LibraryAlbum],
+    ) -> droppedneedle_kernel::jobs::BoxFuture<'a, Vec<usize>> {
+        Box::pin(async { Vec::new() })
     }
 
     fn warm_audiodb_album<'a>(

@@ -228,8 +228,7 @@ impl LiveCharts {
             let ListenSource::Listenbrainz = source;
             let user_id = view.user_id();
             let ask = Ask::person();
-            let policy = self.listening.policy(user_id).await;
-            let albums = match &policy.user().listenbrainz {
+            let albums = match self.listening.listenbrainz_account(user_id).await {
                 Some(listenbrainz) => {
                     let (count, skip) = window(limit, offset);
                     if let Some(played) = self.played_top(user_id, range, count, skip).await {
@@ -237,7 +236,7 @@ impl LiveCharts {
                     }
                     let rows = self
                         .listening
-                        .user_albums(listenbrainz, range, count, skip, &ask)
+                        .user_albums(&listenbrainz, range, count, skip, &ask)
                         .await?;
                     listenbrainz_albums(rows)
                 }

@@ -32,6 +32,11 @@ pub trait ListeningNetwork: Send + Sync {
     /// The user's listening accounts and preference. While ListenBrainz
     /// reads are off the user reads as having no ListenBrainz link.
     fn accounts<'a>(&'a self, user_id: &'a str) -> BoxFuture<'a, UserMusic>;
+    /// The user's ListenBrainz username alone (skipping media-server link
+    /// resolution for callers that only consult ListenBrainz).
+    fn listenbrainz_account<'a>(&'a self, user_id: &'a str) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move { self.accounts(user_id).await.listenbrainz })
+    }
     /// Whether ListenBrainz reads are switched on (false while their
     /// setting does not read).
     fn listenbrainz_ready(&self) -> bool;

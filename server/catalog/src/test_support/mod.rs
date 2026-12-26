@@ -269,3 +269,18 @@ impl crate::discover::content::LiveContent {
         }
     }
 }
+
+impl crate::discover::facts::KeptFacts {
+    /// Number of callers currently holding or queued on the per-(kind, artist)
+    /// singleflight lock (excluding the map's own entry).
+    #[must_use]
+    pub fn flight_waiters(&self, kind: &str, artist: &str) -> usize {
+        let key = format!("{kind}:{artist}");
+        let map = self
+            .flights
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.get(&key)
+            .map_or(0, |mutex| Arc::strong_count(mutex).saturating_sub(1))
+    }
+}

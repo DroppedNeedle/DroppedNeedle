@@ -170,15 +170,16 @@ impl Catalog {
         Ok(answer)
     }
 
-    /// The cache key of one section from ListenBrainz.
+    /// The cache key of one section from ListenBrainz. Top songs and top
+    /// albums store a count-free canonical pool and truncate per caller.
     fn section_key(&self, mbid: &str, count: u32, section: Section) -> CacheKey {
         let count_part = count.to_string();
         match section {
-            Section::TopAlbums => CacheKey::new(
+            Section::TopAlbums | Section::TopSongs => CacheKey::new(
                 Source::ListenBrainz,
                 &[section.key_part(), &mbid.to_ascii_lowercase()],
             ),
-            _ => CacheKey::new(
+            Section::Similar => CacheKey::new(
                 Source::ListenBrainz,
                 &[section.key_part(), &mbid.to_ascii_lowercase(), &count_part],
             ),
@@ -241,8 +242,10 @@ impl Catalog {
             if let Some(rows) = &mut held
                 && !rows.is_empty()
             {
-                if matches!(section, Section::TopAlbums) {
-                    rows.albums.truncate(count as usize);
+                match section {
+                    Section::TopAlbums => rows.albums.truncate(count as usize),
+                    Section::TopSongs => rows.songs.truncate(count as usize),
+                    Section::Similar => {}
                 }
                 return answer_from(source, held, &refused);
             }
@@ -287,10 +290,13 @@ impl Catalog {
         let catalog = self.clone();
         let mbid = mbid.to_owned();
         let refused_fetch = Arc::clone(&refused);
-        let fetch_count = if matches!(section, Section::TopAlbums) {
-            u32::MAX
-        } else {
-            count
+        /// Canonical pool stored under `listenbrainz:top_songs:<mbid>`, fitting
+        /// in one ListenBrainz recording metadata batch (`RECORDING_BATCH = 300`).
+        const TOP_SONGS_CANONICAL_POOL: u32 = 50;
+        let fetch_count = match section {
+            Section::TopAlbums => u32::MAX,
+            Section::TopSongs => TOP_SONGS_CANONICAL_POOL,
+            Section::Similar => count,
         };
         let rows = self
             .cached(
@@ -322,10 +328,12 @@ impl Catalog {
             .await;
         match rows {
             Ok(mut rows) => {
-                if let Some(rows) = &mut rows
-                    && matches!(section, Section::TopAlbums)
-                {
-                    rows.albums.truncate(count as usize);
+                if let Some(rows) = &mut rows {
+                    match section {
+                        Section::TopAlbums => rows.albums.truncate(count as usize),
+                        Section::TopSongs => rows.songs.truncate(count as usize),
+                        Section::Similar => {}
+                    }
                 }
                 answer_from(source, rows, &refused)
             }
@@ -367,7 +375,7 @@ impl Catalog {
             {
                 match section {
                     Section::TopSongs => {
-                        let itunes_key = self.itunes_top_songs_key(mbid, count);
+                        let itunes_key = self.itunes_top_songs_key(mbid);
                         if self
                             .upstream()
                             .cache()
@@ -434,6 +442,7 @@ impl Catalog {
         let catalog = self.clone();
         let counted = Arc::clone(&sent);
         let priority = RequestPriority::BackgroundSync;
+        const TOP_SONGS_CANONICAL_POOL: usize = 50;
         let rows = self
             .cached(
                 &key,
@@ -446,7 +455,7 @@ impl Catalog {
                         .top_song_rows(
                             &client,
                             &creds,
-                            (&mbid, count as usize, priority),
+                            (&mbid, TOP_SONGS_CANONICAL_POOL, priority),
                             &mut hold,
                             Some(&counted),
                         )
@@ -455,13 +464,14 @@ impl Catalog {
                 },
             )
             .await;
-        let songs = match rows {
+        let mut songs = match rows {
             Ok(rows) => rows.map(|rows: SectionRows| rows.songs).unwrap_or_default(),
             Err(error) => {
                 tracing::debug!(%error, "an artist's popular songs unavailable");
                 Vec::new()
             }
         };
+        songs.truncate(count as usize);
         Ok((songs, sent.load(Ordering::Relaxed)))
     }
 
@@ -795,22 +805,18 @@ impl Catalog {
         }
     }
 
-    /// Cache key for keyless iTunes artist top songs.
-    fn itunes_top_songs_key(&self, mbid: &str, count: u32) -> CacheKey {
+    /// Cache key for keyless iTunes artist top songs (count-free canonical pool).
+    fn itunes_top_songs_key(&self, mbid: &str) -> CacheKey {
         CacheKey::new(
             Source::Previews,
-            &[
-                "itunes_artist_top_songs",
-                &mbid.to_ascii_lowercase(),
-                &count.to_string(),
-            ],
+            &["itunes_artist_top_songs", &mbid.to_ascii_lowercase()],
         )
     }
 
     /// Whether `keyless_itunes_top_songs` holds a fresh cached answer or miss
-    /// from an iTunes lookup for `(mbid, count)` rather than only a missing
-    /// MusicBrainz artist row.
-    pub(crate) async fn keyless_itunes_top_songs_settled(&self, mbid: &str, count: u32) -> bool {
+    /// from an iTunes lookup for `mbid` rather than only a missing MusicBrainz
+    /// artist row.
+    pub(crate) async fn keyless_itunes_top_songs_settled(&self, mbid: &str) -> bool {
         let cache = self.upstream().cache();
         let detail_key = self.artist_detail_key(mbid);
         if matches!(
@@ -819,7 +825,7 @@ impl Catalog {
         ) {
             return false;
         }
-        let key = self.itunes_top_songs_key(mbid, count);
+        let key = self.itunes_top_songs_key(mbid);
         cache.settled::<Vec<TopSong>>(&key).await
     }
 
@@ -846,7 +852,8 @@ impl Catalog {
         count: u32,
         priority: RequestPriority,
     ) -> Vec<TopSong> {
-        let key = self.itunes_top_songs_key(mbid, count);
+        const ITUNES_TOP_SONGS_POOL: usize = 20;
+        let key = self.itunes_top_songs_key(mbid);
         let catalog = self.clone();
         let mbid = mbid.to_owned();
         let fetched = self
@@ -891,13 +898,13 @@ impl Catalog {
                     let mut tracks = Vec::new();
                     if let Some(apple_id) = apple_id {
                         tracks = previews
-                            .artist_top_tracks_by_id(apple_id, count as usize, priority)
+                            .artist_top_tracks_by_id(apple_id, ITUNES_TOP_SONGS_POOL, priority)
                             .await
                             .map_err(CatalogError::Unavailable)?;
                     }
                     if tracks.is_empty() && !artist_name.trim().is_empty() {
                         tracks = previews
-                            .artist_top_tracks_strict(&artist_name, count as usize, priority)
+                            .artist_top_tracks_strict(&artist_name, ITUNES_TOP_SONGS_POOL, priority)
                             .await
                             .map_err(CatalogError::Unavailable)?;
                     }
@@ -934,7 +941,9 @@ impl Catalog {
         if let Err(error) = &fetched {
             tracing::debug!(%error, "keyless iTunes top songs unavailable");
         }
-        fetched.ok().flatten().unwrap_or_default()
+        let mut songs = fetched.ok().flatten().unwrap_or_default();
+        songs.truncate(count as usize);
+        songs
     }
 
     /// `GET /artists/{artist_mbid}/similar`. A page reads at user
@@ -1739,42 +1748,15 @@ async fn cached_top_recordings(
     (mbid, priority): (&str, RequestPriority),
     sent: Option<&AtomicU64>,
 ) -> Result<Vec<listenbrainz::TopRecording>, ProviderError> {
-    let key = CacheKey::new(
-        Source::ListenBrainz,
-        &["artist_top_recordings", &mbid.to_ascii_lowercase()],
-    );
-    let client = client.clone();
-    let creds = creds.clone();
-    let mbid = mbid.to_owned();
-    let fetched = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&fetched);
-    let rows = cache
-        .get_or_fetch(
-            &key,
-            Policy::LISTENBRAINZ_ARTIST,
-            priority,
-            move |priority| async move {
-                let rows = client
-                    .artist_top_recordings(&mbid, usize::MAX, &creds, priority)
-                    .await;
-                if !matches!(rows, Err(ProviderError::NotConfigured { .. })) {
-                    flag.store(true, Ordering::Relaxed);
-                }
-                let rows = rows?;
-                Ok(if rows.is_empty() {
-                    Fetched::Missing
-                } else {
-                    Fetched::Found(rows)
-                })
-            },
-        )
+    let (rows, fetched_live) = client
+        .cached_artist_top_recordings(cache, mbid, creds, priority)
         .await?;
     if let Some(sent) = sent
-        && fetched.load(Ordering::Relaxed)
+        && fetched_live
     {
         sent.fetch_add(1, Ordering::Relaxed);
     }
-    Ok(rows.unwrap_or_default())
+    Ok(rows)
 }
 
 /// Rebuild an artist's top albums from their most played recordings: listens

@@ -78,6 +78,8 @@ pub struct CatalogPorts {
     pub history: Arc<droppedneedle_media::history::HistoryStore>,
     /// The search over how the library's tracks sound, for radio.
     pub sound: droppedneedle_library::sound::SoundSearch,
+    /// Process-wide kept facts and ListenBrainz background read budget.
+    pub facts: Arc<discover::facts::KeptFacts>,
 }
 
 /// The cover and artist image service: local and Cover Art Archive art
@@ -146,6 +148,7 @@ impl CatalogSetup {
             playback,
             history,
             sound,
+            facts,
         } = ports;
         let zone = server_zone(platform.config.timezone.as_deref());
         let discover = discover::wiring::production_deps(
@@ -168,6 +171,7 @@ impl CatalogSetup {
                 sound: sound.clone(),
                 collections: collections.clone(),
                 timezone: zone.clone(),
+                facts,
             },
             settings,
         );

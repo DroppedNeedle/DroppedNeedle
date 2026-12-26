@@ -247,6 +247,12 @@ impl MusicBrainzView {
         }
     }
 
+    /// The request priority this view sends at.
+    #[must_use]
+    pub fn priority(&self) -> RequestPriority {
+        self.priority
+    }
+
     /// What a cache key for answers from this view should carry: the live
     /// source's id and generation, or a fixed source's base URL. `None` while
     /// the settings do not read.

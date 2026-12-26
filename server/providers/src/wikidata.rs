@@ -38,16 +38,16 @@ use crate::executor::{Backoff, Executor, Reply, Request, Spec, Url, standard_cla
 use crate::web_address::WebAddress;
 
 use models::{
-    Claim, ClaimsAnswer, Entity, EntityData, ExtMetadata, ExtractAnswer, ImageAnswer, ImageInfo,
-    ImagePage, MetadataField, SearchAnswer, WikiPage,
+    Claim, ExtMetadata, ExtractAnswer, ImageAnswer, ImageInfo, ImagePage, MetadataField,
+    SearchAnswer, Sitelink, WbEntitiesAnswer, WbEntity, WikiPage,
 };
 
 /// The provider name errors carry.
 pub const SOURCE: &str = "wikidata";
 /// The rate row Wikidata, Wikipedia and Commons share.
 pub const RATE_ROW: &str = "wikimedia-api";
-/// Largest answer read: entities carry every language.
-const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+/// Largest answer read: `wbgetentities` narrows to sitelinks and/or claims.
+const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 /// The wikis on the wire: the standard rules, and a 429 that names no wait
 /// rests a minute (v2's default).
@@ -177,39 +177,33 @@ fn is_language(value: &str) -> bool {
     (2..=12).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
 }
 
-/// The entity an answer holds for `entity_id`. A redirected id answers with its
-/// target under the target's own id, so one entity under another id is that
-/// target. Verified against www.wikidata.org/wiki/Special:EntityData/Q13165295.json
-/// on 2026-10-20: tests/fixtures/wikidata/entity_redirect.json. No entity, or
-/// several with none of them asked for, is a payload error.
-fn entity_for<'a>(answer: &'a EntityData, entity_id: &str) -> Result<&'a Entity, ProviderError> {
-    if let Some(entity) = answer.entities.get(entity_id) {
-        return Ok(entity);
-    }
-    let mut others = answer.entities.values();
-    match (others.next(), others.next()) {
-        (Some(target), None) => Ok(target),
-        _ => Err(payload(
-            SOURCE,
-            PayloadKind::Decode,
-            "no entity for the id asked",
-        )),
-    }
+/// Decoded entity fields from a `wbgetentities` hit.
+struct WbFoundEntity {
+    sitelinks: HashMap<String, Sitelink>,
+    claims: HashMap<String, Vec<Claim>>,
 }
 
-/// Read the `{lang}wiki` sitelink title of the entity an answer holds for
-/// `entity_id`, or `None` when that sitelink is missing.
-fn sitelink_title(
-    answer: &EntityData,
+/// The entity a `wbgetentities` map holds for `entity_id`. A redirected id
+/// answers with its target under the target's own id, so one entity under
+/// another id is that target. No entity, or several with none of them asked
+/// for, is a payload error.
+fn take_entity_for(
+    mut entities: HashMap<String, WbEntity>,
     entity_id: &str,
-    lang: &str,
-) -> Result<Option<String>, ProviderError> {
-    let entity = entity_for(answer, entity_id)?;
-    Ok(entity
-        .sitelinks
-        .get(&format!("{lang}wiki"))
-        .and_then(|link| link.title.clone())
-        .filter(|title| !title.is_empty()))
+) -> Result<WbEntity, ProviderError> {
+    if let Some(entity) = entities.remove(entity_id) {
+        return Ok(entity);
+    }
+    if entities.len() == 1
+        && let Some((_, target)) = entities.into_iter().next()
+    {
+        return Ok(target);
+    }
+    Err(payload(
+        SOURCE,
+        PayloadKind::Decode,
+        "no entity for the id asked",
+    ))
 }
 
 /// Read the first usable extract from a Wikipedia answer. A page that does not
@@ -351,23 +345,10 @@ fn reference(name: &str) -> Option<char> {
     char::from_u32(code).filter(|character| !character.is_control())
 }
 
-/// The error code `wbgetclaims` answers for a merged item: it does not resolve
-/// the id to its target, Special:EntityData does. Verified against
-/// www.wikidata.org/w/api.php on 2026-10-20 and again on 2026-10-30:
-/// tests/fixtures/wikidata/claims_unresolved_redirect.json.
-const UNRESOLVED_REDIRECT: &str = "unresolved-redirect";
-
-/// The error codes that read as absence: the id names no entity, or it is a
-/// merged item whose target could not be read.
-/// Verified against www.wikidata.org/w/api.php on 2026-10-20: `no-such-entity`
-/// for a well-formed unknown id (tests/fixtures/wikidata/claims_no_such_entity.json),
-/// `param-invalid` for an id the id builder refuses (claims_invalid_id.json), and
-/// `unresolved-redirect` for a merged item (claims_unresolved_redirect.json).
+/// The error codes that read as absence: the id names no entity, or it is
+/// refused by the id builder.
 fn reads_as_absent(code: &str) -> bool {
-    matches!(
-        code,
-        "no-such-entity" | "param-invalid" | UNRESOLVED_REDIRECT
-    )
+    matches!(code, "no-such-entity" | "param-invalid")
 }
 
 /// The ids an artist's picture and top songs are found by, read from its
@@ -498,10 +479,11 @@ impl WikidataClient {
         }
     }
 
-    /// Resolve a Wikidata id to its Wikipedia title in one language and, when
-    /// the entity payload carries claims, its P18 image filename and P2850
-    /// Apple Music artist id in the same round-trip (`Some(ids)` when claims
-    /// were present, `None` when absent).
+    /// Resolve a Wikidata id to its Wikipedia title in one language and its
+    /// P18 image filename and P2850 Apple Music artist id in one narrowed
+    /// `wbgetentities` round-trip. Returns `Ok(None)` when the entity itself is
+    /// absent (or the id/language is invalid); returns `Ok(Some((title, ids)))`
+    /// when the entity exists, even if the sitelink or claims are empty.
     ///
     /// # Errors
     ///
@@ -511,22 +493,30 @@ impl WikidataClient {
         wikidata_id: &str,
         lang: &str,
         priority: RequestPriority,
-    ) -> Result<(Option<String>, Option<ArtistPictureIds>), ProviderError> {
-        let Some(answer) = self.entity_data(wikidata_id, priority).await? else {
-            return Ok((None, None));
+    ) -> Result<Option<(Option<String>, ArtistPictureIds)>, ProviderError> {
+        if !is_language(lang) {
+            return Ok(None);
+        }
+        let site = format!("{lang}wiki");
+        let Some(entity) = self
+            .wbgetentities(wikidata_id, "sitelinks|claims", Some(&site), priority)
+            .await?
+        else {
+            return Ok(None);
         };
-        let entity = entity_for(&answer, wikidata_id)?;
         let title = entity
             .sitelinks
-            .get(&format!("{lang}wiki"))
-            .and_then(|link| link.title.clone());
-        let ids = (!entity.claims.is_empty()).then(|| picture_ids(&entity.claims));
-        Ok((title, ids))
+            .get(&site)
+            .and_then(|link| link.title.clone())
+            .filter(|title| !title.is_empty());
+        let ids = picture_ids(&entity.claims);
+        Ok(Some((title, ids)))
     }
 
-    /// Resolve a Wikidata id to its Wikipedia title in one language.
-    /// An id that is not an item id
-    /// is never sent and reads as absence.
+    /// Resolve a Wikidata id to its Wikipedia title in one language via
+    /// `wbgetentities` (`props=sitelinks&sitefilter={lang}wiki`). An id that is
+    /// not an item id, or an invalid language code, is never sent and reads as
+    /// absence.
     ///
     /// # Errors
     ///
@@ -537,50 +527,68 @@ impl WikidataClient {
         lang: &str,
         priority: RequestPriority,
     ) -> Result<Option<String>, ProviderError> {
-        let Some(answer) = self.entity_data(wikidata_id, priority).await? else {
-            return Ok(None);
-        };
-        sitelink_title(&answer, wikidata_id, lang)
-    }
-
-    /// The Special:EntityData answer for one item id, or `None` on a 404 and
-    /// for an id that is not an item id (never sent).
-    async fn entity_data(
-        &self,
-        wikidata_id: &str,
-        priority: RequestPriority,
-    ) -> Result<Option<EntityData>, ProviderError> {
-        if !is_item_id(wikidata_id) {
+        if !is_language(lang) {
             return Ok(None);
         }
-        let document = format!("{wikidata_id}.json");
-        let Some(reply) = self
-            .get(
-                self.wikidata.as_ref(),
-                &["wiki", "Special:EntityData", document.as_str()],
-                &[],
-                priority,
-            )
+        let site = format!("{lang}wiki");
+        let Some(entity) = self
+            .wbgetentities(wikidata_id, "sitelinks", Some(&site), priority)
             .await?
         else {
             return Ok(None);
         };
-        decode(&reply).map(Some)
+        Ok(entity
+            .sitelinks
+            .get(&site)
+            .and_then(|link| link.title.clone())
+            .filter(|title| !title.is_empty()))
     }
 
-    /// The item a merged id now names: Special:EntityData answers a
-    /// redirected id with its target under the target's own id. `None` when
-    /// the answer names no other item.
-    async fn redirect_target(
+    /// Narrowed `wbgetentities` fetch with server-side `redirects=yes`.
+    /// Returns `Ok(None)` for invalid ids, HTTP 404, missing entity markers, or
+    /// API absence errors (`no-such-entity`, `param-invalid`).
+    async fn wbgetentities(
         &self,
         wikidata_id: &str,
+        props: &str,
+        sitefilter: Option<&str>,
         priority: RequestPriority,
-    ) -> Result<Option<String>, ProviderError> {
-        let Some(answer) = self.entity_data(wikidata_id, priority).await? else {
+    ) -> Result<Option<WbFoundEntity>, ProviderError> {
+        if !is_item_id(wikidata_id) {
+            return Ok(None);
+        }
+        let mut query = vec![
+            ("action", "wbgetentities"),
+            ("ids", wikidata_id),
+            ("props", props),
+        ];
+        if let Some(site) = sitefilter {
+            query.push(("sitefilter", site));
+        }
+        query.push(("redirects", "yes"));
+        query.push(("format", "json"));
+        let Some(reply) = self
+            .get(self.wikidata.as_ref(), &["w", "api.php"], &query, priority)
+            .await?
+        else {
             return Ok(None);
         };
-        let target = &entity_for(&answer, wikidata_id)?.id;
-        Ok((target != wikidata_id && is_item_id(target)).then(|| target.clone()))
+        match decode::<WbEntitiesAnswer>(&reply)? {
+            WbEntitiesAnswer::Refused { error } if reads_as_absent(&error.code) => Ok(None),
+            WbEntitiesAnswer::Refused { .. } => Err(payload(
+                SOURCE,
+                PayloadKind::Contract,
+                "the API answered with an error",
+            )),
+            WbEntitiesAnswer::Entities { entities } => {
+                match take_entity_for(entities, wikidata_id)? {
+                    WbEntity::Missing { .. } => Ok(None),
+                    WbEntity::Found {
+                        sitelinks, claims, ..
+                    } => Ok(Some(WbFoundEntity { sitelinks, claims })),
+                }
+            }
+        }
     }
 
     /// Fetch one plain-text intro extract.
@@ -698,7 +706,7 @@ impl WikidataClient {
     }
 
     /// The first claim's string value for one property (the P18 path behind
-    /// `get_artist_image`).
+    /// `get_artist_image`), read via `wbgetentities` (`props=claims`).
     ///
     /// # Errors
     ///
@@ -709,18 +717,18 @@ impl WikidataClient {
         property: &str,
         priority: RequestPriority,
     ) -> Result<Option<String>, ProviderError> {
-        let Some(claims) = self
-            .fetch_claims(wikidata_id, Some(property), priority)
+        let Some(entity) = self
+            .wbgetentities(wikidata_id, "claims", None, priority)
             .await?
         else {
             return Ok(None);
         };
-        Ok(claims
+        Ok(entity
+            .claims
             .get(property)
-            .and_then(|statements| statements.first())
-            .and_then(|claim| claim.mainsnak.as_ref())
-            .and_then(|snak| snak.datavalue.as_ref())
-            .and_then(|datavalue| datavalue.value.text())
+            .into_iter()
+            .flatten()
+            .find_map(Claim::text)
             .map(str::to_owned))
     }
 
@@ -763,8 +771,7 @@ impl WikidataClient {
     }
 
     /// The Commons file (P18) and Apple Music artist id (P2850) of one item, in
-    /// one claims call for all its properties. Absent as `fetch_claims` reads
-    /// it.
+    /// one `wbgetentities` call (`props=claims&redirects=yes`).
     ///
     /// # Errors
     ///
@@ -774,76 +781,172 @@ impl WikidataClient {
         wikidata_id: &str,
         priority: RequestPriority,
     ) -> Result<Option<ArtistPictureIds>, ProviderError> {
-        let claims = self.fetch_claims(wikidata_id, None, priority).await?;
-        Ok(claims.as_ref().map(picture_ids))
-    }
-
-    /// Fetch one property's statements, or every property's with `None`,
-    /// with 404 as absence. A merged item's id is resolved to its target once
-    /// and the target's statements are read. An id that is not an item id is
-    /// never sent and reads as absence, and so does an error answer that
-    /// `reads_as_absent` lists. Any other error answer is a payload error.
-    ///
-    /// # Errors
-    ///
-    /// The typed failure of a call or of its answer.
-    async fn fetch_claims(
-        &self,
-        wikidata_id: &str,
-        property: Option<&str>,
-        priority: RequestPriority,
-    ) -> Result<Option<HashMap<String, Vec<Claim>>>, ProviderError> {
-        let mut id = wikidata_id.to_owned();
-        let mut followed = false;
-        loop {
-            let Some(answer) = self.claims_answer(&id, property, priority).await? else {
-                return Ok(None);
-            };
-            match answer {
-                ClaimsAnswer::Claims { claims } => return Ok(Some(claims)),
-                ClaimsAnswer::Refused { error }
-                    if error.code == UNRESOLVED_REDIRECT && !followed =>
-                {
-                    followed = true;
-                    let Some(target) = self.redirect_target(&id, priority).await? else {
-                        return Ok(None);
-                    };
-                    id = target;
-                }
-                ClaimsAnswer::Refused { error } if reads_as_absent(&error.code) => {
-                    return Ok(None);
-                }
-                ClaimsAnswer::Refused { .. } => {
-                    return Err(payload(
-                        SOURCE,
-                        PayloadKind::Contract,
-                        "the API answered with an error",
-                    ));
-                }
-            }
-        }
-    }
-
-    /// One `wbgetclaims` answer, or `None` on a 404 and for an id that is not
-    /// an item id (never sent).
-    async fn claims_answer(
-        &self,
-        wikidata_id: &str,
-        property: Option<&str>,
-        priority: RequestPriority,
-    ) -> Result<Option<ClaimsAnswer>, ProviderError> {
-        if !is_item_id(wikidata_id) {
-            return Ok(None);
-        }
-        let mut query = vec![("action", "wbgetclaims"), ("entity", wikidata_id)];
-        query.extend(property.map(|property| ("property", property)));
-        query.push(("format", "json"));
-        let Some(reply) = self
-            .get(self.wikidata.as_ref(), &["w", "api.php"], &query, priority)
+        let Some(entity) = self
+            .wbgetentities(wikidata_id, "claims", None, priority)
             .await?
         else {
             return Ok(None);
         };
-        decode(&reply).map(Some)
+        Ok(Some(picture_ids(&entity.claims)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::test_support::ScriptedWire;
+    use crate::{ProviderEndpoints, Providers};
+
+    const API_URL: &str = "http://fake/wikidata/w/api.php";
+
+    fn wikidata_client(wire: Arc<ScriptedWire>) -> WikidataClient {
+        Providers::unpaced_at(
+            wire,
+            ProviderEndpoints {
+                wikidata: "http://fake/wikidata".to_owned(),
+                wikipedia: "http://fake/{lang}.wiki".to_owned(),
+                commons: "http://fake/commons".to_owned(),
+                ..ProviderEndpoints::closed()
+            },
+        )
+        .wikidata
+    }
+
+    #[tokio::test]
+    async fn wbgetentities_sitelink_claims_redirect_missing_and_4mib_cap() {
+        // 1. Sitelink-only uses wbgetentities with props=sitelinks&sitefilter=enwiki&redirects=yes.
+        let wire = Arc::new(ScriptedWire::new());
+        wire.answer(
+            API_URL,
+            200,
+            &[],
+            r#"{"entities":{"Q44190":{"id":"Q44190","sitelinks":{"enwiki":{"title":"Radiohead"}}}}}"#,
+        );
+        let title = wikidata_client(wire.clone())
+            .wikipedia_title_from_wikidata("Q44190", "en", RequestPriority::UserInitiated)
+            .await
+            .unwrap();
+        assert_eq!(title.as_deref(), Some("Radiohead"));
+        let sent = wire.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].query("action").as_deref(), Some("wbgetentities"));
+        assert_eq!(sent[0].query("ids").as_deref(), Some("Q44190"));
+        assert_eq!(sent[0].query("props").as_deref(), Some("sitelinks"));
+        assert_eq!(sent[0].query("sitefilter").as_deref(), Some("enwiki"));
+        assert_eq!(sent[0].query("redirects").as_deref(), Some("yes"));
+
+        // 1b. Sitelink + claims uses wbgetentities with props=sitelinks|claims&sitefilter=enwiki.
+        let wire = Arc::new(ScriptedWire::new());
+        wire.answer(
+            API_URL,
+            200,
+            &[],
+            r#"{"entities":{"Q44190":{"id":"Q44190","sitelinks":{"enwiki":{"title":"Radiohead"}},"claims":{"P18":[{"mainsnak":{"datavalue":{"value":"Radiohead.jpg","type":"string"}},"rank":"normal"}]}}}}"#,
+        );
+        let (title, picture_ids) = wikidata_client(wire.clone())
+            .entity_sitelink_and_image("Q44190", "en", RequestPriority::UserInitiated)
+            .await
+            .unwrap()
+            .expect("existing entity decoded");
+        assert_eq!(title.as_deref(), Some("Radiohead"));
+        assert_eq!(picture_ids.commons_file.as_deref(), Some("Radiohead.jpg"));
+        let sent = wire.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].query("action").as_deref(), Some("wbgetentities"));
+        assert_eq!(sent[0].query("props").as_deref(), Some("sitelinks|claims"));
+        assert_eq!(sent[0].query("sitefilter").as_deref(), Some("enwiki"));
+
+        // 2. Merged QID redirect resolves server-side in ONE wbgetentities call.
+        let wire = Arc::new(ScriptedWire::new());
+        wire.answer(
+            API_URL,
+            200,
+            &[],
+            r#"{"entities":{"Q1":{"id":"Q1","claims":{"P18":[{"mainsnak":{"datavalue":{"value":"Universe.jpg","type":"string"}},"rank":"normal"}],"P2850":[{"mainsnak":{"datavalue":{"value":"112018","type":"string"}},"rank":"normal"}]}}}}"#,
+        );
+        let ids = wikidata_client(wire.clone())
+            .artist_picture_ids("Q13165295", RequestPriority::UserInitiated)
+            .await
+            .unwrap()
+            .expect("merged target decoded");
+        assert_eq!(ids.commons_file.as_deref(), Some("Universe.jpg"));
+        assert_eq!(ids.apple_music_artist, Some(112_018));
+        let sent = wire.sent();
+        assert_eq!(sent.len(), 1, "merged QID must take one wbgetentities call");
+        assert_eq!(sent[0].query("action").as_deref(), Some("wbgetentities"));
+        assert_eq!(sent[0].query("props").as_deref(), Some("claims"));
+        assert_eq!(sent[0].query("redirects").as_deref(), Some("yes"));
+
+        // 3. HTTP 200 missing entity ("missing": "") decodes as Ok(None).
+        let wire = Arc::new(ScriptedWire::new());
+        wire.answer(
+            API_URL,
+            200,
+            &[],
+            r#"{"entities":{"Q999999999":{"id":"Q999999999","missing":""}}}"#,
+        );
+        let missing = wikidata_client(wire)
+            .artist_picture_ids("Q999999999", RequestPriority::UserInitiated)
+            .await
+            .unwrap();
+        assert_eq!(missing, None);
+
+        // 4. Absent target language sitelink yields Ok(None).
+        let wire = Arc::new(ScriptedWire::new());
+        wire.answer(
+            API_URL,
+            200,
+            &[],
+            r#"{"entities":{"Q44190":{"id":"Q44190","sitelinks":{}}}}"#,
+        );
+        let absent = wikidata_client(wire)
+            .wikipedia_title_from_wikidata("Q44190", "en", RequestPriority::UserInitiated)
+            .await
+            .unwrap();
+        assert_eq!(absent, None);
+
+        // 5. Missing required id fails with PayloadKind::Decode.
+        let wire = Arc::new(ScriptedWire::new());
+        wire.answer(
+            API_URL,
+            200,
+            &[],
+            r#"{"entities":{"Q44190":{"sitelinks":{"enwiki":{"title":"Radiohead"}}}}}"#,
+        );
+        let err = wikidata_client(wire)
+            .wikipedia_title_from_wikidata("Q44190", "en", RequestPriority::UserInitiated)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ProviderError::Payload {
+                    kind: PayloadKind::Decode,
+                    ..
+                }
+            ),
+            "expected Decode, got {err:?}"
+        );
+
+        // 6. Body > 4 MiB fails with PayloadKind::TooLarge.
+        let wire = Arc::new(ScriptedWire::new());
+        let oversized = vec![b' '; 4 * 1024 * 1024 + 64];
+        wire.answer(API_URL, 200, &[], oversized);
+        let err = wikidata_client(wire)
+            .wikipedia_title_from_wikidata("Q44190", "en", RequestPriority::UserInitiated)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ProviderError::Payload {
+                    kind: PayloadKind::TooLarge,
+                    ..
+                }
+            ),
+            "expected TooLarge above 4 MiB, got {err:?}"
+        );
     }
 }

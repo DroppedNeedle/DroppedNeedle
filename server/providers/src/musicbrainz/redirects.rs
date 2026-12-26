@@ -5,11 +5,13 @@
 //! same-entity lookup between two well-formed MBIDs; BrainzMash requests
 //! must also stay on the one approved origin and path allowlist.
 
+use serde::{Deserialize, Serialize};
+
 use super::{SOURCE, is_valid_mbid};
 use crate::error::ProviderError;
 
 /// One followed redirect hop: same entity on both ends, both MBIDs valid.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RedirectHop {
     /// Entity kind (`artist`, `release`, `release-group`, `recording`).
     pub entity: String,

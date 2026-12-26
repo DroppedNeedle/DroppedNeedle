@@ -35,9 +35,6 @@ use super::BoxFuture;
 use super::cache_sync::CacheSyncStatus;
 use super::precache::{PrecacheOutcome, PrecacheWork, Progress};
 
-/// Cache checks between two watchdog beats while a phase sorts out what
-/// still needs fetching.
-pub const CHECK_BEAT_EVERY: usize = 25;
 /// Cache keys checked per batched lookup chunk.
 pub const CHECK_BATCH_SIZE: usize = 500;
 
@@ -208,8 +205,12 @@ pub trait PrecacheSources: Send + Sync + 'static {
     }
     /// Ask TheAudioDB about the artist and cache the answer and image.
     fn warm_audiodb_artist<'a>(&'a self, artist: &'a LibraryArtist) -> BoxFuture<'a, ()>;
-    /// Whether TheAudioDB's answer for the album is cached.
-    fn audiodb_album_cached<'a>(&'a self, album: &'a LibraryAlbum) -> BoxFuture<'a, bool>;
+    /// Indices into `albums` whose AudioDB artwork is still needed (not
+    /// settled in the cover or metadata caches, and lacking local or CAA art).
+    fn uncached_audiodb_albums<'a>(
+        &'a self,
+        albums: &'a [LibraryAlbum],
+    ) -> BoxFuture<'a, Vec<usize>>;
     /// Ask TheAudioDB about the album and cache the answer and thumbnail.
     fn warm_audiodb_album<'a>(&'a self, album: &'a LibraryAlbum) -> BoxFuture<'a, ()>;
 }
@@ -350,15 +351,6 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
-    /// Count one cache check. A large, fully cached library takes a while
-    /// to check, so every [`CHECK_BEAT_EVERY`] checks count as progress for
-    /// the stall watchdog.
-    fn checked(&self, index: usize) {
-        if index.is_multiple_of(CHECK_BEAT_EVERY) {
-            self.progress.beat(None);
-        }
-    }
-
     fn audiodb_allowed(&self, tuning: PrecacheTuning) -> bool {
         tuning.audiodb_enabled && (!self.automatic || tuning.audiodb_custom_key)
     }
@@ -507,10 +499,12 @@ impl Run<'_> {
             }
         }
         let mut needed_albums = Vec::new();
-        for (index, album) in albums.iter().enumerate() {
-            self.checked(index);
-            if !self.sources.audiodb_album_cached(album).await {
-                needed_albums.push(album);
+        for chunk in albums.chunks(CHECK_BATCH_SIZE) {
+            self.progress.beat(None);
+            for index in self.sources.uncached_audiodb_albums(chunk).await {
+                if let Some(album) = chunk.get(index) {
+                    needed_albums.push(album);
+                }
             }
         }
         let total = needed_artists.len() + needed_albums.len();
@@ -713,8 +707,11 @@ mod tests {
             Box::pin(async move { self.push(format!("audiodb-artist:{}", artist.mbid)) })
         }
 
-        fn audiodb_album_cached<'a>(&'a self, _album: &'a LibraryAlbum) -> BoxFuture<'a, bool> {
-            Box::pin(async { false })
+        fn uncached_audiodb_albums<'a>(
+            &'a self,
+            albums: &'a [LibraryAlbum],
+        ) -> BoxFuture<'a, Vec<usize>> {
+            Box::pin(async move { (0..albums.len()).collect() })
         }
 
         fn warm_audiodb_album<'a>(&'a self, album: &'a LibraryAlbum) -> BoxFuture<'a, ()> {

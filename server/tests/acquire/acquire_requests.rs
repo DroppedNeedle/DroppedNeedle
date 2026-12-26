@@ -2058,6 +2058,10 @@ async fn live_mix(
         listening,
         playlists.clone(),
         EventHub::new(),
+        Arc::new(droppedneedle_catalog::discover::facts::KeptFacts::new(
+            db.db().clone(),
+            db.clock().clone(),
+        )),
         settings.live(),
     );
     (providers, playlists, builder)
@@ -4449,4 +4453,224 @@ async fn a_tapped_song_takes_the_next_slot_ahead_of_imports() {
     dispatch.land(&tasks[1]).await;
     worker.run_once(3).await;
     assert_eq!(source.adds()[2..], [tasks[3].clone(), tasks[2].clone()]);
+}
+
+#[tokio::test]
+async fn mix_sources_shares_artist_top_recordings_and_meters_background_budget() {
+    use droppedneedle_acquire::requests::mix::MixSources as _;
+    use droppedneedle_acquire::requests::mix_sources::LiveMixSources;
+    use droppedneedle_catalog::discover::facts::KeptFacts;
+    use droppedneedle_catalog::metadata::{
+        Catalog, library::LocalCatalog, upstream::LiveCatalogSettings, upstream::Upstream,
+    };
+    use droppedneedle_kernel::runtime_config::sections::ListenSource;
+    use droppedneedle_media::playback::listening::ListeningStore;
+    use droppedneedle_providers::listenbrainz::DEFAULT_BASE_URL;
+    use droppedneedle_providers::test_support::{Scripted, ScriptedWire};
+    use droppedneedle_providers::{ProviderEndpoints, Providers, RequestPriority};
+
+    let (state, db, _) = setup().await;
+    let wire = Arc::new(ScriptedWire::new());
+    let lb = |path: &str| format!("{DEFAULT_BASE_URL}/1/{path}");
+    let rec_id = "9e2ad5bc-c6f9-40d2-a36f-3122ee2072a3";
+    wire.answer(
+        &lb(&format!("popularity/top-recordings-for-artist/{RADIOHEAD}")),
+        200,
+        &[],
+        json!([{
+            "recording_mbid": rec_id,
+            "recording_name": "Karma Police",
+            "artist_name": "Radiohead",
+            "total_listen_count": 500
+        }])
+        .to_string(),
+    );
+    wire.on(
+        droppedneedle_providers::executor::Method::Post,
+        &lb("metadata/recording/"),
+        Scripted::Answer {
+            status: 200,
+            headers: Vec::new(),
+            body: json!({
+                rec_id: {
+                    "recording": {"name": "Karma Police"},
+                    "release": {"release_group_mbid": "b1392450-e666-3926-a536-22c65f834433", "name": "OK Computer"}
+                }
+            })
+            .to_string()
+            .into_bytes(),
+        },
+    );
+    wire.answer(
+        &lb("user/ada-lb/playlists/recommendations"),
+        200,
+        &[],
+        r#"{"playlists":[]}"#,
+    );
+    wire.answer(
+        &lb("user/ada-lb/playlists"),
+        200,
+        &[],
+        r#"{"playlists":[]}"#,
+    );
+    wire.answer(
+        &lb("user/ada-lb/playlists/collaborator"),
+        200,
+        &[],
+        r#"{"playlists":[]}"#,
+    );
+
+    let providers = Arc::new(Providers::unpaced_at(
+        wire.clone(),
+        ProviderEndpoints {
+            listenbrainz: DEFAULT_BASE_URL.to_owned(),
+            ..ProviderEndpoints::closed()
+        },
+    ));
+    let crypto =
+        Arc::new(droppedneedle_kernel::runtime_config::Crypto::from_key_bytes(&[7u8; 32]).unwrap());
+    let listening = ListeningStore::new(db.db().clone(), crypto, db.clock().clone());
+    listening
+        .save_listenbrainz("u-ada", "ada-lb", "ada-token")
+        .await
+        .unwrap();
+    let dir = db.path().parent().unwrap().join("lb-mix-budget");
+    let config = droppedneedle_acquire::test_support::scratch_settings(&dir).unwrap();
+    let catalog = Catalog::new(
+        Upstream::new(
+            providers.clone(),
+            Arc::new(LiveCatalogSettings::new(&config)),
+            listening.clone(),
+        ),
+        LocalCatalog::new(db.db().clone()),
+        crate::common::bundles::quiet_page_sources(db.db(), db.clock().clone()),
+    );
+
+    // 1. Catalog::top_songs populates listenbrainz:artist_top_recordings:<mbid>.
+    let top = catalog
+        .top_songs(
+            "u-ada",
+            RADIOHEAD,
+            5,
+            Some(ListenSource::Listenbrainz),
+            RequestPriority::UserInitiated,
+        )
+        .await
+        .unwrap();
+    assert_eq!(top.songs.len(), 1);
+
+    let facts = Arc::new(KeptFacts::new(db.db().clone(), db.clock().clone()));
+    let sources = LiveMixSources::new(
+        providers.listenbrainz.clone(),
+        providers.cache.clone(),
+        listening,
+        db.db().clone(),
+        facts,
+        config.live(),
+    );
+
+    // 2. LiveMixSources::top_recording reuses the shared artist_top_recordings entry (0 new LB calls, 0 budget spent).
+    let rec = sources.top_recording("u-ada", RADIOHEAD).await.unwrap();
+    assert_eq!(rec.as_ref().map(|r| r.title.as_str()), Some("Karma Police"));
+    let top_calls = wire
+        .sent()
+        .iter()
+        .filter(|r| r.url.path().contains("top-recordings-for-artist"))
+        .count();
+    assert_eq!(
+        top_calls, 1,
+        "LiveMixSources::top_recording must reuse artist_top_recordings cache"
+    );
+
+    let reads_today = || async {
+        db.db()
+            .read("check_budget", |conn| {
+                conn.query_row(
+                    "SELECT COALESCE(SUM(reads), 0) FROM catalog_background_read_days WHERE source = 'listenbrainz'",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map_err(droppedneedle_kernel::db::DbError::from)
+            })
+            .await
+            .unwrap()
+    };
+    assert_eq!(
+        reads_today().await,
+        0,
+        "cache hit must not spend ReadBudget"
+    );
+
+    // 3. Background recommendation_playlists spends 1; UserInitiated user_playlists spends 0.
+    let creds = sources.identity("u-ada").await.unwrap();
+    let _ = sources.recommendation_playlists(&creds).await.unwrap();
+    assert_eq!(
+        reads_today().await,
+        1,
+        "background LB call must increment catalog_background_read_days"
+    );
+    let _ = sources
+        .user_playlists(&creds, RequestPriority::UserInitiated)
+        .await
+        .unwrap();
+    assert_eq!(
+        reads_today().await,
+        1,
+        "user-initiated LB call must not increment background budget"
+    );
+
+    // 4. Empty username / playlist_id short-circuit with 0 HTTP and 0 budget spent.
+    let empty_creds = droppedneedle_providers::listenbrainz::ListenBrainzCredentials::default();
+    assert!(
+        sources
+            .recommendation_playlists(&empty_creds)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        sources
+            .recommended_recordings(&empty_creds)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        sources
+            .user_playlists(&empty_creds, RequestPriority::BackgroundSync)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        sources
+            .playlist("", &creds, RequestPriority::BackgroundSync)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        reads_today().await,
+        1,
+        "unsent empty username/playlist_id shortcuts must not spend ReadBudget"
+    );
+
+    // 5. An outbound HTTP error (503) on top_recording still meters 1 background read.
+    const OUTAGE_ARTIST: &str = "22222222-2222-4222-8222-222222222222";
+    wire.answer(
+        &lb(&format!(
+            "popularity/top-recordings-for-artist/{OUTAGE_ARTIST}"
+        )),
+        503,
+        &[],
+        "upstream overloaded",
+    );
+    let outage = sources.top_recording("u-ada", OUTAGE_ARTIST).await;
+    assert!(outage.is_err(), "503 must propagate as error");
+    assert_eq!(
+        reads_today().await,
+        2,
+        "sent background top_recording call that returns 503 must still meter ReadBudget"
+    );
+    let _ = state;
 }

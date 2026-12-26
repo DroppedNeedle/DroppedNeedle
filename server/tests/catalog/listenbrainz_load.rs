@@ -593,6 +593,10 @@ async fn journey(tag: &str) -> Measured {
         listening.clone(),
         PlaylistStore::new(collections.db.clone()),
         EventHub::new(),
+        Arc::new(droppedneedle_catalog::discover::facts::KeptFacts::new(
+            rig.platform.db.clone(),
+            rig.platform.clock.clone(),
+        )),
         rig.config.live(),
     );
 

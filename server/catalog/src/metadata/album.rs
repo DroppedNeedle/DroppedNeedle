@@ -6,7 +6,10 @@ use serde::{Deserialize, Serialize};
 
 use droppedneedle_providers::degradation::scoped;
 use droppedneedle_providers::listenbrainz::{ListenBrainzCredentials, release_group_genres_key};
-use droppedneedle_providers::musicbrainz::{Criticality, MbRelease, MbReleaseGroup};
+use droppedneedle_providers::musicbrainz::{
+    Criticality, MbRelease, MbReleaseGroup,
+    cache::{CachedLookup, cached_release, cached_release_group, release_group_key, release_key},
+};
 use droppedneedle_providers::{
     CacheKey, Fetched, Policy, ProviderError, RequestPriority, Source, WebAddress, wikidata,
 };
@@ -27,15 +30,10 @@ use super::{
 use crate::local::models::LibraryPlace;
 use crate::local::view::LibraryView;
 
-/// Includes for the release-group lookup: one call serves the header, the
-/// edition list (with track counts), tags and the group's store/wiki links.
-const GROUP_INCLUDES: [&str; 5] = ["artist-credits", "media", "releases", "tags", "url-rels"];
 /// Wikipedia edition for album summaries.
 const BIO_LANGUAGE: &str = "en";
 /// Maximum tags kept on an album's about section.
 const MAX_ABOUT_TAGS: usize = 10;
-/// Includes for one release: tracklist, label, and its store links.
-const RELEASE_INCLUDES: [&str; 3] = ["labels", "recordings", "url-rels"];
 /// Releases consulted for store links.
 const MAX_PURCHASE_LOOKUPS: usize = 2;
 /// Ranked editions tried when the chosen one has no tracklist.
@@ -105,7 +103,7 @@ pub struct ReleaseSummary {
 }
 
 impl GroupDetail {
-    fn from_wire(group: MbReleaseGroup) -> Self {
+    pub(super) fn from_wire(group: MbReleaseGroup) -> Self {
         let ranked: Vec<String> = mapping::ranked_releases(&group.releases)
             .into_iter()
             .map(|release| release.id.clone())
@@ -326,22 +324,16 @@ struct EditionsPage {
 impl Catalog {
     pub(super) fn group_key(&self, mbid: &str) -> CacheKey {
         let (_, namespace) = self.upstream().musicbrainz(RequestPriority::UserInitiated);
-        CacheKey::new(
-            Source::MusicBrainz,
-            &[&namespace, "rg", &mbid.to_ascii_lowercase()],
-        )
+        release_group_key(&namespace, mbid)
     }
 
     pub(super) fn release_key(&self, mbid: &str) -> CacheKey {
         let (_, namespace) = self.upstream().musicbrainz(RequestPriority::UserInitiated);
-        CacheKey::new(
-            Source::MusicBrainz,
-            &[&namespace, "release", &mbid.to_ascii_lowercase()],
-        )
+        release_key(&namespace, mbid)
     }
 
     /// Cache key of TheAudioDB's album art.
-    fn audiodb_album_key(&self, mbid: &str) -> CacheKey {
+    pub(super) fn audiodb_album_key(&self, mbid: &str) -> CacheKey {
         self.audiodb_key("album", mbid)
     }
 
@@ -355,8 +347,8 @@ impl Catalog {
     }
 
     /// The cached release-group detail. Sources that hand over a release
-    /// MBID where a group belongs resolve through the
-    /// release before the miss is final.
+    /// MBID where a group belongs resolve through the canonical release cache
+    /// before the miss is final.
     pub(super) async fn group_detail(&self, mbid: &str) -> Result<GroupCore, CatalogError> {
         self.group_detail_at(mbid, RequestPriority::UserInitiated)
             .await
@@ -369,41 +361,32 @@ impl Catalog {
         mbid: &str,
         priority: RequestPriority,
     ) -> Result<GroupCore, CatalogError> {
-        let catalog = self.clone();
-        let id = mbid.to_owned();
-        self.cached(
-            &self.group_key(mbid),
-            Policy::MUSICBRAINZ_ENTITY,
-            priority,
-            move |priority| async move {
-                let (client, _) = catalog.upstream().musicbrainz(priority);
-                let mut found = client
-                    .lookup_release_group(&id, &GROUP_INCLUDES, Criticality::IdentityCritical)
-                    .await
-                    .map_err(mb_error)?;
-                if found.is_none() {
-                    let resolved = client
-                        .resolve_release_to_release_group(&id, Criticality::IdentityCritical)
-                        .await
-                        .map_err(mb_error)?;
-                    if let Some(group_id) = resolved.filter(|group_id| *group_id != id) {
-                        found = client
-                            .lookup_release_group(
-                                &group_id,
-                                &GROUP_INCLUDES,
-                                Criticality::IdentityCritical,
-                            )
-                            .await
-                            .map_err(mb_error)?;
-                    }
-                }
-                Ok(match found {
-                    None => Fetched::Missing,
-                    Some(lookup) => Fetched::Found(GroupDetail::from_wire(lookup.entity)),
-                })
-            },
-        )
-        .await
+        let (client, namespace) = self.upstream().musicbrainz(priority);
+        let cache = self.upstream().cache();
+        let outcome = cached_release_group(cache, &client, &namespace, mbid)
+            .await
+            .map_err(mb_error)?;
+        if let Some(lookup) = outcome.value {
+            return Ok(Some(GroupDetail::from_wire(lookup.entity)));
+        }
+        // Fallback for callers that pass a release MBID where a group belongs:
+        // resolve via canonical `release:<mbid>`, then read `rg:<group_id>`.
+        let release_outcome = cached_release(cache, &client, &namespace, mbid)
+            .await
+            .map_err(mb_error)?;
+        let Some(group_id) = release_outcome
+            .value
+            .and_then(|lookup| lookup.entity.release_group.map(|group| group.id))
+            .filter(|group_id| !group_id.eq_ignore_ascii_case(mbid))
+        else {
+            return Ok(None);
+        };
+        let resolved = cached_release_group(cache, &client, &namespace, &group_id)
+            .await
+            .map_err(mb_error)?;
+        Ok(resolved
+            .value
+            .map(|lookup| GroupDetail::from_wire(lookup.entity)))
     }
 
     /// The cached release detail.
@@ -420,68 +403,68 @@ impl Catalog {
         mbid: &str,
         priority: RequestPriority,
     ) -> Result<ReleaseCore, CatalogError> {
-        let catalog = self.clone();
-        let id = mbid.to_owned();
-        self.cached(
-            &self.release_key(mbid),
-            Policy::MUSICBRAINZ_ENTITY,
-            priority,
-            move |priority| async move {
-                let (client, _) = catalog.upstream().musicbrainz(priority);
-                let found = client
-                    .lookup_release(&id, &RELEASE_INCLUDES, Criticality::IdentityCritical)
-                    .await;
-                if !found.as_ref().is_err_and(crate::discover::facts::unsent) {
-                    catalog.count_page(priority).await;
-                }
-                let found = found.map_err(mb_error)?;
-                Ok(match found {
-                    None => Fetched::Missing,
-                    Some(lookup) => Fetched::Found(ReleaseDetail::from_wire(lookup.entity)),
-                })
-            },
-        )
-        .await
+        let (client, namespace) = self.upstream().musicbrainz(priority);
+        let outcome = cached_release(self.upstream().cache(), &client, &namespace, mbid).await;
+        match &outcome {
+            Ok(outcome) if !outcome.from_cache => self.count_page(priority).await,
+            Err(error) if !crate::discover::facts::unsent(error) => self.count_page(priority).await,
+            _ => {}
+        }
+        let outcome = outcome.map_err(mb_error)?;
+        Ok(outcome
+            .value
+            .map(|lookup| ReleaseDetail::from_wire(lookup.entity)))
     }
 
     /// A release detail already held, fresh or stale; never dials out.
     pub(super) async fn cached_release_detail(&self, mbid: &str) -> Option<ReleaseDetail> {
         self.upstream()
             .cache()
-            .peek(&self.release_key(mbid))
+            .peek::<CachedLookup<MbRelease>>(&self.release_key(mbid))
             .await
             .flatten()
+            .map(|lookup| ReleaseDetail::from_wire(lookup.entity))
     }
 
     /// The audio track count ([`audio_track_count`]) of each of
     /// `release_mbids` whose detail is held, fresh or stale; never dials
     /// out. A release not held, or held with no audio tracks, is absent.
-    /// Only each track's medium format is decoded, so a page of player
-    /// albums stays cheap.
+    /// Only each medium's format and track count are decoded, so a page of
+    /// player albums stays cheap.
     pub async fn held_release_track_counts(
         &self,
         release_mbids: &[String],
     ) -> HashMap<String, u32> {
         #[derive(Deserialize)]
-        struct Tracklist {
-            tracks: Vec<TrackFormat>,
+        struct CachedReleaseMedia {
+            entity: ReleaseMedia,
         }
         #[derive(Deserialize)]
-        struct TrackFormat {
-            media_format: Option<String>,
+        struct ReleaseMedia {
+            #[serde(default)]
+            media: Vec<MediumTracks>,
+        }
+        #[derive(Deserialize)]
+        struct MediumTracks {
+            #[serde(default)]
+            format: Option<String>,
+            #[serde(default)]
+            tracks: Vec<serde::de::IgnoredAny>,
         }
         let keys: Vec<CacheKey> = release_mbids
             .iter()
             .map(|mbid| self.release_key(&mbid.to_ascii_lowercase()))
             .collect();
-        let held: Vec<Option<Option<Tracklist>>> = self.upstream().cache().peek_many(&keys).await;
+        let held: Vec<Option<Option<CachedReleaseMedia>>> =
+            self.upstream().cache().peek_many(&keys).await;
         release_mbids
             .iter()
             .zip(held)
             .filter_map(|(mbid, held)| {
-                let tracks = held.flatten()?.tracks;
-                let count =
-                    audio_track_count(tracks.iter().map(|track| track.media_format.as_deref()));
+                let media = held.flatten()?.entity.media;
+                let count = audio_track_count(media.iter().flat_map(|medium| {
+                    std::iter::repeat_n(medium.format.as_deref(), medium.tracks.len())
+                }));
                 (count > 0).then(|| (mbid.clone(), count))
             })
             .collect()
@@ -493,6 +476,32 @@ impl Catalog {
         &self,
         group_and_releases: &[(String, String)],
     ) -> HashMap<String, String> {
+        #[derive(Deserialize)]
+        struct CachedGroupReleases {
+            entity: GroupReleases,
+        }
+        #[derive(Deserialize)]
+        struct GroupReleases {
+            #[serde(default)]
+            releases: Vec<ReleaseEdition>,
+        }
+        #[derive(Deserialize)]
+        struct ReleaseEdition {
+            id: String,
+            #[serde(default)]
+            date: Option<String>,
+            #[serde(default)]
+            country: Option<String>,
+            #[serde(default)]
+            disambiguation: Option<String>,
+            #[serde(default)]
+            media: Vec<EditionMedium>,
+        }
+        #[derive(Deserialize)]
+        struct EditionMedium {
+            #[serde(default)]
+            format: Option<String>,
+        }
         let mut group_mbids: Vec<String> = group_and_releases
             .iter()
             .map(|(group, _)| group.to_ascii_lowercase())
@@ -506,11 +515,12 @@ impl Catalog {
             .iter()
             .map(|mbid| self.group_key(mbid))
             .collect();
-        let held: Vec<Option<Option<GroupDetail>>> = self.upstream().cache().peek_many(&keys).await;
-        let groups: HashMap<String, GroupDetail> = group_mbids
+        let held: Vec<Option<Option<CachedGroupReleases>>> =
+            self.upstream().cache().peek_many(&keys).await;
+        let groups: HashMap<String, GroupReleases> = group_mbids
             .into_iter()
             .zip(held)
-            .filter_map(|(mbid, detail)| Some((mbid, detail.flatten()?)))
+            .filter_map(|(mbid, detail)| Some((mbid, detail.flatten()?.entity)))
             .collect();
         let mut labels = HashMap::new();
         for (group_mbid, release_mbid) in group_and_releases {
@@ -525,10 +535,22 @@ impl Catalog {
             else {
                 continue;
             };
+            let formats =
+                release
+                    .media
+                    .iter()
+                    .fold(Vec::new(), |mut formats: Vec<String>, medium| {
+                        if let Some(format) = medium.format.clone()
+                            && !formats.contains(&format)
+                        {
+                            formats.push(format);
+                        }
+                        formats
+                    });
             if let Some(label) = format_edition_label(
                 release.date.as_deref(),
                 release.country.as_deref(),
-                &release.formats,
+                &formats,
                 release.disambiguation.as_deref(),
             ) {
                 labels.insert(release_key, label);
@@ -1208,6 +1230,7 @@ impl Catalog {
         let region = self.upstream().settings().store_region();
         let mut keys = vec![
             self.group_key(&id),
+            self.release_key(&id),
             self.editions_key(&id),
             self.editions_page_one_key(&id),
             self.audiodb_album_key(&id),
@@ -1215,19 +1238,33 @@ impl Catalog {
             release_group_genres_key(&id),
         ];
         keys.extend(region.iter().map(|region| self.purchase_key(&id, region)));
-        if let Some(group) = self
-            .upstream()
-            .cache()
-            .peek::<GroupDetail>(&self.group_key(&id))
+        let cache = self.upstream().cache();
+        let mut cached_group = cache
+            .peek::<CachedLookup<MbReleaseGroup>>(&self.group_key(&id))
             .await
             .flatten()
+            .map(|lookup| lookup.entity);
+        if cached_group.is_none()
+            && let Some(group_id) = cache
+                .peek::<CachedLookup<MbRelease>>(&self.release_key(&id))
+                .await
+                .flatten()
+                .and_then(|lookup| lookup.entity.release_group.map(|group| group.id))
         {
-            keys.push(self.group_key(&group.mbid));
-            keys.push(self.editions_key(&group.mbid));
-            keys.push(self.editions_page_one_key(&group.mbid));
-            keys.push(self.audiodb_album_key(&group.mbid));
-            keys.push(self.album_bio_key(&group.mbid));
-            keys.push(release_group_genres_key(&group.mbid));
+            keys.push(self.group_key(&group_id));
+            cached_group = cache
+                .peek::<CachedLookup<MbReleaseGroup>>(&self.group_key(&group_id))
+                .await
+                .flatten()
+                .map(|lookup| lookup.entity);
+        }
+        if let Some(group) = cached_group {
+            keys.push(self.group_key(&group.id));
+            keys.push(self.editions_key(&group.id));
+            keys.push(self.editions_page_one_key(&group.id));
+            keys.push(self.audiodb_album_key(&group.id));
+            keys.push(self.album_bio_key(&group.id));
+            keys.push(release_group_genres_key(&group.id));
             keys.extend(
                 group
                     .releases
@@ -1237,7 +1274,7 @@ impl Catalog {
             keys.extend(
                 region
                     .iter()
-                    .map(|region| self.purchase_key(&group.mbid, region)),
+                    .map(|region| self.purchase_key(&group.id, region)),
             );
         }
         self.forget(&keys).await;
@@ -1411,6 +1448,9 @@ impl Catalog {
     /// about the album, kept for an hour per set of plugins. With no
     /// plugin installed it answers empty at once.
     pub async fn album_plugin_details(&self, raw_id: &str) -> Result<PluginDetails, CatalogError> {
+        if self.details.token().is_empty() {
+            return Ok(PluginDetails::default());
+        }
         let id = self.album_id(raw_id).await?;
         let Some(group) = self.group_detail(&id).await? else {
             return Ok(PluginDetails::default());
@@ -1487,8 +1527,8 @@ impl Catalog {
                         && let Some(qid) = wikidata_id
                             .or_else(|| wiki_url.as_deref().and_then(wikidata::extract_wikidata_id))
                     {
-                        let (title, _) = wiki
-                            .entity_sitelink_and_image(&qid, BIO_LANGUAGE, priority)
+                        let title = wiki
+                            .wikipedia_title_from_wikidata(&qid, BIO_LANGUAGE, priority)
                             .await
                             .map_err(CatalogError::Unavailable)?;
                         if let Some(title) = title.filter(|title| !title.trim().is_empty()) {
@@ -2209,5 +2249,163 @@ mod tests {
         assert_eq!(cold_editions.selected_release_mbid.as_deref(), Some(REL_CD));
 
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn album_plugin_details_short_circuits_with_zero_plugins() {
+        const RG: &str = "44444444-4444-4444-8444-444444444444";
+
+        let state = MockState::default();
+        let app = Router::new()
+            .route("/ws/2/release-group/{id}", get(mock_rg))
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let db = Db::scratch("album-plugin-details-zero").unwrap();
+        let data_dir = db.path().parent().unwrap().to_path_buf();
+        let clock = Arc::new(SystemClock);
+        let crypto = Arc::new(Crypto::from_key_bytes(&[7u8; 32]).unwrap());
+        let settings_store = Arc::new(
+            ConfigStore::scratch(
+                &data_dir.join("settings"),
+                Crypto::from_key_bytes(&[7u8; 32]).unwrap(),
+            )
+            .unwrap(),
+        );
+        let platform = Platform::new(PlatformParts {
+            config: AppConfig::with_root(0, &data_dir),
+            db: db.clone(),
+            settings: settings_store,
+            crypto: crypto.clone(),
+            http: HttpClientFactory::new().unwrap(),
+            ids: Arc::new(UuidGenerator),
+            supervisor: Supervisor::new(clock.clone(), Default::default()),
+        });
+        let base = format!("http://{addr}");
+        let cache = CacheDb::open(&data_dir.join("cache"), db.path()).await;
+        let providers = Arc::new(Providers::build(&platform, test_endpoints(&base), cache));
+        let settings = Arc::new(TestSettings {
+            api_url: format!("{base}/ws/2"),
+        });
+        let listening = ListeningStore::new(db.clone(), crypto, clock.clone());
+        let queue = JobQueue::new(db.clone(), clock.clone());
+        let catalog = Catalog::new(
+            Upstream::new(providers, settings, listening),
+            LocalCatalog::new(db.clone()),
+            PageSources {
+                follows: Arc::new(NoFollows),
+                purchase_links: Arc::new(NoPurchaseLinks),
+                details: Arc::new(NoDetails),
+                cover_warm: CoverWarm::new(db.clone(), queue),
+                facts: KeptFacts::new(db.clone(), clock),
+            },
+        );
+
+        let details = catalog.album_plugin_details(RG).await.unwrap();
+        assert_eq!(details, super::PluginDetails::default());
+        assert!(
+            state.calls.lock().unwrap().is_empty(),
+            "album_plugin_details must make 0 MusicBrainz calls when no metadata plugins are installed"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn stored_incomplete_artist_rgs_is_not_walking() {
+        use droppedneedle_providers::musicbrainz::cache::{
+            CachedArtistReleaseGroups, CachedReleaseGroupItem, artist_release_groups_key,
+        };
+        use droppedneedle_providers::{Fetched, Policy};
+
+        const ARTIST: &str = "55555555-5555-4555-8555-555555555555";
+        const RG: &str = "66666666-6666-4666-8666-666666666666";
+
+        let db = Db::scratch("stored-incomplete-artist-rgs").unwrap();
+        let data_dir = db.path().parent().unwrap().to_path_buf();
+        let clock = Arc::new(SystemClock);
+        let crypto = Arc::new(Crypto::from_key_bytes(&[8u8; 32]).unwrap());
+        let settings_store = Arc::new(
+            ConfigStore::scratch(
+                &data_dir.join("settings"),
+                Crypto::from_key_bytes(&[8u8; 32]).unwrap(),
+            )
+            .unwrap(),
+        );
+        let platform = Platform::new(PlatformParts {
+            config: AppConfig::with_root(0, &data_dir),
+            db: db.clone(),
+            settings: settings_store,
+            crypto: crypto.clone(),
+            http: HttpClientFactory::new().unwrap(),
+            ids: Arc::new(UuidGenerator),
+            supervisor: Supervisor::new(clock.clone(), Default::default()),
+        });
+        let base = "http://127.0.0.1:9";
+        let cache = CacheDb::open(&data_dir.join("cache"), db.path()).await;
+        let providers = Arc::new(Providers::build(&platform, test_endpoints(base), cache));
+        let settings = Arc::new(TestSettings {
+            api_url: format!("{base}/ws/2"),
+        });
+        let listening = ListeningStore::new(db.clone(), crypto, clock.clone());
+        let queue = JobQueue::new(db.clone(), clock.clone());
+        let catalog = Catalog::new(
+            Upstream::new(providers.clone(), settings, listening),
+            LocalCatalog::new(db.clone()),
+            PageSources {
+                follows: Arc::new(NoFollows),
+                purchase_links: Arc::new(NoPurchaseLinks),
+                details: Arc::new(NoDetails),
+                cover_warm: CoverWarm::new(db.clone(), queue),
+                facts: KeptFacts::new(db.clone(), clock),
+            },
+        );
+        let (_, ns) = catalog
+            .upstream()
+            .musicbrainz(RequestPriority::UserInitiated);
+        let key = artist_release_groups_key(&ns, ARTIST);
+        providers.cache.keep(
+            &key,
+            Policy::DISCOGRAPHY,
+            &Fetched::Found(CachedArtistReleaseGroups {
+                items: vec![CachedReleaseGroupItem {
+                    id: RG.to_owned(),
+                    title: Some("Cap Album".to_owned()),
+                    primary_type: Some("Album".to_owned()),
+                    secondary_types: Vec::new(),
+                    first_release_date: Some("2005-01-01".to_owned()),
+                    artist_name: Some("Cap Band".to_owned()),
+                    credited_artist_mbids: vec![ARTIST.to_owned()],
+                }],
+                complete: false,
+                total: 1_200,
+                artist_name: Some("Cap Band".to_owned()),
+                release_fallback_checked: false,
+            }),
+        );
+        let _ = providers.cache.fresh(&key).await;
+
+        let list = catalog
+            .release_groups(ARTIST, RequestPriority::UserInitiated)
+            .await
+            .unwrap();
+        assert!(
+            !list.walking,
+            "stored incomplete follow_poll row must have walking == false"
+        );
+        assert!(!list.complete);
+        assert_eq!(list.items.len(), 1);
+
+        let complete = catalog
+            .complete_release_groups(ARTIST, RequestPriority::UserInitiated)
+            .await
+            .unwrap();
+        assert!(
+            matches!(complete, Some(ref items) if items.len() == 1 && items[0].id == RG),
+            "complete_release_groups must return Ok(Some(..)) for stored follow_poll row: {complete:?}"
+        );
     }
 }

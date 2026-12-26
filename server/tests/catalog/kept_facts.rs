@@ -643,3 +643,130 @@ async fn band_links_are_counted_on_official_only_and_stop_at_the_ceiling() {
     assert_eq!(official.run_once(&|| false).await.unwrap(), 1);
     assert_eq!(reads(&script), 1, "the one left, the next day");
 }
+
+#[tokio::test]
+async fn shared_kept_facts_coalesces_concurrent_fetches() {
+    use droppedneedle_catalog::discover::listening::shared;
+    use droppedneedle_providers::executor::{Prepared, Wire, WireAnswer, WireError};
+    use futures_util::future::BoxFuture;
+    use std::sync::atomic::AtomicUsize;
+
+    struct GatingWire {
+        labs_calls: AtomicUsize,
+        entered: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+        labs_body: Vec<u8>,
+        pop_body: Vec<u8>,
+    }
+
+    impl Wire for GatingWire {
+        fn send<'a>(
+            &'a self,
+            prepared: Prepared<'a>,
+        ) -> BoxFuture<'a, Result<WireAnswer, WireError>> {
+            Box::pin(async move {
+                let is_labs = prepared.url.path().contains("similar-artists");
+                if is_labs && self.labs_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    self.entered.notify_one();
+                    self.release.notified().await;
+                }
+                let body = if is_labs {
+                    self.labs_body.clone()
+                } else {
+                    self.pop_body.clone()
+                };
+                Ok(WireAnswer {
+                    status: 200,
+                    headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+                    body,
+                    peer_public: Some(true),
+                })
+            })
+        }
+    }
+
+    let rig = AuthRig::new("kept-facts-shared-singleflight").await;
+    let artist = mbid('a', 7);
+    let peer = mbid('b', 9);
+    let wire = Arc::new(GatingWire {
+        labs_calls: AtomicUsize::new(0),
+        entered: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+        labs_body: serde_json::json!([{
+            "artist_mbid": peer,
+            "name": "Peer Band",
+            "score": 900,
+            "reference_mbid": artist,
+        }])
+        .to_string()
+        .into_bytes(),
+        pop_body: serde_json::json!([{
+            "artist_mbid": peer,
+            "total_listen_count": 5_000,
+            "total_user_count": 200,
+        }])
+        .to_string()
+        .into_bytes(),
+    });
+    let providers = Providers::unpaced_at(
+        wire.clone(),
+        ProviderEndpoints {
+            listenbrainz: listenbrainz::DEFAULT_BASE_URL.to_owned(),
+            listenbrainz_labs: listenbrainz::LABS_BASE_URL.to_owned(),
+            ..ProviderEndpoints::closed()
+        },
+    );
+    let shared_facts = Arc::new(KeptFacts::new(
+        rig.platform.db.clone(),
+        rig.platform.clock.clone(),
+    ));
+    let facts_a = (*shared_facts).clone();
+    let facts_b = (*shared_facts).clone();
+    let lb_a = providers.listenbrainz.clone();
+    let lb_b = providers.listenbrainz.clone();
+    let artist_a = artist.clone();
+    let artist_b = artist.clone();
+
+    let first = tokio::spawn(async move {
+        shared::similar_artists_each(
+            &facts_a,
+            &lb_a,
+            &[artist_a],
+            5,
+            RequestPriority::UserInitiated,
+        )
+        .await
+    });
+    wire.entered.notified().await;
+
+    let second = tokio::spawn(async move {
+        shared::similar_artists_each(
+            &facts_b,
+            &lb_b,
+            &[artist_b],
+            5,
+            RequestPriority::UserInitiated,
+        )
+        .await
+    });
+    // Wait deterministically until `second` finishes its initial SQLite read
+    // (`facts.neighbours`) and parks on the shared `KeptFacts` singleflight lock.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while shared_facts.flight_waiters("similar_list", &artist) < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("second caller joins the shared KeptFacts singleflight lock");
+    wire.release.notify_one();
+
+    let r1 = first.await.unwrap();
+    let r2 = second.await.unwrap();
+    assert_eq!(r1[0].as_ref().unwrap().len(), 1);
+    assert_eq!(r2[0].as_ref().unwrap().len(), 1);
+    assert_eq!(
+        wire.labs_calls.load(Ordering::SeqCst),
+        1,
+        "clones of one Arc<KeptFacts> must coalesce concurrent fetches to 1 upstream call"
+    );
+}

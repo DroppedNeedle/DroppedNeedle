@@ -413,9 +413,12 @@ pub(crate) async fn build_on(
         setup_code,
     );
     // Discover's kept facts and its count of background reads, which a
-    // person's ListenBrainz history reads draw on too.
-    let kept_facts =
-        droppedneedle_catalog::discover::facts::KeptFacts::new(db.clone(), p.clock.clone());
+    // person's ListenBrainz history reads, Discover, catalog, compat and
+    // Weekly Mix all draw on through one shared instance.
+    let kept_facts = Arc::new(droppedneedle_catalog::discover::facts::KeptFacts::new(
+        db.clone(),
+        p.clock.clone(),
+    ));
     // The one listening history store: uploads land through the media
     // routes, a link imports through ListenBrainz's export, its jobs read
     // them in and keep them current, and Discover's forget removes them.
@@ -426,7 +429,7 @@ pub(crate) async fn build_on(
             job_clock: queues.clock(),
             listening: listening.clone(),
             listenbrainz: providers.listenbrainz.clone(),
-            budget: Arc::new(kept_facts.clone()),
+            budget: Arc::clone(&kept_facts) as Arc<dyn droppedneedle_media::history::ReadBudget>,
         },
     ));
     // Read live so turning ListenBrainz or lyrics on or off takes effect
@@ -473,7 +476,7 @@ pub(crate) async fn build_on(
             purchase_links: Arc::new(PluginPurchaseLinks(plugin_host.clone())),
             details: Arc::new(PluginDetailsSource(plugin_host.clone())),
             cover_warm: cover_warm.clone(),
-            facts: kept_facts,
+            facts: (*kept_facts).clone(),
         },
     );
     let artwork = droppedneedle_catalog::wiring::artwork(p, &catalog_inputs, catalog.clone());
@@ -534,6 +537,7 @@ pub(crate) async fn build_on(
             &collections,
             listening.clone(),
             catalog.clone(),
+            Arc::clone(&kept_facts),
         ),
         queues.queue().clone(),
     )
@@ -562,6 +566,7 @@ pub(crate) async fn build_on(
             playback: playback.clone(),
             history: history.clone(),
             sound: library.sound.search().clone(),
+            facts: kept_facts,
         },
     );
     // Your Weekly Mix: one builder behind the refresh route, the daily
@@ -1011,6 +1016,7 @@ fn library_ports(
 /// which tracks the chosen edition lacks. Release polls and album lookups
 /// pace through the shared limiters. Plugins act as download sources, feed
 /// usenet and hear acquisition events.
+#[allow(clippy::too_many_arguments)]
 fn acquire_ports(
     library: &LibraryServices,
     providers: &Arc<Providers>,
@@ -1019,6 +1025,7 @@ fn acquire_ports(
     collections: &Stores,
     listening: ListeningStore,
     catalog: Catalog,
+    facts: Arc<droppedneedle_catalog::discover::facts::KeptFacts>,
 ) -> AcquirePorts {
     AcquirePorts {
         library: Arc::new(
@@ -1041,6 +1048,7 @@ fn acquire_ports(
         providers: providers.clone(),
         albums: library.mutations.clone(),
         listening,
+        facts,
     }
 }
 

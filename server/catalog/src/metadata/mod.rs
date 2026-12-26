@@ -154,7 +154,7 @@ impl Catalog {
     }
 
     /// The kept provider facts the pages read.
-    pub(crate) fn facts(&self) -> &KeptFacts {
+    pub fn facts(&self) -> &KeptFacts {
         &self.facts
     }
 

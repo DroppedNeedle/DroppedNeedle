@@ -24,13 +24,14 @@
 //! listens".
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 
 use crate::RequestPriority;
-use crate::cache::{CacheKey, Policy, ProviderCacheStore, Source};
+use crate::cache::{CacheKey, Fetched, Policy, ProviderCacheStore, Source};
 use crate::client::header_safe_token;
 use crate::degradation::{IntegrationStatus, record_current};
 use crate::error::{PayloadKind, ProviderError, TransportKind, retry_delay_from_headers};
@@ -522,6 +523,16 @@ pub fn recording_group_key(recording_mbid: &str) -> CacheKey {
     CacheKey::new(
         Source::ListenBrainz,
         &["recording_group", &recording_mbid.trim().to_lowercase()],
+    )
+}
+
+/// The cache key of one artist's top recordings list, shared by catalog
+/// top-songs, top-albums fallbacks, and weekly mix top-ups.
+#[must_use]
+pub fn artist_top_recordings_key(artist_mbid: &str) -> CacheKey {
+    CacheKey::new(
+        Source::ListenBrainz,
+        &["artist_top_recordings", &artist_mbid.trim().to_lowercase()],
     )
 }
 
@@ -1113,6 +1124,58 @@ impl ListenBrainzClient {
             .filter_map(top_recording)
             .take(count)
             .collect())
+    }
+
+    /// [`Self::artist_top_recordings`] through `cache` under
+    /// [`artist_top_recordings_key`] with `usize::MAX` rows so every caller
+    /// shares one ListenBrainz call and one singleflight. Returns the cached
+    /// or fetched list and whether this call issued a live request.
+    ///
+    /// # Errors
+    ///
+    /// The typed failure of the call; [`ProviderError::NotConfigured`] when
+    /// `creds` carry no token and no fresh row is held.
+    pub async fn cached_artist_top_recordings(
+        &self,
+        cache: &ProviderCacheStore,
+        artist_mbid: &str,
+        creds: &ListenBrainzCredentials,
+        priority: RequestPriority,
+    ) -> Result<(Vec<TopRecording>, bool), ProviderError> {
+        let key = artist_top_recordings_key(artist_mbid);
+        let client = self.clone();
+        let creds = creds.clone();
+        let mbid = artist_mbid.trim().to_owned();
+        let fetched_live = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&fetched_live);
+        let rows = cache
+            .get_or_fetch(
+                &key,
+                Policy::LISTENBRAINZ_ARTIST,
+                priority,
+                move |priority| async move {
+                    let rows = client
+                        .artist_top_recordings(&mbid, usize::MAX, &creds, priority)
+                        .await;
+                    if !matches!(
+                        rows,
+                        Err(ProviderError::NotConfigured { .. } | ProviderError::Invalid { .. })
+                    ) {
+                        flag.store(true, Ordering::Relaxed);
+                    }
+                    let rows = rows?;
+                    Ok(if rows.is_empty() {
+                        Fetched::Missing
+                    } else {
+                        Fetched::Found(rows)
+                    })
+                },
+            )
+            .await?;
+        Ok((
+            rows.unwrap_or_default(),
+            fetched_live.load(Ordering::Relaxed),
+        ))
     }
 
     /// Artists whose listening shares sessions with one artist's, scored,
