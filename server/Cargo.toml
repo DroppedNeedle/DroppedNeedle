@@ -33,7 +33,7 @@ droppedneedle-testkit = { path = "testkit", version = "3.5.0" }
 droppedneedle-tool = { path = "tool", version = "3.5.0" }
 argon2 = { version = "0.6", features = ["alloc"] }
 axum = { version = "0.8", features = ["json", "query", "http1", "matched-path", "multipart"] }
-base64 = "0.22"
+base64 = "0.23"
 bcrypt = "0.19"
 caseless = "0.2"
 # Builds and reads our cookies. MIT or Apache-2.0; no optional features, so it

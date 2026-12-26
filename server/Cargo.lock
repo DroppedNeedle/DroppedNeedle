@@ -694,7 +694,7 @@ name = "droppedneedle"
 version = "3.5.0"
 dependencies = [
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bcrypt",
  "droppedneedle",
  "droppedneedle-acquire",
@@ -746,7 +746,7 @@ name = "droppedneedle-acquire"
 version = "3.5.0"
 dependencies = [
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "cookie",
  "droppedneedle-auth",
  "droppedneedle-catalog",
@@ -778,7 +778,7 @@ version = "3.5.0"
 dependencies = [
  "argon2",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bcrypt",
  "cookie",
  "droppedneedle-kernel",
@@ -810,7 +810,7 @@ name = "droppedneedle-catalog"
 version = "3.5.0"
 dependencies = [
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "droppedneedle-auth",
  "droppedneedle-kernel",
  "droppedneedle-library",
@@ -842,7 +842,7 @@ name = "droppedneedle-compat"
 version = "3.5.0"
 dependencies = [
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "droppedneedle-auth",
  "droppedneedle-catalog",
  "droppedneedle-kernel",
@@ -877,7 +877,7 @@ name = "droppedneedle-kernel"
 version = "3.5.0"
 dependencies = [
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "caseless",
  "chacha20poly1305",
  "const_format",
@@ -909,7 +909,7 @@ name = "droppedneedle-library"
 version = "3.5.0"
 dependencies = [
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "caseless",
  "deunicode",
  "droppedneedle-auth",
@@ -977,7 +977,7 @@ name = "droppedneedle-plugins"
 version = "3.5.0"
 dependencies = [
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "droppedneedle-auth",
  "droppedneedle-kernel",
  "droppedneedle-library",
@@ -1002,7 +1002,7 @@ dependencies = [
 name = "droppedneedle-providers"
 version = "3.5.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "caseless",
  "droppedneedle-kernel",
  "futures-util",
@@ -1054,7 +1054,7 @@ dependencies = [
  "aes",
  "argon2",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bcrypt",
  "cbc",
  "chacha20poly1305",
