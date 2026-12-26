@@ -1,7 +1,9 @@
 import { ApiError } from '$lib/api/errors';
+import { getSourceLabel } from '$lib/utils/sources';
 import type {
 	PlaylistSyncV3,
-	SyncFailureV3
+	SyncFailureV3,
+	SyncSourceV3
 } from '$lib/features/playlists/queries/PlaylistV3Queries.svelte';
 
 /** How a sync's line reads: done, still going, or needs attention. */
@@ -14,28 +16,47 @@ export interface SyncLine {
 	profile: boolean;
 }
 
-/** The fixed sentence for each reason a pass failed. */
-export const SYNC_FAILURES: Record<SyncFailureV3, string> = {
-	not_linked: "Spotify isn't connected. Connect it in Profile > Linked accounts.",
-	needs_reconnect: 'Reconnect Spotify in Profile > Linked accounts to sync Liked Songs.',
-	playlist_gone: 'This playlist is no longer on your Spotify account.',
-	unavailable: "Spotify couldn't be reached. Trying again later.",
-	rate_limited: 'Spotify asked to slow down. Trying again later.',
-	save_failed: "New songs couldn't be saved. Trying again later."
+/** Where each source is linked in the Profile. */
+const LINKED_IN: Record<SyncSourceV3, string> = {
+	spotify: 'Linked accounts',
+	listenbrainz: 'Scrobbling'
 };
 
+/** The sentence for each reason a pass of `source`'s playlist failed. */
+export function syncFailure(source: SyncSourceV3, failure: SyncFailureV3): string {
+	const name = getSourceLabel(source);
+	switch (failure) {
+		case 'not_linked':
+			return `${name} isn't connected. Connect it in Profile > ${LINKED_IN[source]}.`;
+		case 'needs_reconnect':
+			return 'Reconnect Spotify in Profile > Linked accounts to sync Liked Songs.';
+		case 'playlist_gone':
+			return `This playlist is no longer on your ${name} account.`;
+		case 'unavailable':
+			return `${name} couldn't be reached. Trying again later.`;
+		case 'rate_limited':
+			return `${name} asked to slow down. Trying again later.`;
+		case 'save_failed':
+			return "New songs couldn't be saved. Trying again later.";
+	}
+}
+
 /** The same failures as an editor reads them: the link is the owner's. */
-const EDITOR_FAILURES: Partial<Record<SyncFailureV3, string>> = {
-	not_linked: "The owner's Spotify isn't connected.",
-	needs_reconnect: 'The owner needs to reconnect Spotify.'
-};
+function editorFailure(source: SyncSourceV3, failure: SyncFailureV3): string | null {
+	const name = getSourceLabel(source);
+	if (failure === 'not_linked') return `The owner's ${name} isn't connected.`;
+	if (failure === 'needs_reconnect') return `The owner needs to reconnect ${name}.`;
+	return null;
+}
 
 /** The fixed sentence for each refusal the switch or a kept album can meet. */
 const REFUSALS: Record<string, string> = {
 	SPOTIFY_NOT_LINKED: "Spotify isn't connected. Connect it in Profile > Linked accounts.",
 	SPOTIFY_RECONNECT_NEEDED: 'Reconnect Spotify in Profile > Linked accounts to sync Liked Songs.',
 	SPOTIFY_OFF: 'Spotify is turned off on this server.',
-	PLAYLIST_NOT_SYNCABLE: "This playlist didn't come from Spotify.",
+	LISTENBRAINZ_NOT_LINKED: "ListenBrainz isn't connected. Connect it in Profile > Scrobbling.",
+	LISTENBRAINZ_OFF: 'ListenBrainz is turned off on this server.',
+	PLAYLIST_NOT_SYNCABLE: "This playlist didn't come from Spotify or ListenBrainz.",
 	ALBUM_NOT_MOVED: "This song is already on Spotify's album.",
 	ENTRY_CHANGED: 'This song changed since, so it stays as it is.'
 };
@@ -51,7 +72,7 @@ function checkedAt(seconds: number): string {
 }
 
 /**
- * What the band says about a sync, most pressing first: Spotify off on the
+ * What the band says about a sync, most pressing first: its source off on the
  * server, a failed pass, requests an admin has not granted, a full quota or
  * storage, then how far it has got. Nothing while sync is off.
  */
@@ -61,13 +82,15 @@ export function syncLine(sync: PlaylistSyncV3, isOwner = true): SyncLine | null 
 		tone,
 		profile
 	});
-	if (sync.spotify_off) return line('Spotify is turned off on this server.', 'warn');
+	if (!sync.source) return null;
+	const name = getSourceLabel(sync.source);
+	if (sync.source_off) return line(`${name} is turned off on this server.`, 'warn');
 	if (!sync.enabled) return null;
 	if (sync.failure) {
-		const editor = isOwner ? undefined : EDITOR_FAILURES[sync.failure];
+		const editor = isOwner ? null : editorFailure(sync.source, sync.failure);
 		if (editor) return line(editor, 'warn');
 		const profile = sync.failure === 'not_linked' || sync.failure === 'needs_reconnect';
-		return line(SYNC_FAILURES[sync.failure], 'warn', profile);
+		return line(syncFailure(sync.source, sync.failure), 'warn', profile);
 	}
 	switch (sync.grant) {
 		case 'waiting':
@@ -91,7 +114,7 @@ export function syncLine(sync: PlaylistSyncV3, isOwner = true): SyncLine | null 
 	}
 	switch (sync.progress) {
 		case 'starting':
-			return line('Checking Spotify...', 'wait');
+			return line(`Checking ${name}...`, 'wait');
 		case 'catching_up':
 			return line(`Requesting missing songs: ${sync.songs_left} left.`, 'wait');
 		default:

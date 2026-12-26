@@ -85549,13 +85549,12 @@
         "type": "object",
         "description": "A playlist's sync, as its owner or an editor sees it.",
         "required": [
-          "syncable",
           "enabled",
           "whole_albums",
           "grant",
           "progress",
           "songs_left",
-          "spotify_off"
+          "source_off"
         ],
         "properties": {
           "checked_at": {
@@ -85606,13 +85605,20 @@
             "description": "Songs the sync still has to request or look an album up for.",
             "minimum": 0
           },
-          "spotify_off": {
-            "type": "boolean",
-            "description": "Spotify is turned off on this server."
+          "source": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SyncSource"
+              }
+            ],
+            "description": "Where the playlist came from; `None` when it cannot be synced."
           },
-          "syncable": {
+          "source_off": {
             "type": "boolean",
-            "description": "The playlist came from Spotify (a playlist or Liked Songs)."
+            "description": "The source is turned off on this server."
           },
           "whole_albums": {
             "type": "boolean",
@@ -99709,7 +99715,7 @@
       },
       "SyncFailure": {
         "type": "string",
-        "description": "Why the last pass did not reach Spotify or could not save: the values\nof `acquire_playlist_syncs.failure`. The web UI words each one; the\ncause goes to the log only.",
+        "description": "Why the last pass did not reach the source or could not save: the values\nof `acquire_playlist_syncs.failure`. The web UI words each one; the\ncause goes to the log only.",
         "enum": [
           "not_linked",
           "needs_reconnect",
@@ -99746,6 +99752,14 @@
           "starting",
           "catching_up",
           "caught_up"
+        ]
+      },
+      "SyncSource": {
+        "type": "string",
+        "description": "Where a playlist sync keeps comes from.",
+        "enum": [
+          "spotify",
+          "listenbrainz"
         ]
       },
       "SystemHealthResponse": {

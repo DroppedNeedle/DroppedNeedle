@@ -1,6 +1,6 @@
 <!--
-	Keep in sync, for a playlist imported from Spotify or Liked Songs, in one
-	slim row: the owner's switch, what a synced song is requested as (the
+	Keep in sync, for a playlist imported from Spotify or ListenBrainz, or
+	Liked Songs, in one slim row: the owner's switch, what a synced song is requested as (the
 	song or its whole album), and one line saying how the sync stands. An
 	editor sees the line only, while sync is on. Shows nothing on other
 	playlists.
@@ -14,6 +14,7 @@
 	import Card from '$lib/ui/Card.svelte';
 	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
+	import { getSourceLabel } from '$lib/utils/sources';
 	import { refusalText, syncLine } from './syncStates';
 
 	interface Props {
@@ -32,8 +33,9 @@
 
 	const sync = $derived(syncQuery.data);
 	const line = $derived(sync ? syncLine(sync, isOwner) : null);
-	const shown = $derived(Boolean(sync?.syncable) && (isOwner || Boolean(sync?.enabled)));
-	const locked = $derived(setSync.isPending || Boolean(sync?.spotify_off && !sync.enabled));
+	const source = $derived(sync?.source ? getSourceLabel(sync.source) : null);
+	const shown = $derived(Boolean(source) && (isOwner || Boolean(sync?.enabled)));
+	const locked = $derived(setSync.isPending || Boolean(sync?.source_off && !sync.enabled));
 
 	/** What each new song is requested as. */
 	const REQUEST: { value: 'songs' | 'albums'; label: string }[] = [
@@ -83,15 +85,22 @@
 						<TriangleAlert class="size-4 shrink-0 text-warning" aria-hidden="true" />
 					{/if}
 					<span>
-						{isOwner ? '' : 'Synced with Spotify. '}{line.text}
+						{isOwner ? '' : `Synced with ${source}. `}{line.text}
 						{#if line.profile}
-							<a href={profileHref('my-spotify')} class="link">Open Profile</a>
+							<a
+								href={profileHref(
+									sync.source === 'listenbrainz' ? 'my-listenbrainz' : 'my-spotify'
+								)}
+								class="link"
+							>
+								Open Profile
+							</a>
 						{/if}
 					</span>
 				</p>
 			{:else if isOwner && !sync.enabled}
 				<p class="text-sm text-muted">
-					Add new songs from Spotify here and request the missing ones.
+					Add new songs from {source} here and request the missing ones.
 				</p>
 			{/if}
 		</div>

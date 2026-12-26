@@ -2252,7 +2252,9 @@ impl OwnedPlaylists<'_> {
     /// exists, its entries are replaced in place while keeping its id, custom
     /// name, folder placement, sharing, and cover; otherwise a new playlist is
     /// inserted with `entries` atomically so a failed write leaves nothing
-    /// behind. Returns the playlist's id.
+    /// behind. Each song is kept as taken under its recording, the source's
+    /// id for it, so a sync never adds back one removed by hand. Returns the
+    /// playlist's id.
     pub async fn upsert_from_source(
         &self,
         name: &str,
@@ -2276,16 +2278,31 @@ impl OwnedPlaylists<'_> {
                         |row| row.get(0),
                     )
                     .optional()?;
-                if let Some(id) = existing {
+                let id = if let Some(id) = existing {
                     touch(tx, &id, &owner_id, now)?;
+                    tx.execute(sql::CLEAR_SOURCE_SONGS.text(), params![id])?;
                     tx.execute(sql::CLEAR_ENTRIES.text(), params![id])?;
-                    insert_entries(tx, &id, None, &entries, now)?;
-                    Ok(id)
+                    id
                 } else {
                     insert_playlist(tx, &new_id, &name, now, Some(&source_ref), &owner_id)?;
-                    insert_entries(tx, &new_id, None, &entries, now)?;
-                    Ok(new_id)
+                    new_id
+                };
+                let added = place_entries(tx, &id, None, &entries, now)?;
+                for (entry, entry_id) in entries.iter().zip(&added) {
+                    if let Some(song_id) = &entry.recording_mbid {
+                        let song = SourceEntry {
+                            song_id: song_id.clone(),
+                            album: SourceAlbum {
+                                title: entry.album_name.clone(),
+                                ..SourceAlbum::default()
+                            },
+                            entry: entry.clone(),
+                        };
+                        insert_source_song(tx, &id, &song, entry_id, now)?;
+                    }
                 }
+                hold_listed_albums(tx, &id, &added, now)?;
+                Ok(id)
             })
             .await
     }

@@ -281,12 +281,12 @@ impl SyncStore {
     }
 
     /// The synced playlists due by `now`.
-    pub async fn due(&self, now: i64) -> Result<Vec<String>, DbError> {
+    pub async fn due(&self, now: i64, spotify: bool) -> Result<Vec<String>, DbError> {
         self.db
             .read("spotify_sync.due", move |conn| {
                 Ok(conn
                     .prepare(sql::DUE.text())?
-                    .query_map(params![now], |row| row.get(0))?
+                    .query_map(params![now, spotify], |row| row.get(0))?
                     .collect::<rusqlite::Result<_>>()?)
             })
             .await

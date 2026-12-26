@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 
-use droppedneedle_catalog::collections::store::playlists::NewEntry;
+use droppedneedle_catalog::collections::store::playlists::{NewEntry, SourceAlbum, SourceEntry};
 use droppedneedle_catalog::metadata::clean_recording;
 use droppedneedle_providers::listenbrainz::ListenBrainzCredentials;
 use droppedneedle_providers::listenbrainz::playlists::RecommendationTrack;
@@ -119,24 +119,10 @@ impl PersonalMixBuilder {
         if page.tracks.is_empty() {
             return Err(invalid("That ListenBrainz playlist has no songs to import"));
         }
-        let recordings: Vec<String> = page
-            .tracks
-            .iter()
-            .filter_map(|track| track.recording_mbid.as_deref().and_then(clean_recording))
-            .collect();
-        let groups = if recordings.is_empty() {
-            HashMap::new()
-        } else {
-            self.sources
-                .release_groups(&recordings, &creds, PRIORITY)
-                .await
-                .map_err(provider_error)?
-        };
-        let entries = page
-            .tracks
-            .iter()
-            .map(|track| entry(track, &groups))
-            .collect();
+        let entries = self
+            .entries(&page.tracks, &creds, PRIORITY)
+            .await
+            .map_err(provider_error)?;
         let playlists = self.playlists.owned_by(user_id);
         let id = playlists
             .upsert_from_source(name(&page.title), &source_ref, entries)
@@ -149,6 +135,78 @@ impl PersonalMixBuilder {
         Ok(id)
     }
 
+    /// The songs ListenBrainz playlist `playlist_id` holds now, for a sync
+    /// of `user_id`'s: one call for the playlist and one per 300 songs not
+    /// asked about before. ListenBrainz names a song by its recording; one
+    /// without cannot be told apart from the songs already taken and is
+    /// left out.
+    pub(crate) async fn synced_songs(
+        &self,
+        user_id: &str,
+        playlist_id: &str,
+    ) -> Result<Vec<SourceEntry>, SyncReadError> {
+        const PRIORITY: RequestPriority = RequestPriority::BackgroundSync;
+        let creds = self
+            .sources
+            .identity(user_id)
+            .await
+            .ok_or(SyncReadError::NotLinked)?;
+        let page = self
+            .sources
+            .playlist(playlist_id, &creds, PRIORITY)
+            .await
+            .map_err(SyncReadError::Provider)?
+            .ok_or(SyncReadError::Gone)?;
+        let entries = self
+            .entries(&page.tracks, &creds, PRIORITY)
+            .await
+            .map_err(SyncReadError::Provider)?;
+        Ok(entries
+            .into_iter()
+            .filter_map(|entry| {
+                Some(SourceEntry {
+                    song_id: entry.recording_mbid.clone()?,
+                    album: SourceAlbum {
+                        title: entry.album_name.clone(),
+                        ..SourceAlbum::default()
+                    },
+                    entry,
+                })
+            })
+            .collect())
+    }
+
+    /// Whether ListenBrainz may be read on this server.
+    pub(crate) fn reads_on(&self) -> bool {
+        self.sources.reads_on()
+    }
+
+    /// Whether `user_id` has connected ListenBrainz.
+    pub(crate) async fn linked(&self, user_id: &str) -> bool {
+        self.sources.identity(user_id).await.is_some()
+    }
+
+    /// `tracks` as entries, each on the album ListenBrainz places it on.
+    async fn entries(
+        &self,
+        tracks: &[RecommendationTrack],
+        creds: &ListenBrainzCredentials,
+        priority: RequestPriority,
+    ) -> Result<Vec<NewEntry>, ProviderError> {
+        let recordings: Vec<String> = tracks
+            .iter()
+            .filter_map(|track| track.recording_mbid.as_deref().and_then(clean_recording))
+            .collect();
+        let groups = if recordings.is_empty() {
+            HashMap::new()
+        } else {
+            self.sources
+                .release_groups(&recordings, creds, priority)
+                .await?
+        };
+        Ok(tracks.iter().map(|track| entry(track, &groups)).collect())
+    }
+
     /// The caller's ListenBrainz link, while ListenBrainz may be read.
     async fn reader(&self, user_id: &str) -> Result<ListenBrainzCredentials, RequestsError> {
         if !self.sources.reads_on() {
@@ -159,6 +217,17 @@ impl PersonalMixBuilder {
             .await
             .ok_or_else(|| invalid("Connect ListenBrainz first"))
     }
+}
+
+/// Why a sync's read of a ListenBrainz playlist gave no songs.
+#[derive(Debug)]
+pub(crate) enum SyncReadError {
+    /// The owner has not connected ListenBrainz.
+    NotLinked,
+    /// The playlist is gone, or private to someone else now.
+    Gone,
+    /// ListenBrainz refused or did not answer.
+    Provider(ProviderError),
 }
 
 /// The source ref of ListenBrainz playlist `playlist_id`.

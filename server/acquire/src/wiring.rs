@@ -958,6 +958,7 @@ impl AcquireSetup {
                 resolver: resolver.clone(),
                 catalog: ports.catalog.clone(),
             },
+            core.mixer.clone(),
         ));
         let spotify_sync_jobs = Arc::new(SpotifySyncJobs::new(spotify_sync.clone()));
         let playlist_requests = Arc::new(PlaylistRequests::new(

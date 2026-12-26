@@ -1,7 +1,7 @@
 //! The due tick: the one scheduler of sync passes. Every few minutes it
 //! queues a pass for each synced playlist whose next check has come. It
-//! re-reads the Spotify app settings each turn and queues nothing while
-//! they cannot be read or Spotify is turned off.
+//! re-reads the Spotify app settings each turn and queues no Spotify
+//! playlist while they cannot be read or Spotify is turned off.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,13 +27,11 @@ impl SpotifySync {
     pub async fn queue_due(&self) -> Result<usize, TickError> {
         // The settings read logs a section that does not read, once per
         // revision.
-        let Ok(settings) = self.settings.get_raw() else {
-            return Ok(0);
-        };
-        if !app_ready(&settings) {
-            return Ok(0);
-        }
-        let due = match self.store.due(self.store.now_ms()).await {
+        let spotify = self
+            .settings
+            .get_raw()
+            .is_ok_and(|settings| app_ready(&settings));
+        let due = match self.store.due(self.store.now_ms(), spotify).await {
             Ok(due) => due,
             Err(DbError::Busy { .. }) => return Ok(0),
             Err(error) => return Err(TickError::new("SPOTIFY_SYNC_DUE_READ", error)),
