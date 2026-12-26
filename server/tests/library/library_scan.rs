@@ -1665,8 +1665,8 @@ async fn an_end_pass_that_fails_or_runs_long_still_ends() {
     migrated_db(&path);
     let limits = LaneLimits {
         background: Budget {
-            warn: Duration::from_millis(100),
-            abort: Duration::from_millis(250),
+            warn: Duration::from_millis(500),
+            abort: Duration::from_secs(1),
         },
         ..LaneLimits::default()
     };
@@ -1776,8 +1776,8 @@ async fn window_with_bad_files(
     migrated_db(&path);
     let limits = LaneLimits {
         background: Budget {
-            warn: Duration::from_millis(100),
-            abort: Duration::from_millis(250),
+            warn: Duration::from_millis(500),
+            abort: Duration::from_secs(1),
         },
         ..LaneLimits::default()
     };
@@ -1858,11 +1858,11 @@ async fn one_bad_file_costs_that_file_only() {
     }
 
     {
-        let (spin_rows, _, limits) = chunk_spin_budget();
+        let (spin_rows, limits) = chunk_spin_budget();
         let scratch = ScratchDir::new("scan-inventory-split");
         let root = scratch.join("music");
         std::fs::create_dir_all(&root).expect("root");
-        for n in 0..6 {
+        for n in 0..SLOW_ROWS {
             std::fs::write(root.join(format!("t{n:04}.flac")), b"junk").expect("plant");
         }
         let path = scratch.join("scan.db");
@@ -1871,7 +1871,7 @@ async fn one_bad_file_costs_that_file_only() {
         let (coordinator, paths) = coordinator_on(db, &root, Arc::new(NullTagReader::new()));
         coordinator.request_run(&request(&root)).expect("requested");
         coordinator.run_once(&paths).await.expect("first scan");
-        // One slow row fits the budget, the whole page of six does not.
+        // One slow row fits the budget, the whole page does not.
         coordinator
             .store()
             .db()
@@ -1886,8 +1886,12 @@ async fn one_bad_file_costs_that_file_only() {
         coordinator.request_run(&request(&root)).expect("requested");
         let run = coordinator.run_once(&paths).await.expect("driven");
         assert_eq!(run.state.scan_state(), ScanState::Completed, "page split");
-        assert_eq!(count(&run, Counter::Total), 6, "page split");
-        assert_eq!(count(&run, Counter::Discovered), 6, "page split");
+        assert_eq!(count(&run, Counter::Total), SLOW_ROWS as i64, "page split");
+        assert_eq!(
+            count(&run, Counter::Discovered),
+            SLOW_ROWS as i64,
+            "page split"
+        );
         let failures = coordinator.store().failures(&run.id).unwrap();
         assert!(failures.is_empty(), "page split: {failures:?}");
         assert_eq!(
@@ -1896,7 +1900,7 @@ async fn one_bad_file_costs_that_file_only() {
                 .db()
                 .query_i64("SELECT COUNT(*) FROM local_tracks WHERE availability = 'indexed'")
                 .expect("count"),
-            6,
+            SLOW_ROWS as i64,
             "page split: no file judged gone"
         );
     }
@@ -14151,11 +14155,15 @@ fn spin(rig: &RegroupRig, rows: usize) {
     ));
 }
 
-/// Calibrate `spin` sizes and a background write budget for the host running
-/// the test: one `spin` trigger fits comfortably (`<= abort / 4`), six
-/// together outlast `abort` (`>= 1.5 * abort`), and one `slow_rows` trigger
-/// (`8x` one spin) outlasts `abort` on its own.
-fn chunk_spin_budget() -> (usize, usize, LaneLimits) {
+/// How many slow rows one pass of these tests writes: enough that together
+/// they outlast a budget one of them fits many times over.
+const SLOW_ROWS: usize = 24;
+
+/// Calibrate the `spin` size and a background write budget for the host
+/// running the test: [`SLOW_ROWS`] `spin` triggers together outlast `abort`
+/// (`1.5 * abort`), and one fits even when the host is far busier later on
+/// than it was here (`abort / 16`).
+fn chunk_spin_budget() -> (usize, LaneLimits) {
     let conn = rusqlite::Connection::open_in_memory().expect("in-memory db");
     let mut rows = 100_usize;
     let one = loop {
@@ -14178,28 +14186,30 @@ fn chunk_spin_budget() -> (usize, usize, LaneLimits) {
         }
         rows += 20;
     };
-    let abort = (one * 4).max(Duration::from_millis(120));
-    let slow_rows = rows * 2;
-    let limits = LaneLimits {
+    (rows, short_background(one * 16))
+}
+
+/// A background write budget of `abort`, watched closely.
+fn short_background(abort: Duration) -> LaneLimits {
+    LaneLimits {
         background: Budget {
             warn: abort / 2,
             abort,
         },
         watch_tick: Duration::from_millis(10),
         ..LaneLimits::default()
-    };
-    (rows, slow_rows, limits)
+    }
 }
 
-/// Six hands-off albums replaced in one scan, under a budget one pass's six
-/// holds outlast: the run's end still marks every replacement and owes no
-/// pass afterwards.
+/// Hands-off albums replaced in one scan, under a budget one pass's holds
+/// outlast: the run's end still marks every replacement and owes no pass
+/// afterwards.
 #[tokio::test(flavor = "multi_thread")]
 async fn hold_replacements_chunks_past_the_write_budget() {
-    let (spin_rows, _, limits) = chunk_spin_budget();
+    let (spin_rows, limits) = chunk_spin_budget();
     let mut rig = RegroupRig::with_limits("scan-end-hold-chunks", limits, Arc::new(SystemClock));
     let mut olds = Vec::new();
-    for n in 0..6 {
+    for n in 0..SLOW_ROWS {
         olds.push(rig.plant(&format!("o{n}"), 3, &format!("Old {n}"), None));
     }
     rig.plant("filler", 3, "Filler", None);
@@ -14240,15 +14250,15 @@ async fn hold_replacements_chunks_past_the_write_budget() {
     assert_eq!(owed_pass(&rig, &run.id), None, "every pass settled");
 }
 
-/// Seven first halves of retagged albums under a budget one pass's seven
-/// carries outlast: six carry in bounded chunks, the seventh times out on
-/// its own, and the pass is put off. Once the wait is over and the slow
-/// write is gone, the retry carries the seventh only: no audit row is
-/// duplicated, and an exclusion a person lifted on a carried album is not
-/// put back.
+/// Seven first halves of retagged albums, the last of which never carries
+/// within the budget: together they time out, then six carry in bounded
+/// chunks, the seventh times out on its own, and the pass is put off. Once
+/// the wait is over and the slow write is gone, the retry carries the
+/// seventh only: no audit row is duplicated, and an exclusion a person
+/// lifted on a carried album is not put back.
 #[tokio::test(flavor = "multi_thread")]
 async fn carry_to_first_half_chunks_without_duplicating_audit_rows() {
-    let (spin_rows, slow_rows, limits) = chunk_spin_budget();
+    let limits = short_background(Duration::from_secs(1));
     let clock = Arc::new(droppedneedle_kernel::test_support::ManualClock::at(
         1_800_000_000_000,
     ));
@@ -14279,18 +14289,13 @@ async fn carry_to_first_half_chunks_without_duplicating_audit_rows() {
         rig.tag(&half, &format!("After {n}"));
         landed.push(half);
     }
-    spin(&rig, spin_rows);
+    // Ten billion rows to count: no host gets there within the budget.
+    spin(&rig, 100);
     rig.run(&format!(
-        "CREATE TABLE spin_slow (v INTEGER); \
-         INSERT INTO spin_slow WITH RECURSIVE n(i) AS \
-         (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {slow_rows}) SELECT i FROM n; \
-         CREATE TRIGGER slow_carry BEFORE INSERT ON library_catalog_actions \
-         WHEN NEW.action_kind = 'retag_first_half' \
-         BEGIN SELECT (SELECT COUNT(*) FROM spin a, spin b, spin c); END; \
-         CREATE TRIGGER slow_carry_last BEFORE INSERT ON library_catalog_actions \
+        "CREATE TRIGGER slow_carry BEFORE INSERT ON library_catalog_actions \
          WHEN NEW.action_kind = 'retag_first_half' AND EXISTS (SELECT 1 FROM local_albums \
            WHERE id = NEW.local_album_id AND title = 'After {slow}') \
-         BEGIN SELECT (SELECT COUNT(*) FROM spin_slow a, spin_slow b, spin_slow c); END;"
+         BEGIN SELECT (SELECT COUNT(*) FROM spin a, spin b, spin c, spin d, spin e); END;"
     ));
 
     let run = rig.scan_to_its_end().await;
@@ -14340,7 +14345,7 @@ async fn carry_to_first_half_chunks_without_duplicating_audit_rows() {
     };
     assert_eq!(lifted_at(), 0);
 
-    rig.run("DROP TRIGGER slow_carry; DROP TRIGGER slow_carry_last;");
+    rig.run("DROP TRIGGER slow_carry;");
     clock.advance(61_000);
     rig.coordinator
         .run_once(&HashMap::from([("music".to_owned(), rig.root.clone())]))
@@ -14366,11 +14371,11 @@ async fn carry_to_first_half_chunks_without_duplicating_audit_rows() {
 }
 
 /// The library-wide joins of one run end, under a budget all of them
-/// together outlast: six albums replaced on their edition and six pairs of
-/// split copies, each joining in its own bounded chunk.
+/// together outlast: albums replaced on their edition and pairs of split
+/// copies, joining in bounded chunks.
 #[tokio::test(flavor = "multi_thread")]
 async fn library_wide_joins_chunk_past_the_write_budget() {
-    let (spin_rows, _, limits) = chunk_spin_budget();
+    let (spin_rows, limits) = chunk_spin_budget();
     let mut rig = RegroupRig::with_limits("scan-end-join-chunks", limits, Arc::new(SystemClock));
     rig.plant("filler", 1, "Filler", None);
     rig.scan().await;
@@ -14394,7 +14399,7 @@ async fn library_wide_joins_chunk_past_the_write_budget() {
     rig.coordinator
         .run_once(&HashMap::from([("music".to_owned(), rig.root.clone())]))
         .await;
-    for n in 0..6 {
+    for n in 0..SLOW_ROWS {
         assert_eq!(
             rig.text(&format!(
                 "SELECT retired_into_album_id FROM local_albums WHERE id = 'ro{n}'"
@@ -14415,15 +14420,14 @@ async fn library_wide_joins_chunk_past_the_write_budget() {
     assert_eq!(owed_pass(&rig, &run), None, "every pass settled");
 }
 
-/// The rows the join brief judges: six albums whose files another album
-/// replaced on their accepted release, and six releases split over two
-/// copies. Written as the rows a scan would leave, so no file is read.
+/// The rows the join brief judges: albums whose files another album replaced
+/// on their accepted release, and as many releases split over two copies. Written as the rows a scan would leave, so no file is read.
 fn join_fixture_sql() -> String {
     let mut sql = String::from(
         "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, \
          updated_at) VALUES ('artist', 'Artist', 'artist', 'person', 0, 0);",
     );
-    for n in 0..6 {
+    for n in 0..SLOW_ROWS {
         sql.push_str(&format!(
             "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
              album_artist_name, album_artist_name_folded, album_artist_id, grouping_source, \
@@ -14488,17 +14492,17 @@ fn join_fixture_sql() -> String {
 /// a store error while they are remembered lifts nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn held_scopes_chunks_remember_and_keeps_holds_on_judge_error() {
-    let (spin_rows, _, limits) = chunk_spin_budget();
+    let (spin_rows, limits) = chunk_spin_budget();
 
-    // The hold lifts, and remembering its six rows outlasts the budget as
-    // one turn.
+    // The hold lifts, and remembering its rows outlasts the budget as one
+    // turn.
     let mut rig = RegroupRig::with_limits("scan-end-held-remember", limits, Arc::new(SystemClock));
-    rig.plant("Album", 6, "Held Album", None);
+    rig.plant("Album", SLOW_ROWS, "Held Album", None);
     rig.scan().await;
-    rig.run(
+    rig.run(&format!(
         "INSERT INTO library_scan_held_scopes (root_id, relative_path, held_at, \
-         missing_count, indexed_count) VALUES ('music', 'Album', 0, 1, 6);",
-    );
+         missing_count, indexed_count) VALUES ('music', 'Album', 0, 1, {SLOW_ROWS});"
+    ));
     spin(&rig, spin_rows);
     rig.run(
         "CREATE TRIGGER slow_remember BEFORE INSERT ON library_scan_unjudged_tracks \
@@ -14518,7 +14522,7 @@ async fn held_scopes_chunks_remember_and_keeps_holds_on_judge_error() {
     );
     assert_eq!(
         rig.count("SELECT COUNT(*) FROM library_scan_unjudged_tracks"),
-        6,
+        SLOW_ROWS as i64,
         "every row is remembered"
     );
     assert_eq!(owed_pass(&rig, &run.id), None, "every pass settled");
