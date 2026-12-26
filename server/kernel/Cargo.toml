@@ -41,6 +41,7 @@ uuid.workspace = true
 [dev-dependencies]
 # Paused time for the writer lane briefs.
 tokio = { workspace = true, features = ["test-util"] }
+tokio-rustls.workspace = true
 
 [features]
 # Fakes, memory stores and test constructors for the test suites above.

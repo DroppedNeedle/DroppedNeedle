@@ -49,7 +49,9 @@ ipnet = "2"
 libc = "0.2"
 lofty = "0.25"
 md5 = "0.7"
-reqwest = { version = "0.12", default-features = false, features = ["multipart", "rustls-tls"] }
+# Both root sets: the bundled public roots, plus the system store, which reads
+# SSL_CERT_FILE and SSL_CERT_DIR, so a private CA can be trusted.
+reqwest = { version = "0.12", default-features = false, features = ["multipart", "rustls-tls", "rustls-tls-native-roots"] }
 ring = "0.17"
 sha1 = "0.11"
 rubato = { version = "0.16", default-features = false }
@@ -71,6 +73,8 @@ tract-onnx = { version = "0.23.10", default-features = false }
 unicode-normalization = "0.1"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = "0.7"
+# Tests only: the TLS server the outbound clients are checked against.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["cors", "compression-br", "compression-gzip", "fs"] }
 tracing = "0.1"
