@@ -87,6 +87,8 @@ Subsonic and Jellyfin apps show only your library. They have no way to add an al
 
 **In nobody's library** is a third view on Library > Albums, Artists and Tracks, for admins: the albums nobody can browse to. Anyone on a whole library counts as having every album they haven't removed, so while one such person hasn't removed an album, it isn't listed. The view is usually empty, and says who has the whole library when it is. Albums in it stay on disk until you remove them.
 
+**Songs nobody has any more** can go by themselves. Set "Songs Nobody Has (days)" under Settings > Storage and cache > Retention: a song someone removed, and that nobody has had for that long, goes to the recycle bin, where it can still be put back for as long as the bin keeps files. It is off (0) at first. A song stays while someone has it, waits for it or asked for its album, and while it is in a playlist a person made or a share that still runs. A song nobody ever removed stays too, so files you put on the server for nobody in particular are safe, and so is everything after you switch someone from the whole library to their own.
+
 **Add to someone's library...** is in an album's menu, and in the nobody view on each album (in both Grid and List views) and on albums you select. You can tick individual albums, hold **Shift** to select a range, or press **Select all** to pick every album matching your active search, filters, and Smart Rules (unticking any exceptions). Tick the people to add them for. It never waits for approval, and it brings back an album a person removed; they can remove it again. People who already have a single album show ticked and locked.
 
 ## For apps and scripts

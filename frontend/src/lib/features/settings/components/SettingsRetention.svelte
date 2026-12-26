@@ -1,5 +1,5 @@
 <!--
-	How long finished requests and ignored albums are kept: the Retention row
+	How long finished requests, ignored albums and songs nobody has are kept: the Retention row
 	on Settings > Storage and cache. Its fields are part of the advanced
 	record, whose artist image fields are on Metadata: a save sends only what
 	changed here over the record read again.
@@ -18,7 +18,8 @@
 	const RETENTION_FIELDS: readonly (keyof AdvancedSettings)[] = [
 		'request_history_retention_days',
 		'ignored_releases_retention_days',
-		'store_prune_interval_hours'
+		'store_prune_interval_hours',
+		'unheld_songs_retention_days'
 	];
 
 	const query = getAdvancedSettingsQuery();
@@ -51,11 +52,19 @@
 			/>
 			<NumberField
 				label="Clean-up Interval (hours)"
-				help="How often old requests and ignored albums are cleared (default: 6)"
+				help="How often the clean-up looks for them (default: 6)"
 				bind:value={draft.store_prune_interval_hours}
 				min={1}
 				max={168}
 				error={section.fieldError('store_prune_interval_hours')}
+			/>
+			<NumberField
+				label="Songs Nobody Has (days)"
+				help="Songs people removed, until nobody had them, go to the recycle bin after this long. 0 keeps them (default: 0)"
+				bind:value={draft.unheld_songs_retention_days}
+				min={0}
+				max={3650}
+				error={section.fieldError('unheld_songs_retention_days')}
 			/>
 		</div>
 		<SaveBar {...section.bar} />

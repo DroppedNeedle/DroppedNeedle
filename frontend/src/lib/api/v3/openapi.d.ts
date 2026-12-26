@@ -13808,6 +13808,13 @@ export interface components {
              * @default 6
              */
             store_prune_interval_hours: number;
+            /**
+             * Format: int64
+             * @description Days until a song people took out of their libraries, and nobody has
+             *     any more, goes to the recycle bin. 0 keeps every song.
+             * @default 0
+             */
+            unheld_songs_retention_days: number;
         };
         /**
          * @description Which roots a scan run covers.

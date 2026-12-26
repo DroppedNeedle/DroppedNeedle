@@ -1,6 +1,7 @@
 //! The flows' statements: the upgrade worklist's reads of the library and
 //! the download tasks, and the admin directory.
 
+use droppedneedle_catalog::made_by_app;
 use droppedneedle_kernel::db::statement::ListLen;
 use droppedneedle_library::{all_owners, copy_of_group, match_flagged, recording_mbid};
 
@@ -95,6 +96,33 @@ droppedneedle_kernel::sql! {
              ) \
            LIMIT 500 \
          )";
+
+    /// Which of songs `?1` (a JSON list) something but a library keeps at
+    /// `?2` (unix seconds): a playlist a person made, a share that still
+    /// runs, or an ask for the song or its album.
+    pub(crate) KEPT_SONGS = "SELECT t.id FROM json_each(?1) j \
+         JOIN local_tracks t ON t.id = j.value \
+         LEFT JOIN local_track_external_identities ti ON ti.local_track_id = t.id \
+         LEFT JOIN local_album_external_identities ai ON ai.local_album_id = t.local_album_id \
+         WHERE EXISTS (SELECT 1 FROM catalog_playlist_tracks e \
+             JOIN catalog_playlists p ON p.id = e.playlist_id \
+             WHERE e.library_file_id = t.id AND NOT " + (made_by_app!("p")) + ") \
+           OR EXISTS (SELECT 1 FROM compat_share_tracks f \
+             JOIN compat_shares s ON s.id = f.share_id \
+             WHERE f.file_id = t.id AND s.expires_at > ?2) \
+           OR EXISTS (SELECT 1 FROM acquire_album_waits w \
+             WHERE w.request_key IN (lower(ai.release_group_mbid), \
+               'track:' || lower(" + (recording_mbid!("ti", "t")) + ")))";
+    /// Songs outside `?1` (a JSON list) are no longer unheld.
+    pub(crate) FORGET_UNHELD = "DELETE FROM acquire_unheld_songs \
+         WHERE local_track_id NOT IN (SELECT value FROM json_each(?1))";
+    /// Songs `?1` (a JSON list) are unheld from `?2` on, or since before.
+    pub(crate) NOTE_UNHELD = "INSERT INTO acquire_unheld_songs (local_track_id, unheld_since) \
+         SELECT value, ?2 FROM json_each(?1) WHERE true ON CONFLICT DO NOTHING";
+    /// The songs unheld since `?1` or before, album by album, longest first.
+    pub(crate) UNHELD_SINCE = "SELECT t.local_album_id, t.id FROM acquire_unheld_songs u \
+         CROSS JOIN local_tracks t ON t.id = u.local_track_id WHERE u.unheld_since <= ?1 \
+         ORDER BY min(u.unheld_since) OVER (PARTITION BY t.local_album_id), t.local_album_id, t.id";
 
     pub(crate) row CutoffUnmetRow for [CUTOFF_UNMET] {
         group_mbid: String,

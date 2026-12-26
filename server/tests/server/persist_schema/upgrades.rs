@@ -1999,6 +1999,44 @@ const ADDITIVE_UPGRADES: &[AdditiveUpgrade] = &[
         ],
         ..AdditiveUpgrade::base(233, "0233_scrobble_servers")
     },
+    // 0246: acquire_unheld_songs
+    AdditiveUpgrade {
+        pre_seed: "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+                        album_artist_id, grouping_source, created_at, updated_at)
+                    VALUES ('a', 'r', 'a', 'A', 'a', '00000000-0000-4000-8000-000000000002',
+                        'automatic', 1, 1);
+                    INSERT INTO local_tracks (id, local_album_id, root_id, file_path,
+                        relative_path, path_hash, file_size_bytes, file_mtime_ns,
+                        stat_revision, title, title_folded, album_title, album_title_folded,
+                        file_format, ingest_source, imported_at, membership_source)
+                    VALUES ('t', 'a', 'r', 't', 't', 't', 1000, 1, '1:1', 'T', 't', 'A', 'a',
+                        'flac', 'scan', 1, 'automatic');",
+        preserved_tables: &["local_tracks"],
+        added_tables: &["acquire_unheld_songs"],
+        without_rowid_tables: &["acquire_unheld_songs"],
+        exact_added_objects: &[("table", "acquire_unheld_songs", "acquire_unheld_songs")],
+        post_seed: "INSERT INTO acquire_unheld_songs (local_track_id, unheld_since)
+                    VALUES ('t', 1);",
+        refused: &[
+            (
+                "strict integer unheld_since",
+                "",
+                "UPDATE acquire_unheld_songs SET unheld_since = 'soon'",
+            ),
+            (
+                "unknown song",
+                "",
+                "INSERT INTO acquire_unheld_songs (local_track_id, unheld_since) VALUES ('x', 1)",
+            ),
+        ],
+        cascades: &[(
+            "a song's row goes with it",
+            "DELETE FROM local_tracks WHERE id = 't';",
+            "SELECT local_track_id FROM acquire_unheld_songs",
+            &[],
+        )],
+        ..AdditiveUpgrade::base(246, "0246_unheld_songs")
+    },
 ];
 
 fn verify_additive(spec: &AdditiveUpgrade, step: UpgradeStep<'_>) {
@@ -2612,6 +2650,10 @@ const SHIPPED: &[(&str, &str)] = &[
     (
         "0245_per_track_libraries.sql",
         "047bf9ad19dafc4812228cb3cc1f50312b9b902f483fe5223c652ed069b71277",
+    ),
+    (
+        "0246_unheld_songs.sql",
+        "6a33e1b689126176385793d0ce9aa536953a4da9bb465bc16d7a1b19b8ba08c4",
     ),
 ];
 

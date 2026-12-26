@@ -618,6 +618,25 @@ droppedneedle_kernel::sql! {
          JOIN library_user_albums m ON m.local_album_id = t.local_album_id AND m.state = 'added' \
          WHERE m.user_id <> ?1 AND NOT EXISTS (SELECT 1 FROM library_user_track_marks k \
            WHERE k.user_id = m.user_id AND k.local_track_id = t.id))";
+    /// The indexed songs someone took out, alone or with their album, that no
+    /// account has or waits for: a whole library has all it did not take
+    /// out, an own one what it added.
+    pub(super) TAKEN_OUT_BY_ALL = "SELECT t.id FROM (\
+           SELECT local_track_id AS id FROM library_user_track_marks WHERE state = 'removed' \
+           UNION SELECT s.id FROM library_user_albums r \
+             CROSS JOIN local_tracks s ON s.local_album_id = r.local_album_id \
+             WHERE r.state = 'removed') g \
+         CROSS JOIN local_tracks t ON t.id = g.id AND +t.availability = 'indexed' \
+         WHERE NOT EXISTS (SELECT 1 FROM auth_users u \
+           LEFT JOIN library_user_albums m \
+             ON m.user_id = u.id AND m.local_album_id = t.local_album_id \
+           LEFT JOIN library_user_track_marks k \
+             ON k.user_id = u.id AND k.local_track_id = t.id \
+           WHERE CASE u.library_mode WHEN 'whole' \
+             THEN COALESCE(m.state, '') <> 'removed' AND COALESCE(k.state, '') <> 'removed' \
+             ELSE m.state IN ('added', 'asked') \
+               AND COALESCE(k.state, '') NOT IN ('removed', 'absent') END) \
+         ORDER BY t.id";
     /// The songs of album `?2` person `?1` took out (`?3` = 1), or those they
     /// have no mark against (`?3` = 0).
     pub(super) SONGS_MARKED = "SELECT t.id FROM local_tracks t \

@@ -618,6 +618,42 @@ impl Mutations {
         )
     }
 
+    /// Move songs `track_ids` into the recycle bin for upkeep nobody waits
+    /// on: like [`Self::remove_album`], it waits for a write in flight. All
+    /// of an album's songs go as the album, which also stops its wanted
+    /// watch; anything else song by song. Answers how many went.
+    pub fn recycle_songs(
+        &self,
+        album: &str,
+        track_ids: &[String],
+        actor: &str,
+    ) -> Result<usize, MutationError> {
+        let songs = self.db.read_blocking("mutations.recycle_songs", |conn| {
+            Ok::<_, MutationError>(holdings::album_songs(conn, album)?)
+        })?;
+        if songs.iter().all(|song| track_ids.contains(song)) {
+            return Ok(self.remove_album(album, true, true, actor)?.track_ids.len());
+        }
+        let mut gone = 0;
+        for track in songs.iter().filter(|song| track_ids.contains(song)) {
+            let revision = self
+                .db
+                .read_blocking("mutations.song_revision", |conn| {
+                    conn.query_row(crate::sql::TRACK_ROW_REVISION.text(), [track], |row| {
+                        row.get(0)
+                    })
+                    .optional()
+                    .map_err(MutationError::from)
+                })?
+                .ok_or(MutationError::NotFound(TRACK_NOT_FOUND))?;
+            gone += self
+                .remove_track_with(track, revision, true, actor, RemovalEntry::Wait)?
+                .track_ids
+                .len();
+        }
+        Ok(gone)
+    }
+
     fn remove_track_with(
         &self,
         track_id: &str,

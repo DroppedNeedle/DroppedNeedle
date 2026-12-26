@@ -71,6 +71,10 @@ const NO_VIEW: &[(&[&str], &str)] = &[
         "acquisition decides what the server holds",
     ),
     (
+        &["droppedneedle_library::holdings::sql::TAKEN_OUT_BY_ALL"],
+        "the clean-up looks for songs no library has",
+    ),
+    (
         &["droppedneedle_acquire::requests::sql::LIBRARY_BYTES"],
         "the storage quota counts the server",
     ),

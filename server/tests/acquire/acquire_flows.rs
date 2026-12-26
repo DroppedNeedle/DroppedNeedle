@@ -1178,12 +1178,16 @@ async fn prune_drops_only_settled_rows_past_retention() {
     seed_request(&ledger, "rg-done", "imported", None).await;
     seed_request(&ledger, "rg-failed", "failed", None).await;
     seed_request(&ledger, "rg-live", "pending", None).await;
+    let dir = db.path().parent().expect("scratch dir").join("platform");
+    let platform = crate::common::TestPlatform::on(db.db(), &dir).build().await;
+    let (library, _) = crate::common::library::library_at(&platform);
     let deps = PruneDeps {
         db: db.clone(),
         settings: settings(&db).live(),
         ledger: ledger.clone(),
         watches: WantedStore::new(db.clone()),
         search_jobs: JobStore::new(db.clone()),
+        albums: droppedneedle_library::removal::Mutations::new(&library),
     };
 
     let summary = prune_tick(NOW + 200 * 86_400, &deps).await.unwrap();

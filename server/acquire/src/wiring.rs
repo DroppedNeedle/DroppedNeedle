@@ -906,6 +906,7 @@ impl AcquireSetup {
             ledger: core.requests.store.clone(),
             watches: core.requests.wanted.clone(),
             search_jobs: JobStore::new(db.clone()),
+            albums: core.requests.albums.clone(),
         });
 
         // Imports deps.

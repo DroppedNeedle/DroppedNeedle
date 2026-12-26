@@ -52175,6 +52175,12 @@
             "format": "int64",
             "description": "Store-prune cadence hours.",
             "default": 6
+          },
+          "unheld_songs_retention_days": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Days until a song people took out of their libraries, and nobody has\nany more, goes to the recycle bin. 0 keeps every song.",
+            "default": 0
           }
         }
       },

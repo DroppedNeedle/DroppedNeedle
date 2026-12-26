@@ -337,6 +337,15 @@ pub fn others_have(
         .query_row(params![user_id, json_ids(track_ids)?], |row| row.get(0))
 }
 
+/// The songs someone took out of their library and nobody has any more. A
+/// song someone waits for counts as theirs. One nobody ever took out is
+/// never among them: a scan or an admin may have put it there on purpose.
+pub fn taken_out_by_all(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    conn.prepare_cached(sql::TAKEN_OUT_BY_ALL.text())?
+        .query_map([], |row| row.get(0))?
+        .collect()
+}
+
 /// What a person has of one album their library shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldPart {

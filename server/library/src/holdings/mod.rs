@@ -31,7 +31,7 @@ pub mod songs;
 
 pub use songs::{
     HeldPart, Placed, add_songs, album_songs, held_parts, others_have, placed_songs, remove_songs,
-    same_songs,
+    same_songs, taken_out_by_all,
 };
 pub mod sql;
 
