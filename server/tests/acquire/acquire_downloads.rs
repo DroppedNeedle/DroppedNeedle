@@ -3359,6 +3359,112 @@ async fn auto_retry_reimports_allowlisted_preserved_fault_before_spawning_succes
 }
 
 #[tokio::test]
+async fn unavailable_or_unsuitable_sources_get_one_retry_then_stop() {
+    use droppedneedle_acquire::landing::library::LibraryLanding;
+    use droppedneedle_kernel::runtime_config::{ConfigStore, Crypto};
+    use droppedneedle_library::identify::sources::ReleaseSource;
+    use droppedneedle_library::scan::EffectivePolicy;
+
+    let db = AcquireDb::scratch().expect("scratch db");
+    db.add_user("u1", "brief", "user").await.expect("user");
+    let dir = db.path().parent().expect("scratch dir").to_path_buf();
+    let config = Arc::new(
+        ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[9u8; 32]).expect("key"))
+            .expect("config"),
+    );
+    let clock = Arc::new(droppedneedle_kernel::test_support::ManualClock::at(
+        1_700_000_000_000,
+    ));
+    let platform = crate::common::TestPlatform::on(db.db(), &dir)
+        .clock(Arc::clone(&clock) as Arc<dyn droppedneedle_kernel::clock::Clock>)
+        .settings(config)
+        .build()
+        .await;
+    crate::common::acquire::save_policy(&platform.settings, |policy| {
+        policy.search_review = "off".to_owned();
+        policy.auto_retry_max_attempts = 6;
+        policy.auto_retry_base_interval_minutes = 1;
+    });
+    let (library, _) = crate::common::library::library_at(&platform);
+    let music = dir.join("music");
+    std::fs::create_dir_all(&music).expect("music root");
+    library
+        .scans
+        .add_root(
+            Some("music".to_owned()),
+            music.to_string_lossy().into_owned(),
+            EffectivePolicy::Automatic,
+        )
+        .expect("root adds");
+
+    let releases: Arc<dyn ReleaseSource> = Arc::new(crate::acquire_landing::Releases(Vec::new()));
+    let (acquire, _fixed) = crate::common::bundles::acquire_serving(
+        &platform,
+        &library,
+        Arc::new(LibraryLanding::new(
+            &library,
+            crate::common::library::every_priority(releases),
+        )),
+    );
+
+    // One automatic retry for unavailable or unsuitable sources, then the
+    // Wanted watch is the only follow-up; transient outcomes keep the full
+    // ladder whatever their generation.
+    let cases: [(&str, &str, i64, Option<Reason>, usize); 7] = [
+        ("t-ns-0", "rg-ns-0", 0, Some(Reason::NoSource), 2),
+        ("t-ns-1", "rg-ns-1", 1, Some(Reason::NoSource), 1),
+        ("t-na-1", "rg-na-1", 1, Some(Reason::NothingAllowed), 1),
+        ("t-wm-1", "rg-wm-1", 1, Some(Reason::WeakMatch), 1),
+        ("t-df-1", "rg-df-1", 1, Some(Reason::DownloadFailed), 2),
+        ("t-sf-2", "rg-sf-2", 2, Some(Reason::SourceFailed), 2),
+        ("t-ns-5", "rg-ns-5", 5, Some(Reason::NoSource), 1),
+    ];
+    acquire
+        .journal
+        .run("test.seed_source_class", move |store| {
+            for (id, rg, retry_count, reason, _) in cases {
+                store.insert_task(
+                    &NewTask {
+                        id: id.to_owned(),
+                        user_id: "u1".to_owned(),
+                        artist_name: "Artist".to_owned(),
+                        album_title: id.to_owned(),
+                        release_group_mbid: rg.to_owned(),
+                        origin: if retry_count == 0 { "user" } else { "retry" }.to_owned(),
+                        retry_count,
+                    },
+                    10.0,
+                )?;
+                let outcome = reason.map(|r| TaskOutcome::new(r, "source class check"));
+                store.transition_task(id, TaskStatus::Failed, 10.0, outcome)?;
+            }
+            Ok(())
+        })
+        .await
+        .expect("seed source classes");
+
+    acquire.worker.run_once(1).await;
+    acquire.worker.wait_for_landings().await;
+
+    for (id, rg, retry_count, reason, want) in cases {
+        let orig = acquire.journal.read_task(id).await.unwrap().unwrap();
+        assert_eq!(
+            orig.status,
+            TaskStatus::Failed,
+            "seeded {reason:?} at generation {retry_count} must stay failed"
+        );
+        let count: i64 = db.db().one(
+            "SELECT COUNT(*) FROM download_tasks WHERE release_group_mbid = ?1",
+            [rg],
+        );
+        assert_eq!(
+            count, want as i64,
+            "{reason:?} at generation {retry_count} must leave {want} task(s)"
+        );
+    }
+}
+
+#[tokio::test]
 async fn cancelled_task_during_enqueue_skips_client_and_emits_no_warn() {
     use droppedneedle_acquire::slskd::{ReqwestSlskdHttp, SlskdClient};
     use droppedneedle_kernel::http_client::HttpClientFactory;
