@@ -13,7 +13,9 @@ const items = new Map<number, QueueItem>();
 export function itemOf(song: JamSong): QueueItem {
 	const known = items.get(song.id);
 	if (known) return known;
-	const [item] = buildDiscoveryQueueFromLocal([song.track]);
+	const [built] = buildDiscoveryQueueFromLocal([song.track]);
+	// Its entry is given here: the player copies an item that has none, each time.
+	const item = { ...built, entryId: `jam-${song.id}` };
 	items.set(song.id, item);
 	return item;
 }
