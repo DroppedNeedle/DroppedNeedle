@@ -648,6 +648,7 @@ pub async fn song(
     );
     match served {
         Ok(outcome) => rendered(outcome).map_or(Opened::Closed, Opened::Page),
+        Err(err) if err.is_server_fault() => Opened::Failed,
         Err(_) => Opened::Closed,
     }
 }

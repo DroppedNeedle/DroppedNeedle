@@ -868,6 +868,7 @@ pub async fn reimport_task_handler(
         .await
         .map_err(|error| match error {
             ReimportError::Unavailable(message) => RequestsError::Conflict { message },
+            ReimportError::Busy(operation) => RequestsError::Busy { operation },
             ReimportError::Journal(cause) => RequestsError::internal(&cause),
         })?;
     let Some(row) = row else {

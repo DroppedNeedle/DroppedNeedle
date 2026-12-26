@@ -55,6 +55,10 @@ use droppedneedle_library::matching::Release;
 /// actions a restart cut off and retries files our side could not take.
 pub const PRUNE_JOB: &str = "acquire-held-prune";
 
+/// Job name of the shutdown hook that waits for in-flight held actions to
+/// finish before SQLite closes.
+pub const HELD_ACTIONS_JOB: &str = "held-actions";
+
 /// Fingerprint checks one bulk re-check runs at most. Skipped files do
 /// not count.
 pub const BULK_RECHECK_LIMIT: usize = 25;
@@ -183,6 +187,64 @@ pub struct Rechecked {
     pub outcome: Result<bool, String>,
 }
 
+/// Active HTTP-started held actions and whether new ones may still begin.
+#[derive(Default)]
+struct HeldActions {
+    closed: bool,
+    active: usize,
+}
+
+fn try_begin_action(actions: &Mutex<HeldActions>) -> Result<(), HeldError> {
+    let mut state = actions
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if state.closed {
+        return Err(HeldError::Busy("server is shutting down".to_owned()));
+    }
+    state.active = state.active.saturating_add(1);
+    Ok(())
+}
+
+fn finish_action(actions: &Mutex<HeldActions>, done: &tokio::sync::Notify) {
+    let mut state = actions
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.active = state.active.saturating_sub(1);
+    if state.active == 0 {
+        done.notify_waiters();
+    }
+}
+
+async fn wait_actions_idle(actions: &Mutex<HeldActions>, done: &tokio::sync::Notify) {
+    loop {
+        let notified = done.notified();
+        tokio::pin!(notified);
+        // Register waiter before reading `active` to prevent lost wakeups.
+        notified.as_mut().enable();
+        if actions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .active
+            == 0
+        {
+            return;
+        }
+        notified.await;
+    }
+}
+
+/// RAII tracker for one in-flight held HTTP action so shutdown drains it
+/// before closing SQLite.
+pub(crate) struct HeldActionGuard {
+    held: Arc<HeldService>,
+}
+
+impl Drop for HeldActionGuard {
+    fn drop(&mut self) {
+        finish_action(&self.held.actions, &self.held.actions_done);
+    }
+}
+
 /// The held list's actions and its prune.
 pub struct HeldService {
     db: AcquireDb,
@@ -195,6 +257,10 @@ pub struct HeldService {
     /// Entries a restart found claimed: the action on them stopped part
     /// way, and the prune finishes them once the library's writes settle.
     cut_off: Mutex<Vec<i64>>,
+    /// In-flight detached HTTP held actions tracked for graceful shutdown.
+    actions: Mutex<HeldActions>,
+    /// Signalled when `actions.active` reaches zero.
+    actions_done: tokio::sync::Notify,
 }
 
 impl HeldService {
@@ -213,7 +279,32 @@ impl HeldService {
             folders,
             site,
             cut_off: Mutex::new(Vec::new()),
+            actions: Mutex::new(HeldActions::default()),
+            actions_done: tokio::sync::Notify::new(),
         }
+    }
+
+    /// Claim an active-action slot for a detached HTTP held action; refuses
+    /// with `Busy` (HTTP 503) once shutdown has closed held actions.
+    pub(crate) fn begin_action(self: &Arc<Self>) -> Result<HeldActionGuard, HeldError> {
+        try_begin_action(&self.actions)?;
+        Ok(HeldActionGuard {
+            held: Arc::clone(self),
+        })
+    }
+
+    /// Stop admitting new HTTP held actions (shutdown, tests).
+    pub fn close_actions(&self) {
+        let mut state = self
+            .actions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.closed = true;
+    }
+
+    /// Wait until all admitted detached HTTP held actions finish (shutdown, tests).
+    pub async fn wait_for_actions(&self) {
+        wait_actions_idle(&self.actions, &self.actions_done).await;
     }
 
     /// The two folders held copies live in.
@@ -2647,6 +2738,7 @@ pub(crate) fn spawn_held_prune(
     supervisor: &Supervisor,
     held: Arc<HeldService>,
 ) -> Result<(), AlreadyRunning> {
+    let drain_held = Arc::clone(&held);
     supervisor.periodic(
         PRUNE_JOB,
         Schedule::new(HELD_PRUNE_INTERVAL).with_initial_delay(HELD_PRUNE_DELAY),
@@ -2660,5 +2752,51 @@ pub(crate) fn spawn_held_prune(
                 Ok(Next::Continue)
             }
         }),
-    )
+    )?;
+    supervisor.one_shot(HELD_ACTIONS_JOB, move |ctx| async move {
+        ctx.token().cancelled().await;
+        drain_held.close_actions();
+        drain_held.wait_for_actions().await;
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::FutureExt as _;
+
+    #[tokio::test]
+    async fn held_actions_drain_blocks_until_inflight_finishes_and_rejects_after_close() {
+        let actions = Arc::new(Mutex::new(HeldActions::default()));
+        let done = Arc::new(tokio::sync::Notify::new());
+
+        try_begin_action(&actions).expect("admits before close");
+        actions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .closed = true;
+        assert!(
+            matches!(try_begin_action(&actions), Err(HeldError::Busy(_))),
+            "post-close action must be refused with Busy"
+        );
+
+        let wait = wait_actions_idle(&actions, &done);
+        tokio::pin!(wait);
+        assert!(
+            wait.as_mut().now_or_never().is_none(),
+            "wait_actions_idle must stay pending while an action is active"
+        );
+        tokio::task::yield_now().await;
+        assert!(
+            wait.as_mut().now_or_never().is_none(),
+            "wait_actions_idle must remain pending across yields while active > 0"
+        );
+
+        finish_action(&actions, &done);
+        assert!(
+            wait.as_mut().now_or_never().is_some(),
+            "wait_actions_idle resolves immediately once active hits 0"
+        );
+    }
 }

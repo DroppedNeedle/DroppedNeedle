@@ -8,7 +8,7 @@ use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::time::Millis;
 use droppedneedle_kernel::db::{Db, DbError, Lane};
 use droppedneedle_kernel::ids::IdGenerator;
-use droppedneedle_kernel::jobs::queue::JobQueue;
+use droppedneedle_kernel::jobs::queue::{JobError, JobQueue};
 use droppedneedle_kernel::runtime_config::secret_sections::NotificationSettings;
 use droppedneedle_kernel::runtime_config::{
     Crypto, KeepMode, Live, ORIGIN_CHANGED_REASON, SECRET_MASK, TargetOrigin,
@@ -248,7 +248,7 @@ impl NotificationStore {
                     let affected_id = match change {
                         TargetChange::Clear => {
                             if let Some(row) = existing {
-                                let _ = jobs.cancel(tx, NOTIFY_DELIVER_KIND, &row.id);
+                                jobs.cancel(tx, NOTIFY_DELIVER_KIND, &row.id)?;
                                 tx.prepare_cached(sql::DELETE_TARGET.text())?
                                     .execute([&row.id])?;
                                 Some(row.id)
@@ -598,14 +598,13 @@ impl NotificationStore {
         let deleted = self
             .db
             .write(Lane::Foreground, "notifications.admin.delete", move |tx| {
-                let _ = jobs.cancel(tx, NOTIFY_DELIVER_KIND, &target_id);
+                jobs.cancel(tx, NOTIFY_DELIVER_KIND, &target_id)?;
                 let changed = tx
                     .prepare_cached(sql::DELETE_ADMIN_TARGET.text())?
                     .execute([&target_id])?;
-                Ok::<_, DbError>(changed)
+                Ok::<_, NotificationError>(changed)
             })
-            .await
-            .map_err(map_db_err)?;
+            .await?;
         if deleted == 0 {
             return Err(NotificationError::NotFound);
         }
@@ -651,18 +650,17 @@ impl NotificationStore {
                         .query_map([], |r| r.get(0))?
                         .collect::<rusqlite::Result<_>>()?;
                     for id in &ntfy_ids {
-                        let _ = jobs.cancel(tx, NOTIFY_DELIVER_KIND, id);
+                        jobs.cancel(tx, NOTIFY_DELIVER_KIND, id)?;
                     }
                     tx.prepare_cached(sql::DELETE_NTFY_OUTBOX.text())?
                         .execute([])?;
                     let paused = tx
                         .prepare_cached(sql::PAUSE_USER_NTFY_TARGETS.text())?
                         .execute([now_ms])?;
-                    Ok::<_, DbError>(u32::try_from(paused).unwrap_or(u32::MAX))
+                    Ok::<_, NotificationError>(u32::try_from(paused).unwrap_or(u32::MAX))
                 },
             )
-            .await
-            .map_err(map_db_err)?;
+            .await?;
         Ok(paused)
     }
 
@@ -686,14 +684,13 @@ impl NotificationStore {
                     for id in &ntfy_ids {
                         let remaining: i64 = count_stmt.query_row([id], |r| r.get(0))?;
                         if remaining == 0 {
-                            let _ = jobs.cancel(tx, NOTIFY_DELIVER_KIND, id);
+                            jobs.cancel(tx, NOTIFY_DELIVER_KIND, id)?;
                         }
                     }
-                    Ok::<_, DbError>(())
+                    Ok::<_, NotificationError>(())
                 },
             )
             .await
-            .map_err(map_db_err)
     }
 
     fn prepare_admin_input(
@@ -927,6 +924,15 @@ pub fn ntfy_host_changed(old_server: Option<&str>, new_server: &str) -> bool {
 impl From<DbError> for NotificationError {
     fn from(error: DbError) -> Self {
         map_db_err(error)
+    }
+}
+
+impl From<JobError> for NotificationError {
+    fn from(error: JobError) -> Self {
+        match error {
+            JobError::Db(db) => map_db_err(db),
+            other => NotificationError::Internal(other.to_string()),
+        }
     }
 }
 

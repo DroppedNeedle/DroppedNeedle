@@ -666,3 +666,196 @@ async fn plex_part_key_with_slashes_routes_whole_key() {
     assert_eq!(seen[0].source, AudioSource::Plex);
     assert_eq!(seen[0].key, "library/parts/7/file.mp3");
 }
+
+/// Verifies streaming fault taxonomy on the real local gateway:
+/// 1. Unreadable filesystem faults (EACCES) answer 500 without leaking paths,
+///    never 404.
+/// 2. Database busy/closed faults answer 503 + Retry-After: 1 for both
+///    unrestricted and restricted callers.
+#[tokio::test]
+async fn db_busy_returns_503_and_fs_fault_not_404() {
+    use droppedneedle_media::stream::leases::TranscodeGate;
+    use droppedneedle_media::stream::transcode::{FfmpegTranscoder, ProcessSpawner};
+    use std::path::PathBuf;
+
+    use crate::common::bundles::{NoRemote, StreamFolder};
+
+    let make_router = |engine: Arc<_>, role: Role| {
+        with_test_principal(
+            stream_routes(StreamState { engine }),
+            test_principal("user-1", role, "sess-1", SessionKind::Standard),
+        )
+    };
+
+    // Case 1: Unreadable track file (EACCES) must answer 500, never 404, and
+    // must never leak the filesystem path, for both local streaming and album
+    // archive downloads.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let folder = StreamFolder::new("fs-fault").await;
+        folder.put("locked.flac", b"FLAC-DATA");
+        let path = folder.path().join("locked.flac");
+        let dl_roots = droppedneedle_library::scan::coordinator::SharedResolver::new(
+            droppedneedle_library::scan::roots::RootRegistry::new(
+                vec![droppedneedle_library::scan::roots::LibraryRoot::new(
+                    "root-stream",
+                    folder.path().to_path_buf(),
+                    droppedneedle_library::scan::models::EffectivePolicy::Automatic,
+                )],
+                true,
+                "rev-stream",
+            ),
+        );
+        let dl_state = droppedneedle_media::stream::download::DownloadState::new(
+            droppedneedle_media::stream::local_files::LibraryFiles::new(
+                folder.platform().db.clone(),
+                folder.platform().clock.clone(),
+                dl_roots,
+            ),
+            folder.platform().settings.live(),
+        );
+        let make_dl_router = || {
+            with_test_principal(
+                droppedneedle_media::stream::download::routes()
+                    .with_state(dl_state.clone())
+                    .into_router(),
+                test_principal("user-1", Role::Admin, "sess-1", SessionKind::Standard),
+            )
+        };
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).expect("chmod 000");
+        let blocked = std::fs::File::open(&path).is_err();
+        let gateway = Arc::new(folder.gateway(
+            NoRemote,
+            FfmpegTranscoder::new(
+                ProcessSpawner::with_path(PathBuf::from("/nonexistent/ffmpeg")),
+                Arc::new(TranscodeGate::new()),
+            ),
+            false,
+        ));
+        let (status, _, body) = get(
+            make_router(Arc::clone(&gateway), Role::Admin),
+            "/stream/local/locked.flac",
+            &[],
+        )
+        .await;
+        let (dl_status, _, dl_body) = get(
+            make_dl_router(),
+            "/api/v3/download/local/album/album-stream",
+            &[],
+        )
+        .await;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
+            .expect("restore perms");
+        if blocked {
+            assert_eq!(
+                status,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "EACCES on a local track must return 500, not 404: {}",
+                String::from_utf8_lossy(&body)
+            );
+            let text = String::from_utf8_lossy(&body);
+            assert!(
+                !text.contains(&path.to_string_lossy().into_owned()),
+                "500 body must never leak filesystem paths: {text}"
+            );
+            assert_eq!(
+                dl_status,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "album archive with only unreadable tracks must return 500, not 404: {}",
+                String::from_utf8_lossy(&dl_body)
+            );
+            let dl_text = String::from_utf8_lossy(&dl_body);
+            assert!(
+                !dl_text.contains(&path.to_string_lossy().into_owned()),
+                "album archive 500 body must never leak filesystem paths: {dl_text}"
+            );
+        }
+        // When the file is truly missing on disk, album archive still returns 404.
+        std::fs::remove_file(&path).expect("remove locked.flac");
+        let (missing_status, _, missing_body) = get(
+            make_dl_router(),
+            "/api/v3/download/local/album/album-stream",
+            &[],
+        )
+        .await;
+        assert_eq!(
+            missing_status,
+            StatusCode::NOT_FOUND,
+            "album archive with missing files must still return 404"
+        );
+        assert_eq!(
+            envelope(&missing_body)["error"]["code"],
+            "NOT_FOUND",
+            "missing album archive must return the JSON NOT_FOUND envelope"
+        );
+    }
+
+    // Case 2: Closed/busy database returns 503 + Retry-After: 1 for both
+    // unrestricted (locate_track) and restricted (track_for_restricted) callers.
+    let scratch = crate::common::ScratchDir::new("stream-db-busy");
+    let runtime = crate::common::scratch_runtime(&scratch.join("app.db")).await;
+    let platform = crate::common::TestPlatform::on(runtime.db(), &scratch)
+        .build()
+        .await;
+    let roots = droppedneedle_library::scan::coordinator::SharedResolver::new(
+        droppedneedle_library::scan::roots::RootRegistry::new(
+            vec![droppedneedle_library::scan::roots::LibraryRoot::new(
+                "root-stream",
+                scratch.to_path_buf(),
+                droppedneedle_library::scan::models::EffectivePolicy::Automatic,
+            )],
+            true,
+            "rev-stream",
+        ),
+    );
+    let queue = droppedneedle_kernel::jobs::queue::JobQueue::new(
+        platform.db.clone(),
+        platform.clock.clone(),
+    );
+    let gateway = Arc::new(droppedneedle_media::stream::gateway::Gateway::new(
+        droppedneedle_media::stream::local_files::LibraryFiles::new(
+            platform.db.clone(),
+            platform.clock.clone(),
+            roots,
+        ),
+        droppedneedle_media::stream::gateway::PluginStreams {
+            host: crate::common::bundles::idle_host(
+                &platform,
+                crate::common::library::library_core(&platform, queue),
+            ),
+            no_redirect: platform.http.public_direct_no_redirect().clone(),
+            spool_dir: platform.config.temp_dir.clone(),
+        },
+        NoRemote,
+        FfmpegTranscoder::new(
+            ProcessSpawner::with_path(PathBuf::from("/nonexistent/ffmpeg")),
+            Arc::new(TranscodeGate::new()),
+        ),
+        platform.settings.live(),
+        false,
+    ));
+    // Shut down the runtime so the read pool closes (DbError::LaneClosed -> 503).
+    runtime.shutdown().await;
+
+    for (label, role) in [("unrestricted", Role::Admin), ("restricted", Role::User)] {
+        let (status, headers, body) = get(
+            make_router(Arc::clone(&gateway), role),
+            "/stream/local/song.flac",
+            &[],
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "case {label}: DB busy/closed must return 503, got {status}: {}",
+            String::from_utf8_lossy(&body)
+        );
+        assert_eq!(
+            header(&headers, "retry-after").as_deref(),
+            Some("1"),
+            "case {label}: 503 must carry Retry-After: 1"
+        );
+    }
+}

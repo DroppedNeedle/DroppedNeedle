@@ -23,7 +23,7 @@
 //! last.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -1008,46 +1008,37 @@ impl SlskdSource {
                 })
         };
 
-        // Whenever any file lacks a landing-recorded path (unread attempt, or
-        // landing stored `""` for an unlocated file), protect files referenced
-        // by active or preserved sibling Soulseek attempts (both exact
-        // peer+path and cross-peer shared `{mount}/{leaf_dir}/{basename}`
-        // layout).
-        let needs_disk_lookup = read.as_ref().is_none_or(|map| {
-            files
-                .iter()
-                .any(|(filename, _, _)| !map.contains_key(filename))
-        });
-        let (protected_exact, protected_leaf) = if needs_disk_lookup {
-            let mut exact: HashSet<(String, String)> = HashSet::new();
-            let mut leaf: HashSet<(String, String)> = HashSet::new();
-            let siblings = self
-                .journal
-                .read_active_slskd_handles(&handle.job_name)
-                .await
-                .map_err(|error| SourceError::LocalFault(error.to_string()))?;
-            for json in siblings {
-                match serde_json::from_str::<SourceHandle>(&json) {
-                    Ok(sib) => {
-                        for f in &sib.filenames {
-                            exact.insert((
-                                sib.username.clone(),
-                                super::slskd::repository::exact_transfer_path(f),
-                            ));
-                            if let Some(key) = remote_leaf_key(f) {
-                                leaf.insert(key);
-                            }
+        // Always protect files referenced by active or preserved sibling
+        // Soulseek attempts (both exact peer+path and shared
+        // `{mount}/{leaf_dir}/{basename}` layout), including when this attempt
+        // has cached `materialized_paths_json`.
+        let mut protected_exact: HashSet<(String, String)> = HashSet::new();
+        let mut protected_leaf: HashMap<String, HashSet<String>> = HashMap::new();
+        let siblings = self
+            .journal
+            .read_active_slskd_handles(&handle.job_name)
+            .await
+            .map_err(|error| SourceError::LocalFault(error.to_string()))?;
+        for json in siblings {
+            match serde_json::from_str::<SourceHandle>(&json) {
+                Ok(sib) => {
+                    let sib_user = sib.username.trim().to_lowercase();
+                    for f in &sib.filenames {
+                        protected_exact.insert((
+                            sib_user.clone(),
+                            super::slskd::repository::exact_transfer_path(f),
+                        ));
+                        if let Some((leaf_dir, basename)) = remote_leaf_key(f) {
+                            protected_leaf.entry(basename).or_default().insert(leaf_dir);
                         }
                     }
-                    Err(error) => {
-                        tracing::warn!(%error, "active slskd sibling handle does not decode");
-                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "active slskd sibling handle does not decode");
                 }
             }
-            (exact, leaf)
-        } else {
-            (HashSet::new(), HashSet::new())
-        };
+        }
+        let username_lower = username.trim().to_lowercase();
 
         let removed = tokio::task::spawn_blocking(move || -> Result<(), std::io::Error> {
             let real_mount = match downloads_folder.resolve() {
@@ -1071,47 +1062,44 @@ impl SlskdSource {
             let mut parents: HashSet<PathBuf> = HashSet::new();
 
             for (filename, size, ending) in &files {
+                let owned_by_sibling = protected_exact.contains(&(
+                    username_lower.clone(),
+                    super::slskd::repository::exact_transfer_path(filename),
+                )) || remote_leaf_key(filename)
+                    .is_some_and(|key| is_leaf_protected(&protected_leaf, &key));
+                if owned_by_sibling {
+                    continue;
+                }
                 let located = if let Some(path) = read.as_ref().and_then(|map| map.get(filename)) {
                     Some(path.clone())
                 } else {
-                    let owned_by_sibling = protected_exact.contains(&(
-                        username.clone(),
-                        super::slskd::repository::exact_transfer_path(filename),
-                    )) || remote_leaf_key(filename)
-                        .is_some_and(|key| protected_leaf.contains(&key));
-                    if owned_by_sibling {
-                        None
-                    } else {
-                        match (*ending, *size) {
-                            (Some(super::slskd::repository::EndingState::AmbiguousOrStale), _) => {
-                                None
-                            }
-                            (
-                                Some(super::slskd::repository::EndingState::Unique(ended_at_ms)),
-                                Some(bytes),
-                            ) => match locator.locate_numbered_copy(
-                                &username,
-                                filename,
-                                bytes,
-                                ended_at_ms,
-                            )? {
-                                super::slskd::locate::NumberedCopyLookup::Hit(path) => Some(path),
-                                super::slskd::locate::NumberedCopyLookup::Ambiguous => None,
-                                super::slskd::locate::NumberedCopyLookup::NotFound => {
-                                    if read.is_none() {
-                                        locator.locate_for_removal(&username, filename, *size)?
-                                    } else {
-                                        None
-                                    }
-                                }
-                            },
-                            (Some(super::slskd::repository::EndingState::Unique(_)), None)
-                            | (None, _) => {
+                    match (*ending, *size) {
+                        (Some(super::slskd::repository::EndingState::AmbiguousOrStale), _) => None,
+                        (
+                            Some(super::slskd::repository::EndingState::Unique(ended_at_ms)),
+                            Some(bytes),
+                        ) => match locator.locate_numbered_copy(
+                            &username,
+                            filename,
+                            bytes,
+                            ended_at_ms,
+                        )? {
+                            super::slskd::locate::NumberedCopyLookup::Hit(path) => Some(path),
+                            super::slskd::locate::NumberedCopyLookup::Ambiguous => None,
+                            super::slskd::locate::NumberedCopyLookup::NotFound => {
                                 if read.is_none() {
                                     locator.locate_for_removal(&username, filename, *size)?
                                 } else {
                                     None
                                 }
+                            }
+                        },
+                        (Some(super::slskd::repository::EndingState::Unique(_)), None)
+                        | (None, _) => {
+                            if read.is_none() {
+                                locator.locate_for_removal(&username, filename, *size)?
+                            } else {
+                                None
                             }
                         }
                     }
@@ -1124,6 +1112,11 @@ impl SlskdSource {
                 else {
                     continue;
                 };
+                if disk_leaf_key(&resolved, &real_mount)
+                    .is_some_and(|key| is_leaf_protected(&protected_leaf, &key))
+                {
+                    continue;
+                }
                 let expected_size = size.and_then(|bytes| u64::try_from(bytes).ok());
                 if crate::landing::confine::remove_beneath_if_size(
                     &folders,
@@ -1227,6 +1220,38 @@ fn remote_leaf_key(remote_filename: &str) -> Option<(String, String)> {
         leaf_dir.nfc().collect::<String>().to_lowercase(),
         basename.nfc().collect::<String>().to_lowercase(),
     ))
+}
+
+/// Normalized `(leaf_dir, basename)` key for a resolved on-disk path beneath
+/// `mount`.
+fn disk_leaf_key(resolved: &Path, mount: &Path) -> Option<(String, String)> {
+    let basename = resolved.file_name()?.to_str()?;
+    let leaf_dir = resolved
+        .parent()
+        .filter(|parent| *parent != mount)
+        .and_then(|parent| parent.file_name())
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    Some((
+        leaf_dir.nfc().collect::<String>().to_lowercase(),
+        basename.nfc().collect::<String>().to_lowercase(),
+    ))
+}
+
+/// True when `(leaf_dir, basename)` matches any protected sibling under the
+/// same basename, including slskd illegal-character folder sanitization.
+fn is_leaf_protected(
+    protected_leaf: &HashMap<String, HashSet<String>>,
+    (leaf_dir, basename): &(String, String),
+) -> bool {
+    let Some(folders) = protected_leaf.get(basename) else {
+        return false;
+    };
+    folders.contains(leaf_dir)
+        || (!leaf_dir.is_empty()
+            && folders.iter().any(|sib| {
+                !sib.is_empty() && super::slskd::locate::same_folder_name(leaf_dir, sib)
+            }))
 }
 
 impl DownloadSource for SlskdSource {

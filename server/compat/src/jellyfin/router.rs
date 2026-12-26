@@ -399,6 +399,10 @@ pub(super) fn outcome_response(outcome: &ByteOutcome) -> Response {
     if outcome.status == StatusCode::NOT_FOUND.as_u16() {
         return error(StatusCode::NOT_FOUND);
     }
+    if outcome.status == StatusCode::SERVICE_UNAVAILABLE.as_u16() {
+        return ApiError::unavailable(Unavailable::ServerBusy, "jellyfin audio busy")
+            .into_response();
+    }
     let mut builder = Response::builder().status(status);
     let mut sized = outcome.body.is_empty();
     for (name, value) in &outcome.headers {

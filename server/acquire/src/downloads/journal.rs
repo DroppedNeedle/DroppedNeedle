@@ -260,6 +260,20 @@ impl Journal {
         .await
     }
 
+    /// Stored handles of active or preserved Soulseek attempts excluding
+    /// `exclude_attempt_id`.
+    pub async fn read_active_slskd_handles_except_attempt(
+        &self,
+        exclude_attempt_id: &str,
+    ) -> Result<Vec<String>, StoreError> {
+        let exclude = exclude_attempt_id.to_owned();
+        self.read(
+            "downloads.active_slskd_handles_except_attempt",
+            move |store| store.active_slskd_handles_except_attempt(&exclude),
+        )
+        .await
+    }
+
     /// Wait-spending deferred landing decision count for one attempt.
     pub async fn read_deferred_decision_count(
         &self,

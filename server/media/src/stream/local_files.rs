@@ -68,6 +68,10 @@ pub enum PathRefusal {
     Missing,
     /// The path leaves every library root, or meets a link below one.
     Outside,
+    /// The file exists or could not be opened/stat'd due to an OS/FS fault
+    /// (`EACCES`, `EIO`, `EMFILE`, etc.). Carries only the OS error kind,
+    /// never a path.
+    Unreadable(String),
 }
 
 /// A file on disk and the folder it is read beneath. Every read opens it
@@ -656,9 +660,39 @@ pub fn resolve_opened(
     let opened = match located.open() {
         Ok(opened) => opened,
         Err(error) if met_a_link(&error) => return Err(PathRefusal::Outside),
-        Err(_) => return Err(PathRefusal::Missing),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidInput
+            ) =>
+        {
+            return Err(PathRefusal::Missing);
+        }
+        Err(error) => {
+            tracing::warn!(
+                track_id = %file.track_id,
+                error_kind = %error.kind(),
+                raw_os_error = ?error.raw_os_error(),
+                "catalog file unreadable"
+            );
+            return Err(PathRefusal::Unreadable(error.kind().to_string()));
+        }
     };
-    let metadata = opened.metadata().map_err(|_| PathRefusal::Missing)?;
+    let metadata = match opened.metadata() {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(PathRefusal::Missing);
+        }
+        Err(error) => {
+            tracing::warn!(
+                track_id = %file.track_id,
+                error_kind = %error.kind(),
+                raw_os_error = ?error.raw_os_error(),
+                "catalog file metadata unreadable"
+            );
+            return Err(PathRefusal::Unreadable(error.kind().to_string()));
+        }
+    };
     Ok((located, opened, metadata))
 }
 
@@ -676,6 +710,8 @@ pub enum LocateError {
     Unknown,
     /// The catalog knows the track, but its file cannot be served.
     Refused(PathRefusal),
+    /// The database was busy or shutting down. Log-only text.
+    Busy(String),
     /// The catalog read or the blocking task failed. Log-only text.
     Internal(String),
 }
@@ -801,7 +837,11 @@ impl LibraryFiles {
             .catalog
             .track(track_id)
             .await
-            .map_err(|error| LocateError::Internal(error.to_string()))?
+            .map_err(|error| match error {
+                DbError::Busy { operation } => LocateError::Busy(operation),
+                DbError::LaneClosed => LocateError::Busy("database closing".to_owned()),
+                other => LocateError::Internal(other.to_string()),
+            })?
             .ok_or(LocateError::Unknown)?;
         self.open_catalog_file(catalog).await
     }

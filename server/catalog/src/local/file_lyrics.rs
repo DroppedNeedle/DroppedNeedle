@@ -10,7 +10,7 @@
 
 use droppedneedle_library::tags::TrackFile;
 use droppedneedle_library::tags::lyrics::{Lyrics, read_file_lyrics};
-use droppedneedle_media::stream::local_files::{LibraryFiles, LocateError};
+use droppedneedle_media::stream::local_files::{LibraryFiles, LocateError, PathRefusal};
 
 use super::store::LocalCatalog;
 use super::stores::StoreError;
@@ -26,8 +26,18 @@ pub(crate) async fn read(
     }
     let file = match files.locate_track(track_id).await {
         Ok(opened) => opened.located,
-        Err(LocateError::Internal(cause)) => return Err(StoreError::Internal(cause)),
-        Err(LocateError::Unknown | LocateError::Refused(_)) => return Ok(None),
+        Err(LocateError::Busy(operation)) => return Err(StoreError::Busy(operation)),
+        Err(
+            LocateError::Refused(PathRefusal::Unreadable(cause)) | LocateError::Internal(cause),
+        ) => {
+            return Err(StoreError::Internal(cause));
+        }
+        Err(
+            LocateError::Unknown
+            | LocateError::Refused(PathRefusal::Missing | PathRefusal::Outside),
+        ) => {
+            return Ok(None);
+        }
     };
     let read = tokio::task::spawn_blocking(move || {
         read_file_lyrics(TrackFile::new(&file.root, &file.path))

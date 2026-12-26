@@ -148,7 +148,7 @@ impl DownloadWorker {
                     // Claim the in-flight slot before moving the task to
                     // `processing` so no pass can observe a processing task
                     // without its landing.
-                    let Some(slot) = self.claim(&task.id) else {
+                    let Some(slot) = self.claim(&task.id, Some(&handle)) else {
                         continue;
                     };
                     let source_task = task.clone();
@@ -179,21 +179,16 @@ impl DownloadWorker {
                                 store.stop_retries(&fresh_task, &stop, now)?;
                                 return Ok(ReimportRetry::Stopped(stop));
                             }
-                            let was_partial = fresh_task.status == TaskStatus::Partial;
                             match store.begin_auto_reimport(&source_task.id, &attempt_id, now)? {
-                                ReimportStart::Begun => {
-                                    let refreshed_task =
-                                        store.get_task(&source_task.id)?.unwrap_or(fresh_task);
-                                    let Some(refreshed_attempt) = store.get_attempt(&attempt_id)?
-                                    else {
-                                        return Ok(ReimportRetry::FilesGone);
-                                    };
-                                    Ok(ReimportRetry::Begun {
-                                        task: Box::new(refreshed_task),
-                                        attempt: Box::new(refreshed_attempt),
-                                        was_partial,
-                                    })
-                                }
+                                ReimportStart::Begun {
+                                    task,
+                                    attempt,
+                                    was_partial,
+                                } => Ok(ReimportRetry::Begun {
+                                    task,
+                                    attempt,
+                                    was_partial,
+                                }),
                                 ReimportStart::FilesGone => Ok(ReimportRetry::FilesGone),
                                 ReimportStart::NotReimportable => Ok(ReimportRetry::Skip),
                             }

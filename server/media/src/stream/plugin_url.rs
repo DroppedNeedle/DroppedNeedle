@@ -180,10 +180,22 @@ fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
 impl Drop for Spool {
     fn drop(&mut self) {
         SPOOLED.fetch_sub(self.held, std::sync::atomic::Ordering::SeqCst);
-        if let Err(error) = std::fs::remove_file(&self.path)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(path = %self.path.display(), %error, "could not remove a stream spool file");
+        let path = std::mem::take(&mut self.path);
+        if path.as_os_str().is_empty() {
+            return;
+        }
+        let unlink = move || {
+            if let Err(error) = std::fs::remove_file(&path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(path = %path.display(), %error, "could not remove a stream spool file");
+            }
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                handle.spawn_blocking(unlink);
+            }
+            Err(_) => unlink(),
         }
     }
 }
@@ -191,4 +203,56 @@ impl Drop for Spool {
 /// True when an upstream's declared size is one the proxy will carry.
 pub fn within_cap(len: u64) -> bool {
     len > 0 && len <= PROXY_MAX_BYTES
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    #[tokio::test]
+    async fn spool_drop_inside_tokio_frees_budget_immediately_and_unlinks_async() {
+        let dir = droppedneedle_kernel::test_support::ScratchDir::new("spool-drop-async")
+            .expect("scratch dir");
+        let before = SPOOLED.load(Ordering::SeqCst);
+        let chunks: ChunkStream =
+            futures_util::stream::once(async { Ok::<_, std::io::Error>(b"hello-spool".to_vec()) })
+                .boxed();
+        let spool = Spool::fill(chunks, "flac", dir.path())
+            .await
+            .expect("spool fills");
+        let path = spool.path().to_path_buf();
+        assert!(path.is_file());
+        assert_eq!(SPOOLED.load(Ordering::SeqCst), before + 11);
+
+        drop(spool);
+        assert_eq!(
+            SPOOLED.load(Ordering::SeqCst),
+            before,
+            "SPOOLED byte budget must decrement synchronously in Drop"
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while path.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("offloaded spawn_blocking unlinks spool file");
+    }
+
+    #[test]
+    fn spool_drop_outside_tokio_unlinks_synchronously() {
+        let dir = droppedneedle_kernel::test_support::ScratchDir::new("spool-drop-sync")
+            .expect("scratch dir");
+        let path = dir.path().join("plugin-stream-sync-test.flac");
+        std::fs::write(&path, b"abc").expect("write");
+        let before = SPOOLED.fetch_add(3, Ordering::SeqCst);
+        let spool = Spool {
+            path: path.clone(),
+            held: 3,
+        };
+        drop(spool);
+        assert_eq!(SPOOLED.load(Ordering::SeqCst), before);
+        assert!(!path.exists(), "sync fallback unlinks spool outside Tokio");
+    }
 }

@@ -13,7 +13,7 @@ use droppedneedle_media::stream::framing::{
     DirectSpan, StreamConditions, if_match_satisfied, if_range_matches,
 };
 
-use super::error::{GENERIC, NOT_AUTHORIZED, SubsonicError};
+use super::error::{GENERIC, NOT_AUTHORIZED, ServerFault, SubsonicError};
 use crate::audio::GatewayAudio;
 pub use crate::body::AudioBody;
 
@@ -242,12 +242,15 @@ enum BackendFailure {
     Failed,
     /// Playback refused (code 50).
     Forbidden,
+    /// Database busy or closing (503 + `Retry-After: 1`).
+    Busy,
     /// A full concurrency pool (429 + `Retry-After: 1`).
     Full,
 }
 
 /// Backend failure: a plain storage failure (surfaced as code 0), a
-/// refusal (code 50), or a full concurrency pool (429 + `Retry-After: 1`).
+/// refusal (code 50), a transient DB busy (503 + `Retry-After: 1`), or a full
+/// concurrency pool (429 + `Retry-After: 1`).
 #[derive(Debug, Clone)]
 pub struct BackendError {
     message: String,
@@ -268,6 +271,14 @@ impl BackendError {
         Self {
             message: message.into(),
             failure: BackendFailure::Forbidden,
+        }
+    }
+
+    /// Transient database busy or closing. The cause reaches the log only.
+    pub fn busy(cause: impl Into<String>) -> Self {
+        Self {
+            message: cause.into(),
+            failure: BackendFailure::Busy,
         }
     }
 
@@ -313,6 +324,9 @@ impl From<BackendError> for ServeError {
     fn from(err: BackendError) -> Self {
         match err.failure {
             BackendFailure::Full => ServeError::CapacityFull,
+            BackendFailure::Busy => {
+                ServeError::Subsonic(SubsonicError::server_fault(ServerFault::Busy(err.message)))
+            }
             BackendFailure::Forbidden => {
                 ServeError::Subsonic(SubsonicError::new(NOT_AUTHORIZED, err.message))
             }

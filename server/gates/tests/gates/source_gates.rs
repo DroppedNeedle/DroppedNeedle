@@ -1586,6 +1586,8 @@ fn decline_reasons_stay_in_identity() {
 const SPAWN_PLACES: &[&str] = &["kernel/src/jobs/", "kernel/src/db/"];
 
 const UPLOAD_CLEANUP: &str = "removes unused uploads when the request's guard drops";
+const SPOOL_CLEANUP: &str =
+    "unlinks a temporary stream spool file off async worker threads when Spool drops";
 const LIBRARY_CHECK: &str = "the library folder check, bounded by a timeout; one that hangs is left to end and none starts beside it";
 const ROOM_CHECK: &str =
     "an upload's free-space check, bounded by a timeout; left to finish if the filesystem hangs";
@@ -1626,7 +1628,7 @@ const PROBLEM_CHECKS: &str = "the problems list's folder checks, one at a time a
 const FOLDER_LISTING: &str = "a folder listing its asker waits on up to a deadline; one that hangs is left to end, and at most four run at once";
 
 const SPAWN_SITES: &[(&str, usize, &str)] = &[
-    ("acquire/src/downloads/worker/landings.rs", 2, WORKER_CHILD),
+    ("acquire/src/downloads/worker/landings.rs", 1, WORKER_CHILD),
     ("acquire/src/downloads/worker/review.rs", 1, WORKER_CHILD),
     ("acquire/src/drop_import/mod.rs", 1, DROP_IMPORT),
     ("acquire/src/held/http.rs", 1, HELD_ACTION),
@@ -1669,6 +1671,7 @@ const DETACHED_BLOCKING_SITES: &[(&str, usize, &str)] = &[
     ("catalog/src/local/store.rs", 1, CATALOG_LONG_READ),
     ("kernel/src/disk.rs", 1, DISK_WATCH_READ),
     ("library/src/scan/pool.rs", 1, ROOT_IO_BOUNDED),
+    ("media/src/stream/plugin_url.rs", 1, SPOOL_CLEANUP),
     ("src/admin/support.rs", 1, BUNDLE_READS),
     ("src/middleware.rs", 1, FAULT_SPACE),
 ];

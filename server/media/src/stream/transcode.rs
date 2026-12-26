@@ -41,14 +41,13 @@
 //!   `Retry-After: 1`.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
 use thiserror::Error;
 use tokio::io::AsyncReadExt as _;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use super::engine::ChunkStream;
 use super::leases::{OwnedDirectLease, TranscodeGate, TranscodeLease};
@@ -482,6 +481,9 @@ pub enum TranscodeError {
     /// ffmpeg I/O failed. The detail is a static context string, never a path.
     #[error("transcode I/O failed: {0}")]
     Io(String),
+    /// ffmpeg exited unsuccessfully or timed out waiting to exit.
+    #[error("ffmpeg failed: {0}")]
+    Failed(String),
     /// `stream` was called with a direct plan; a programming error, since the
     /// gateway serves direct plans itself without touching this engine.
     #[error("plan is direct; nothing to transcode")]
@@ -506,8 +508,8 @@ pub trait FfmpegChild: Send + 'static {
     ) -> impl Future<Output = Result<Option<Vec<u8>>, TranscodeError>> + Send;
 
     /// Settle after EOF: wait for the exit (at most [`EXIT_WAIT`], then
-    /// kill) and log a nonzero one with the captured stderr.
-    fn finish(&mut self) -> impl Future<Output = ()> + Send;
+    /// kill) and report any nonzero status, wait error, or exit timeout.
+    fn finish(&mut self) -> impl Future<Output = Result<(), TranscodeError>> + Send;
 
     /// Kill the child and wait until it is reaped.
     fn stop(&mut self) -> impl Future<Output = ()> + Send;
@@ -629,9 +631,10 @@ impl FfmpegChild for ProcessChild {
         }
     }
 
-    async fn finish(&mut self) {
+    async fn finish(&mut self) -> Result<(), TranscodeError> {
         match tokio::time::timeout(EXIT_WAIT, self.child.wait()).await {
-            Ok(Ok(status)) if !status.success() => {
+            Ok(Ok(status)) if status.success() => Ok(()),
+            Ok(Ok(status)) => {
                 let detail = self
                     .stderr_text
                     .lock()
@@ -642,10 +645,26 @@ impl FfmpegChild for ProcessChild {
                     stderr = %detail,
                     "ffmpeg exited nonzero",
                 );
+                let reason = match status.code() {
+                    Some(code) => format!("exited with status {code}"),
+                    None => "terminated by signal".to_owned(),
+                };
+                Err(TranscodeError::Failed(reason))
             }
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => tracing::warn!(%error, "ffmpeg exit could not be read"),
-            Err(_) => self.stop().await,
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "ffmpeg exit could not be read");
+                Err(TranscodeError::Io(sanitized_io_detail(&error)))
+            }
+            Err(_) => {
+                tracing::warn!(
+                    timeout_seconds = EXIT_WAIT.as_secs(),
+                    "ffmpeg did not exit after stdout EOF",
+                );
+                self.stop().await;
+                Err(TranscodeError::Failed(
+                    "timed out waiting for exit".to_owned(),
+                ))
+            }
         }
     }
 
@@ -744,21 +763,20 @@ struct Held {
 /// for a whole one.
 fn start<C: FfmpegChild>(child: C, held: Held) -> ChunkStream {
     let (chunks, receiver) = mpsc::channel(1);
-    let complete = Arc::new(AtomicBool::new(false));
-    tokio::spawn(pump(child, chunks, held, Arc::clone(&complete)));
-    futures_util::stream::unfold(Some(receiver), move |state| {
-        let complete = Arc::clone(&complete);
-        async move {
-            let mut receiver = state?;
-            match receiver.recv().await {
-                Some(Ok(bytes)) => Some((Ok(bytes), Some(receiver))),
-                Some(Err(error)) => Some((Err(std::io::Error::other(error.to_string())), None)),
-                None if complete.load(Ordering::Acquire) => None,
-                None => Some((
-                    Err(std::io::Error::other(TranscodeError::Idle.to_string())),
+    let (terminal_tx, terminal_rx) = oneshot::channel();
+    tokio::spawn(pump(child, chunks, held, terminal_tx));
+    futures_util::stream::unfold(Some((receiver, terminal_rx)), move |state| async move {
+        let (mut receiver, terminal_rx) = state?;
+        match receiver.recv().await {
+            Some(bytes) => Some((Ok(bytes), Some((receiver, terminal_rx)))),
+            None => match terminal_rx.await {
+                Ok(Ok(())) => None,
+                Ok(Err(error)) => Some((Err(std::io::Error::other(error.to_string())), None)),
+                Err(_) => Some((
+                    Err(std::io::Error::other("transcode task stopped unexpectedly")),
                     None,
                 )),
-            }
+            },
         }
     })
     .fuse()
@@ -778,13 +796,14 @@ enum End {
 }
 
 /// Move ffmpeg's stdout into `chunks` until EOF, failure, a dropped body or
-/// the idle deadline, then settle or stop the child and drop `held`. It
-/// logs how it ended when that was not EOF or a dropped body.
+/// the idle deadline, then settle or stop the child, drop `held`, and deliver
+/// the terminal status on `terminal`. It logs how it ended when that was not
+/// a successful EOF or a dropped body.
 async fn pump<C: FfmpegChild>(
     mut child: C,
-    chunks: mpsc::Sender<Result<Vec<u8>, TranscodeError>>,
+    chunks: mpsc::Sender<Vec<u8>>,
     held: Held,
-    complete: Arc<AtomicBool>,
+    terminal: oneshot::Sender<Result<(), TranscodeError>>,
 ) {
     let end = loop {
         let read = tokio::select! {
@@ -797,7 +816,7 @@ async fn pump<C: FfmpegChild>(
             Ok(Err(error)) => break End::Failed(error),
             Err(_) => break End::Failed(TranscodeError::ReadTimeout),
         };
-        match tokio::time::timeout(IDLE_DEADLINE, chunks.send(Ok(bytes))).await {
+        match tokio::time::timeout(IDLE_DEADLINE, chunks.send(bytes)).await {
             Ok(Ok(())) => {}
             Ok(Err(_)) => break End::Gone,
             Err(_) => break End::Idle,
@@ -805,9 +824,12 @@ async fn pump<C: FfmpegChild>(
     };
     match end {
         End::Eof => {
-            child.finish().await;
+            let outcome = child.finish().await;
+            if let Err(ref error) = outcome {
+                tracing::warn!(%error, "transcode exited unsuccessfully");
+            }
             drop(held);
-            complete.store(true, Ordering::Release);
+            let _ = terminal.send(outcome);
         }
         End::Gone => {
             child.stop().await;
@@ -817,7 +839,7 @@ async fn pump<C: FfmpegChild>(
             tracing::warn!(%error, "transcode failed");
             child.stop().await;
             drop(held);
-            let _ = chunks.try_send(Err(error));
+            let _ = terminal.send(Err(error));
         }
         End::Idle => {
             tracing::info!(
@@ -826,6 +848,7 @@ async fn pump<C: FfmpegChild>(
             );
             child.stop().await;
             drop(held);
+            let _ = terminal.send(Err(TranscodeError::Idle));
         }
     }
 }

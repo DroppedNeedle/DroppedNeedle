@@ -4,7 +4,7 @@ use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::{IntoResponse as _, Response};
-use droppedneedle_kernel::error::ApiError;
+use droppedneedle_kernel::error::{ApiError, Unavailable};
 use uuid::Uuid;
 
 use super::builders::{self};
@@ -371,6 +371,14 @@ fn head_outcome_response(outcome: &ByteOutcome) -> Response {
     if outcome.status == StatusCode::NOT_FOUND.as_u16() {
         return error(StatusCode::NOT_FOUND);
     }
+    if outcome.status == StatusCode::SERVICE_UNAVAILABLE.as_u16() {
+        let (mut parts, _) = ApiError::unavailable(Unavailable::ServerBusy, "jellyfin audio busy")
+            .into_response()
+            .into_parts();
+        parts.headers.remove(axum::http::header::CONTENT_TYPE);
+        parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+        return Response::from_parts(parts, Body::empty());
+    }
     let status = StatusCode::from_u16(outcome.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let mut builder = Response::builder().status(status);
     for (name, value) in &outcome.headers {
@@ -607,4 +615,34 @@ pub(super) async fn playback_info(
             error_code: None,
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::body::AudioBody;
+    use droppedneedle_kernel::error::Fault;
+
+    #[test]
+    fn head_outcome_503_attaches_server_busy_fault_and_empty_body() {
+        let outcome = ByteOutcome {
+            status: StatusCode::SERVICE_UNAVAILABLE.as_u16(),
+            headers: vec![("Retry-After".to_owned(), "1".to_owned())],
+            body: AudioBody::Bytes(Vec::new()),
+        };
+        let response = head_outcome_response(&outcome);
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok()),
+            Some("1")
+        );
+        let fault = response
+            .extensions()
+            .get::<Fault>()
+            .expect("HEAD 503 must attach Fault extension for middleware logging");
+        assert_eq!(fault.unavailable(), Some(Unavailable::ServerBusy));
+    }
 }

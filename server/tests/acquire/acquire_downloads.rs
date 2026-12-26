@@ -798,27 +798,29 @@ fn reimport_and_cleanup_never_share_kept_files() {
     assert!(!store.is_reimportable("live").unwrap());
     assert!(!store.is_reimportable("missing").unwrap());
 
-    assert_eq!(
+    assert!(matches!(
         store.begin_reimport("kept", "kept-a0", now).unwrap(),
-        ReimportStart::Begun
-    );
+        ReimportStart::Begun { .. }
+    ));
     let row = store.get_task("kept").unwrap().unwrap();
     assert_eq!(row.status, TaskStatus::Processing);
     assert!(row.error_message.is_none());
     assert!(row.completed_at.is_none());
-    assert_eq!(
-        store.begin_reimport("kept", "kept-a0", now).unwrap(),
-        ReimportStart::NotReimportable,
+    assert!(
+        matches!(
+            store.begin_reimport("kept", "kept-a0", now).unwrap(),
+            ReimportStart::NotReimportable
+        ),
         "already running"
     );
-    assert_eq!(
+    assert!(matches!(
         store.begin_reimport("live", "live-a0", now).unwrap(),
         ReimportStart::NotReimportable
-    );
-    assert_eq!(
+    ));
+    assert!(matches!(
         store.begin_reimport("missing", "missing-a0", now).unwrap(),
         ReimportStart::NotReimportable
-    );
+    ));
 
     // Case "kept files": a reimport that started keeps them past the 90
     // days, a reimport takes back files cleanup has not leased yet, and
@@ -872,12 +874,12 @@ fn reimport_and_cleanup_never_share_kept_files() {
     };
 
     // A reimport that started first keeps its files past the 90 days.
-    assert_eq!(
+    assert!(matches!(
         store
             .begin_reimport("reimported", "reimported-a0", now)
             .unwrap(),
-        ReimportStart::Begun
-    );
+        ReimportStart::Begun { .. }
+    ));
     conn.execute(
         "UPDATE download_attempts SET completed_at = 1.0, updated_at = 1.0 \
          WHERE task_id = 'reimported'",
@@ -885,10 +887,10 @@ fn reimport_and_cleanup_never_share_kept_files() {
     )
     .unwrap();
     // A reimport takes back files cleanup has not leased yet.
-    assert_eq!(
+    assert!(matches!(
         store.begin_reimport("taken", "taken-a0", now).unwrap(),
-        ReimportStart::Begun
-    );
+        ReimportStart::Begun { .. }
+    ));
     assert_eq!(state("taken"), AttemptState::Preserved);
     // Stopping a failed task hands its kept files to cleanup at once.
     let stopped = store.get_task("stopped").unwrap().unwrap();
@@ -909,11 +911,13 @@ fn reimport_and_cleanup_never_share_kept_files() {
         .unwrap();
     assert!(claimed.iter().any(|attempt| attempt.id == "old-a0"));
     for task in ["old", "leased"] {
-        assert_eq!(
-            store
-                .begin_reimport(task, &format!("{task}-a0"), now)
-                .unwrap(),
-            ReimportStart::FilesGone,
+        assert!(
+            matches!(
+                store
+                    .begin_reimport(task, &format!("{task}-a0"), now)
+                    .unwrap(),
+                ReimportStart::FilesGone
+            ),
             "{task}"
         );
         assert_eq!(
@@ -3868,5 +3872,861 @@ async fn cancelled_slskd_task_keeps_succeeded_ended_at_for_discard_and_cleans_nu
     assert!(
         remaining.is_empty(),
         "discard must clear all matched slskd transfer records after file cleanup: {remaining:?}"
+    );
+}
+
+/// Covers three acquisition invariants:
+/// 1. Legacy 0x1F Soulseek quarantine identities match v3 candidates.
+/// 2. Deferred Soulseek cleanup skips a shared (peer, folder) while another
+///    attempt is active/preserved (even when materialized_paths_json is set)
+///    without bumping cleanup_failures, and cleans once the sibling settles.
+/// 3. A reimport whose caller disconnects stays tracked in landings and drains
+///    before wait_for_landings returns.
+#[tokio::test]
+async fn deferred_cleanup_skips_folder_shared_by_active_sibling_and_reimport_drains_on_shutdown() {
+    use axum::Router;
+    use axum::routing::get;
+    use droppedneedle_acquire::downloads::quarantine::Blocklist;
+    use droppedneedle_acquire::downloads::{AttemptState, SourceHandle, SourceTag};
+    use droppedneedle_kernel::runtime_config::secret_sections::SlskdConnection;
+    use droppedneedle_testkit::slskd::{MOCK_API_KEY, MockSlskd};
+    use std::time::Duration;
+    use tokio::net::TcpListener;
+    use tokio::sync::Notify;
+
+    // 1. Legacy 0x1F Soulseek quarantine identity matches v3 candidate.
+    let blocklist = Blocklist::for_source(
+        &SourceTag::Soulseek,
+        vec![(
+            "soulseek".to_owned(),
+            "alice\u{1f}Music\\Album\\01.flac".to_owned(),
+        )],
+    );
+    assert!(
+        blocklist.blocks_file("alice", "Music\\Album\\01.flac"),
+        "legacy 0x1F Soulseek quarantine row must block matching candidate"
+    );
+
+    // 2. Cross-task Soulseek shared-folder cleanup guard (sanitised leaf alias
+    // + materialized_paths_json populated).
+    let mock = MockSlskd::start().await.expect("mock starts");
+    let db = AcquireDb::scratch().expect("scratch db");
+    db.add_user("u1", "brief", "user").await.expect("user");
+    let dir = db.path().parent().expect("dir").to_path_buf();
+    let mount = dir.join("slskd");
+    let album_dir = mount.join("Album_ 1");
+    std::fs::create_dir_all(&album_dir).expect("album dir");
+    let file_1 = album_dir.join("01.flac");
+    std::fs::write(&file_1, b"flac-track-1").expect("write track 1");
+
+    let remote_1 = r"@@music\Artist\Album: 1\01.flac".to_owned();
+    let remote_2 = r"@@music\Artist\Album_ 1\02.flac".to_owned();
+    mock.inject_transfer(
+        "peer-shared",
+        &remote_1,
+        12,
+        "Completed, Succeeded",
+        None,
+        None,
+    );
+
+    let journal = Arc::new(Journal::new(db.clone(), quiet_ticks()));
+    let settings = droppedneedle_acquire::test_support::scratch_settings(&dir.join("settings"))
+        .expect("settings");
+    settings
+        .save_secret_blocking(SlskdConnection {
+            enabled: true,
+            url: mock.base_url(),
+            api_key: MOCK_API_KEY.into(),
+            ..SlskdConnection::default()
+        })
+        .expect("slskd saves");
+    crate::common::acquire::review_off_in(&settings);
+    let (worker, _) = crate::common::acquire::worker_over(
+        &db,
+        journal.clone(),
+        &settings,
+        mount.clone(),
+        Arc::new(crate::common::acquire::FixedAlbums::default()),
+        None,
+        droppedneedle_kernel::events::EventHub::new(),
+    )
+    .await;
+
+    let handle_1 = SourceHandle {
+        username: "peer-shared".to_owned(),
+        filenames: vec![remote_1.clone()],
+        sizes: vec![12],
+        job_name: "slskd-job-1".to_owned(),
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    let handle_2 = SourceHandle {
+        username: "peer-shared".to_owned(),
+        filenames: vec![remote_2.clone()],
+        sizes: vec![12],
+        job_name: "slskd-job-2".to_owned(),
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    let h1_json = serde_json::to_string(&handle_1).expect("encode h1");
+    let h2_json = serde_json::to_string(&handle_2).expect("encode h2");
+    let mat_paths =
+        serde_json::to_string(&vec![file_1.to_string_lossy().into_owned()]).expect("encode paths");
+
+    journal
+        .run("test.seed_shared_cleanup", move |store| {
+            store.insert_task(&new_task("t-clean-1"), 1_000.0)?;
+            store.transition_task("t-clean-1", TaskStatus::Failed, 1_000.0, Some(mount_gone()))?;
+            store.insert_attempt(
+                "a-clean-1",
+                "t-clean-1",
+                "soulseek",
+                0,
+                "slskd-job-1",
+                &h1_json,
+                AttemptState::CleanupPending,
+                1_000.0,
+            )?;
+            store.insert_task(&new_task("t-live-2"), 1_000.0)?;
+            store.transition_task("t-live-2", TaskStatus::Failed, 1_000.0, Some(mount_gone()))?;
+            store.insert_attempt(
+                "a-live-2",
+                "t-live-2",
+                "soulseek",
+                0,
+                "slskd-job-2",
+                &h2_json,
+                AttemptState::Preserved,
+                1_000.0,
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("seed shared cleanup");
+    db.write("test.set_materialized", move |tx| {
+        tx.execute(
+            "UPDATE download_attempts SET materialized_paths_json = ?1, next_retry_at = 0 WHERE id = 'a-clean-1'",
+            [&mat_paths],
+        )?;
+        Ok(())
+    })
+    .await
+    .expect("set materialized paths");
+
+    worker.work_once(1).await;
+
+    assert!(
+        file_1.is_file(),
+        "deferred cleanup must not unlink a folder shared by an active/preserved sibling"
+    );
+    let a1 = journal.read_attempts("t-clean-1").await.unwrap();
+    assert_eq!(a1[0].state, AttemptState::CleanupPending);
+    assert_eq!(
+        a1[0].cleanup_failures, 0,
+        "postponing for a live sibling must not bump cleanup_failures"
+    );
+
+    // Once sibling settles to Complete, cleanup runs and removes the file.
+    db.write("test.settle_sibling", |tx| {
+        tx.execute(
+            "UPDATE download_attempts SET state = 'complete' WHERE id = 'a-live-2'",
+            [],
+        )?;
+        tx.execute(
+            "UPDATE download_attempts SET next_retry_at = 0 WHERE id = 'a-clean-1'",
+            [],
+        )?;
+        Ok(())
+    })
+    .await
+    .expect("settle sibling");
+
+    worker.work_once(2).await;
+
+    let a1 = journal.read_attempts("t-clean-1").await.unwrap();
+    assert_eq!(a1[0].state, AttemptState::Complete);
+    assert!(
+        !file_1.exists(),
+        "once sibling settles, postponed cleanup removes the file"
+    );
+
+    // 2b. Cross-peer defense-in-depth inside SlskdSource::discard_records:
+    // different usernames bypass cleanup.rs's same-peer defer, reaching
+    // discard_records with materialized_paths_json populated. The shared file
+    // referenced by peer-beta's preserved handle must stay on disk while a
+    // non-overlapping solo file in the same discard is removed.
+    let xpeer_dir = mount.join("CrossPeer_ 1");
+    std::fs::create_dir_all(&xpeer_dir).expect("xpeer dir");
+    let xpeer_shared = xpeer_dir.join("01.flac");
+    let xpeer_solo = xpeer_dir.join("02-solo.flac");
+    std::fs::write(&xpeer_shared, b"cross-peer-shared").expect("write xpeer shared");
+    std::fs::write(&xpeer_solo, b"solo-delete-me").expect("write xpeer solo");
+
+    let xpeer_remote_shared = r"@@music\Artist\CrossPeer: 1\01.flac".to_owned();
+    let xpeer_remote_solo = r"@@music\Artist\CrossPeer: 1\02-solo.flac".to_owned();
+    let xpeer_remote_sib = r"@@music\Other\CrossPeer_ 1\01.flac".to_owned();
+    let xpeer_handle_clean = SourceHandle {
+        username: "peer-alpha".to_owned(),
+        filenames: vec![xpeer_remote_shared.clone(), xpeer_remote_solo.clone()],
+        sizes: vec![17, 14],
+        job_name: "slskd-xpeer-clean".to_owned(),
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    let xpeer_handle_live = SourceHandle {
+        username: "peer-beta".to_owned(),
+        filenames: vec![xpeer_remote_sib],
+        sizes: vec![17],
+        job_name: "slskd-xpeer-live".to_owned(),
+        ..SourceHandle::new(SourceTag::Soulseek)
+    };
+    let xh1_json = serde_json::to_string(&xpeer_handle_clean).expect("encode xh1");
+    let xh2_json = serde_json::to_string(&xpeer_handle_live).expect("encode xh2");
+    let xpeer_mat_paths = serde_json::to_string(&vec![
+        xpeer_shared.to_string_lossy().into_owned(),
+        xpeer_solo.to_string_lossy().into_owned(),
+    ])
+    .expect("encode xpeer paths");
+
+    journal
+        .run("test.seed_xpeer_cleanup", move |store| {
+            store.insert_task(&new_task("t-xpeer-clean"), 1_000.0)?;
+            store.transition_task(
+                "t-xpeer-clean",
+                TaskStatus::Failed,
+                1_000.0,
+                Some(mount_gone()),
+            )?;
+            store.insert_attempt(
+                "a-xpeer-clean",
+                "t-xpeer-clean",
+                "soulseek",
+                0,
+                "slskd-xpeer-clean",
+                &xh1_json,
+                AttemptState::CleanupPending,
+                1_000.0,
+            )?;
+            store.insert_task(&new_task("t-xpeer-live"), 1_000.0)?;
+            store.transition_task(
+                "t-xpeer-live",
+                TaskStatus::Failed,
+                1_000.0,
+                Some(mount_gone()),
+            )?;
+            store.insert_attempt(
+                "a-xpeer-live",
+                "t-xpeer-live",
+                "soulseek",
+                0,
+                "slskd-xpeer-live",
+                &xh2_json,
+                AttemptState::Preserved,
+                1_000.0,
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("seed xpeer cleanup");
+    db.write("test.set_xpeer_materialized", move |tx| {
+        tx.execute(
+            "UPDATE download_attempts SET materialized_paths_json = ?1, next_retry_at = 0 WHERE id = 'a-xpeer-clean'",
+            [&xpeer_mat_paths],
+        )?;
+        Ok(())
+    })
+    .await
+    .expect("set xpeer materialized paths");
+
+    worker.work_once(3).await;
+
+    let a_xpeer = journal.read_attempts("t-xpeer-clean").await.unwrap();
+    assert_eq!(
+        a_xpeer[0].state,
+        AttemptState::Complete,
+        "different peers reach SlskdSource::discard_records directly"
+    );
+    assert!(
+        xpeer_shared.is_file(),
+        "discard_records must protect cross-peer sibling file even with materialized_paths_json populated"
+    );
+    assert!(
+        !xpeer_solo.exists(),
+        "non-overlapping file in materialized_paths_json must still be removed"
+    );
+
+    // 3. Cancellation-safe reimport tracked in landings and drained on shutdown.
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let started_h = Arc::clone(&started);
+    let release_h = Arc::clone(&release);
+    let released_h = Arc::clone(&released);
+    let gated_router = Router::new().route(
+        "/api",
+        get(move || {
+            let started = Arc::clone(&started_h);
+            let release = Arc::clone(&release_h);
+            let released = Arc::clone(&released_h);
+            async move {
+                started.notify_one();
+                while !released.load(std::sync::atomic::Ordering::Acquire) {
+                    let notified = release.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    if released.load(std::sync::atomic::Ordering::Acquire) {
+                        break;
+                    }
+                    notified.await;
+                }
+                axum::Json(serde_json::json!({
+                    "history": { "slots": [] },
+                    "queue": { "slots": [] }
+                }))
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let gated_port = listener.local_addr().expect("addr").port();
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, gated_router).await;
+    });
+
+    crate::common::acquire::save_sabnzbd(
+        &settings,
+        &format!("http://127.0.0.1:{gated_port}"),
+        &mount,
+    );
+
+    let reimport_handle = SourceHandle {
+        job_name: "usenet-reimport-1".to_owned(),
+        nzo_id: "SABnzbd_nzo_reimport".to_owned(),
+        ..SourceHandle::new(SourceTag::Usenet)
+    };
+    let rh_json = serde_json::to_string(&reimport_handle).expect("encode rh");
+    journal
+        .run("test.seed_reimport", move |store| {
+            store.insert_task(&new_task("t-reimport"), 1_000.0)?;
+            store.transition_task(
+                "t-reimport",
+                TaskStatus::Failed,
+                1_000.0,
+                Some(mount_gone()),
+            )?;
+            store.insert_attempt(
+                "a-reimport",
+                "t-reimport",
+                "usenet",
+                0,
+                "usenet-reimport-1",
+                &rh_json,
+                AttemptState::Preserved,
+                1_000.0,
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("seed reimport");
+
+    let worker_call = Arc::clone(&worker);
+    let caller = tokio::spawn(async move { worker_call.reimport("t-reimport").await });
+    tokio::time::timeout(Duration::from_secs(5), started.notified())
+        .await
+        .expect("reimport reaches source.landed");
+
+    // Simulate HTTP client disconnect by aborting the caller task.
+    caller.abort();
+    let _ = caller.await;
+
+    // wait_for_landings must block while the detached reimport is still in flight.
+    use futures_util::FutureExt as _;
+    let wait = worker.wait_for_landings();
+    tokio::pin!(wait);
+    assert!(
+        wait.as_mut().now_or_never().is_none(),
+        "wait_for_landings must wait for in-flight reimport even after caller disconnected"
+    );
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        wait.as_mut().now_or_never().is_none(),
+        "wait_for_landings must remain pending across yields while detached reimport is active"
+    );
+
+    released.store(true, std::sync::atomic::Ordering::Release);
+    release.notify_waiters();
+    tokio::time::timeout(Duration::from_secs(5), &mut wait)
+        .await
+        .expect("reimport drains cleanly on shutdown");
+
+    let settled = journal.read_task("t-reimport").await.unwrap().unwrap();
+    assert_ne!(
+        settled.status,
+        TaskStatus::Processing,
+        "detached reimport must finish settling before wait_for_landings returns"
+    );
+
+    // Post-close reimport rejects immediately with Busy (HTTP 503) without mutating DB state.
+    worker.close_landings();
+    let post_close = worker.reimport("t-reimport").await;
+    assert!(
+        matches!(
+            post_close,
+            Err(droppedneedle_acquire::downloads::worker::ReimportError::Busy(_))
+        ),
+        "reimport after close_landings must return Busy: {post_close:?}"
+    );
+    server_task.abort();
+
+    // 4. Verify ACTIVE_SLSKD_HANDLES* queries stay pinned on
+    // idx_download_attempts_cleanup BOTH without sqlite_stat1 AND after
+    // ANALYZE over skewed historical complete rows (never falling back to
+    // idx_download_attempts_job or full SCAN download_attempts).
+    let plan_dir = scratch_dir("slskd-plan");
+    let plan_conn = scratch_store(&plan_dir);
+    let assert_cleanup_plan = |phase: &str| {
+        for (label, query) in [
+            (
+                "active_slskd_handles",
+                "EXPLAIN QUERY PLAN SELECT handle_json FROM download_attempts \
+                 INDEXED BY idx_download_attempts_cleanup \
+                 WHERE +source = 'soulseek' AND state IN ('acquiring', 'in_use', 'preserved') \
+                 AND handle_json != '' AND ('' = '' OR job_name != '')",
+            ),
+            (
+                "active_slskd_handles_except_attempt",
+                "EXPLAIN QUERY PLAN SELECT handle_json FROM download_attempts \
+                 INDEXED BY idx_download_attempts_cleanup \
+                 WHERE +source = 'soulseek' AND state IN ('acquiring', 'in_use', 'preserved') \
+                 AND handle_json != '' AND id != 'a1'",
+            ),
+        ] {
+            let mut stmt = plan_conn.prepare(query).expect("prepare eqp");
+            let details: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(3))
+                .expect("eqp")
+                .collect::<Result<_, _>>()
+                .expect("eqp collect");
+            assert!(
+                details
+                    .iter()
+                    .any(|line| line.contains("idx_download_attempts_cleanup")),
+                "{phase}/{label}: expected idx_download_attempts_cleanup, got {details:?}"
+            );
+            assert!(
+                !details
+                    .iter()
+                    .any(|line| line.contains("idx_download_attempts_job")),
+                "{phase}/{label}: must not scan idx_download_attempts_job: {details:?}"
+            );
+            assert!(
+                !details
+                    .iter()
+                    .any(|line| line.contains("SCAN download_attempts")),
+                "{phase}/{label}: must not full-scan download_attempts: {details:?}"
+            );
+        }
+    };
+    assert_cleanup_plan("no-stat1");
+
+    // Seed skewed data: 1,000 complete rows + a few acquiring/preserved rows,
+    // then run ANALYZE so sqlite_stat1 is populated.
+    plan_conn.execute_batch("BEGIN IMMEDIATE;").expect("begin");
+    {
+        let store = DownloadStore::new(&plan_conn);
+        store
+            .insert_task(&new_task("t-plan-parent"), 1_000.0)
+            .expect("insert parent task");
+        for idx in 0..1_000_i64 {
+            let id = format!("a-complete-{idx}");
+            let job = format!("job-complete-{idx}");
+            store
+                .insert_attempt(
+                    &id,
+                    "t-plan-parent",
+                    "soulseek",
+                    idx,
+                    &job,
+                    r#"{"source":"soulseek","username":"p","filenames":["a.flac"]}"#,
+                    AttemptState::Complete,
+                    1_000.0,
+                )
+                .expect("insert complete attempt");
+        }
+        for (idx, state) in [
+            (2_000, AttemptState::Acquiring),
+            (2_001, AttemptState::Acquiring),
+            (2_002, AttemptState::Preserved),
+            (2_003, AttemptState::Preserved),
+        ] {
+            let id = format!("a-active-{idx}");
+            let job = format!("job-active-{idx}");
+            store
+                .insert_attempt(
+                    &id,
+                    "t-plan-parent",
+                    "soulseek",
+                    idx,
+                    &job,
+                    r#"{"source":"soulseek","username":"p","filenames":["b.flac"]}"#,
+                    state,
+                    1_000.0,
+                )
+                .expect("insert active attempt");
+        }
+    }
+    plan_conn
+        .execute_batch("COMMIT; ANALYZE;")
+        .expect("commit and analyze");
+    let stat_rows: i64 = plan_conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_stat1 WHERE tbl = 'download_attempts'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("stat1 count");
+    assert!(stat_rows > 0, "ANALYZE must populate sqlite_stat1");
+    assert_cleanup_plan("skewed-analyze");
+
+    // 5. End-to-end HeldService `run_to_end` / `HeldActionGuard` shutdown drain:
+    // start a real HTTP held action (`POST /api/v3/held/{entry_id}/recheck`),
+    // park it inside a gated LandingLibrary::fingerprints call, abort the HTTP
+    // client caller mid-flight, start Supervisor::shutdown, prove shutdown
+    // closes new held actions (503) AND stays pending while the detached
+    // run_to_end task still holds its HeldActionGuard, then release the gate
+    // and assert shutdown finishes cleanly with the entry released back to Held.
+    struct GatedFingerprintsLanding {
+        inner: Arc<droppedneedle_acquire::landing::library::LibraryLanding>,
+        started: Arc<Notify>,
+        release: Arc<Notify>,
+        released: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl droppedneedle_acquire::landing::ports::LandingLibrary for GatedFingerprintsLanding {
+        fn search<'a>(
+            &'a self,
+            title: &'a str,
+            artist: &'a str,
+            priority: droppedneedle_providers::RequestPriority,
+        ) -> futures_util::future::BoxFuture<
+            'a,
+            Result<
+                Vec<droppedneedle_library::identify::sources::ReleaseHit>,
+                droppedneedle_library::identify::sources::SourceError,
+            >,
+        > {
+            self.inner.search(title, artist, priority)
+        }
+
+        fn release<'a>(
+            &'a self,
+            mbid: &'a str,
+            priority: droppedneedle_providers::RequestPriority,
+        ) -> futures_util::future::BoxFuture<
+            'a,
+            Result<
+                Option<droppedneedle_library::matching::Release>,
+                droppedneedle_library::identify::sources::SourceError,
+            >,
+        > {
+            self.inner.release(mbid, priority)
+        }
+
+        fn canonical_recording<'a>(
+            &'a self,
+            mbid: &'a str,
+            priority: droppedneedle_providers::RequestPriority,
+        ) -> futures_util::future::BoxFuture<
+            'a,
+            Result<Option<String>, droppedneedle_library::identify::sources::SourceError>,
+        > {
+            self.inner.canonical_recording(mbid, priority)
+        }
+
+        fn chosen_edition<'a>(
+            &'a self,
+            release_group_mbid: &'a str,
+        ) -> futures_util::future::BoxFuture<
+            'a,
+            Result<Option<String>, droppedneedle_kernel::db::DbError>,
+        > {
+            self.inner.chosen_edition(release_group_mbid)
+        }
+
+        fn owned<'a>(
+            &'a self,
+            release_group_mbid: &'a str,
+            album: Option<&'a str>,
+        ) -> futures_util::future::BoxFuture<'a, droppedneedle_acquire::landing::ports::OwnedTracks>
+        {
+            self.inner.owned(release_group_mbid, album)
+        }
+
+        fn held_tier<'a>(
+            &'a self,
+            release_group_mbid: &'a str,
+            album: Option<&'a str>,
+        ) -> futures_util::future::BoxFuture<'a, Option<String>> {
+            self.inner.held_tier(release_group_mbid, album)
+        }
+
+        fn owned_copies<'a>(
+            &'a self,
+            release_group_mbid: &'a str,
+            album: Option<&'a str>,
+            release_mbid: &'a str,
+            release_track_mbid: &'a str,
+            recording_mbid: &'a str,
+        ) -> futures_util::future::BoxFuture<
+            'a,
+            Result<
+                Vec<droppedneedle_acquire::landing::ports::OwnedCopy>,
+                droppedneedle_kernel::db::DbError,
+            >,
+        > {
+            self.inner.owned_copies(
+                release_group_mbid,
+                album,
+                release_mbid,
+                release_track_mbid,
+                recording_mbid,
+            )
+        }
+
+        fn version_row<'a>(
+            &'a self,
+            track_id: &'a str,
+            planned: &'a droppedneedle_acquire::downloads::plan::PlannedAlbum,
+            release: &'a droppedneedle_library::matching::Release,
+        ) -> futures_util::future::BoxFuture<
+            'a,
+            Result<
+                Option<droppedneedle_acquire::landing::ports::VersionRow>,
+                droppedneedle_kernel::db::DbError,
+            >,
+        > {
+            self.inner.version_row(track_id, planned, release)
+        }
+
+        fn fingerprints(
+            &self,
+            _files: Vec<(String, std::path::PathBuf)>,
+            _priority: droppedneedle_providers::RequestPriority,
+        ) -> futures_util::future::BoxFuture<'_, droppedneedle_library::identify::sources::HeardFiles>
+        {
+            let started = Arc::clone(&self.started);
+            let release = Arc::clone(&self.release);
+            let released = Arc::clone(&self.released);
+            Box::pin(async move {
+                started.notify_one();
+                while !released.load(std::sync::atomic::Ordering::Acquire) {
+                    let notified = release.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    if released.load(std::sync::atomic::Ordering::Acquire) {
+                        break;
+                    }
+                    notified.await;
+                }
+                Ok(std::collections::HashMap::new())
+            })
+        }
+
+        fn library_dirs(&self) -> Vec<std::path::PathBuf> {
+            self.inner.library_dirs()
+        }
+
+        fn import(
+            &self,
+            request: droppedneedle_acquire::landing::ports::ImportRequest,
+        ) -> futures_util::future::BoxFuture<
+            '_,
+            Result<
+                droppedneedle_acquire::landing::ports::ImportReceipt,
+                droppedneedle_acquire::landing::ports::ImportFailure,
+            >,
+        > {
+            self.inner.import(request)
+        }
+
+        fn publish_settled<'a>(
+            &'a self,
+            task_id: &'a str,
+        ) -> futures_util::future::BoxFuture<'a, Result<bool, String>> {
+            self.inner.publish_settled(task_id)
+        }
+
+        fn placed_sources<'a>(
+            &'a self,
+            staging: &'a str,
+        ) -> futures_util::future::BoxFuture<
+            'a,
+            Result<
+                Option<std::collections::HashSet<String>>,
+                droppedneedle_acquire::landing::ports::JournalReadError,
+            >,
+        > {
+            self.inner.placed_sources(staging)
+        }
+    }
+
+    let held_dir = scratch_dir("held-drain");
+    let held_db = AcquireDb::scratch().expect("held scratch db");
+    held_db
+        .add_user("u1", "brief", "admin")
+        .await
+        .expect("held user");
+    let held_platform = crate::common::TestPlatform::on(held_db.db(), &held_dir)
+        .build()
+        .await;
+    let (held_library, _) = crate::common::library::library_at(&held_platform);
+    let held_started = Arc::new(Notify::new());
+    let held_release = Arc::new(Notify::new());
+    let held_released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let gated_landing: Arc<dyn droppedneedle_acquire::landing::ports::LandingLibrary> =
+        Arc::new(GatedFingerprintsLanding {
+            inner: Arc::new(
+                droppedneedle_acquire::landing::library::LibraryLanding::new(
+                    &held_library,
+                    held_library.imports.releases.clone(),
+                ),
+            ),
+            started: Arc::clone(&held_started),
+            release: Arc::clone(&held_release),
+            released: Arc::clone(&held_released),
+        });
+    let acquire = crate::common::bundles::acquire_on(&held_platform, &held_library, gated_landing);
+    std::fs::create_dir_all(&acquire.held.folders().held).expect("held folder");
+    std::fs::write(
+        acquire.held.folders().held.join("recheck-track.flac"),
+        b"held-recheck-audio",
+    )
+    .expect("write held file");
+    let entry_id: i64 = held_db
+        .write("test.seed_held_drain", |tx| {
+            use droppedneedle_acquire::held::store::{
+                EntryOrigin, GroupKey, HeldRoot, HeldRows, NewEntry, NewFile,
+            };
+            let entry = NewEntry {
+                user_id: Some("u1".to_owned()),
+                origin: EntryOrigin::Download,
+                key: GroupKey::Task("t-held-drain".to_owned()),
+                release_group_mbid: None,
+                recording_mbid: None,
+                drop_item_id: None,
+                artist_name: Some("Artist".to_owned()),
+                album_title: Some("Album".to_owned()),
+            };
+            let file = NewFile::new(
+                HeldRoot::Held,
+                "recheck-track.flac",
+                droppedneedle_acquire::reason::Reason::FingerprintMismatch,
+                "soulseek",
+            );
+            let (id, _) = HeldRows::new(tx).hold(&entry, &[file], 1_000_000)?;
+            Ok(id)
+        })
+        .await
+        .expect("seed held entry");
+
+    let supervisor = droppedneedle_kernel::jobs::Supervisor::new(
+        held_platform.clock.clone(),
+        droppedneedle_kernel::jobs::CancellationToken::new(),
+    );
+    acquire
+        .spawn_loops(&supervisor)
+        .expect("spawn acquire loops");
+
+    let held_router = crate::common::auth::with_test_principal(
+        droppedneedle_acquire::held::http::routes()
+            .with_state(acquire.held.clone())
+            .into_router(),
+        crate::common::auth::test_principal(
+            "u1",
+            droppedneedle_auth::users::roles::Role::Admin,
+            "s1",
+            droppedneedle_auth::users::roles::SessionKind::Standard,
+        ),
+    );
+    use tower::ServiceExt as _;
+    let recheck_router = held_router.clone();
+    let held_caller = tokio::spawn(async move {
+        recheck_router
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v3/held/{entry_id}/recheck"))
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(r#"{"file_ids":null}"#))
+                    .expect("req"),
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), held_started.notified())
+        .await
+        .expect("POST /api/v3/held/{id}/recheck enters gated fingerprints inside run_to_end");
+
+    // Simulate HTTP client disconnect while the detached run_to_end task still
+    // owns its HeldActionGuard.
+    held_caller.abort();
+    let _ = held_caller.await;
+
+    let shutdown = supervisor.shutdown(Duration::from_secs(5));
+    tokio::pin!(shutdown);
+    let mut saw_503 = false;
+    for _ in 0..64 {
+        assert!(
+            shutdown.as_mut().now_or_never().is_none(),
+            "supervisor shutdown must wait while detached run_to_end held action is in flight"
+        );
+        let probe = held_router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v3/held/{entry_id}/discard"))
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(r#"{"file_ids":null}"#))
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        if probe.status() == axum::http::StatusCode::SERVICE_UNAVAILABLE {
+            saw_503 = true;
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        saw_503,
+        "HELD_ACTIONS_JOB must close held actions with 503 during shutdown"
+    );
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        shutdown.as_mut().now_or_never().is_none(),
+        "supervisor shutdown must stay pending after close_actions while run_to_end guard is alive"
+    );
+
+    held_released.store(true, std::sync::atomic::Ordering::Release);
+    held_release.notify_waiters();
+    tokio::time::timeout(Duration::from_secs(5), &mut shutdown)
+        .await
+        .expect("supervisor shutdown finishes once detached run_to_end held action completes");
+
+    let entry = held_db
+        .db()
+        .read("test.check_held_state", move |conn| {
+            Ok::<_, droppedneedle_kernel::db::DbError>(
+                droppedneedle_acquire::held::store::HeldRows::new(conn).entry(entry_id)?,
+            )
+        })
+        .await
+        .expect("read held entry state")
+        .expect("held entry still exists");
+    assert_eq!(
+        entry.state,
+        droppedneedle_acquire::held::store::EntryState::Held,
+        "detached run_to_end held action must release entry back to held before shutdown returns"
     );
 }

@@ -458,10 +458,18 @@ pub struct RetryAnchor {
 }
 
 /// What starting a reimport did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum ReimportStart {
     /// The task is processing and its attempt's files are kept for it.
-    Begun,
+    Begun {
+        /// Refreshed task row after transitioning to `processing`.
+        task: Box<TaskRow>,
+        /// Refreshed attempt row after reclaiming its files.
+        attempt: Box<AttemptRow>,
+        /// True when the claimed task was `partial` (not `failed`) right
+        /// before transitioning to `processing`.
+        was_partial: bool,
+    },
     /// The task is missing, or not failed or partial.
     NotReimportable,
     /// Cleanup took the attempt's files first.
@@ -1030,12 +1038,13 @@ impl<'conn> DownloadStore<'conn> {
         now: f64,
         update_sql: &str,
     ) -> Result<ReimportStart, StoreError> {
-        let reimportable = self
-            .get_task(task_id)?
-            .is_some_and(|task| matches!(task.status, TaskStatus::Failed | TaskStatus::Partial));
-        if !reimportable {
+        let Some(pre_task) = self.get_task(task_id)? else {
+            return Ok(ReimportStart::NotReimportable);
+        };
+        if !matches!(pre_task.status, TaskStatus::Failed | TaskStatus::Partial) {
             return Ok(ReimportStart::NotReimportable);
         }
+        let was_partial = pre_task.status == TaskStatus::Partial;
         let claimed = self.conn.execute(
             sql::CLAIM_REIMPORT.text(),
             rusqlite::params![ms(now), attempt_id],
@@ -1045,7 +1054,19 @@ impl<'conn> DownloadStore<'conn> {
         }
         self.conn
             .execute(update_sql, rusqlite::params![ms(now), task_id])?;
-        Ok(ReimportStart::Begun)
+        let task = self.get_task(task_id)?.ok_or_else(|| {
+            StoreError::InvalidTransition(format!("task {task_id} disappeared during reimport"))
+        })?;
+        let attempt = self.get_attempt(attempt_id)?.ok_or_else(|| {
+            StoreError::InvalidTransition(format!(
+                "attempt {attempt_id} disappeared during reimport"
+            ))
+        })?;
+        Ok(ReimportStart::Begun {
+            task: Box::new(task),
+            attempt: Box::new(attempt),
+            was_partial,
+        })
     }
 
     /// Hand one task's kept files to cleanup (discard): the task was
@@ -1181,6 +1202,19 @@ impl<'conn> DownloadStore<'conn> {
         self.rows(
             sql::ACTIVE_SLSKD_HANDLES.text(),
             rusqlite::params![exclude_job_name],
+            |row| row.get(0),
+        )
+    }
+
+    /// Stored handles of active or preserved Soulseek attempts excluding
+    /// attempt id `exclude_attempt_id`.
+    pub fn active_slskd_handles_except_attempt(
+        &self,
+        exclude_attempt_id: &str,
+    ) -> Result<Vec<String>, StoreError> {
+        self.rows(
+            sql::ACTIVE_SLSKD_HANDLES_EXCEPT_ATTEMPT.text(),
+            rusqlite::params![exclude_attempt_id],
             |row| row.get(0),
         )
     }
@@ -1451,6 +1485,24 @@ impl<'conn> DownloadStore<'conn> {
                 attempt_id,
                 expected_revision,
             ],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        self.get_attempt(attempt_id)
+    }
+
+    /// Postpone a cleanup retry without incrementing `cleanup_failures`.
+    pub fn postpone_cleanup(
+        &self,
+        attempt_id: &str,
+        expected_revision: i64,
+        next_retry_at: f64,
+        now: f64,
+    ) -> Result<Option<AttemptRow>, StoreError> {
+        let changed = self.conn.execute(
+            sql::POSTPONE_CLEANUP.text(),
+            rusqlite::params![ms(next_retry_at), ms(now), attempt_id, expected_revision],
         )?;
         if changed == 0 {
             return Ok(None);

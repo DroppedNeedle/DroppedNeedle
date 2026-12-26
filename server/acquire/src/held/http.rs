@@ -402,14 +402,20 @@ impl From<HeldError> for ApiError {
 /// Runs a held action to its end and waits for it. An action claims its
 /// entry and gives it back when done, so it runs detached: a request that
 /// goes away mid-way (a closed tab, a proxy timeout) cannot leave the entry
-/// claimed.
+/// claimed, while `held` tracks it so graceful shutdown drains it before
+/// SQLite closes.
 async fn run_to_end<T: Send + 'static>(
+    held: &Arc<HeldService>,
     action: impl Future<Output = Result<T, HeldError>> + Send + 'static,
 ) -> Result<T, ApiError> {
-    tokio::spawn(action)
-        .await
-        .map_err(|error| HeldError::Unavailable(format!("held action did not finish: {error}")))?
-        .map_err(ApiError::from)
+    let guard = held.begin_action().map_err(ApiError::from)?;
+    tokio::spawn(async move {
+        let _guard = guard;
+        action.await
+    })
+    .await
+    .map_err(|error| HeldError::Unavailable(format!("held action did not finish: {error}")))?
+    .map_err(ApiError::from)
 }
 
 /// Ids arrive as path text; a non-number is simply not found.
@@ -475,7 +481,8 @@ pub async fn import_handler(
     ValidJson(body): ValidJson<HeldFilesRequest>,
 ) -> Result<Json<HeldActionResponse>, ApiError> {
     let entry_id = id_of(&entry_id)?;
-    let acted = run_to_end(async move {
+    let held = Arc::clone(&service);
+    let acted = run_to_end(&held, async move {
         service
             .import(
                 &viewer(&principal),
@@ -511,7 +518,8 @@ pub async fn match_handler(
     };
     let entry_id = id_of(&entry_id)?;
     let actor = curator.user_id().to_owned();
-    let acted = run_to_end(async move {
+    let held = Arc::clone(&service);
+    let acted = run_to_end(&held, async move {
         service
             .match_album(
                 &viewer,
@@ -544,7 +552,8 @@ pub async fn recheck_handler(
     ValidJson(body): ValidJson<HeldFilesRequest>,
 ) -> Result<Json<HeldActionResponse>, ApiError> {
     let entry_id = id_of(&entry_id)?;
-    let acted = run_to_end(async move {
+    let held = Arc::clone(&service);
+    let acted = run_to_end(&held, async move {
         service
             .recheck(
                 &viewer(&principal),
@@ -572,7 +581,8 @@ pub async fn recheck_all_handler(
     User(principal): User,
     ValidJson(body): ValidJson<HeldRecheckAllRequest>,
 ) -> Result<Json<HeldRecheckAllResponse>, ApiError> {
-    let results = run_to_end(async move {
+    let held = Arc::clone(&service);
+    let results = run_to_end(&held, async move {
         service
             .recheck_bulk(&viewer(&principal), body.entry_ids, principal.user_id())
             .await
@@ -617,7 +627,8 @@ pub async fn bulk_handler(
         HeldBulkAction::Import => BulkAction::Import,
         HeldBulkAction::Discard => BulkAction::Discard,
     };
-    let results = run_to_end(async move {
+    let held = Arc::clone(&service);
+    let results = run_to_end(&held, async move {
         service
             .bulk(
                 &viewer(&principal),
@@ -666,7 +677,8 @@ pub async fn discard_handler(
     ValidJson(body): ValidJson<HeldFilesRequest>,
 ) -> Result<Json<HeldActionResponse>, ApiError> {
     let entry_id = id_of(&entry_id)?;
-    let acted = run_to_end(async move {
+    let held = Arc::clone(&service);
+    let acted = run_to_end(&held, async move {
         service
             .discard(&viewer(&principal), entry_id, body.file_ids)
             .await

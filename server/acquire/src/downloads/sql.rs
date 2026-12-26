@@ -322,11 +322,25 @@ droppedneedle_kernel::sql! {
     /// Stored handles of active or preserved Soulseek attempts other than
     /// job name `?1` (an empty `?1` matches none to exclude, protecting
     /// legacy empty-job handles from deleting each other's files).
+    /// Pinned to `idx_download_attempts_cleanup` (plus unary `+source`) so
+    /// SQLite uses the cleanup index both with and without `sqlite_stat1`
+    /// even when historical `complete` rows dominate the table.
     pub(super) ACTIVE_SLSKD_HANDLES = "SELECT handle_json FROM download_attempts \
-             WHERE source = 'soulseek' \
+             INDEXED BY idx_download_attempts_cleanup \
+             WHERE +source = 'soulseek' \
                AND state IN ('acquiring', 'in_use', 'preserved') \
                AND handle_json != '' \
                AND (?1 = '' OR job_name != ?1)";
+    /// Stored handles of active or preserved Soulseek attempts other than
+    /// attempt id `?1`. Pinned to `idx_download_attempts_cleanup` (plus unary
+    /// `+source`) so SQLite uses the cleanup index both with and without
+    /// `sqlite_stat1`.
+    pub(super) ACTIVE_SLSKD_HANDLES_EXCEPT_ATTEMPT = "SELECT handle_json FROM download_attempts \
+             INDEXED BY idx_download_attempts_cleanup \
+             WHERE +source = 'soulseek' \
+               AND state IN ('acquiring', 'in_use', 'preserved') \
+               AND handle_json != '' \
+               AND id != ?1";
     /// Every attempt on one source (`?1`) whose job name is at least `?2`
     /// and below `?3`, read as a range on `idx_download_attempts_job`: the
     /// attempts on one client item, whatever bitrate each asked for, each
@@ -423,6 +437,12 @@ droppedneedle_kernel::sql! {
                  next_retry_at = ?2, lease_owner = NULL, lease_expires_at = NULL, \
                  updated_at = ?3, row_revision = row_revision + 1 \
              WHERE id = ?4 AND row_revision = ?5";
+    /// Postpone a cleanup behind its revision without bumping `cleanup_failures`
+    /// (used when another active or preserved Soulseek sibling shares the folder).
+    pub(super) POSTPONE_CLEANUP = "UPDATE download_attempts \
+             SET next_retry_at = ?1, lease_owner = NULL, lease_expires_at = NULL, \
+                 updated_at = ?2, row_revision = row_revision + 1 \
+             WHERE id = ?3 AND row_revision = ?4";
     /// Tasks whose files cleanup could not remove.
     pub(super) CLEANUP_WARNING_COUNT = "SELECT COUNT(DISTINCT task_id) FROM download_attempts \
              WHERE state = 'needs_attention' \

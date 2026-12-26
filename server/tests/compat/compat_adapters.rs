@@ -53,6 +53,11 @@ impl StreamEngine for StubEngine {
         self.opens.lock().expect("opens lock").push(request.clone());
         match request.key.as_str() {
             "busy.mp3" => return Err(StreamFault::Capacity),
+            "db-busy.mp3" => {
+                return Err(StreamFault::Busy {
+                    cause: "database busy".to_owned(),
+                });
+            }
             "refused.mp3" => return Err(StreamFault::Refused),
             "denied.mp3" => {
                 return Err(StreamFault::Forbidden {
@@ -122,6 +127,35 @@ async fn adapters_map_faults_once_and_frame_by_the_plan_run() {
         .await;
     assert_eq!(busy.status, 429);
     assert_eq!(header(&busy.headers, "Retry-After").as_deref(), Some("1"));
+    // Transient DB busy answers 503 + Retry-After: 1 on both Jellyfin and Subsonic
+    // and never falls back to a plugin stream.
+    let db_busy_jf = audio
+        .play_jellyfin("db-busy.mp3", &original, None, false)
+        .await;
+    assert_eq!(db_busy_jf.status, 503);
+    assert_eq!(
+        header(&db_busy_jf.headers, "Retry-After").as_deref(),
+        Some("1")
+    );
+    let Err(ServeError::Subsonic(db_busy_sub)) =
+        serve(&audio, "db-busy.mp3", &original, None, false, None).await
+    else {
+        panic!("db-busy.mp3: expected Subsonic ServerFault::Busy");
+    };
+    assert_eq!(db_busy_sub.code, 0);
+    assert!(db_busy_sub.is_server_fault());
+    let (rendered_busy, _) = droppedneedle_compat::subsonic::failure(
+        db_busy_sub,
+        "stream",
+        droppedneedle_compat::subsonic::SubsonicFormat::Json,
+        None,
+        &droppedneedle_compat::subsonic::Settings::default(),
+    );
+    assert_eq!(rendered_busy.status, 503);
+    assert_eq!(
+        header(&rendered_busy.headers, "Retry-After").as_deref(),
+        Some("1")
+    );
     for (key, jellyfin, subsonic) in [
         ("missing.mp3", 404, 70),
         ("refused.mp3", 404, 70),
@@ -151,6 +185,7 @@ async fn adapters_map_faults_once_and_frame_by_the_plan_run() {
     let (local, plugin) = ((AudioSource::Local, true), (AudioSource::Plugin, true));
     assert_eq!(tried("missing.mp3"), [local, plugin, local, plugin]);
     assert_eq!(tried("refused.mp3"), [local, local]);
+    assert_eq!(tried("db-busy.mp3"), [local, local]);
 
     // The translated parameters reach the engine unchanged.
     let before = engine.recorded().len();

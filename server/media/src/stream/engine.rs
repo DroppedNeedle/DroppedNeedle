@@ -215,6 +215,11 @@ pub enum StreamFault {
         /// Log-only cause.
         cause: String,
     },
+    /// Database busy or closing. Routes answer 503 + `Retry-After: 1`.
+    Busy {
+        /// Log-only cause.
+        cause: String,
+    },
     /// Server fault. The cause reaches the log only, never the wire.
     Internal {
         /// Log-only cause.

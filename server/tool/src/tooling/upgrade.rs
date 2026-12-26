@@ -753,6 +753,22 @@ pub fn delete_orphan_rows(db_path: &Path) -> rusqlite::Result<usize> {
         removed += tx.execute(orphans.text(), [])?;
     }
     tx.commit()?;
+    // If the copied v2 database was in WAL mode, checkpoint our deletes into
+    // the main file and truncate the log before re-opening immutable.
+    let checkpoint = db.query_row(
+        crate::export::sql::WAL_CHECKPOINT.text(),
+        [],
+        crate::export::sql::Checkpoint::read,
+    )?;
+    if checkpoint.busy != 0 || checkpoint.checkpointed != checkpoint.log {
+        return Err(rusqlite::Error::ToSqlConversionFailure(
+            format!(
+                "v2 scratch wal checkpoint incomplete ({} of {} frames moved)",
+                checkpoint.checkpointed, checkpoint.log
+            )
+            .into(),
+        ));
+    }
     db.close().map_err(|(_, error)| error)?;
     Ok(removed)
 }
@@ -993,12 +1009,12 @@ async fn convert(
     let work = work_dir(dirs);
     create_private_dir(&work)?;
     progress(Step::Exporting);
-    // The orphan repair below writes the database the export reads, which
-    // is this copy when v2 left writes in its -wal file.
-    let v2_db = V2Snapshot::take(&backup.db_path, &work)?;
+    // Read directly from the backup when clean; orphan repair copies into
+    // `work` before mutating so the preserved v2 backup is never modified.
+    let mut v2_db = V2Snapshot::take(&backup.db_path, &work)?;
     let passphrase = fresh_passphrase()?;
     let export_path = work.join(EXPORT_FILE_NAME);
-    let export = ExportRequest {
+    let mut export = ExportRequest {
         v2: V2Dirs {
             config_dir: backup.config_dir.clone(),
             cache_dir: backup.cache_dir.clone(),
@@ -1014,11 +1030,13 @@ async fn convert(
     let exported = match export_checked(&export, &export_path)? {
         Checked::Valid(exported) => exported,
         Checked::Refused(issues) if issues.iter().all(|issue| issue.code == DANGLING_USER_REF) => {
-            orphans_removed = delete_orphan_rows(v2_db.path())
+            let writable = v2_db.ensure_writable_copy(&work)?;
+            orphans_removed = delete_orphan_rows(writable)
                 .map_err(|error| UpgradeError::OrphanRepair(error.to_string()))?;
             if orphans_removed == 0 {
                 return Err(UpgradeError::Invalid(issues));
             }
+            export.db_path = Some(writable.to_owned());
             progress(Step::OrphansRemoved(orphans_removed));
             match export_checked(&export, &export_path)? {
                 Checked::Valid(exported) => exported,

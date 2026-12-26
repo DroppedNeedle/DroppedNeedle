@@ -1875,3 +1875,245 @@ async fn ntfy_and_webhook_refuse_masked_secret_on_origin_change() {
     h2.abort();
     app.stop().await;
 }
+
+/// Verifies notification store error hygiene:
+/// 1. Non-busy DB failure in commit_delivered after HTTP 200 fails with
+///    DELIVERY_COMMIT_FAILED and never re-POSTs duplicate webhooks.
+/// 2. record_failure errors on 404/401 propagate instead of silently dropping
+///    strikes/auto-pause while marking the job TARGET_REFUSED.
+/// 3. jobs.cancel errors during target deletion roll back the transaction so
+///    the target is not deleted while leaving an orphaned live job.
+#[tokio::test]
+async fn deliver_preserves_busy_record_failure_and_avoids_non_busy_spin() {
+    let (port, mock, handle) = start_mock_receiver().await;
+    let app = TestApp::start_configured("notify-hygiene", |c| c.with_test_hooks()).await;
+    let admin = app.login_admin().await;
+    let admin_h = [("authorization", admin.as_str())];
+
+    let (st, _) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/notifications",
+            &admin_h,
+            Some(json!({
+                "enabled": true,
+                "ntfy_server": format!("http://127.0.0.1:{port}"),
+                "ntfy_allow_lan": true,
+                "ntfy_token": "",
+            })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Helper to create an admin webhook target.
+    let create_hook = |name: &'static str, path: &'static str| {
+        let app = &app;
+        async move {
+            let (st, body) = app
+                .call(
+                    "POST",
+                    "/api/v3/admin/notifications",
+                    &admin_h,
+                    Some(json!({
+                        "name": name,
+                        "kind": "webhook",
+                        "url": format!("http://127.0.0.1:{port}{path}"),
+                        "allow_lan": true,
+                        "enabled": true,
+                        "events": {
+                            "approval_waiting": true,
+                            "import_held": false,
+                            "album_upgraded": false
+                        }
+                    })),
+                )
+                .await;
+            assert_eq!(st, StatusCode::CREATED, "{body}");
+            body["id"].as_str().unwrap().to_owned()
+        }
+    };
+
+    let kit = app.state().jobs.scripted().unwrap();
+    let queue = app.state().jobs.queue().clone();
+    let exec_sql = |sql: &'static str| {
+        let db = app.state().library.db.clone();
+        async move {
+            db.write(Lane::Foreground, "test.ddl", move |tx| {
+                tx.execute_batch(sql)?;
+                Ok::<_, DbError>(())
+            })
+            .await
+            .unwrap();
+        }
+    };
+
+    // Case 1: Non-busy error during commit_delivered after HTTP 200 halts retries
+    // with DELIVERY_COMMIT_FAILED and sends only 1 HTTP POST.
+    let commit_id = create_hook("Commit Fail Hook", "/commit-fail").await;
+    exec_sql(
+        "CREATE TRIGGER test_fail_commit_delivered \
+         BEFORE UPDATE OF last_sent_at ON app_notification_targets \
+         WHEN NEW.id = (SELECT id FROM app_notification_targets WHERE name = 'Commit Fail Hook') \
+         BEGIN SELECT RAISE(ABORT, 'simulated commit failure'); END;",
+    )
+    .await;
+
+    mock.set_response(StatusCode::OK, "application/json", None);
+    let sink = app.state().notifications.sink();
+    app.state()
+        .library
+        .db
+        .write(Lane::Foreground, "test.commit_fail", move |tx| {
+            sink.record(
+                tx,
+                NotificationEvent {
+                    kind: NotificationEventKind::ApprovalWaiting,
+                    audience: NotificationAudience::Admins,
+                    dedupe_key: "commit-fail-1".to_owned(),
+                    payload: NotificationPayload::default(),
+                },
+            )
+        })
+        .await
+        .unwrap();
+
+    kit.clock().set(kit.clock().now_ms() + 3_000);
+    queue.wake();
+
+    app.until(
+        "commit failure halts job with DELIVERY_COMMIT_FAILED",
+        || async {
+            let status = queue
+                .latest(NOTIFY_DELIVER_KIND, &commit_id)
+                .await
+                .ok()
+                .flatten()?;
+            (status.state == JobState::Failed).then_some(status)
+        },
+    )
+    .await;
+    let failed_job = queue
+        .latest(NOTIFY_DELIVER_KIND, &commit_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        failed_job.last_error.as_deref(),
+        Some("DELIVERY_COMMIT_FAILED")
+    );
+    assert_eq!(
+        mock.take_posts().len(),
+        1,
+        "non-busy commit error after HTTP 200 must never re-POST duplicate webhooks"
+    );
+    exec_sql("DROP TRIGGER test_fail_commit_delivered;").await;
+    let (st, _) = app
+        .call(
+            "DELETE",
+            &format!("/api/v3/admin/notifications/{commit_id}"),
+            &admin_h,
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+
+    // Case 2: record_failure error on HTTP 404 must not be swallowed into
+    // TARGET_REFUSED while leaving the target enabled.
+    let fail_rec_id = create_hook("Record Fail Hook", "/record-fail").await;
+    exec_sql(
+        "CREATE TRIGGER test_fail_record_failure \
+         BEFORE UPDATE OF consecutive_failures ON app_notification_targets \
+         WHEN NEW.id = (SELECT id FROM app_notification_targets WHERE name = 'Record Fail Hook') \
+         BEGIN SELECT RAISE(ABORT, 'simulated record_failure error'); END;",
+    )
+    .await;
+
+    mock.set_response(StatusCode::NOT_FOUND, "text/plain", None);
+    let sink = app.state().notifications.sink();
+    app.state()
+        .library
+        .db
+        .write(Lane::Foreground, "test.record_fail", move |tx| {
+            sink.record(
+                tx,
+                NotificationEvent {
+                    kind: NotificationEventKind::ApprovalWaiting,
+                    audience: NotificationAudience::Admins,
+                    dedupe_key: "record-fail-1".to_owned(),
+                    payload: NotificationPayload::default(),
+                },
+            )
+        })
+        .await
+        .unwrap();
+
+    kit.clock().set(kit.clock().now_ms() + 3_000);
+    queue.wake();
+
+    app.until(
+        "record_failure error surfaces as STORE_ERROR retry",
+        || async {
+            let status = queue
+                .latest(NOTIFY_DELIVER_KIND, &fail_rec_id)
+                .await
+                .ok()
+                .flatten()?;
+            (status.attempts >= 1 && status.last_error.is_some()).then_some(status)
+        },
+    )
+    .await;
+    let after_err = queue
+        .latest(NOTIFY_DELIVER_KIND, &fail_rec_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        after_err.state,
+        JobState::Queued,
+        "propagated record_failure error must retry rather than silently finishing as TARGET_REFUSED: {after_err:?}"
+    );
+    assert_eq!(
+        after_err.last_error.as_deref(),
+        Some("STORE_ERROR"),
+        "non-busy record_failure error must spend bounded retry attempt: {after_err:?}"
+    );
+    exec_sql("DROP TRIGGER test_fail_record_failure;").await;
+
+    // Case 3: jobs.cancel failure during delete_admin_target must roll back
+    // the transaction rather than deleting the target with a live orphaned job.
+    exec_sql(
+        "CREATE TRIGGER test_fail_job_cancel \
+         BEFORE DELETE ON durable_jobs \
+         BEGIN SELECT RAISE(ABORT, 'simulated cancel failure'); END;",
+    )
+    .await;
+    let (st, _) = app
+        .call(
+            "DELETE",
+            &format!("/api/v3/admin/notifications/{fail_rec_id}"),
+            &admin_h,
+            None,
+        )
+        .await;
+    assert_eq!(
+        st,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "jobs.cancel error must fail target deletion instead of being ignored"
+    );
+    let still_present: i64 = app
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM app_notification_targets WHERE id = ?1",
+            [&fail_rec_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        still_present, 1,
+        "failed jobs.cancel must roll back target deletion"
+    );
+    exec_sql("DROP TRIGGER test_fail_job_cancel;").await;
+
+    handle.abort();
+    app.stop().await;
+}

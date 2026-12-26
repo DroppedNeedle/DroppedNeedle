@@ -179,9 +179,8 @@ impl<R: RemoteReader, T: Transcoder> StreamEngine for Gateway<R, T> {
                 .library
                 .track_for_restricted(&request.user_id, &request.key)
                 .await
-                .map_err(|error| StreamFault::Internal {
-                    cause: error.to_string(),
-                })? {
+                .map_err(db_fault)?
+            {
                 RestrictedTrack::Allowed(file) => Some(Some(file)),
                 RestrictedTrack::Refused => return Err(StreamFault::Refused),
                 RestrictedTrack::NotFound => Some(None),
@@ -543,9 +542,7 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
                             .library
                             .track_by_path_for_restricted(&request.user_id, &path)
                             .await
-                            .map_err(|error| StreamFault::Internal {
-                                cause: error.to_string(),
-                            })?
+                            .map_err(db_fault)?
                         else {
                             drop(file);
                             return Err(StreamFault::Refused);
@@ -680,6 +677,20 @@ async fn catalog_file(
     map_locate(track_id, library.locate_track(track_id).await)
 }
 
+fn db_fault(error: droppedneedle_kernel::db::DbError) -> StreamFault {
+    match error {
+        droppedneedle_kernel::db::DbError::Busy { operation } => {
+            StreamFault::Busy { cause: operation }
+        }
+        droppedneedle_kernel::db::DbError::LaneClosed => StreamFault::Busy {
+            cause: "database closing".to_owned(),
+        },
+        other => StreamFault::Internal {
+            cause: other.to_string(),
+        },
+    }
+}
+
 fn map_locate(
     track_id: &str,
     result: Result<OpenedLocalFile, LocateError>,
@@ -698,6 +709,10 @@ fn map_locate(
                 message: OUTSIDE_MESSAGE.to_owned(),
             })
         }
+        Err(LocateError::Refused(PathRefusal::Unreadable(cause))) => {
+            Err(StreamFault::Internal { cause })
+        }
+        Err(LocateError::Busy(cause)) => Err(StreamFault::Busy { cause }),
         Err(LocateError::Internal(cause)) => Err(StreamFault::Internal { cause }),
     }
 }

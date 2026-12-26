@@ -332,6 +332,7 @@ fn map_fault(fault: StreamFault, source: AudioSource) -> StreamError {
         StreamFault::InvalidInput { message } => StreamError::InvalidInput { message },
         StreamFault::Capacity => StreamError::Capacity,
         StreamFault::Upstream { source, cause } => StreamError::Upstream { source, cause },
+        StreamFault::Busy { cause } => StreamError::Busy { cause },
         StreamFault::Internal { cause } => StreamError::Internal { cause },
     }
 }

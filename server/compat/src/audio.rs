@@ -141,6 +141,7 @@ impl<E: StreamEngine + 'static> GatewayAudio<E> {
 fn backend_error(fault: StreamFault) -> BackendError {
     match fault {
         StreamFault::Capacity => BackendError::full(),
+        StreamFault::Busy { cause } => BackendError::busy(cause),
         StreamFault::NotFound | StreamFault::Refused => {
             BackendError::failed("audio item not found")
         }
@@ -236,6 +237,13 @@ fn jellyfin_fault(fault: StreamFault) -> ByteOutcome {
             429,
             vec![("Retry-After".to_owned(), RETRY_AFTER_SECONDS.to_string())],
         ),
+        StreamFault::Busy { cause } => {
+            tracing::warn!(%cause, "jellyfin audio busy");
+            status(
+                503,
+                vec![("Retry-After".to_owned(), RETRY_AFTER_SECONDS.to_string())],
+            )
+        }
         StreamFault::Upstream { source, cause } => {
             tracing::warn!(source = source.as_str(), %cause, "jellyfin audio upstream failed");
             status(500, Vec::new())

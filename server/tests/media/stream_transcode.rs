@@ -57,6 +57,8 @@ impl Probe {
 struct FakeChild {
     chunks: VecDeque<Vec<u8>>,
     endless: bool,
+    finish_result: Result<(), TranscodeError>,
+    panic_on_finish: bool,
     probe: Probe,
 }
 
@@ -68,8 +70,10 @@ impl FfmpegChild for FakeChild {
         Ok(self.chunks.pop_front())
     }
 
-    async fn finish(&mut self) {
+    async fn finish(&mut self) -> Result<(), TranscodeError> {
         self.probe.finishes.fetch_add(1, Ordering::SeqCst);
+        assert!(!self.panic_on_finish, "simulated transcode pump panic");
+        self.finish_result.clone()
     }
 
     async fn stop(&mut self) {
@@ -81,6 +85,8 @@ impl FfmpegChild for FakeChild {
 struct FakeSpawner {
     script: Vec<Vec<u8>>,
     endless: bool,
+    finish_result: Result<(), TranscodeError>,
+    panic_on_finish: bool,
     probe: Probe,
 }
 
@@ -89,6 +95,34 @@ impl FakeSpawner {
         Self {
             script,
             endless: false,
+            finish_result: Ok(()),
+            panic_on_finish: false,
+            probe,
+        }
+    }
+
+    /// Scripted chunks followed by a scripted `finish()` result.
+    fn with_finish(
+        script: Vec<Vec<u8>>,
+        finish_result: Result<(), TranscodeError>,
+        probe: Probe,
+    ) -> Self {
+        Self {
+            script,
+            endless: false,
+            finish_result,
+            panic_on_finish: false,
+            probe,
+        }
+    }
+
+    /// Scripted chunks followed by a panic in `finish()`.
+    fn panicking(script: Vec<Vec<u8>>, probe: Probe) -> Self {
+        Self {
+            script,
+            endless: false,
+            finish_result: Ok(()),
+            panic_on_finish: true,
             probe,
         }
     }
@@ -98,6 +132,8 @@ impl FakeSpawner {
         Self {
             script: Vec::new(),
             endless: true,
+            finish_result: Ok(()),
+            panic_on_finish: false,
             probe,
         }
     }
@@ -115,6 +151,8 @@ impl FfmpegSpawner for FakeSpawner {
         Ok(FakeChild {
             chunks: self.script.iter().cloned().collect(),
             endless: self.endless,
+            finish_result: self.finish_result.clone(),
+            panic_on_finish: self.panic_on_finish,
             probe: self.probe.clone(),
         })
     }
@@ -733,4 +771,140 @@ async fn killed_child_is_reaped() {
     })
     .await
     .expect("the runtime reaps a dropped child");
+}
+
+/// A nonzero ffmpeg exit after writing stdout chunks must terminate the
+/// stream with an I/O error rather than a clean EOF, even when the 1-slot
+/// chunk channel is full at the moment stdout closes.
+#[cfg(unix)]
+#[tokio::test]
+async fn nonzero_ffmpeg_exit_and_wait_timeout_fail_stream_not_eof() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    // Case 1: process writes one chunk, closes stdout, and exits nonzero while
+    // that chunk still sits unread in the 1-slot channel.
+    let dir = droppedneedle_kernel::test_support::ScratchDir::new("transcode-nonzero")
+        .expect("scratch dir");
+    let script = dir.path().join("fail-after-chunk.sh");
+    std::fs::write(&script, "#!/bin/sh\nprintf 'partial-chunk'\nexit 1\n").expect("script writes");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+        .expect("script chmod");
+
+    let gate = transcode_gate();
+    let service = FfmpegTranscoder::new(ProcessSpawner::with_path(script), Arc::clone(&gate));
+    let mut body = service
+        .stream(source(), &transcode_plan(), "alice", None)
+        .await
+        .expect("stream starts");
+
+    // Wait for pump to finish BEFORE pulling chunk 1 so the 1-slot buffer is
+    // full when child.finish() returns Err.
+    settled(&gate).await;
+
+    let first = body
+        .next()
+        .await
+        .expect("buffered chunk arrives")
+        .expect("chunk 1 is Ok");
+    assert_eq!(first, b"partial-chunk");
+
+    let err = body
+        .next()
+        .await
+        .expect("nonzero ffmpeg exit must fail the stream, never clean EOF")
+        .expect_err("nonzero ffmpeg exit must surface an error");
+    assert!(
+        !err.to_string().contains("nobody read it"),
+        "full 1-slot buffer must not lose the real failure to Idle: {err}"
+    );
+    assert!(
+        body.next().await.is_none(),
+        "stream stays fused after error"
+    );
+    assert_eq!(gate.active(), 0);
+
+    // Case 2: immediate nonzero exit with empty stdout (/bin/false).
+    let false_bin = ["/bin/false", "/usr/bin/false"]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|candidate| candidate.is_file());
+    if let Some(binary) = false_bin {
+        let gate = transcode_gate();
+        let service = FfmpegTranscoder::new(ProcessSpawner::with_path(binary), Arc::clone(&gate));
+        let mut body = service
+            .stream(source(), &transcode_plan(), "alice", None)
+            .await
+            .expect("false process starts");
+        let err = body
+            .next()
+            .await
+            .expect("nonzero exit must not end with clean EOF")
+            .expect_err("nonzero exit must surface an error");
+        assert!(
+            err.to_string().contains("exited with status"),
+            "unexpected error detail: {err}"
+        );
+        assert_eq!(gate.active(), 0);
+    }
+
+    // Case 3: Scripted finish timeout failure with a buffered chunk surfaces
+    // the exact Failed reason after the chunk rather than EOF or Idle.
+    let gate = transcode_gate();
+    let probe = Probe::default();
+    let service = FfmpegTranscoder::new(
+        FakeSpawner::with_finish(
+            vec![b"buffered".to_vec()],
+            Err(TranscodeError::Failed(
+                "timed out waiting for exit".to_owned(),
+            )),
+            probe.clone(),
+        ),
+        Arc::clone(&gate),
+    );
+    let mut body = service
+        .stream(source(), &transcode_plan(), "alice", None)
+        .await
+        .expect("scripted stream starts");
+    settled(&gate).await;
+    assert_eq!(body.next().await.unwrap().unwrap(), b"buffered");
+    let timeout_err = body
+        .next()
+        .await
+        .expect("finish timeout must fail the stream")
+        .expect_err("finish timeout must surface error");
+    assert!(
+        timeout_err
+            .to_string()
+            .contains("timed out waiting for exit"),
+        "expected timeout reason, got: {timeout_err}"
+    );
+    assert_eq!(probe.finishes(), 1);
+    assert_eq!(gate.active(), 0);
+
+    // Case 4: Pump panic drops terminal_tx unsent; consumer receives an
+    // io::Error after buffered chunks, never clean EOF.
+    let gate = transcode_gate();
+    let probe = Probe::default();
+    let service = FfmpegTranscoder::new(
+        FakeSpawner::panicking(vec![b"before-panic".to_vec()], probe.clone()),
+        Arc::clone(&gate),
+    );
+    let mut body = service
+        .stream(source(), &transcode_plan(), "alice", None)
+        .await
+        .expect("panicking stream starts");
+    settled(&gate).await;
+    assert_eq!(body.next().await.unwrap().unwrap(), b"before-panic");
+    let panic_err = body
+        .next()
+        .await
+        .expect("pump panic must fail the stream, never clean EOF")
+        .expect_err("pump panic must surface an error");
+    assert!(
+        panic_err
+            .to_string()
+            .contains("transcode task stopped unexpectedly"),
+        "unexpected panic error: {panic_err}"
+    );
+    assert_eq!(gate.active(), 0);
 }

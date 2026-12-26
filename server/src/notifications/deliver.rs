@@ -10,12 +10,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use droppedneedle_kernel::clock::Clock;
+use droppedneedle_kernel::db::DbError;
 use droppedneedle_kernel::http_client::{
     check_web_url, header_safe_token, is_always_blocked_ip, is_card_feed_lookup_error,
     is_metabrainz_host, is_public_ip, is_public_lookup_error, transport_error,
     url_is_non_public_literal,
 };
-use droppedneedle_kernel::jobs::queue::{JobCtx, JobHandler, KindSpec, Outcome, PAYLOAD_INVALID};
+use droppedneedle_kernel::jobs::queue::{
+    JobCtx, JobError, JobHandler, KindSpec, Outcome, PAYLOAD_INVALID,
+};
 use droppedneedle_kernel::runtime_config::mask::{SaveResolution, resolve_on_save};
 use droppedneedle_kernel::runtime_config::secret_sections::{
     NotificationSettings, normalize_ntfy_server,
@@ -718,6 +721,31 @@ fn outcome_to_test_response(outcome: SendOutcome) -> NotificationTestOutcome {
     }
 }
 
+const DELIVERY_COMMIT_RETRY_DELAYS: [Duration; 2] =
+    [Duration::from_millis(100), Duration::from_millis(250)];
+
+fn map_store_outcome(err: &JobError, ctx: &'static str, target_id: &str) -> Outcome {
+    match err {
+        JobError::LeaseLost => Outcome::Done,
+        JobError::Db(DbError::Busy { .. } | DbError::LaneClosed) => {
+            tracing::warn!(target_id, ctx, %err, "notification store busy; deferring");
+            Outcome::Busy
+        }
+        other => {
+            tracing::warn!(
+                target_id,
+                ctx,
+                %other,
+                "notification store error; retrying with bound"
+            );
+            Outcome::Retry {
+                code: "STORE_ERROR",
+                at: None,
+            }
+        }
+    }
+}
+
 impl JobHandler for NotificationDeliverer {
     fn run(&self, job: JobCtx) -> BoxFuture<'static, Outcome> {
         let this = self.clone();
@@ -750,7 +778,13 @@ impl JobHandler for NotificationDeliverer {
             let batch = match this.store.load_delivery_batch(&target_id, now_ms).await {
                 Ok(Some(batch)) => batch,
                 Ok(None) => return Outcome::Done,
-                Err(_) => return Outcome::Busy,
+                Err(err) => {
+                    return map_store_outcome(
+                        &JobError::Db(err),
+                        "load_delivery_batch",
+                        &target_id,
+                    );
+                }
             };
             if !batch.target.enabled || batch.rows.is_empty() {
                 return Outcome::Done;
@@ -762,7 +796,7 @@ impl JobHandler for NotificationDeliverer {
                 if now_ms < earliest {
                     return match this.store.continue_job_at(job, &target_id, earliest).await {
                         Ok(()) => Outcome::Done,
-                        Err(_) => Outcome::Busy,
+                        Err(err) => map_store_outcome(&err, "continue_job_at", &target_id),
                     };
                 }
             }
@@ -779,7 +813,7 @@ impl JobHandler for NotificationDeliverer {
             if let Some(until) = this.rests.until(&rest_key, now_ms) {
                 return match this.store.continue_job_at(job, &target_id, until).await {
                     Ok(()) => Outcome::Done,
-                    Err(_) => Outcome::Busy,
+                    Err(err) => map_store_outcome(&err, "continue_job_at", &target_id),
                 };
             }
 
@@ -797,20 +831,55 @@ impl JobHandler for NotificationDeliverer {
             match this.deliver_batch(&batch.target, &settings, &decoded).await {
                 SendOutcome::Delivered => {
                     this.rests.clear(&rest_key);
-                    match this
-                        .store
-                        .commit_delivered(job, &target_id, row_ids, this.clock.now_ms())
-                        .await
-                    {
-                        Ok(()) => Outcome::Done,
-                        Err(_) => Outcome::Busy,
+                    let mut attempt = 0;
+                    loop {
+                        match this
+                            .store
+                            .commit_delivered(
+                                job.clone(),
+                                &target_id,
+                                row_ids.clone(),
+                                this.clock.now_ms(),
+                            )
+                            .await
+                        {
+                            Ok(()) | Err(JobError::LeaseLost) => return Outcome::Done,
+                            Err(JobError::Db(DbError::Busy { .. }))
+                                if attempt < DELIVERY_COMMIT_RETRY_DELAYS.len() =>
+                            {
+                                let delay = DELIVERY_COMMIT_RETRY_DELAYS[attempt];
+                                attempt += 1;
+                                tracing::warn!(
+                                    target_id,
+                                    attempt,
+                                    "notification delivery commit busy; retrying in place"
+                                );
+                                tokio::select! {
+                                    () = job.token().cancelled() => return Outcome::Busy,
+                                    () = tokio::time::sleep(delay) => {}
+                                }
+                            }
+                            Err(err @ JobError::Db(DbError::Busy { .. } | DbError::LaneClosed)) => {
+                                return map_store_outcome(&err, "commit_delivered", &target_id);
+                            }
+                            Err(err) => {
+                                tracing::error!(
+                                    target_id,
+                                    %err,
+                                    "notification delivered remotely but commit failed; halting retries to prevent duplicate delivery"
+                                );
+                                return Outcome::Fail {
+                                    code: "DELIVERY_COMMIT_FAILED",
+                                };
+                            }
+                        }
                     }
                 }
                 SendOutcome::RateLimited { retry_after_secs } => {
                     let until = this
                         .rests
                         .wait(rest_key, this.clock.now_ms(), retry_after_secs);
-                    let paused = this
+                    let paused = match this
                         .store
                         .record_failure(
                             &target_id,
@@ -820,7 +889,16 @@ impl JobHandler for NotificationDeliverer {
                             false,
                         )
                         .await
-                        .unwrap_or(false);
+                    {
+                        Ok(paused) => paused,
+                        Err(err) => {
+                            return map_store_outcome(
+                                &JobError::Db(err),
+                                "record_failure",
+                                &target_id,
+                            );
+                        }
+                    };
                     if paused {
                         return Outcome::Fail {
                             code: "AUTO_DISABLED",
@@ -828,7 +906,7 @@ impl JobHandler for NotificationDeliverer {
                     }
                     match this.store.continue_job_at(job, &target_id, until).await {
                         Ok(()) => Outcome::Done,
-                        Err(_) => Outcome::Busy,
+                        Err(err) => map_store_outcome(&err, "continue_job_at", &target_id),
                     }
                 }
                 SendOutcome::PayloadRefused => {
@@ -838,7 +916,7 @@ impl JobHandler for NotificationDeliverer {
                         .await
                     {
                         Ok(()) => Outcome::Done,
-                        Err(_) => Outcome::Busy,
+                        Err(err) => map_store_outcome(&err, "drop_refused_batch", &target_id),
                     }
                 }
                 SendOutcome::AuthRefused => {
@@ -846,7 +924,7 @@ impl JobHandler for NotificationDeliverer {
                         .unwrap_or(u32::MAX)
                         .saturating_add(1);
                     let pause = next_strikes >= AUTH_PAUSE_STRIKES;
-                    let _ = this
+                    if let Err(err) = this
                         .store
                         .record_failure(
                             &target_id,
@@ -855,7 +933,10 @@ impl JobHandler for NotificationDeliverer {
                             true,
                             pause,
                         )
-                        .await;
+                        .await
+                    {
+                        return map_store_outcome(&JobError::Db(err), "record_failure", &target_id);
+                    }
                     Outcome::Fail {
                         code: "AUTH_REFUSED",
                     }
@@ -864,7 +945,7 @@ impl JobHandler for NotificationDeliverer {
                     code,
                     pause_immediately,
                 } => {
-                    let _ = this
+                    if let Err(err) = this
                         .store
                         .record_failure(
                             &target_id,
@@ -873,13 +954,16 @@ impl JobHandler for NotificationDeliverer {
                             true,
                             pause_immediately,
                         )
-                        .await;
+                        .await
+                    {
+                        return map_store_outcome(&JobError::Db(err), "record_failure", &target_id);
+                    }
                     Outcome::Fail {
                         code: "TARGET_REFUSED",
                     }
                 }
                 SendOutcome::Transient => {
-                    let paused = this
+                    let paused = match this
                         .store
                         .record_failure(
                             &target_id,
@@ -889,7 +973,16 @@ impl JobHandler for NotificationDeliverer {
                             false,
                         )
                         .await
-                        .unwrap_or(false);
+                    {
+                        Ok(paused) => paused,
+                        Err(err) => {
+                            return map_store_outcome(
+                                &JobError::Db(err),
+                                "record_failure",
+                                &target_id,
+                            );
+                        }
+                    };
                     if paused {
                         return Outcome::Fail {
                             code: "AUTO_DISABLED",
@@ -987,5 +1080,48 @@ mod tests {
         assert_eq!(until2, 10_000 + 3_600_000);
         rests.forget_all_ntfy();
         assert_eq!(rests.until(&key, 10_000), None);
+    }
+
+    #[test]
+    fn map_store_outcome_distinguishes_lease_lost_busy_and_non_busy() {
+        assert_eq!(
+            map_store_outcome(&JobError::LeaseLost, "ctx", "t1"),
+            Outcome::Done
+        );
+        assert_eq!(
+            map_store_outcome(
+                &JobError::Db(DbError::Busy {
+                    operation: "op".to_owned()
+                }),
+                "ctx",
+                "t1",
+            ),
+            Outcome::Busy
+        );
+        assert_eq!(
+            map_store_outcome(&JobError::Db(DbError::LaneClosed), "ctx", "t1"),
+            Outcome::Busy
+        );
+        assert_eq!(
+            map_store_outcome(&JobError::Payload, "ctx", "t1"),
+            Outcome::Retry {
+                code: "STORE_ERROR",
+                at: None,
+            }
+        );
+        assert_eq!(
+            map_store_outcome(
+                &JobError::Db(DbError::WriteFailed {
+                    operation: "op".to_owned(),
+                    cause: "constraint".to_owned(),
+                }),
+                "ctx",
+                "t1",
+            ),
+            Outcome::Retry {
+                code: "STORE_ERROR",
+                at: None,
+            }
+        );
     }
 }
