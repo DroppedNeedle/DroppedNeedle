@@ -11,6 +11,11 @@
 //! go in stays where it is, as an entry of the held list that belongs to no
 //! user, only admins see, and never expires.
 //!
+//! A folder that is not one album (nothing identifies it, some of its songs
+//! are tagged with another album than the one found, or it holds over 60
+//! audio files) runs as one item per album tag and album artist. Its
+//! untagged files are held together and its sidecars stay.
+//!
 //! The albums waiting are drop import's own item rows, which this loop is
 //! the one reader of: a wait on MusicBrainz, AcoustID, the library or a
 //! scan leaves them queued and spends no try. Before each album the folder

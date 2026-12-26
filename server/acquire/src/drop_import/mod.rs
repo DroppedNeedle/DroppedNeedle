@@ -64,7 +64,7 @@ use droppedneedle_kernel::events::{
 
 /// Most files one upload may carry.
 pub const MAX_FILES_PER_DROP: usize = 25;
-/// More audio than this in one folder is not one album.
+/// More audio than this under one album is not one album.
 const MAX_FILES_PER_UNIT: usize = 60;
 /// Jobs listed per page.
 const LIST_LIMIT: i64 = 50;
@@ -81,7 +81,7 @@ enum Ran {
 /// How one album of the import folder's run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FolderRun {
-    /// Its outcome is recorded.
+    /// Its outcome is recorded, or it was split into albums still to run.
     Done,
     /// It waits on something of its own (an earlier publish of it still
     /// being recovered): it stays queued and the albums after it go on.
@@ -1051,6 +1051,11 @@ impl DropImports {
             return FolderRun::Done;
         }
         if landing.audio.len() > MAX_FILES_PER_UNIT {
+            if already.is_empty()
+                && let Some(run) = self.split_folder(folder, &item, &landing).await
+            {
+                return run;
+            }
             let specifics = format!("It has {} audio files.", landing.audio.len());
             self.folder_wait(
                 &job,
@@ -1065,6 +1070,12 @@ impl DropImports {
         }
         match identify::identify(library.as_ref(), &landing, &name).await {
             Outcome::Matched(summary) => {
+                if already.is_empty()
+                    && identify::holds_another_album(&landing, &summary)
+                    && let Some(run) = self.split_folder(folder, &item, &landing).await
+                {
+                    return run;
+                }
                 let organised = self
                     .organise(&job, item, library.as_ref(), &landing, &summary, false)
                     .await;
@@ -1073,6 +1084,12 @@ impl DropImports {
             Outcome::Review { reason, .. }
                 if identify::places_local(library.as_ref(), &landing, reason).await =>
             {
+                if already.is_empty()
+                    && identify::local_only(&landing, &name).is_err()
+                    && let Some(run) = self.split_folder(folder, &item, &landing).await
+                {
+                    return run;
+                }
                 let organised = self
                     .place_local(&job, item, library.as_ref(), &landing, &name)
                     .await;
@@ -1104,6 +1121,38 @@ impl DropImports {
             Outcome::Closed => return FolderRun::Stopped,
         }
         FolderRun::Done
+    }
+
+    /// Queue a folder that is not one album as one item for each album its
+    /// files' tags name, each then run as a folder of its own. `None` when
+    /// the tags do not tell its files apart.
+    async fn split_folder(
+        &self,
+        folder: &Path,
+        item: &ItemRecord,
+        landing: &Landing,
+    ) -> Option<FolderRun> {
+        let parts: Vec<Vec<String>> = identify::parts_by_album(landing)?
+            .into_iter()
+            .map(|files| {
+                files
+                    .into_iter()
+                    .map(|path| rel_below(folder, path))
+                    .collect()
+            })
+            .collect();
+        tracing::info!(
+            item_id = item.id,
+            albums = parts.len(),
+            "import folder: a folder of several albums is split"
+        );
+        match self.store.split_folder_item(item, parts).await {
+            Ok(()) => Some(FolderRun::Done),
+            Err(error) => {
+                tracing::warn!(item_id = item.id, %error, "import folder: a folder of several albums not split");
+                Some(FolderRun::Waits)
+            }
+        }
     }
 
     /// An import-folder album all of whose files a publish already put in
@@ -1284,7 +1333,7 @@ impl DropImports {
             };
         };
         let folder = PathBuf::from(&job.staging_dir);
-        let (origin, sidecars) = batch_origin(job, &item).await;
+        let (origin, sidecars) = batch_origin(&self.store, job, &item).await;
         let batch = intake::IntakeBatch {
             files: landing
                 .audio
@@ -1543,7 +1592,7 @@ impl DropImports {
             release_group_mbid: None,
             ..item
         };
-        let (origin, sidecars) = batch_origin(job, &item).await;
+        let (origin, sidecars) = batch_origin(&self.store, job, &item).await;
         let batch = intake::IntakeBatch {
             files: landing
                 .audio
@@ -2224,8 +2273,10 @@ fn unreadable_fates(landing: &Landing, from_folder: bool) -> Vec<Fate> {
 }
 
 /// Where an item's files come from for the intake, with the import
-/// folder's sidecars beside them.
+/// folder's sidecars beside them. A folder split into several albums keeps
+/// its sidecars: nothing says which album one belongs to.
 async fn batch_origin(
+    store: &DropStore,
     job: &JobRecord,
     item: &ItemRecord,
 ) -> (intake::Origin, Vec<intake::SidecarFile>) {
@@ -2238,11 +2289,18 @@ async fn batch_origin(
         );
     }
     let folder = PathBuf::from(&job.staging_dir);
+    let shared = store.shares_folder(item.id).await.unwrap_or_else(|error| {
+        tracing::warn!(item_id = item.id, %error, "import folder: whether the folder was split does not read; its sidecars stay");
+        true
+    });
     let (root, album) = (folder.clone(), item.folder_name.clone());
-    let found =
+    let found = if shared {
+        Vec::new()
+    } else {
         tokio::task::spawn_blocking(move || crate::import_folder::walk::sidecars(&root, &album))
             .await
-            .unwrap_or_default();
+            .unwrap_or_default()
+    };
     (
         intake::Origin::Folder {
             drop_item_id: item.id,

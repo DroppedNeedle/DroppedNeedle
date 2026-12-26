@@ -335,6 +335,53 @@ impl DropStore {
             .map_err(write_error)
     }
 
+    /// Queue import-folder item `item`, still to run, as one item for each
+    /// of `parts` (its files, below the folder), in one transaction: it
+    /// keeps the first part, and the others follow it.
+    pub async fn split_folder_item(
+        &self,
+        item: &ItemRecord,
+        parts: Vec<Vec<String>>,
+    ) -> Result<(), StoreError> {
+        let item = item.clone();
+        let clock = self.db.clock().clone();
+        self.db
+            .write_background("drop_import.split_folder_item", move |tx| {
+                let at = clock.now_ms();
+                for (index, files) in parts.iter().enumerate() {
+                    let total = i64::try_from(files.len()).unwrap_or(i64::MAX);
+                    let files = serde_json::to_string(files).unwrap_or_else(|_| "[]".to_owned());
+                    if index == 0 {
+                        tx.execute(sql::KEEP_FILES.text(), params![item.id, total, files, at])?;
+                    } else {
+                        tx.execute(
+                            sql::INSERT_ITEM.text(),
+                            params![item.job_id, item.folder_name, total, files, at],
+                        )?;
+                    }
+                }
+                Ok(())
+            })
+            .await
+            .map_err(write_error)
+    }
+
+    /// Whether `item_id`'s folder was queued as several items, so its other
+    /// files (covers, cue sheets) belong to none of them in particular.
+    pub async fn shares_folder(&self, item_id: i64) -> Result<bool, StoreError> {
+        self.db
+            .db()
+            .read("drop_import.shares_folder", move |conn| {
+                Ok(
+                    conn.query_row(sql::SHARES_FOLDER.text(), params![item_id], |row| {
+                        row.get(0)
+                    })?,
+                )
+            })
+            .await
+            .map_err(read_error)
+    }
+
     /// Claim a review item for a person's match: `needs_review` to
     /// `processing`, so a second click or a discard cannot race it.
     pub async fn claim_review(&self, item_id: i64) -> Result<bool, StoreError> {
