@@ -3,7 +3,7 @@ import { page } from 'vitest/browser';
 
 import { playerStore } from '$lib/features/player/state/player.svelte';
 import { authStore } from '$lib/stores/authStore.svelte';
-import { fakeApi } from '$lib/test/api';
+import { apiError, fakeApi } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import { dragSeekBar, expectSeekNear, playSeekableTrack, seekBar } from '$lib/test/seekBar';
 import { recordLook } from './recordLook.svelte';
@@ -28,6 +28,7 @@ describe('the Listening Room deck', () => {
 			'GET /api/v3/library/tracks/{id}/loudness': {},
 			'GET /api/v3/library/tracks/{id}/lyrics': { is_synced: false, lines: [], text: '' },
 			'GET /api/v3/library/tracks': { total: 0, next: null, items: [] },
+			'GET /api/v3/library/tracks/{id}': apiError(404, 'NOT_FOUND'),
 			'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} }
 		});
 		await playSeekableTrack();

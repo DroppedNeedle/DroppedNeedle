@@ -179,11 +179,14 @@ describe('an album on the server, for a person whose adds wait', () => {
 
 describe('local album page track menu', () => {
 	it('hides the button and omits the menu Download item when restricted', async () => {
-		expect.assertions(6);
+		expect.assertions(7);
 		fakeLibrary({ downloadAllowed: false });
 		await renderWithQuery(LocalAlbumPage, { albumId: album.id });
 
 		await expect.element(page.getByText('Unmatched Song')).toBeVisible();
+		await expect
+			.element(page.getByRole('link', { name: 'Electronic' }))
+			.toHaveAttribute('href', '/genre?name=Electronic');
 		await expect
 			.element(page.getByRole('button', { name: /Download album/ }))
 			.not.toBeInTheDocument();

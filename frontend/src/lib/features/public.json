@@ -87,6 +87,7 @@
 	"genre": [
 		"components/GenreAlbumCard.svelte",
 		"components/GenreGrid.svelte",
+		"components/GenreLinks.svelte",
 		"components/GenreTile.svelte"
 	],
 	"health": ["components/problemText.ts", "queries/problems.svelte.ts"],
@@ -182,6 +183,7 @@
 		"components/LyricsPanel.svelte",
 		"components/NowPlayingIndicator.svelte",
 		"components/NowPlayingWidget.svelte",
+		"components/PlayerGenre.svelte",
 		"components/PlayerTrackMarks.svelte",
 		"components/QueueRows.svelte",
 		"playback/audioElement.ts",

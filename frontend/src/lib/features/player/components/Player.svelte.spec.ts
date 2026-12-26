@@ -17,7 +17,7 @@ import { toAuthUser } from '$lib/features/auth/queries/types';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { HomeQueryKeyFactory } from '$lib/queries/featureKeys';
 import { queryClient, setQueryDataWithPersister } from '$lib/queries/QueryClient';
-import { fakeApi, type FakeApi } from '$lib/test/api';
+import { apiError, fakeApi, type FakeApi } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import { dragSeekBar, expectSeekNear, playSeekableTrack, seekBar } from '$lib/test/seekBar';
 import Player from './Player.svelte';
@@ -142,6 +142,7 @@ describe("the player bar's Repeat", () => {
 			'GET /api/v3/library/tracks/{id}/lyrics': { is_synced: false, lines: [], text: '' },
 			'GET /api/v3/me/section-prefs': { pages: {} },
 			'GET /api/v3/library/tracks': { total: 0, next: null, items: [] },
+			'GET /api/v3/library/tracks/{id}': apiError(404, 'NOT_FOUND'),
 			'PUT /api/v3/me/play-queue': { changed_at: 1 },
 			'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} }
 		});
@@ -230,6 +231,7 @@ describe('a station in the player bar', () => {
 			'GET /api/v3/me/section-prefs': { pages: {} },
 			'GET /api/v3/library/tracks/{id}/loudness': {},
 			'GET /api/v3/library/tracks': { total: 0, next: null, items: [] },
+			'GET /api/v3/library/tracks/{id}': apiError(404, 'NOT_FOUND'),
 			'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} },
 			'POST /api/v3/discover/radio/plan': { title: 'Radio', tracks: [owned(1), owned(2)] },
 			'POST /api/v3/requests/albums': {
@@ -447,6 +449,7 @@ describe('local album artwork in the player bar', () => {
 			'GET /api/v3/me/section-prefs': { pages: {} },
 			'GET /api/v3/library/tracks/{id}/loudness': {},
 			'GET /api/v3/library/tracks': { total: 0, next: null, items: [] },
+			'GET /api/v3/library/tracks/{id}': apiError(404, 'NOT_FOUND'),
 			'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} }
 		});
 	});
@@ -515,6 +518,7 @@ describe('the player bar opens the Listening Room', () => {
 			}
 		},
 		'GET /api/v3/library/tracks': { total: 0, next: null, items: [] },
+		'GET /api/v3/library/tracks/{id}': apiError(404, 'NOT_FOUND'),
 		'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} }
 	});
 

@@ -6,7 +6,7 @@
 -->
 <script lang="ts">
 	import { playerStore } from '$lib/features/player/state/player.svelte';
-	import { libraryTrackId } from '$lib/features/player/state/skipByRating.svelte';
+	import { playingTrackId } from '$lib/features/player/state/playingTrack';
 	import { getTrackFavoriteQuery } from '$lib/features/player/queries/favoriteTrack.svelte';
 	import FavoriteHeart from '$lib/features/library/components/FavoriteHeart.svelte';
 	import { createSetFavoriteMutation } from '$lib/features/library/queries/FavoriteMutations.svelte';
@@ -27,12 +27,7 @@
 
 	let { stars = true, alwaysStars = false, class: className = '' }: Props = $props();
 
-	const trackId = $derived.by(() => {
-		const np = playerStore.nowPlaying;
-		const item = playerStore.currentQueueItem;
-		if (item && item.trackSourceId === np?.trackSourceId) return libraryTrackId(item);
-		return np?.sourceType === 'local' ? (np.trackSourceId ?? null) : null;
-	});
+	const trackId = $derived(playingTrackId());
 	const title = $derived(playerStore.nowPlaying?.trackName ?? 'This track');
 
 	const favoriteQuery = getTrackFavoriteQuery(() => trackId);

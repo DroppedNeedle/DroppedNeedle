@@ -35,6 +35,7 @@
 	import YouTubeIcon from '$lib/media/icons/YouTubeIcon.svelte';
 	import PlayerDrawer from '$lib/features/player/components/PlayerDrawer.svelte';
 	import AudioQualityBadge from '$lib/features/player/components/AudioQualityBadge.svelte';
+	import PlayerGenre from '$lib/features/player/components/PlayerGenre.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
@@ -497,6 +498,7 @@
 										compact
 									/>
 								{/if}
+								<PlayerGenre />
 								{#if scrobbleManager.enabled && scrobbleManager.status !== 'idle'}
 									<span class="tooltip tooltip-top" data-tip={scrobbleManager.tooltip}>
 										{#if scrobbleManager.status === 'scrobbled'}

@@ -13,6 +13,7 @@
 	import { scrobbleManager } from '$lib/features/player/state/scrobble.svelte';
 	import LyricsPanel from '$lib/features/player/components/LyricsPanel.svelte';
 	import AudioQualityBadge from '$lib/features/player/components/AudioQualityBadge.svelte';
+	import PlayerGenre from '$lib/features/player/components/PlayerGenre.svelte';
 	import { formatDurationSec } from '$lib/utils/formatting';
 	import PlayerTrackMarks from '$lib/features/player/components/PlayerTrackMarks.svelte';
 	import DeckPlate from '$lib/features/library/components/local/DeckPlate.svelte';
@@ -543,6 +544,7 @@
 											compact
 										/>
 									{/if}
+									<PlayerGenre />
 									{#if scrobbleManager.enabled && scrobbleManager.status !== 'idle'}
 										<div class="tooltip tooltip-top" data-tip={scrobbleManager.tooltip}>
 											{#if scrobbleManager.status === 'scrobbled'}

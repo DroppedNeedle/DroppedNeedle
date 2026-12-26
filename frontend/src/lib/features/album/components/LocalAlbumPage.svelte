@@ -53,11 +53,13 @@
 		createSetRatingMutation
 	} from '$lib/features/library/queries/ratings.svelte';
 	import FavoriteHeart from '$lib/features/library/components/FavoriteHeart.svelte';
+	import GenreLinks from '$lib/features/genre/components/GenreLinks.svelte';
 	import AlbumPlaceActions from './AlbumPlaceActions.svelte';
 	import PlaceMark from './PlaceMark.svelte';
 	import { mayPlay } from '$lib/features/library/state/place';
 	import { createSetFavoriteMutation } from '$lib/features/library/queries/FavoriteMutations.svelte';
 	import { getDownloadAccessQuery } from '$lib/features/album/queries/DownloadAccessQuery.svelte';
+	import { albumGenres } from '../state/albumGenres';
 	import { createTrackPopularity } from '../state/trackPopularity.svelte';
 	import TrackPopularityLegend from '$lib/media/TrackPopularityLegend.svelte';
 	import {
@@ -107,6 +109,7 @@
 	const tracksQuery = getLibraryAlbumTracksQuery(() => albumId);
 	const album = $derived(albumQuery.data);
 	const tracks = $derived(tracksQuery.data?.items ?? []);
+	const genres = $derived(albumGenres(tracks));
 	const popularity = createTrackPopularity(() => tracks.map((track) => track.recording_mbid));
 	// The track count is over files in the library: none means nothing to play.
 	const hasFiles = $derived((album?.track_count ?? 0) > 0);
@@ -438,6 +441,10 @@
 				{#if hasFiles && formatLabel}
 					<span class="opacity-50" aria-hidden="true">•</span>
 					<span>{formatLabel}</span>
+				{/if}
+				{#if genres.length > 0}
+					<span class="opacity-50" aria-hidden="true">•</span>
+					<GenreLinks {genres} />
 				{/if}
 				<span class="flex items-center">
 					<RatingStars

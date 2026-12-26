@@ -288,6 +288,23 @@ fn album_artist(track: &ViewTrack) -> &str {
         .unwrap_or(&track.artist_name)
 }
 
+/// The genre most of the songs are tagged with first, the earlier song's when
+/// two are level; empty when none has one.
+fn genre<'a>(tracks: &[(usize, &'a ViewTrack)]) -> &'a str {
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for name in tracks.iter().filter_map(|(_, track)| track.genres.first()) {
+        match counts.iter_mut().find(|(seen, _)| seen == name) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((name, 1)),
+        }
+    }
+    counts
+        .iter()
+        .rev()
+        .max_by_key(|(_, count)| *count)
+        .map_or("", |(name, _)| name)
+}
+
 /// The non-empty parts joined with a middle dot.
 fn joined(parts: &[&str]) -> String {
     parts
@@ -320,6 +337,7 @@ fn preview_tags(
             joined(&[
                 "Song",
                 first.map_or("", |track| track.artist_name.as_str()),
+                genre(tracks),
                 &first
                     .and_then(|track| clock(track.duration_seconds))
                     .unwrap_or_default(),
@@ -327,7 +345,12 @@ fn preview_tags(
         ),
         Some(ShareKind::Album) => (
             "music.album",
-            joined(&["Album", first.map_or("", album_artist), &year]),
+            joined(&[
+                "Album",
+                first.map_or("", album_artist),
+                &year,
+                genre(tracks),
+            ]),
         ),
         Some(ShareKind::Playlist) => ("music.playlist", joined(&["Playlist", &count, &length])),
         None => ("website", joined(&[&count, &length])),
@@ -429,12 +452,16 @@ pub(super) fn render(
             "song",
             joined(&[
                 "Song",
+                genre(tracks),
                 &first
                     .and_then(|track| clock(track.duration_seconds))
                     .unwrap_or_default(),
             ]),
         ),
-        Some(ShareKind::Album) => ("album", joined(&["Album", &year, &count, &length])),
+        Some(ShareKind::Album) => (
+            "album",
+            joined(&["Album", &year, genre(tracks), &count, &length]),
+        ),
         Some(ShareKind::Playlist) => ("playlist", joined(&["Playlist", &count, &length])),
         None => ("songs", joined(&[&count, &length])),
     };

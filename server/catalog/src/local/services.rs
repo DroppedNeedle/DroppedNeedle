@@ -719,6 +719,20 @@ pub(super) async fn favorites_for(
         .map_err(LibraryFailure::from)
 }
 
+/// The track `id` names now, over an alias. Unknown and unplayable tracks
+/// are 404.
+pub async fn track(
+    deps: &LibraryDeps,
+    view: &LibraryView,
+    id: &str,
+) -> Result<TrackView, LibraryFailure> {
+    let record = deps.catalog.get_track(id).await?;
+    track_views(deps, view, record.into_iter().collect())
+        .await?
+        .pop()
+        .ok_or(LibraryFailure::NotFound)
+}
+
 /// Track records as the caller sees them, in order: each with whether the
 /// caller favorited it, whether its album's cover is known missing and
 /// where that album stands in their library.
