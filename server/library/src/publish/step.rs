@@ -122,9 +122,14 @@ pub(super) enum Advanced {
     /// unwound.
     CommitRefused(PublishError),
     /// Committed in this run; `pending` when some cleanup stays pending.
-    Committed { pending: bool },
-    /// Found committed, verified, and cleaned up.
-    CleanupFinished,
+    /// `rescan_roots` lists roots whose watcher digest was not patched.
+    Committed {
+        pending: bool,
+        rescan_roots: BTreeSet<String>,
+    },
+    /// Found committed, verified, and cleaned up. `rescan_roots` lists roots
+    /// whose watcher digest was not patched.
+    CleanupFinished { rescan_roots: BTreeSet<String> },
     /// Found committed and verified, but some cleanup rows remain pending.
     CleanupPending,
 }
@@ -1369,10 +1374,17 @@ impl Run<'_> {
                 true
             }
         };
-        if !pending {
-            self.sync_watcher_after_cleanup(bundle_id, Some(plan));
-        }
-        Ok(Advanced::Committed { pending })
+        let rescan_roots = if pending {
+            self.rows(bundle_id)
+                .map(|rows| roots_of_rows(&rows))
+                .unwrap_or_else(|_| crate::wiring::bundle_roots(plan).into_iter().collect())
+        } else {
+            self.sync_watcher_after_cleanup(bundle_id, Some(plan))
+        };
+        Ok(Advanced::Committed {
+            pending,
+            rescan_roots,
+        })
     }
 
     /// Run one row's step. `Some` when the row was refused.
@@ -1743,6 +1755,8 @@ impl Run<'_> {
                 placed_stat: None,
                 placed_file_stat: None,
                 sync_stat: false,
+                source_fresh: item
+                    .is_some_and(super::planner::PlanItem::source_stat_matches_scanned),
                 refreshed_meta: None,
                 sealed: item.and_then(|item| item.commit_seal()),
                 identity: item.filter(|_| adopted).map(|item| item.identity.clone()),
@@ -2000,34 +2014,58 @@ impl Run<'_> {
         if pending {
             Ok(Advanced::CleanupPending)
         } else {
-            self.sync_watcher_after_cleanup(bundle_id, plan);
-            Ok(Advanced::CleanupFinished)
+            let rescan_roots = self.sync_watcher_after_cleanup(bundle_id, plan);
+            Ok(Advanced::CleanupFinished { rescan_roots })
         }
     }
 
     /// Re-digest every folder touched by `bundle_id` strictly after cleanup
     /// has settled (`pending == false`), patch `library_folder_digests` for
     /// already-baselined roots, and push the live patch to `WatcherSync`.
-    /// Skipped for non-`from_match` tag-editing bundles (user tag edits, undos,
-    /// writes over unscanned outside edits) whose `stat_revision` was left
-    /// stale so the watcher still triggers a scan for re-identification.
-    /// Never fails an already-committed publish.
-    fn sync_watcher_after_cleanup(&self, bundle_id: &str, plan: Option<&PlanBundle>) {
-        let Ok(rows) = self.rows(bundle_id) else {
-            return;
-        };
-        if plan.is_some_and(|plan| plan.added.is_some())
-            || rows.iter().any(|journal| journal.kind == JournalKind::Add)
-        {
-            return;
-        }
-        let needs_rescan_for_identify = !plan.is_some_and(|plan| plan.from_match)
-            && rows.iter().any(|journal| {
-                journal.kind == JournalKind::Audio
-                    && journal.source_sha256.as_deref() != Some(journal.staged_sha256.as_str())
+    /// Skipped for added files and bundles containing any unsynced non-adopted
+    /// audio row (manual tag edits, undos, writes over externally edited
+    /// sources, pre-upgrade plans, or missing plans), returning the touched
+    /// roots so callers can schedule a follow-up scan. Never fails an
+    /// already-committed publish.
+    fn sync_watcher_after_cleanup(
+        &self,
+        bundle_id: &str,
+        plan: Option<&PlanBundle>,
+    ) -> BTreeSet<String> {
+        let Ok((rows, unsynced)) = long_read(self.db, "publish.watcher_sync_check", |conn| {
+            let rows = JournalStore::new(conn).bundle(bundle_id)?;
+            if plan.is_some_and(|plan| plan.added.is_some())
+                || rows.iter().any(|journal| journal.kind == JournalKind::Add)
+                || super::planner::bundle_has_unsynced_audio(plan, &rows)
+            {
+                return Ok::<_, PublishError>((rows, true));
+            }
+            let has_non_adopted_audio = rows.iter().any(|journal| {
+                journal.kind == JournalKind::Audio && journal.commit_as != Some(MgmtState::Imported)
             });
-        if needs_rescan_for_identify {
-            return;
+            let empty_stat = if has_non_adopted_audio {
+                match super::planner::any_audio_track_has_empty_stat(conn, &rows) {
+                    Ok(empty) => empty,
+                    Err(error) => {
+                        tracing::warn!(
+                            bundle_id,
+                            %error,
+                            "post-cleanup track stat check failed; skipping watcher digest patch"
+                        );
+                        true
+                    }
+                }
+            } else {
+                false
+            };
+            Ok((rows, empty_stat))
+        }) else {
+            return plan
+                .map(|plan| crate::wiring::bundle_roots(plan).into_iter().collect())
+                .unwrap_or_default();
+        };
+        if unsynced {
+            return roots_of_rows(&rows);
         }
         let mut touched: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for journal in &rows {
@@ -2091,6 +2129,7 @@ impl Run<'_> {
             self.watcher_sync
                 .push(crate::scan::watcher::FolderDigestPatch { root_id, updates });
         }
+        BTreeSet::new()
     }
 
     /// Post-commit cleanup, row by row: `Cleaned`, or `CleanupPending` for
@@ -2721,4 +2760,16 @@ fn add_dir_and_ancestors(dirs: &mut BTreeSet<String>, rel_dir: &str) {
         }
     }
     dirs.insert(".".to_owned());
+}
+
+/// Every library root named as a source or destination by `rows`.
+fn roots_of_rows(rows: &[FileJournal]) -> BTreeSet<String> {
+    let mut roots = BTreeSet::new();
+    for journal in rows {
+        roots.insert(journal.dest_root.clone());
+        if let Some((root, _)) = &journal.source {
+            roots.insert(root.clone());
+        }
+    }
+    roots
 }

@@ -120,6 +120,23 @@ pub(crate) fn carry_forward_stat(
     Ok(moved)
 }
 
+/// Delete a track's sound analysis and materialized curated sound tags at
+/// `stat_revision` inside the caller's transaction when a publish cannot
+/// verify the audio stayed byte-identical and the placed file landed on the
+/// same stat revision.
+pub(crate) fn invalidate_stat(
+    conn: &rusqlite::Connection,
+    track_id: &str,
+    stat_revision: &str,
+) -> rusqlite::Result<usize> {
+    let dropped = conn
+        .prepare_cached(sql::INVALIDATE_STAT.text())?
+        .execute(rusqlite::params![track_id, stat_revision])?;
+    conn.prepare_cached(sql::INVALIDATE_TAG_STAT.text())?
+        .execute(rusqlite::params![track_id, stat_revision])?;
+    Ok(dropped)
+}
+
 /// What the loop last reported, kept in memory only.
 #[derive(Debug, Clone, Copy, Default)]
 struct Activity {

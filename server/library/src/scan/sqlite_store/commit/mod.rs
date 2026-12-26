@@ -98,7 +98,8 @@ pub(super) use end_passes::{
 };
 pub(crate) use follow::{RetagPair, awaits_retag, waits_for_the_rest};
 pub(crate) use published::{
-    PublishedAlbumTrack, refresh_published_track, sync_published_album_groupings,
+    PublishedAlbumTrack, PublishedStatAction, refresh_published_track,
+    sync_published_album_groupings,
 };
 pub(super) use track::DURATION_TOLERANCE_SECONDS;
 pub(crate) use track::{Adopted, adopt_file, adoptable_track_id};

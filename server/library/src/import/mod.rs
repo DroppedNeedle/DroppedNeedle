@@ -1594,6 +1594,7 @@ impl Imports {
                 outputs,
                 removals: Vec::new(),
                 sealed: None,
+                source_stat_revision: None,
                 normalize_tags: placement.normalize_tags,
                 raw_header_restore: None,
             });

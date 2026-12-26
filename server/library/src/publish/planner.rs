@@ -13,7 +13,8 @@
 //! MusicBrainz release, and a full track mapping.
 
 use crate::identity::ReleaseIdentity;
-use std::collections::{BTreeMap, HashSet};
+use rusqlite::OptionalExtension as _;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::paths::{CollisionKey, FileStat, Sandbox, collision_key};
 use super::tags_seam::{TagDocument, TagUpdates};
@@ -160,6 +161,13 @@ pub struct PlanItem {
     /// adoption has one by the time it publishes; one without is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sealed: Option<SealedRow>,
+    /// Exact stat revision (`"{size}:{mtime_ns}"`) of the live source file
+    /// verified by `Publisher::publish_recorded` before staging and re-checked
+    /// against the opened fd in `prepare()`. `None` for adopted items,
+    /// pre-upgrade persisted bundles, or sources caught as a same-size/
+    /// same-tick edit (always fails closed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_stat_revision: Option<String>,
     /// Heal structural tag/container defects before applying edits, capturing
     /// a verified header-only raw undo blob.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -714,6 +722,150 @@ impl PlanItem {
             mapping_revision: self.identity.mapping_revision,
             row,
         })
+    }
+
+    /// True iff this non-adopted item's live source stat at publish time
+    /// matched the catalog's sealed `stat_revision` (`S2 == S1`).
+    ///
+    /// Fails closed on adopted items, missing seals, empty/invalidated seals,
+    /// external edits (`S2 != S1`), legacy non-exact float strings, and
+    /// pre-upgrade `bundle_json` rows missing `source_stat_revision`.
+    pub fn source_stat_matches_scanned(&self) -> bool {
+        self.adopt.is_none()
+            && self.sealed.as_ref().is_some_and(|sealed| {
+                !sealed.stat_revision.is_empty()
+                    && self.source_stat_revision.as_deref() == Some(sealed.stat_revision.as_str())
+            })
+    }
+
+    /// True iff committing this non-adopted track may advance
+    /// `local_tracks.stat_revision` to `S3` without requiring a follow-up scan.
+    pub fn syncs_stat(&self, from_match: bool, tags_changed: bool) -> bool {
+        self.source_stat_matches_scanned() && (!tags_changed || from_match)
+    }
+}
+
+/// True iff any non-adopted `Audio` journal row in `rows` was left unsynced
+/// (or `plan` is absent / missing that item -> fail closed).
+///
+/// Adopted rows (`commit_as == Some(MgmtState::Imported)`) are already freshly
+/// indexed from disk and do not force a rescan.
+pub(crate) fn bundle_has_unsynced_audio(
+    plan: Option<&PlanBundle>,
+    rows: &[super::journal::FileJournal],
+) -> bool {
+    let mut non_adopted_audio = rows.iter().filter(|journal| {
+        journal.kind == super::journal::JournalKind::Audio
+            && journal.commit_as != Some(super::journal::MgmtState::Imported)
+    });
+    let Some(first) = non_adopted_audio.next() else {
+        return false;
+    };
+    let Some(plan) = plan else {
+        return true;
+    };
+    let by_id: Option<HashMap<&str, &PlanItem>> = (plan.items.len() > 16).then(|| {
+        plan.items
+            .iter()
+            .map(|item| (item.track_id.as_str(), item))
+            .collect()
+    });
+    for journal in std::iter::once(first).chain(non_adopted_audio) {
+        let Some(track_id) = journal.track_id.as_deref() else {
+            return true;
+        };
+        let item = match &by_id {
+            Some(map) => map.get(track_id).copied(),
+            None => plan.items.iter().find(|item| item.track_id == track_id),
+        };
+        let Some(item) = item else {
+            return true;
+        };
+        let tags_changed = journal.source_sha256.as_deref() != Some(journal.staged_sha256.as_str());
+        if !item.syncs_stat(plan.from_match, tags_changed) {
+            return true;
+        }
+    }
+    false
+}
+
+/// True iff any non-adopted `Audio` row in `rows` currently has an empty
+/// `local_tracks.stat_revision` (for example after a runtime `FileStat::read`
+/// or crash-recovery `read_scan_metadata` failure invalidated the row during
+/// commit).
+pub(crate) fn any_audio_track_has_empty_stat(
+    conn: &rusqlite::Connection,
+    rows: &[super::journal::FileJournal],
+) -> rusqlite::Result<bool> {
+    let mut stmt = conn.prepare_cached(super::sql::TRACK_STAT_REVISION.text())?;
+    for journal in rows.iter().filter(|journal| {
+        journal.kind == super::journal::JournalKind::Audio
+            && journal.commit_as != Some(super::journal::MgmtState::Imported)
+    }) {
+        let Some(track_id) = journal.track_id.as_deref() else {
+            return Ok(true);
+        };
+        let stat: Option<super::sql::TrackStatRow> = stmt
+            .query_row(rusqlite::params![track_id], super::sql::TrackStatRow::read)
+            .optional()?;
+        if stat.is_some_and(|row| row.stat_revision.is_empty()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Load a recorded bundle's persisted `PlanBundle` JSON on `conn` when
+/// `journals` contains any non-adopted `Audio` row and evaluate
+/// [`bundle_has_unsynced_audio`] plus [`any_audio_track_has_empty_stat`],
+/// failing closed on missing or unreadable JSON or stat lookup errors.
+pub(crate) fn recorded_bundle_has_unsynced_audio(
+    conn: &rusqlite::Connection,
+    bundle_id: &str,
+    journals: &[super::journal::FileJournal],
+) -> bool {
+    let has_non_adopted_audio = journals.iter().any(|journal| {
+        journal.kind == super::journal::JournalKind::Audio
+            && journal.commit_as != Some(super::journal::MgmtState::Imported)
+    });
+    if !has_non_adopted_audio {
+        return false;
+    }
+    let plan = match super::operations::operation_json(conn, bundle_id) {
+        Ok(Some(json)) => match serde_json::from_str::<PlanBundle>(&json) {
+            Ok(bundle) => Some(bundle),
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    bundle_id,
+                    "recorded publish bundle unreadable; treating audio as unsynced"
+                );
+                None
+            }
+        },
+        Ok(None) => None,
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                bundle_id,
+                "recorded publish bundle lookup failed; treating audio as unsynced"
+            );
+            None
+        }
+    };
+    if bundle_has_unsynced_audio(plan.as_ref(), journals) {
+        return true;
+    }
+    match any_audio_track_has_empty_stat(conn, journals) {
+        Ok(empty) => empty,
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                bundle_id,
+                "recorded publish track stat lookup failed; treating audio as unsynced"
+            );
+            true
+        }
     }
 }
 
@@ -1870,6 +2022,7 @@ mod tests {
             outputs: Vec::new(),
             removals: Vec::new(),
             sealed: None,
+            source_stat_revision: None,
             normalize_tags: false,
             raw_header_restore: None,
             adopt: None,
@@ -2140,6 +2293,7 @@ mod tests {
                     outputs: Vec::new(),
                     removals: Vec::new(),
                     sealed: None,
+                    source_stat_revision: None,
                     normalize_tags: false,
                     raw_header_restore: None,
                 }],
@@ -2245,5 +2399,123 @@ mod tests {
             stat: None,
         });
         assert!(legacy.recheck(&live_ok).is_ok());
+    }
+
+    #[test]
+    fn source_stat_freshness_predicates_fail_closed() {
+        use super::super::journal::{FileJournal, JournalKind, JournalState, MgmtState};
+
+        let mut item = mk_item("t1", "music", 1024, None);
+        // Unsealed -> fails closed.
+        assert!(!item.source_stat_matches_scanned());
+        assert!(!item.syncs_stat(true, false));
+
+        // Sealed without source_stat_revision (pre-upgrade bundle_json) -> fails closed.
+        item.sealed = Some(SealedRow {
+            album_id: "alb".to_owned(),
+            stat_revision: "100:200".to_owned(),
+            album_release_group_mbid: "rg".to_owned(),
+            album_release_mbid: Some("rel".to_owned()),
+            recording_mbid: Some("rec".to_owned()),
+            release_track_mbid: Some("rt".to_owned()),
+        });
+        assert!(!item.source_stat_matches_scanned());
+
+        // Matching S2 == S1 -> fresh.
+        item.source_stat_revision = Some("100:200".to_owned());
+        assert!(item.source_stat_matches_scanned());
+        assert!(item.syncs_stat(false, false));
+        assert!(item.syncs_stat(true, true));
+        assert!(!item.syncs_stat(false, true));
+
+        // Mismatched S2 != S1 -> fails closed.
+        item.source_stat_revision = Some("100:201".to_owned());
+        assert!(!item.source_stat_matches_scanned());
+        assert!(!item.syncs_stat(true, false));
+
+        // Empty invalidated seal -> fails closed even if source_stat_revision == "".
+        item.sealed.as_mut().unwrap().stat_revision.clear();
+        item.source_stat_revision = Some(String::new());
+        assert!(!item.source_stat_matches_scanned());
+
+        // Bundle helper: adopted rows excluded, missing plan/item fails closed.
+        item.sealed.as_mut().unwrap().stat_revision = "100:200".to_owned();
+        item.source_stat_revision = Some("100:200".to_owned());
+        let bundle = PlanBundle {
+            id: "b1".to_owned(),
+            items: vec![item],
+            profile_revision: 1,
+            naming_revision: 1,
+            policy_revision: 1,
+            put_back: None,
+            added: None,
+            removal: None,
+            from_match: false,
+            commit_as_undone: false,
+        };
+        let mk_row = |commit_as: MgmtState, staged_sha: &str| FileJournal {
+            id: "j1".to_owned(),
+            bundle_id: "b1".to_owned(),
+            kind: JournalKind::Audio,
+            source: Some(("music".to_owned(), "a.flac".to_owned())),
+            dest_root: "music".to_owned(),
+            dest_rel: "b.flac".to_owned(),
+            staged: "/tmp/s".to_owned(),
+            backup: None,
+            source_backup: None,
+            source_sha256: Some("sha-src".to_owned()),
+            staged_sha256: staged_sha.to_owned(),
+            track_id: Some("t1".to_owned()),
+            commit_as: Some(commit_as),
+            state: JournalState::Cleaned,
+            seq: 0,
+            replaces: None,
+        };
+        // Clean pure move -> synced (false).
+        let move_row = mk_row(MgmtState::Managed, "sha-src");
+        assert!(!bundle_has_unsynced_audio(
+            Some(&bundle),
+            std::slice::from_ref(&move_row)
+        ));
+        // Missing plan on non-adopted audio -> unsynced (true).
+        assert!(bundle_has_unsynced_audio(
+            None,
+            std::slice::from_ref(&move_row)
+        ));
+        // Manual tag edit -> unsynced (true).
+        let tag_row = mk_row(MgmtState::Managed, "sha-new");
+        assert!(bundle_has_unsynced_audio(
+            Some(&bundle),
+            std::slice::from_ref(&tag_row)
+        ));
+        // Adopted import with tag edit -> excluded (false).
+        let imported_row = mk_row(MgmtState::Imported, "sha-new");
+        assert!(!bundle_has_unsynced_audio(
+            Some(&bundle),
+            std::slice::from_ref(&imported_row)
+        ));
+        assert!(!bundle_has_unsynced_audio(
+            None,
+            std::slice::from_ref(&imported_row)
+        ));
+
+        // Large bundle (> 16 items) exercises the HashMap lookup path.
+        let mut large_items = Vec::with_capacity(20);
+        let mut large_rows = Vec::with_capacity(20);
+        for idx in 0..20 {
+            let mut it = bundle.items[0].clone();
+            it.track_id = format!("t{idx}");
+            large_items.push(it);
+            let mut row = mk_row(MgmtState::Managed, "sha-src");
+            row.id = format!("j{idx}");
+            row.track_id = Some(format!("t{idx}"));
+            row.seq = idx as i64;
+            large_rows.push(row);
+        }
+        let mut large_bundle = bundle.clone();
+        large_bundle.items = large_items;
+        assert!(!bundle_has_unsynced_audio(Some(&large_bundle), &large_rows));
+        large_bundle.items[19].source_stat_revision = Some("100:999".to_owned());
+        assert!(bundle_has_unsynced_audio(Some(&large_bundle), &large_rows));
     }
 }

@@ -66,6 +66,18 @@ pub(crate) fn carry_forward_stat(
         ])
 }
 
+/// Delete a track's loudness row at `stat_revision` inside the caller's
+/// transaction when a publish cannot verify the audio stayed byte-identical
+/// and the placed file landed on the same stat revision.
+pub(crate) fn invalidate_stat(
+    conn: &rusqlite::Connection,
+    track_id: &str,
+    stat_revision: &str,
+) -> rusqlite::Result<usize> {
+    conn.prepare_cached(sql::INVALIDATE_STAT.text())?
+        .execute(rusqlite::params![track_id, stat_revision])
+}
+
 /// What a measurement found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoudnessOutcome {

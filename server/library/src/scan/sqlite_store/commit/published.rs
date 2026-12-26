@@ -7,6 +7,22 @@ use super::*;
 /// artist credit tables without triggering redundant delete+insert churn.
 type CreditDiffRow = (i64, String, String, Option<String>, String, Option<String>);
 
+/// How `commit_bundle` updates `local_tracks`'s stat columns for one published
+/// non-adopted track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PublishedStatAction {
+    /// Advance `(file_size_bytes, file_mtime_ns, stat_revision,
+    /// stat_revision_kind='exact')` to the placed file's exact stat.
+    Set(crate::publish::paths::FileStat),
+    /// Keep existing stat columns intact (clean manual tag edit whose new
+    /// stat does not collide with the DB row).
+    Keep,
+    /// Clear `stat_revision = ''` and set `stat_revision_kind = 'exact'` so
+    /// the next scan classifies the placed file as changed and stale loudness
+    /// and sound rows stop serving immediately.
+    Invalidate,
+}
+
 /// Album-level facts captured while refreshing one published track inline, used
 /// after Pass 2 of `commit_bundle` to keep `local_albums.grouping_key` and
 /// display metadata aligned with `local_tracks` without waiting for a scan.
@@ -48,7 +64,7 @@ pub(crate) fn refresh_published_track(
     relative_path: &str,
     file_path: &str,
     path_hash: &str,
-    stat: Option<crate::publish::paths::FileStat>,
+    stat_action: PublishedStatAction,
     tag: &crate::tags::AudioTag,
     header: &crate::tags::HeaderInfo,
     now: f64,
@@ -87,18 +103,73 @@ pub(crate) fn refresh_published_track(
     let album_artist_folded = fold_text(&resolved.album_artist);
     let raw_album_artist = tag.album_artist.as_deref().unwrap_or("").trim();
 
-    let updated = if let Some(stat) = stat {
-        let stat_rev = exact_stat_revision(stat.size, stat.mtime_ns);
-        tx.prepare_cached(crate::scan::sql::REFRESH_PUBLISHED_TRACK.text())?
-            .execute(params![
+    let updated = match stat_action {
+        PublishedStatAction::Set(stat) => {
+            let stat_rev = exact_stat_revision(stat.size, stat.mtime_ns);
+            tx.prepare_cached(crate::scan::sql::REFRESH_PUBLISHED_TRACK.text())?
+                .execute(params![
+                    track_id,
+                    root_id,
+                    relative_path,
+                    file_path,
+                    path_hash,
+                    stat.size as i64,
+                    stat.mtime_ns,
+                    stat_rev,
+                    tag_rev,
+                    tags_read_ms,
+                    resolved.title,
+                    resolved.title_folded,
+                    resolved.track_artist,
+                    track_artist_folded,
+                    resolved.album_title,
+                    album_title_folded,
+                    resolved.album_artist,
+                    album_artist_folded,
+                    resolved.raw_album,
+                    raw_album_artist,
+                    resolved.disc_number,
+                    i64::from(resolved.track_number),
+                    resolved.year,
+                    tag.release_type,
+                    tag.title_sort,
+                    tag.artist_sort,
+                    tag.album_sort,
+                    tag.album_artist_sort,
+                    tag.disc_subtitle,
+                    tag.compilation,
+                    tag.musicbrainz_release_group_id,
+                    tag.musicbrainz_release_id,
+                    tag.musicbrainz_recording_id,
+                    tag.musicbrainz_release_track_id,
+                    tag.musicbrainz_artist_id,
+                    tag.musicbrainz_album_artist_id,
+                    header.duration_seconds,
+                    header.duration_measured,
+                    header.bitrate_kbps,
+                    header.sample_rate,
+                    header.channels,
+                    tag.replaygain_track_gain,
+                    tag.replaygain_album_gain,
+                    tag.replaygain_track_peak,
+                    tag.replaygain_album_peak,
+                    resolved.title_provenance,
+                    resolved.album_title_provenance,
+                    resolved.album_artist_provenance,
+                ])?
+        }
+        PublishedStatAction::Keep | PublishedStatAction::Invalidate => {
+            let statement = if matches!(stat_action, PublishedStatAction::Invalidate) {
+                crate::scan::sql::REFRESH_PUBLISHED_TRACK_INVALIDATE_STAT.text()
+            } else {
+                crate::scan::sql::REFRESH_PUBLISHED_TRACK_NO_STAT.text()
+            };
+            tx.prepare_cached(statement)?.execute(params![
                 track_id,
                 root_id,
                 relative_path,
                 file_path,
                 path_hash,
-                stat.size as i64,
-                stat.mtime_ns,
-                stat_rev,
                 tag_rev,
                 tags_read_ms,
                 resolved.title,
@@ -140,55 +211,7 @@ pub(crate) fn refresh_published_track(
                 resolved.album_title_provenance,
                 resolved.album_artist_provenance,
             ])?
-    } else {
-        tx.prepare_cached(crate::scan::sql::REFRESH_PUBLISHED_TRACK_NO_STAT.text())?
-            .execute(params![
-                track_id,
-                root_id,
-                relative_path,
-                file_path,
-                path_hash,
-                tag_rev,
-                tags_read_ms,
-                resolved.title,
-                resolved.title_folded,
-                resolved.track_artist,
-                track_artist_folded,
-                resolved.album_title,
-                album_title_folded,
-                resolved.album_artist,
-                album_artist_folded,
-                resolved.raw_album,
-                raw_album_artist,
-                resolved.disc_number,
-                i64::from(resolved.track_number),
-                resolved.year,
-                tag.release_type,
-                tag.title_sort,
-                tag.artist_sort,
-                tag.album_sort,
-                tag.album_artist_sort,
-                tag.disc_subtitle,
-                tag.compilation,
-                tag.musicbrainz_release_group_id,
-                tag.musicbrainz_release_id,
-                tag.musicbrainz_recording_id,
-                tag.musicbrainz_release_track_id,
-                tag.musicbrainz_artist_id,
-                tag.musicbrainz_album_artist_id,
-                header.duration_seconds,
-                header.duration_measured,
-                header.bitrate_kbps,
-                header.sample_rate,
-                header.channels,
-                tag.replaygain_track_gain,
-                tag.replaygain_album_gain,
-                tag.replaygain_track_peak,
-                tag.replaygain_album_peak,
-                resolved.title_provenance,
-                resolved.album_title_provenance,
-                resolved.album_artist_provenance,
-            ])?
+        }
     };
     if updated != 1 {
         return Ok(None);

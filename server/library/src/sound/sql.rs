@@ -23,6 +23,7 @@ droppedneedle_kernel::sql! {
          t.file_size_bytes, t.file_mtime_ns \
          FROM local_tracks t \
          WHERE t.availability = 'indexed' \
+         AND t.stat_revision <> '' \
          AND t.root_id IN (SELECT value FROM json_each(?2)) AND ",
         no_current_row!(),
         " ORDER BY t.tags_read_at DESC, t.search_key DESC LIMIT ?3"
@@ -41,6 +42,7 @@ droppedneedle_kernel::sql! {
     /// current bytes.
     pub(super) ANY_DUE = (concat!(
         "SELECT EXISTS (SELECT 1 FROM local_tracks t WHERE t.availability = 'indexed' \
+         AND t.stat_revision <> '' \
          AND t.root_id IN (SELECT value FROM json_each(?2)) AND ",
         no_current_row!(),
         ")"
@@ -383,6 +385,15 @@ droppedneedle_kernel::sql! {
     pub(super) CARRY_FORWARD_TAG_STAT = "UPDATE library_track_sound_tags \
                                          SET stat_revision = ?3 \
                                          WHERE local_track_id = ?1 AND stat_revision = ?2";
+    /// Delete a track's sound analysis rows at `stat_revision` when a publish
+    /// rewrote the file onto the same stat revision without proving audio
+    /// stayed byte-identical.
+    pub(super) INVALIDATE_STAT = "DELETE FROM library_sound_analyses \
+                                  WHERE local_track_id = ?1 AND stat_revision = ?2";
+    /// Delete a track's materialized curated sound tags alongside
+    /// [`INVALIDATE_STAT`].
+    pub(super) INVALIDATE_TAG_STAT = "DELETE FROM library_track_sound_tags \
+                                      WHERE local_track_id = ?1 AND stat_revision = ?2";
 }
 
 /// Silence unused import warning when `CuratedSoundTag` is only referenced via

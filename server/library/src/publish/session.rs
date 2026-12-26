@@ -107,6 +107,11 @@ pub struct PublishCell {
     blobs: BlobStore,
     /// Live post-cleanup folder digest channel to the folder watcher.
     watcher_sync: crate::scan::watcher::WatcherSync,
+    /// Roots marked dirty for follow-up scan when recovery finishes an
+    /// unsynced bundle.
+    dirty: crate::scan::watcher::DirtyScopes,
+    /// Work wakeups notified when recovery marks roots dirty for scan.
+    wakeups: crate::scan::watcher::WorkWakeups,
     /// Cross-area port keeping playback events aligned on continuation.
     track_retargeter: Arc<dyn crate::corrections::continuation::TrackRetargeter>,
     pub(crate) cell: Option<OpenPublish>,
@@ -461,6 +466,8 @@ impl PublishCell {
         clock: Arc<dyn Clock>,
         blobs: BlobStore,
         watcher_sync: crate::scan::watcher::WatcherSync,
+        dirty: crate::scan::watcher::DirtyScopes,
+        wakeups: crate::scan::watcher::WorkWakeups,
         track_retargeter: Arc<dyn crate::corrections::continuation::TrackRetargeter>,
     ) -> Self {
         Self {
@@ -470,6 +477,8 @@ impl PublishCell {
             jobs,
             blobs,
             watcher_sync,
+            dirty,
+            wakeups,
             track_retargeter,
             cell: None,
             placement: RootPlacement::default(),
@@ -539,7 +548,31 @@ impl PublishCell {
             self.track_retargeter.as_ref(),
         )?;
         self.log_waiting(&results);
+        self.notify_recovery_rescans(&results);
         Ok(results)
+    }
+
+    /// Mark roots dirty and wake the scan loop whenever recovery settled a
+    /// bundle whose watcher digest was skipped, and wake loudness/sound when
+    /// recovery committed any resumed bundle.
+    fn notify_recovery_rescans(&self, results: &[crate::publish::recovery::BundleRecovery]) {
+        let mut marked = false;
+        let mut resumed_committed = false;
+        for result in results {
+            if result.action == crate::publish::recovery::RecoveryAction::ResumedCommitted {
+                resumed_committed = true;
+            }
+            for root in &result.rescan_roots {
+                self.dirty.mark(root);
+                marked = true;
+            }
+        }
+        if marked {
+            self.wakeups.notify("scan");
+        }
+        if resumed_committed {
+            self.wakeups.notify(crate::loudness::WAKEUP);
+        }
     }
 
     /// Warn once for each bundle that starts waiting for its library
@@ -666,6 +699,7 @@ impl PublishCell {
             self.track_retargeter.as_ref(),
         )?;
         self.log_waiting(&recoveries);
+        self.notify_recovery_rescans(&recoveries);
         let publisher = Publisher::new_synced(
             sandbox.clone(),
             self.db.clone(),
@@ -1036,17 +1070,33 @@ pub(crate) fn bundle_needs_sweep(bundle: &PlanBundle, outcome: &PublishOutcome) 
 }
 
 /// True when a committed publish bundle still needs a follow-up scan: cleanup
-/// stayed pending, a file was added, or a non-`from_match` bundle modified
-/// tags/pictures so `commit_bundle` left `stat_revision` unsynced for
-/// re-identification and skipped `WatcherSync`.
-pub(crate) fn bundle_needs_rescan(bundle: &PlanBundle, outcome: &PublishOutcome) -> bool {
-    *outcome == PublishOutcome::CleanupPending
-        || bundle.added.is_some()
-        || (!bundle.from_match
-            && bundle
-                .items
-                .iter()
-                .any(|item| item.adopt.is_none() && !item.managed_updates.is_empty()))
+/// stayed pending, a file was added, or any non-adopted audio row was left
+/// unsynced (so `commit_bundle` did not advance `stat_revision` and
+/// `sync_watcher_after_cleanup` skipped `WatcherSync`). Fails closed on
+/// unreadable operation or journal state.
+pub(crate) fn bundle_needs_rescan(db: &Db, bundle: &PlanBundle, outcome: &PublishOutcome) -> bool {
+    if *outcome == PublishOutcome::CleanupPending || bundle.added.is_some() {
+        return true;
+    }
+    if !bundle.items.iter().any(|item| item.adopt.is_none()) {
+        return false;
+    }
+    match db.read_blocking("publish.bundle_needs_rescan", |conn| {
+        let rows = JournalStore::new(conn).bundle(&bundle.id)?;
+        Ok::<_, PublishError>(crate::publish::planner::recorded_bundle_has_unsynced_audio(
+            conn, &bundle.id, &rows,
+        ))
+    }) {
+        Ok(unsynced) => unsynced,
+        Err(error) => {
+            tracing::warn!(
+                bundle_id = bundle.id,
+                %error,
+                "recorded publish state unreadable; scheduling scan"
+            );
+            true
+        }
+    }
 }
 
 /// A bundle sealed with the pinned revisions, for a publish no person
@@ -1826,6 +1876,7 @@ impl Publishing {
                 outputs: Vec::new(),
                 removals: Vec::new(),
                 sealed: None,
+                source_stat_revision: None,
                 normalize_tags: false,
                 raw_header_restore: None,
             });
@@ -1933,7 +1984,7 @@ impl Publishing {
             .publisher
             .publish_as(&entry.sealed, &live, &entry.docs, applied_by)
             .map_err(publish_error)?;
-        if bundle_needs_rescan(&entry.sealed.bundle, &outcome) {
+        if bundle_needs_rescan(&self.db, &entry.sealed.bundle, &outcome) {
             for item in &entry.sealed.bundle.items {
                 self.core.dirty.mark(&item.source_root);
                 self.core.dirty.mark(&item.dest_root);
@@ -2401,9 +2452,10 @@ impl Publishing {
     /// the destinations were fixed at planning; the before-state is read
     /// now, and the seal refuses any file, identity, override or revision
     /// that moved since. `from_match` says a profile run wrote it from the
-    /// album's match ([`PlanBundle::from_match`]); it holds only while every
-    /// source is as the last scan read it. `mode` is the job's: an undo and
-    /// a restore put files back. Blocking: the job worker runs it.
+    /// album's match ([`PlanBundle::from_match`]); per-track source stat
+    /// freshness is checked authoritatively inside `Publisher::publish_recorded`.
+    /// `mode` is the job's: an undo and a restore put files back. Blocking:
+    /// the job worker runs it.
     pub(crate) fn publish_plans(
         &self,
         bundle_id: &str,
@@ -2423,17 +2475,11 @@ impl Publishing {
         let cell = self.core.read_open_publish(&registry)?;
         let open = cell.open_ref()?;
         let mut docs = BTreeMap::new();
-        let mut stats = BTreeMap::new();
         for item in &plan_items {
             let path = open
                 .sandbox
                 .resolve_no_symlink(&item.source_root, &item.source_rel)?;
             let root = open.sandbox.root_dir(&item.source_root)?;
-            let stat = crate::publish::paths::FileStat::read(&path)?;
-            stats.insert(
-                item.track_id.clone(),
-                crate::scan::exact_stat_revision(stat.size, stat.mtime_ns),
-            );
             let read = crate::publish::staging::document_for_write(
                 TrackFile::new(root, &path),
                 &item.managed_updates,
@@ -2452,22 +2498,13 @@ impl Publishing {
             put_back: None,
             added: None,
             removal: None,
-            from_match: false,
+            from_match,
             commit_as_undone: mode == Some(JobMode::Undo),
         };
         // What moved since planning is caught by the seal recheck below;
         // the rows are sealed now, so the commit refuses only what moves
         // while the album is being saved.
         crate::publish::planner::seal_rows(&self.db, &mut bundle)?;
-        // A source changed since the scan last read it holds what
-        // identification has not seen: the write records no stat, and the
-        // scan that reads it back offers its album as for any change.
-        bundle.from_match = from_match
-            && bundle.items.iter().all(|item| {
-                item.sealed
-                    .as_ref()
-                    .is_some_and(|row| stats.get(&item.track_id) == Some(&row.stat_revision))
-            });
         let token_hash = sha256_hex(self.core.ids.new_id().as_bytes());
         let sealed = SealedPreview::seal(
             bundle,
@@ -3011,11 +3048,25 @@ impl Publishing {
             };
             let format = Self::live_format(&live_loc.1)?;
             let same_path = live_loc.0 == item.restore_root && live_loc.1 == item.restore_rel;
+            let already_original =
+                !item.source_sha256.is_empty() && fingerprint.sha256 == item.source_sha256;
+            let managed_updates = if already_original {
+                TagUpdates::new()
+            } else {
+                item.doc.managed.clone()
+            };
+            let raw_header_restore = (!already_original)
+                .then(|| item.raw_header_blob.clone())
+                .flatten()
+                .map(|snapshot| crate::publish::planner::RawHeaderRestore {
+                    snapshot,
+                    expected_source_sha256: item.source_sha256.clone(),
+                });
             let mut capabilities = Vec::new();
-            if !item.doc.managed.is_empty() || item.raw_header_blob.is_some() {
+            if !managed_updates.is_empty() || raw_header_restore.is_some() {
                 capabilities.push(Capability::Metadata);
             }
-            if item.doc.managed.pictures().is_some() {
+            if managed_updates.pictures().is_some() {
                 capabilities.push(Capability::Artwork);
             }
             if !same_path {
@@ -3025,9 +3076,13 @@ impl Publishing {
                     Capability::CrossRootMove
                 });
             }
-            let current = Self::live_doc(&open.sandbox, &live_loc.0, &live_loc.1)
-                .map(|doc| doc.managed.named())
-                .unwrap_or_default();
+            let current = if already_original {
+                item.doc.managed.named()
+            } else {
+                Self::live_doc(&open.sandbox, &live_loc.0, &live_loc.1)
+                    .map(|doc| doc.managed.named())
+                    .unwrap_or_default()
+            };
             let (sidecars, mut left) = by_track
                 .get(item.track_id.as_str())
                 .map(|source| {
@@ -3088,7 +3143,7 @@ impl Publishing {
                     override_revision: override_of(&item.track_id),
                     capabilities,
                     format,
-                    managed_updates: item.doc.managed.clone(),
+                    managed_updates,
                     sidecars,
                     staged_bytes_estimate: fingerprint.size + STAGED_HEADROOM_BYTES,
                     adopt: None,
@@ -3096,13 +3151,9 @@ impl Publishing {
                     outputs: put_back,
                     removals,
                     sealed: None,
+                    source_stat_revision: None,
                     normalize_tags: false,
-                    raw_header_restore: item.raw_header_blob.clone().map(|snapshot| {
-                        crate::publish::planner::RawHeaderRestore {
-                            snapshot,
-                            expected_source_sha256: item.source_sha256.clone(),
-                        }
-                    }),
+                    raw_header_restore,
                 },
             });
         }
@@ -3424,7 +3475,7 @@ impl Publishing {
                 continue;
             };
             let already_original =
-                before.raw_header_blob.is_some() && fingerprint.sha256 == before.source_sha256;
+                !before.source_sha256.is_empty() && fingerprint.sha256 == before.source_sha256;
             let current = if already_original {
                 before.doc.clone()
             } else {
@@ -3634,6 +3685,7 @@ impl Publishing {
                     outputs: put_back,
                     removals,
                     sealed: None,
+                    source_stat_revision: None,
                     normalize_tags: false,
                     raw_header_restore,
                 },
@@ -3708,7 +3760,7 @@ impl Publishing {
         // inline and patched the folder watcher after cleanup; bundles with
         // pending cleanup or non-`from_match` tag edits still mark dirty and
         // wake the scan loop so re-identification runs even without a watcher.
-        if bundle_needs_rescan(&sealed.bundle, &outcome) {
+        if bundle_needs_rescan(&self.db, &sealed.bundle, &outcome) {
             for item in &sealed.bundle.items {
                 self.core.dirty.mark(&item.source_root);
                 self.core.dirty.mark(&item.dest_root);

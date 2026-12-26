@@ -433,8 +433,8 @@ mod runs;
 pub(crate) mod sql;
 
 pub(crate) use commit::{
-    Adopted, PublishedAlbumTrack, RetagPair, adopt_file, adoptable_track_id, automatic_album_for,
-    awaits_retag, refresh_published_track, sync_published_album_groupings, tried,
-    waits_for_the_rest,
+    Adopted, PublishedAlbumTrack, PublishedStatAction, RetagPair, adopt_file, adoptable_track_id,
+    automatic_album_for, awaits_retag, refresh_published_track, sync_published_album_groupings,
+    tried, waits_for_the_rest,
 };
 pub(crate) use folder_digests::patch_folder_digests_if_baselined;

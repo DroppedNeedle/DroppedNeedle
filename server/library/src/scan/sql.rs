@@ -493,9 +493,32 @@ droppedneedle_kernel::sql! {
          title_provenance = ?46, album_title_provenance = ?47, \
          album_artist_provenance = ?48, row_revision = row_revision + 1 \
          WHERE id = ?1";
-    /// Fallback inline tag refresh when the placed file's stat could not be read.
+    /// Fallback inline tag refresh when the placed file's stat is kept as-is
+    /// (clean manual tag edit whose placed stat differs from the DB's exact stat).
     pub(super) REFRESH_PUBLISHED_TRACK_NO_STAT = "UPDATE local_tracks SET \
          root_id = ?2, relative_path = ?3, file_path = ?4, path_hash = ?5, \
+         tag_revision = ?6, tags_read_at = ?7, \
+         title = ?8, title_folded = ?9, artist_name = ?10, artist_name_folded = ?11, \
+         album_title = ?12, album_title_folded = ?13, album_artist_name = ?14, \
+         album_artist_name_folded = ?15, tag_album_title = ?16, tag_album_artist_name = ?17, \
+         disc_number = ?18, track_number = ?19, year = ?20, release_type = ?21, \
+         title_sort = ?22, artist_sort = ?23, album_sort = ?24, album_artist_sort = ?25, \
+         disc_subtitle = ?26, is_compilation = ?27, embedded_release_group_mbid = ?28, \
+         embedded_release_mbid = ?29, embedded_recording_mbid = ?30, \
+         embedded_release_track_mbid = ?31, embedded_artist_mbid = ?32, \
+         embedded_album_artist_mbid = ?33, duration_seconds = ?34, duration_measured = ?35, \
+         bit_rate = ?36, sample_rate = ?37, channels = ?38, \
+         replaygain_track_gain = ?39, replaygain_album_gain = ?40, \
+         replaygain_track_peak = ?41, replaygain_album_peak = ?42, \
+         title_provenance = ?43, album_title_provenance = ?44, \
+         album_artist_provenance = ?45, row_revision = row_revision + 1 \
+         WHERE id = ?1";
+    /// Inline tag refresh when the track's prior stat must be invalidated so
+    /// the next scan classifies the placed file as changed and stale loudness
+    /// and sound analyses stop serving immediately.
+    pub(super) REFRESH_PUBLISHED_TRACK_INVALIDATE_STAT = "UPDATE local_tracks SET \
+         root_id = ?2, relative_path = ?3, file_path = ?4, path_hash = ?5, \
+         stat_revision = '', stat_revision_kind = 'exact', \
          tag_revision = ?6, tags_read_at = ?7, \
          title = ?8, title_folded = ?9, artist_name = ?10, artist_name_folded = ?11, \
          album_title = ?12, album_title_folded = ?13, album_artist_name = ?14, \

@@ -3,6 +3,7 @@
 
 use super::journal::{JournalKind, JournalState, MgmtState};
 use crate::scan::models::Availability;
+use crate::scan::store::RevisionKind;
 
 /// Where a file is in the recycle bin, over a replacement alias and its
 /// journal row's alias: its copy's row is not marked as gone, and its copy
@@ -564,18 +565,27 @@ droppedneedle_kernel::sql! {
     /// `UNIQUE(root_id, relative_path)` before Pass 2 writes the final path.
     pub(super) PARK_TRACK_PLACE = "UPDATE local_tracks SET relative_path = ?2, file_path = ?3, \
          path_hash = ?4 WHERE id = ?1";
-    /// Read a track's pre-commit `stat_revision` before updating its row, so
-    /// audio-unchanged publishes can carry loudness and sound caches forward.
-    pub(super) TRACK_STAT_REVISION = "SELECT stat_revision FROM local_tracks WHERE id = ?1";
+    /// Read a track's pre-commit stat columns before updating its row, so
+    /// `commit_bundle` can carry forward or invalidate loudness and sound
+    /// caches and detect coarse-FS or legacy-mtime stat collisions.
+    pub(super) TRACK_STAT_REVISION = "SELECT stat_revision, stat_revision_kind, \
+         file_size_bytes, file_mtime_ns FROM local_tracks WHERE id = ?1";
     /// Pure-move placement refresh: updates only path and stat columns so no
     /// genre, artwork, format, FTS, or artist-count triggers fire.
     pub(super) WRITE_TRACK_PLACE = "UPDATE local_tracks SET root_id = ?2, relative_path = ?3, \
          file_path = ?4, path_hash = ?5, file_size_bytes = ?6, file_mtime_ns = ?7, \
          stat_revision = ?8, stat_revision_kind = 'exact', row_revision = row_revision + 1 \
          WHERE id = ?1";
-    /// Fallback pure-move placement when the placed file's stat could not be read.
+    /// Pure-move placement keeping existing stat columns intact.
     pub(super) WRITE_TRACK_PLACE_NO_STAT = "UPDATE local_tracks SET root_id = ?2, \
          relative_path = ?3, file_path = ?4, path_hash = ?5, row_revision = row_revision + 1 \
+         WHERE id = ?1";
+    /// Unsynced pure-move placement invalidating `stat_revision` to empty so
+    /// the next scan classifies the placed file as changed and stale loudness
+    /// and sound analyses stop serving immediately.
+    pub(super) WRITE_TRACK_PLACE_INVALIDATE_STAT = "UPDATE local_tracks SET root_id = ?2, \
+         relative_path = ?3, file_path = ?4, path_hash = ?5, stat_revision = '', \
+         stat_revision_kind = 'exact', row_revision = row_revision + 1 \
          WHERE id = ?1";
     /// Whether any non-retired track (`indexed`, `excluded`, or `missing`)
     /// outside the JSON array of track ids (`?3`) sits under folder prefix `?2`
@@ -901,6 +911,12 @@ droppedneedle_kernel::sql! {
     pub(super) row TrackAtPath for [TRACK_AT_PATH] {
         id: String,
         local_album_id: String,
+    }
+    pub(super) row TrackStatRow for [TRACK_STAT_REVISION] {
+        stat_revision: String,
+        stat_revision_kind: RevisionKind,
+        file_size_bytes: i64,
+        file_mtime_ns: i64,
     }
     pub(super) row SnapshotRow for [SNAPSHOT_ROW] {
         track_id: String,

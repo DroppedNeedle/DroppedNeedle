@@ -2988,60 +2988,39 @@ impl Management {
     }
 
     /// Mark dirty the roots of bundles in `job_id` that still need a scan:
-    /// either cleanup stayed unsettled (`state != Cleaned`), or a tag-editing
-    /// bundle was not `from_match` (so `commit_bundle` left `stat_revision`
-    /// unsynced for re-identification and skipped `WatcherSync`). Cleanly
-    /// settled `from_match` bundles and pure moves already refreshed
-    /// `local_tracks` inline and patched the folder watcher after cleanup.
+    /// either cleanup stayed unsettled (`state != Cleaned`), or any non-adopted
+    /// audio row was left unsynced (manual tag edit, undo, externally edited
+    /// source, or unreadable operation JSON). Cleanly settled `from_match`
+    /// bundles and pure moves already refreshed `local_tracks` inline and
+    /// patched the folder watcher after cleanup.
     fn scan_unsettled_written_roots(&self, job_id: &str) {
-        let roots = self
-            .parts
-            .db
-            .read_blocking("management.unsettled_written_roots", |conn| {
+        let roots = self.parts.db.read_long(
+            "management.unsettled_written_roots",
+            &droppedneedle_kernel::db::CancelFlag::never(),
+            |conn| {
                 let mut roots = std::collections::BTreeSet::new();
                 for (_, bundle_id) in store::applied_bundles(conn, job_id)? {
                     let journals = JournalStore::new(conn)
                         .bundle(&bundle_id)
                         .map_err(|error| ManagementError::Store(error.to_string()))?;
+                    let all_roots_marked = journals.iter().all(|journal| {
+                        roots.contains(&journal.dest_root)
+                            && journal
+                                .source
+                                .as_ref()
+                                .is_none_or(|(root, _)| roots.contains(root))
+                    });
+                    if all_roots_marked {
+                        continue;
+                    }
                     let unsettled = journals
                         .iter()
                         .any(|journal| journal.state != crate::publish::JournalState::Cleaned);
-                    let audio_tags_changed = journals.iter().any(|journal| {
-                        journal.kind == crate::publish::JournalKind::Audio
-                            && journal.source_sha256.as_deref()
-                                != Some(journal.staged_sha256.as_str())
-                    });
-                    let needs_identify_rescan = if !unsettled && audio_tags_changed {
-                        match crate::publish::operations::operation_json(conn, &bundle_id) {
-                            Ok(Some(json)) => {
-                                match serde_json::from_str::<crate::publish::PlanBundle>(&json) {
-                                    Ok(bundle) => !bundle.from_match,
-                                    Err(error) => {
-                                        tracing::warn!(
-                                            %error,
-                                            job_id,
-                                            bundle_id,
-                                            "recorded publish bundle unreadable; marking roots dirty for scan"
-                                        );
-                                        true
-                                    }
-                                }
-                            }
-                            Ok(None) => true,
-                            Err(error) => {
-                                tracing::warn!(
-                                    %error,
-                                    job_id,
-                                    bundle_id,
-                                    "recorded publish bundle lookup failed; marking roots dirty for scan"
-                                );
-                                true
-                            }
-                        }
-                    } else {
-                        false
-                    };
-                    if !unsettled && !needs_identify_rescan {
+                    let needs_rescan = unsettled
+                        || crate::publish::planner::recorded_bundle_has_unsynced_audio(
+                            conn, &bundle_id, &journals,
+                        );
+                    if !needs_rescan {
                         continue;
                     }
                     for journal in journals {
@@ -3052,7 +3031,8 @@ impl Management {
                     }
                 }
                 Ok::<_, ManagementError>(roots)
-            });
+            },
+        );
         match roots {
             Ok(roots) if roots.is_empty() => {}
             Ok(roots) => {
@@ -3071,10 +3051,10 @@ impl Management {
     /// wrote in, so nothing left partial waits for the watcher.
     fn scan_written_roots(&self, job_id: &str) {
         // One snapshot, so the bundles and their journals agree.
-        let roots = self
-            .parts
-            .db
-            .read_blocking("management.written_roots", |conn| {
+        let roots = self.parts.db.read_long(
+            "management.written_roots",
+            &droppedneedle_kernel::db::CancelFlag::never(),
+            |conn| {
                 let mut roots = std::collections::BTreeSet::new();
                 for (_, bundle_id) in store::applied_bundles(conn, job_id)? {
                     let journals = JournalStore::new(conn)
@@ -3088,7 +3068,8 @@ impl Management {
                     }
                 }
                 Ok::<_, ManagementError>(roots)
-            });
+            },
+        );
         match roots {
             Ok(roots) if roots.is_empty() => {}
             Ok(roots) => {

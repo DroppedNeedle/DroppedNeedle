@@ -29,6 +29,7 @@ droppedneedle_kernel::sql! {
                       FROM local_tracks t \
                       LEFT JOIN library_loudness_measurements m ON m.local_track_id = t.id \
                       WHERE t.availability = 'indexed' \
+                      AND t.stat_revision <> '' \
                       AND t.root_id IN (SELECT value FROM json_each(?1)) \
                       AND (m.local_track_id IS NULL OR m.stat_revision IS NOT t.stat_revision \
                       OR (m.outcome = 'measured' AND m.measure_version < ?3)) \
@@ -101,4 +102,9 @@ droppedneedle_kernel::sql! {
     pub(super) CARRY_FORWARD_STAT = "UPDATE library_loudness_measurements \
                                      SET stat_revision = ?3 \
                                      WHERE local_track_id = ?1 AND stat_revision = ?2";
+    /// Delete a track's loudness row at `stat_revision` when a publish rewrote
+    /// the file onto the same stat revision without proving audio stayed
+    /// byte-identical.
+    pub(super) INVALIDATE_STAT = "DELETE FROM library_loudness_measurements \
+                                  WHERE local_track_id = ?1 AND stat_revision = ?2";
 }

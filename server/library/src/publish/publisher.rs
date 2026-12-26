@@ -85,10 +85,15 @@ pub struct TrackCommit {
     pub placed_file_stat: Option<paths::FileStat>,
     /// Whether `commit_bundle` should advance `local_tracks.stat_revision` to
     /// the placed file's stat (and sync album grouping / carry forward
-    /// analyses). True for pure moves and `from_match` tag writes; false for
-    /// user tag edits, undos, and writes over unscanned outside changes so the
-    /// next scan still offers the album for re-identification.
+    /// analyses). True only when `source_fresh` holds AND (`!tags_changed ||
+    /// from_match`); false for user tag edits, undos, and writes over unscanned
+    /// outside changes so the next scan still refreshes and re-identifies.
     pub sync_stat: bool,
+    /// True iff the live source file's stat matched `sealed.stat_revision`
+    /// (`S2 == S1`) when this publish was recorded (and re-verified in
+    /// `prepare()`). Fails closed to `false` on adopted items, missing or
+    /// pre-upgrade plan items, or externally edited sources.
+    pub source_fresh: bool,
     /// Parsed tags and header for tag-edited tracks so `commit_bundle`
     /// refreshes metadata inline without waiting for a rescan.
     pub(crate) refreshed_meta: Option<StagedTrackMeta>,
@@ -342,13 +347,35 @@ pub(super) fn commit_bundle(
                     .push((track.track_id.clone(), on.clone()));
             }
         } else {
-            let old_stat_revision: Option<String> = conn
+            let old_stat: Option<crate::publish::sql::TrackStatRow> = conn
                 .prepare_cached(crate::publish::sql::TRACK_STAT_REVISION.text())?
-                .query_row(rusqlite::params![track.track_id], |row| row.get(0))
-                .optional()?
-                .flatten();
+                .query_row(
+                    rusqlite::params![track.track_id],
+                    crate::publish::sql::TrackStatRow::read,
+                )
+                .optional()?;
             give_up_destination(conn, track)?;
-            let stat_for_row = track.sync_stat.then_some(track.placed_file_stat).flatten();
+            let tags_changed = track.source_sha256.as_deref() != Some(track.fingerprint.as_str());
+            let stat_action = match (
+                track.sync_stat && !(tags_changed && track.refreshed_meta.is_none()),
+                track.placed_file_stat,
+            ) {
+                (true, Some(stat)) => crate::scan::sqlite_store::PublishedStatAction::Set(stat),
+                _ => {
+                    let must_invalidate = !track.source_fresh
+                        || track.placed_file_stat.is_none()
+                        || (tags_changed && track.refreshed_meta.is_none())
+                        || match (old_stat.as_ref(), track.placed_file_stat) {
+                            (Some(old), Some(placed)) => stat_collides_with_db(old, placed),
+                            _ => true,
+                        };
+                    if must_invalidate {
+                        crate::scan::sqlite_store::PublishedStatAction::Invalidate
+                    } else {
+                        crate::scan::sqlite_store::PublishedStatAction::Keep
+                    }
+                }
+            };
             if let Some(meta) = &track.refreshed_meta {
                 let Some(album_track) = crate::scan::sqlite_store::refresh_published_track(
                     conn,
@@ -357,7 +384,7 @@ pub(super) fn commit_bundle(
                     &track.rel_path,
                     &track.file_path,
                     &sha256_hex(track.rel_path.as_bytes()),
-                    stat_for_row,
+                    stat_action,
                     &meta.tag,
                     &meta.header,
                     now,
@@ -367,25 +394,43 @@ pub(super) fn commit_bundle(
                         format!("track {} is not in the catalog", track.track_id).into(),
                     ));
                 };
-                if track.sync_stat {
+                if matches!(
+                    stat_action,
+                    crate::scan::sqlite_store::PublishedStatAction::Set(_)
+                ) {
                     synced_album_tracks.push(album_track);
                 }
             } else {
-                move_track_row(conn, track, stat_for_row)?;
+                move_track_row(conn, track, stat_action)?;
             }
             let audio_unchanged = track.adopt.is_none()
                 && track.replaces.is_none()
-                && (track.source_sha256.as_deref() == Some(track.fingerprint.as_str())
+                && (!tags_changed
                     || track
                         .refreshed_meta
                         .as_ref()
                         .is_some_and(|meta| meta.audio_verified_unchanged));
-            if audio_unchanged
-                && let (Some(old_rev), Some(stat)) = (old_stat_revision.as_deref(), stat_for_row)
+            if let (Some(old), crate::scan::sqlite_store::PublishedStatAction::Set(stat)) =
+                (old_stat.as_ref(), stat_action)
             {
                 let new_rev = crate::scan::exact_stat_revision(stat.size, stat.mtime_ns);
-                crate::loudness::carry_forward_stat(conn, &track.track_id, old_rev, &new_rev)?;
-                crate::sound::carry_forward_stat(conn, &track.track_id, old_rev, &new_rev)?;
+                if audio_unchanged {
+                    crate::loudness::carry_forward_stat(
+                        conn,
+                        &track.track_id,
+                        &old.stat_revision,
+                        &new_rev,
+                    )?;
+                    crate::sound::carry_forward_stat(
+                        conn,
+                        &track.track_id,
+                        &old.stat_revision,
+                        &new_rev,
+                    )?;
+                } else if old.stat_revision == new_rev {
+                    crate::loudness::invalidate_stat(conn, &track.track_id, &old.stat_revision)?;
+                    crate::sound::invalidate_stat(conn, &track.track_id, &old.stat_revision)?;
+                }
             }
             moved_albums.push((&track.track_id, &track.root_id));
         }
@@ -573,6 +618,27 @@ pub(super) fn give_up(
     Ok(())
 }
 
+/// True if `placed` would be classified as `Verdict::Unchanged` against `old`
+/// under `scan::sqlite_store::catalog::classify` rules (exact revision string
+/// match, or legacy/unclassified same-size match within `legacy_mtime_eps_seconds`).
+fn stat_collides_with_db(old: &crate::publish::sql::TrackStatRow, placed: paths::FileStat) -> bool {
+    let placed_rev = crate::scan::exact_stat_revision(placed.size, placed.mtime_ns);
+    if old.stat_revision == placed_rev {
+        return true;
+    }
+    match old.stat_revision_kind {
+        crate::scan::store::RevisionKind::Exact => false,
+        crate::scan::store::RevisionKind::LegacyFloat
+        | crate::scan::store::RevisionKind::LegacyReview
+        | crate::scan::store::RevisionKind::Unclassified => {
+            let placed_mtime = placed.mtime_ns as f64 / 1_000_000_000.0;
+            let saved_mtime = old.file_mtime_ns as f64 / 1_000_000_000.0;
+            let band = crate::scan::legacy_mtime_eps_seconds(placed_mtime);
+            old.file_size_bytes == placed.size as i64 && (placed_mtime - saved_mtime).abs() <= band
+        }
+    }
+}
+
 /// Move an existing track row to its published location, refreshing file stat
 /// columns inline without touching genre/availability/album columns so no
 /// triggers fire on a pure move. Album root updates run in Pass 3 after all
@@ -580,11 +646,11 @@ pub(super) fn give_up(
 fn move_track_row(
     conn: &Connection,
     track: &TrackCommit,
-    stat: Option<paths::FileStat>,
+    stat_action: crate::scan::sqlite_store::PublishedStatAction,
 ) -> Result<(), PublishError> {
     let path_hash = sha256_hex(track.rel_path.as_bytes());
-    let moved = match stat {
-        Some(stat) => {
+    let moved = match stat_action {
+        crate::scan::sqlite_store::PublishedStatAction::Set(stat) => {
             let stat_rev = crate::scan::exact_stat_revision(stat.size, stat.mtime_ns);
             conn.prepare_cached(crate::publish::sql::WRITE_TRACK_PLACE.text())?
                 .execute(rusqlite::params![
@@ -598,8 +664,17 @@ fn move_track_row(
                     stat_rev,
                 ])?
         }
-        None => conn
+        crate::scan::sqlite_store::PublishedStatAction::Keep => conn
             .prepare_cached(crate::publish::sql::WRITE_TRACK_PLACE_NO_STAT.text())?
+            .execute(rusqlite::params![
+                track.track_id,
+                track.root_id,
+                track.rel_path,
+                track.file_path,
+                path_hash,
+            ])?,
+        crate::scan::sqlite_store::PublishedStatAction::Invalidate => conn
+            .prepare_cached(crate::publish::sql::WRITE_TRACK_PLACE_INVALIDATE_STAT.text())?
             .execute(rusqlite::params![
                 track.track_id,
                 track.root_id,
@@ -853,9 +928,11 @@ pub(super) fn read_non_adopted_before_commit(
         match paths::FileStat::read(Path::new(&track.file_path)) {
             Ok(stat) => {
                 track.placed_file_stat = Some(stat);
-                if from_match {
+                if from_match && track.source_fresh {
                     track.placed_stat =
                         Some(crate::scan::exact_stat_revision(stat.size, stat.mtime_ns));
+                } else {
+                    track.placed_stat = None;
                 }
             }
             Err(error) => {
@@ -869,7 +946,7 @@ pub(super) fn read_non_adopted_before_commit(
             }
         }
         let tags_changed = track.source_sha256.as_deref() != Some(track.fingerprint.as_str());
-        track.sync_stat = !tags_changed || from_match;
+        track.sync_stat = track.source_fresh && (!tags_changed || from_match);
         if !tags_changed {
             continue;
         }
@@ -900,7 +977,37 @@ pub(super) fn read_non_adopted_before_commit(
                 }
             }
         }
+        if track.refreshed_meta.is_none() {
+            track.sync_stat = false;
+            track.placed_stat = None;
+        }
     }
+}
+
+/// Verify the opened source descriptor still matches the planned bytes and,
+/// when this item's scanned stat matched at publish start, the pinned stat.
+fn verify_staged_source(
+    item: &super::planner::PlanItem,
+    read: &paths::Hashed,
+) -> Result<(), PublishError> {
+    if read.size != item.fingerprint.size || read.sha256 != item.fingerprint.sha256 {
+        return Err(PublishError::Validation(
+            format!("source for track {} changed after planning", item.track_id).into(),
+        ));
+    }
+    if item.source_stat_matches_scanned()
+        && crate::scan::exact_stat_revision(read.stat.size, read.stat.mtime_ns)
+            != item.source_stat_revision.as_deref().unwrap_or_default()
+    {
+        return Err(PublishError::Validation(
+            format!(
+                "source stat for track {} changed after planning",
+                item.track_id
+            )
+            .into(),
+        ));
+    }
+    Ok(())
 }
 
 /// What the published file at `path` (`root_id:rel_path`) indexes as,
@@ -1424,8 +1531,13 @@ impl<P: SpaceProbe> Publisher<P> {
 
     /// Pre-gates, in order: seal, capability (plus a v2 original that
     /// never arrived), collision, snapshot inputs, disk preflight. Nothing
-    /// is staged until all pass.
-    fn run_pregates(&self, sealed: &SealedPreview, live: &SealRecheck) -> Result<(), PublishError> {
+    /// is staged until all pass. Returns stored hash hints for non-adopted
+    /// items loaded inside the existing read transaction.
+    fn run_pregates(
+        &self,
+        sealed: &SealedPreview,
+        live: &SealRecheck,
+    ) -> Result<BTreeMap<String, super::record::HashHint>, PublishError> {
         let removal = sealed.bundle.removal.as_ref();
         let put_back = sealed.bundle.put_back.as_ref();
         if put_back.is_some() && (removal.is_some() || !sealed.bundle.items.is_empty()) {
@@ -1526,15 +1638,25 @@ impl<P: SpaceProbe> Publisher<P> {
                 items
                     .iter()
                     .map(|item| {
+                        let hint = if item.adopt.is_none() {
+                            Some(super::record::hash_hint(conn, &item.track_id)?)
+                        } else {
+                            None
+                        };
                         Ok((
                             baselines.v2_original_missing(&item.track_id)?,
                             journals
                                 .unsettled_bundle_for_track(&item.track_id, &sealed.bundle.id)?,
+                            hint,
                         ))
                     })
                     .collect::<Result<Vec<_>, PublishError>>()
             })?;
-        for (item, (v2_missing, held)) in items.iter().zip(facts) {
+        let mut hash_hints = BTreeMap::new();
+        for (item, (v2_missing, held, hint)) in items.iter().zip(facts) {
+            if let Some(hint) = hint {
+                hash_hints.insert(item.track_id.clone(), hint);
+            }
             self.gate
                 .check(item)
                 .map_err(|error| error.track(&item.track_id))?;
@@ -1612,7 +1734,7 @@ impl<P: SpaceProbe> Publisher<P> {
         }
         CollisionGate::check_bundle(&self.sandbox, &sealed.bundle)?;
         DiskPreflight::check(&sealed.bundle, &self.space)?;
-        Ok(())
+        Ok(hash_hints)
     }
 
     /// On case-insensitive filesystems, emit durably-journaled two-hop
@@ -1889,17 +2011,17 @@ impl<P: SpaceProbe> PublishRun<'_, P> {
         applied_by: Option<&str>,
         on_record: Option<OnRecord<'_>>,
     ) -> Result<PublishOutcome, PublishError> {
-        self.run_pregates(sealed, live)?;
-        // Resolve any stat-pinned deferred source hashes from the verified live
-        // fingerprints before recording the operation, journaling, staging, or
-        // capturing before-states. Fail closed if any deferred item lacks a
-        // verified non-empty live SHA-256.
-        let resolved_bundle: std::borrow::Cow<'_, PlanBundle> = if sealed
-            .bundle
-            .items
-            .iter()
-            .any(|item| item.fingerprint.sha256.is_empty())
-        {
+        let hash_hints = self.run_pregates(sealed, live)?;
+        // Resolve any stat-pinned deferred source hashes and capture the
+        // authoritative `source_stat_revision` for every non-adopted item
+        // before recording the operation, journaling, staging, or capturing
+        // before-states. Never trust caller-provided `source_stat_revision`.
+        let needs_resolve = sealed.bundle.items.iter().any(|item| {
+            item.adopt.is_none()
+                || item.fingerprint.sha256.is_empty()
+                || item.source_stat_revision.is_some()
+        });
+        let resolved_bundle: std::borrow::Cow<'_, PlanBundle> = if needs_resolve {
             let mut resolved = sealed.bundle.clone();
             for item in &mut resolved.items {
                 if item.fingerprint.sha256.is_empty() {
@@ -1914,6 +2036,29 @@ impl<P: SpaceProbe> PublishRun<'_, P> {
                     };
                     item.fingerprint.sha256 = live_fp.sha256.clone();
                 }
+                if item.adopt.is_some() {
+                    item.source_stat_revision = None;
+                    continue;
+                }
+                let src_stat = match live.fingerprints.get(&item.track_id).and_then(|fp| fp.stat) {
+                    Some(stat) => stat,
+                    None => {
+                        let source = self
+                            .sandbox
+                            .resolve_no_symlink(&item.source_root, &item.source_rel)?;
+                        paths::FileStat::read(&source)?
+                    }
+                };
+                let live_stat_rev =
+                    crate::scan::exact_stat_revision(src_stat.size, src_stat.mtime_ns);
+                let same_tick_external_edit = hash_hints.get(&item.track_id).is_some_and(|hint| {
+                    hint.written_stat_revision.as_deref() == Some(live_stat_rev.as_str())
+                        && hint
+                            .applied_projection_hash
+                            .as_deref()
+                            .is_some_and(|hash| hash != item.fingerprint.sha256)
+                });
+                item.source_stat_revision = (!same_tick_external_edit).then_some(live_stat_rev);
             }
             std::borrow::Cow::Owned(resolved)
         } else {
@@ -1946,8 +2091,8 @@ impl<P: SpaceProbe> PublishRun<'_, P> {
         // `Staged`, with the plan it holds.
         let advanced = self.run().advance(&bundle.id, Some(bundle));
         let (err, backup_kept) = match advanced {
-            Ok(Advanced::Committed { pending: false }) => return Ok(PublishOutcome::Committed),
-            Ok(Advanced::Committed { pending: true }) => {
+            Ok(Advanced::Committed { pending: false, .. }) => return Ok(PublishOutcome::Committed),
+            Ok(Advanced::Committed { pending: true, .. }) => {
                 return Ok(PublishOutcome::CleanupPending);
             }
             Ok(Advanced::Unwound { refused, kept }) => (
@@ -1973,7 +2118,7 @@ impl<P: SpaceProbe> PublishRun<'_, P> {
             Ok(
                 Advanced::Noop
                 | Advanced::FoldersWait
-                | Advanced::CleanupFinished
+                | Advanced::CleanupFinished { .. }
                 | Advanced::CleanupPending,
             ) => {
                 return Err(PublishError::Journal(
@@ -2217,11 +2362,7 @@ impl<P: SpaceProbe> PublishRun<'_, P> {
                     None,
                     paths::TAG_EDIT_BUFFER_CAP,
                 )?;
-                if read.size != item.fingerprint.size || read.sha256 != item.fingerprint.sha256 {
-                    return Err(PublishError::Validation(
-                        format!("source for track {} changed after planning", item.track_id).into(),
-                    ));
-                }
+                verify_staged_source(item, &read)?;
                 self.known.record(read.stat, &read.sha256);
                 let saved = if let Some(raw_restore) = &item.raw_header_restore {
                     let raw_blob = self.blob(&raw_restore.snapshot.blob_sha256)?;
@@ -2330,11 +2471,7 @@ impl<P: SpaceProbe> PublishRun<'_, P> {
                 saved.sha256
             } else {
                 let read = paths::copy_hashed(&source, &temp, mode)?;
-                if read.size != item.fingerprint.size || read.sha256 != item.fingerprint.sha256 {
-                    return Err(PublishError::Validation(
-                        format!("source for track {} changed after planning", item.track_id).into(),
-                    ));
-                }
+                verify_staged_source(item, &read)?;
                 self.known.record(read.stat, &read.sha256);
                 read.sha256
             };

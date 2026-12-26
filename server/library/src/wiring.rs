@@ -700,6 +700,8 @@ impl LibraryCore {
         let watcher_sync = WatcherSync::new();
         let root_activity = RootActivityGate::new();
         let in_flight = InFlightRegistry::new();
+        let dirty = DirtyScopes::new();
+        let wakeups = WorkWakeups::from_shared(platform.db.topic_wakeups());
         let publish = PublishCell::new(
             platform.db.clone(),
             bins.clone(),
@@ -707,6 +709,8 @@ impl LibraryCore {
             platform.clock.clone(),
             blobs.clone(),
             watcher_sync.clone(),
+            dirty.clone(),
+            wakeups.clone(),
             track_retargeter.clone(),
         );
         Ok(Self {
@@ -714,8 +718,8 @@ impl LibraryCore {
             library: settings.library,
             registry,
             root_dirs,
-            dirty: DirtyScopes::new(),
-            wakeups: WorkWakeups::from_shared(platform.db.topic_wakeups()),
+            dirty,
+            wakeups,
             watcher_sync,
             root_activity,
             in_flight,
@@ -1408,6 +1412,7 @@ mod tests {
             outputs: Vec::new(),
             removals: Vec::new(),
             sealed: None,
+            source_stat_revision: None,
             normalize_tags: false,
             raw_header_restore: None,
         }

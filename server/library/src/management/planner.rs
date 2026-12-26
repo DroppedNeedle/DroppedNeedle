@@ -1590,6 +1590,7 @@ fn plan_file(
         outputs,
         removals: Vec::new(),
         sealed: None,
+        source_stat_revision: None,
         normalize_tags: normalize_file,
         raw_header_restore: None,
     });

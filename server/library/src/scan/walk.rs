@@ -1319,7 +1319,7 @@ pub fn digest_folder(root: &Path, rel_dir: &str) -> std::io::Result<Option<Folde
         other => PathBuf::from(other),
     };
     let is_root = relative.as_os_str().is_empty();
-    if !is_root && !reached_without_links(root, &relative) {
+    if !is_root && (is_management_artifact(&relative) || !reached_without_links(root, &relative)) {
         return Ok(None);
     }
     let path = root.join(&relative);
