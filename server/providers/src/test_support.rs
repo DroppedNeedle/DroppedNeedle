@@ -12,7 +12,7 @@ use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::cache::CacheDb;
 use futures_util::future::BoxFuture;
 
-use crate::executor::{Body, Method, Prepared, Url, Wire, WireAnswer, WireError};
+use crate::executor::{Body, Method, PeerPolicy, Prepared, Url, Wire, WireAnswer, WireError};
 use crate::limiter::{LimiterSet, RateLimiter};
 use crate::rates::{RATES, Rate, RateRow};
 use crate::{ProviderEndpoints, Providers, TransportKind};
@@ -56,6 +56,8 @@ pub struct Sent {
     pub headers: Vec<(String, String)>,
     /// The body.
     pub body: Body,
+    /// The peer-address policy requested for this send.
+    pub peer_policy: PeerPolicy,
     /// Whether the request restricted connections to publicly routable addresses.
     pub public_only: bool,
     /// Whether the request used the direct always-blocked-filtered client.
@@ -179,8 +181,9 @@ impl Wire for ScriptedWire {
                         .map(|(name, value)| ((*name).to_owned(), value.clone()))
                         .collect(),
                     body: request.body.clone(),
-                    public_only: prepared.public_only,
-                    safe_lan: prepared.safe_lan,
+                    peer_policy: prepared.peer_policy,
+                    public_only: prepared.peer_policy == PeerPolicy::PublicOnly,
+                    safe_lan: prepared.peer_policy == PeerPolicy::SafeLan,
                 });
             match self.next(request.method, prepared.url) {
                 Some(Scripted::Answer {

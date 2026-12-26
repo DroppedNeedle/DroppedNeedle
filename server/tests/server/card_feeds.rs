@@ -156,6 +156,30 @@ async fn start_mock_upstream() -> (
             }),
         )
         .route(
+            "/mb-redir",
+            get(|| async {
+                (
+                    StatusCode::FOUND,
+                    [(
+                        header::LOCATION,
+                        HeaderValue::from_static("https://musicbrainz.org/ws/2/artist/abc"),
+                    )],
+                )
+            }),
+        )
+        .route(
+            "/caa-redir",
+            get(|| async {
+                (
+                    StatusCode::FOUND,
+                    [(
+                        header::LOCATION,
+                        HeaderValue::from_static("https://coverartarchive.org/release/abc"),
+                    )],
+                )
+            }),
+        )
+        .route(
             "/hop/{n}",
             get(|axum::extract::Path(n): axum::extract::Path<u32>| async move {
                 if n > 0 {
@@ -1153,6 +1177,207 @@ async fn test_and_update_refuse_masked_header_on_origin_change() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{replaced}");
+
+    h1.abort();
+    h2.abort();
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn metabrainz_hosts_are_blocked_on_save_test_legacy_fetch_and_redirect() {
+    let app = TestApp::start("card-feeds-metabrainz").await;
+    let admin = app.login_admin().await;
+    let (port, _mock, h1, h2) = start_mock_upstream().await;
+
+    // Seed a valid local feed so PUT rejections can be verified too.
+    let (status, created) = app
+        .call(
+            "POST",
+            ADMIN_FEEDS,
+            &[("authorization", &admin)],
+            Some(json!({
+                "slug": "mb-put-check",
+                "url": format!("http://127.0.0.1:{port}/json"),
+                "format": "json",
+                "allow_lan": true
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+
+    for target in [
+        "https://musicbrainz.org/ws/2/artist",
+        "https://beta.musicbrainz.org./ws/2/artist",
+        "https://api.listenbrainz.org/1/user/test/listens",
+        "https://coverartarchive.org/release/abc",
+        "https://metabrainz.org/",
+    ] {
+        for allow_lan in [false, true] {
+            let (status, body) = app
+                .call(
+                    "POST",
+                    ADMIN_FEEDS,
+                    &[("authorization", &admin)],
+                    Some(json!({
+                        "slug": "mb-blocked",
+                        "url": target,
+                        "format": "json",
+                        "allow_lan": allow_lan
+                    })),
+                )
+                .await;
+            assert_eq!(
+                status,
+                StatusCode::BAD_REQUEST,
+                "POST {target} allow_lan={allow_lan}: {body}"
+            );
+            assert_eq!(body["error"]["code"], "INVALID_FEED");
+            assert_eq!(body["error"]["details"]["field"], "url");
+
+            let (status, body) = app
+                .call(
+                    "PUT",
+                    &format!("{ADMIN_FEEDS}/mb-put-check"),
+                    &[("authorization", &admin)],
+                    Some(json!({
+                        "url": target,
+                        "format": "json",
+                        "allow_lan": allow_lan
+                    })),
+                )
+                .await;
+            assert_eq!(
+                status,
+                StatusCode::BAD_REQUEST,
+                "PUT {target} allow_lan={allow_lan}: {body}"
+            );
+            assert_eq!(body["error"]["code"], "INVALID_FEED");
+            assert_eq!(body["error"]["details"]["field"], "url");
+
+            let (status, body) = app
+                .call(
+                    "POST",
+                    TEST_FEED,
+                    &[("authorization", &admin)],
+                    Some(json!({
+                        "url": target,
+                        "format": "json",
+                        "allow_lan": allow_lan
+                    })),
+                )
+                .await;
+            assert_eq!(
+                status,
+                StatusCode::BAD_REQUEST,
+                "TEST {target} allow_lan={allow_lan}: {body}"
+            );
+            assert_eq!(body["error"]["code"], "INVALID_FEED");
+            assert_eq!(body["error"]["details"]["field"], "url");
+        }
+    }
+
+    // 302 redirects to MusicBrainz and Cover Art Archive must return 502 fixed message.
+    for (slug, path) in [("mb-redir", "/mb-redir"), ("caa-redir", "/caa-redir")] {
+        let (status, created) = app
+            .call(
+                "POST",
+                ADMIN_FEEDS,
+                &[("authorization", &admin)],
+                Some(json!({
+                    "slug": slug,
+                    "url": format!("http://127.0.0.1:{port}{path}"),
+                    "format": "json",
+                    "allow_lan": true,
+                    "allow_members": true
+                })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{slug}: {created}");
+        let (status, body) = app
+            .call(
+                "GET",
+                &format!("{VIEWER_FEEDS}/{slug}/data"),
+                &[("authorization", &admin)],
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{slug}: {body}");
+        assert_eq!(body["error"]["code"], "CARD_FEED_UNAVAILABLE");
+        assert_eq!(
+            body["error"]["message"],
+            "The configured feed did not answer."
+        );
+    }
+
+    // Legacy DB row pointing at Cover Art Archive must be refused before any network I/O
+    app.state()
+        .library
+        .db
+        .write(
+            droppedneedle_kernel::db::Lane::Foreground,
+            "insert legacy metabrainz card feed",
+            |tx| -> Result<(), droppedneedle_kernel::db::DbError> {
+                tx.execute(
+                    "INSERT INTO app_card_feeds (
+                        slug, description, url, format, header_name, header_value_ciphertext,
+                        cache_ttl_seconds, allow_lan, allow_members, updated_by_user_id, created_at, updated_at
+                    ) VALUES ('legacy-caa', 'legacy', 'https://coverartarchive.org/release/abc', 'json', '', '', 300, 1, 1, NULL, 1, 1)",
+                    [],
+                )?;
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+
+    let (status, body) = app
+        .call(
+            "GET",
+            &format!("{VIEWER_FEEDS}/legacy-caa/data"),
+            &[("authorization", &admin)],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "legacy-caa: {body}");
+    assert_eq!(body["error"]["code"], "CARD_FEED_UNAVAILABLE");
+    assert_eq!(
+        body["error"]["message"],
+        "The configured feed did not answer."
+    );
+
+    // Verify admin telemetry recorded the exact MetaBrainz refusals (not cross-host or transport).
+    let (status, list) = app
+        .call("GET", ADMIN_FEEDS, &[("authorization", &admin)], None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "admin list: {list}");
+    let feeds = list["feeds"].as_array().expect("feeds array");
+    for (slug, expected_error) in [
+        (
+            "mb-redir",
+            "Feed redirect to an official MetaBrainz host was refused.",
+        ),
+        (
+            "caa-redir",
+            "Feed redirect to an official MetaBrainz host was refused.",
+        ),
+        (
+            "legacy-caa",
+            "Official MetaBrainz hosts are not permitted as card feeds.",
+        ),
+    ] {
+        let row = feeds
+            .iter()
+            .find(|item| item["slug"] == slug)
+            .unwrap_or_else(|| panic!("missing feed {slug} in admin list: {list}"));
+        assert!(
+            row["last_status"].is_null(),
+            "{slug}: expected null last_status, got {row}"
+        );
+        assert_eq!(
+            row["last_error"], expected_error,
+            "{slug}: expected exact MetaBrainz refusal, got {row}"
+        );
+    }
 
     h1.abort();
     h2.abort();

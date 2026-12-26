@@ -845,10 +845,13 @@ pub(super) async fn fetch_nzb(
                 NzbFetchError::Transport(transport_error(err))
             }
         })?;
-        if response
-            .remote_addr()
-            .is_some_and(|address| is_public_ip(address.ip()))
-        {
+        let remote_ip = response.remote_addr().map(|address| address.ip());
+        if public_only && !remote_ip.is_some_and(is_public_ip) {
+            return Err(NzbFetchError::Refused(
+                "a public NZB link led to a private address",
+            ));
+        }
+        if remote_ip.is_some_and(is_public_ip) {
             public_only = true;
         }
         let status = response.status();

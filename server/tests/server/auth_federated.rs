@@ -1791,6 +1791,213 @@ async fn oidc_calls_are_paced_by_their_rate_row() {
     );
 }
 
+#[tokio::test]
+async fn oidc_discovery_refuses_https_to_http_downgrade_and_imds_endpoints() {
+    use droppedneedle_auth::federated::FederatedError;
+    use droppedneedle_auth::federated::oidc_http::OidcHttp;
+    use droppedneedle_providers::test_support::ScriptedWire;
+    use droppedneedle_providers::{ProviderEndpoints, Providers};
+
+    let cases = [
+        (
+            "downgraded authorization_endpoint",
+            json!({
+                "issuer": "https://idp.test",
+                "authorization_endpoint": "http://127.0.0.1/authorize",
+                "token_endpoint": "https://idp.test/token",
+                "jwks_uri": "https://idp.test/keys",
+            }),
+        ),
+        (
+            "downgraded token_endpoint",
+            json!({
+                "issuer": "https://idp.test",
+                "authorization_endpoint": "https://idp.test/authorize",
+                "token_endpoint": "http://127.0.0.1/token",
+                "jwks_uri": "https://idp.test/keys",
+            }),
+        ),
+        (
+            "downgraded jwks_uri",
+            json!({
+                "issuer": "https://idp.test",
+                "authorization_endpoint": "https://idp.test/authorize",
+                "token_endpoint": "https://idp.test/token",
+                "jwks_uri": "http://127.0.0.1/keys",
+            }),
+        ),
+        (
+            "downgraded userinfo_endpoint",
+            json!({
+                "issuer": "https://idp.test",
+                "authorization_endpoint": "https://idp.test/authorize",
+                "token_endpoint": "https://idp.test/token",
+                "jwks_uri": "https://idp.test/keys",
+                "userinfo_endpoint": "http://127.0.0.1/userinfo",
+            }),
+        ),
+        (
+            "https IMDS v4 token_endpoint",
+            json!({
+                "issuer": "https://idp.test",
+                "authorization_endpoint": "https://idp.test/authorize",
+                "token_endpoint": "https://169.254.169.254/token",
+                "jwks_uri": "https://idp.test/keys",
+            }),
+        ),
+        (
+            "https IMDS v6 jwks_uri",
+            json!({
+                "issuer": "https://idp.test",
+                "authorization_endpoint": "https://idp.test/authorize",
+                "token_endpoint": "https://idp.test/token",
+                "jwks_uri": "https://[fd00:ec2::254]/keys",
+            }),
+        ),
+    ];
+
+    for (label, doc) in cases {
+        let wire = Arc::new(ScriptedWire::new());
+        wire.answer(
+            "https://idp.test/.well-known/openid-configuration",
+            200,
+            &[],
+            doc.to_string(),
+        );
+        let providers = Providers::over_wire(
+            wire.clone(),
+            Arc::new(droppedneedle_kernel::clock::SystemClock),
+            ProviderEndpoints::closed(),
+        );
+        let idp = OidcHttp::new(providers.oidc.clone());
+        let err = idp
+            .discover("https://idp.test")
+            .await
+            .expect_err("unsafe discovery endpoint must be refused");
+        assert!(
+            matches!(err, FederatedError::NotConfigured(_)),
+            "{label}: expected NotConfigured, got {err:?}"
+        );
+    }
+
+    // Fragment on authorization_endpoint is stripped before authorize_url appends query params.
+    let wire = Arc::new(ScriptedWire::new());
+    wire.answer(
+        "https://idp.test/.well-known/openid-configuration",
+        200,
+        &[],
+        json!({
+            "issuer": "https://idp.test",
+            "authorization_endpoint": "https://idp.test/authorize#smuggle",
+            "token_endpoint": "https://idp.test/token#frag",
+            "jwks_uri": "https://idp.test/keys#frag",
+            "userinfo_endpoint": "https://idp.test/userinfo#frag",
+        })
+        .to_string(),
+    );
+    let providers = Providers::over_wire(
+        wire,
+        Arc::new(droppedneedle_kernel::clock::SystemClock),
+        ProviderEndpoints::closed(),
+    );
+    let idp = OidcHttp::new(providers.oidc.clone());
+    let doc = idp.discover("https://idp.test").await.expect("valid doc");
+    assert_eq!(doc.authorization_endpoint, "https://idp.test/authorize");
+    assert_eq!(doc.token_endpoint, "https://idp.test/token");
+    assert_eq!(doc.jwks_uri, "https://idp.test/keys");
+    assert_eq!(
+        doc.userinfo_endpoint.as_deref(),
+        Some("https://idp.test/userinfo")
+    );
+
+    // LiveProbes::oidc refuses IMDS on both http:// and https:// AND downgraded discovery endpoints.
+    use droppedneedle::settings::verify::{LiveProbes, VerifyProbes};
+    use droppedneedle_auth::federated::settings::InstallIds;
+    use droppedneedle_kernel::http_client::HttpClientFactory;
+
+    let http = HttpClientFactory::new().unwrap();
+    let dir = crate::common::ScratchDir::new("oidc-probe-ssrf");
+    let install = InstallIds::new(crate::common::config_store(&dir));
+    let wire = Arc::new(ScriptedWire::new());
+    wire.answer(
+        "https://idp.test/.well-known/openid-configuration",
+        200,
+        &[],
+        json!({
+            "issuer": "https://idp.test",
+            "authorization_endpoint": "https://idp.test/authorize",
+            "token_endpoint": "http://127.0.0.1/token",
+            "jwks_uri": "https://idp.test/keys",
+        })
+        .to_string(),
+    );
+    let probe_providers = Providers::unpaced(wire.clone());
+    let probes = LiveProbes::new(
+        http.same_host_redirects().clone(),
+        http.no_redirect().clone(),
+        http.public_no_redirect().clone(),
+        &probe_providers,
+        install,
+        Arc::new(droppedneedle_kernel::clock::SystemClock),
+    );
+    for imds in [
+        "http://169.254.169.254",
+        "https://169.254.169.254",
+        "https://[fd00:ec2::254]",
+        "http://100.100.100.200",
+    ] {
+        let verdict = probes.oidc(imds).await;
+        assert!(!verdict.valid, "verify_oidc must refuse {imds}");
+        assert!(
+            !verdict.message.contains("169.254") && !verdict.message.contains("fd00"),
+            "verify_oidc error must not echo blocked IP: {}",
+            verdict.message
+        );
+    }
+    assert!(
+        wire.sent().is_empty(),
+        "IMDS issuers must be refused before any network request"
+    );
+    let downgraded = probes.oidc("https://idp.test").await;
+    assert!(
+        !downgraded.valid,
+        "verify_oidc must refuse downgraded discovery endpoints"
+    );
+    assert!(
+        !downgraded.message.contains("127.0.0.1"),
+        "verify_oidc error must not echo downgraded IP: {}",
+        downgraded.message
+    );
+
+    // End-to-end /api/v3/auth/oidc/authorize with https IMDS issuer returns 503 fixed body.
+    let e2e = E2e::open("oidc-imds-e2e").await;
+    e2e.store
+        .save_secret_blocking(OidcConnection {
+            enabled: true,
+            issuer: "https://169.254.169.254".to_owned(),
+            client_id: OIDC_CLIENT.to_owned(),
+            client_secret: Secret::new(OIDC_SECRET),
+            scopes: "openid email profile".to_owned(),
+            redirect_uri: "http://e2e.test/api/v3/auth/oidc/callback".to_owned(),
+            auto_redirect: false,
+            ..OidcConnection::default()
+        })
+        .expect("oidc saved");
+    let (status, body, _) = call(
+        e2e.router(),
+        "POST",
+        "/api/v3/auth/oidc/authorize",
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(
+        !body.to_string().contains("169.254.169.254"),
+        "503 body must not leak blocked IP: {body}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Jellyfin against a mock server
 // ---------------------------------------------------------------------------

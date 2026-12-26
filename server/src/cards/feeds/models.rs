@@ -1,7 +1,9 @@
 //! DTOs, constants, and input validation for admin-configured named card feeds.
 
 use axum::http::header::{HeaderName, HeaderValue};
-use droppedneedle_kernel::http_client::{check_web_url, url_is_non_public_literal};
+use droppedneedle_kernel::http_client::{
+    check_web_url, url_is_metabrainz, url_is_non_public_literal,
+};
 use droppedneedle_kernel::runtime_config::mask::SECRET_MASK as KERNEL_SECRET_MASK;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
@@ -374,6 +376,12 @@ pub fn validate_feed_url(raw: &str, allow_lan: bool) -> Result<String, FeedValid
             "Feed URL must use http:// or https:// with no credentials and may not target blocked addresses.",
         ));
     };
+    if url_is_metabrainz(&checked) {
+        return Err(FeedValidationError::on(
+            "url",
+            "Official MusicBrainz, ListenBrainz, and Cover Art Archive hosts cannot be used.",
+        ));
+    }
     if !allow_lan && url_is_non_public_literal(&checked) {
         return Err(FeedValidationError::on(
             "url",
@@ -538,6 +546,23 @@ mod tests {
                 validate_feed_url(always_blocked, true).is_err(),
                 "{always_blocked} must be refused even with allow_lan = true"
             );
+        }
+
+        for metabrainz in [
+            "https://musicbrainz.org/ws/2/artist",
+            "https://beta.musicbrainz.org./ws/2/artist",
+            "https://api.listenbrainz.org/1/user/test/listens",
+            "https://coverartarchive.org/release/abc",
+            "https://sub.coverartarchive.org/release/abc",
+            "https://metabrainz.org/",
+        ] {
+            for allow_lan in [false, true] {
+                let err = validate_feed_url(metabrainz, allow_lan).unwrap_err();
+                assert_eq!(
+                    err.field, "url",
+                    "{metabrainz} (allow_lan={allow_lan}) must fail on url field"
+                );
+            }
         }
     }
 

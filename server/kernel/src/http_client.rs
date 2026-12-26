@@ -12,10 +12,14 @@
 //! skips any proxy and has no total timeout, for plugin audio streams.
 //! The [`lan_probe`](HttpClientFactory::lan_probe) one reaches only
 //! private and loopback addresses, for the setup guide's look at the
-//! services on the user's own network, and the
-//! [`public_no_redirect`](HttpClientFactory::public_no_redirect) one
-//! reaches only publicly routable addresses, for a hop that must never
-//! fall from the internet onto the user's network.
+//! services on the user's own network; the
+//! [`public_no_redirect`](HttpClientFactory::public_no_redirect) and
+//! [`public_direct_no_redirect`](HttpClientFactory::public_direct_no_redirect)
+//! ones reach only publicly routable addresses directly without a proxy;
+//! [`safe_lan_no_redirect`](HttpClientFactory::safe_lan_no_redirect) reaches
+//! any non-blocked address directly with standard timeouts; and
+//! [`lan_no_redirect`](HttpClientFactory::lan_no_redirect) restricts plain
+//! local-network traffic to private and loopback addresses directly.
 //! Provider rates live in the providers crate's rate table, and every
 //! provider in that crate sends through its executor, which paces,
 //! retries and cools down.
@@ -86,6 +90,9 @@ pub struct HttpClientFactory {
     no_redirect: Client,
     same_host: Client,
     public_no_redirect: Client,
+    public_direct_no_redirect: Client,
+    safe_lan_no_redirect: Client,
+    lan_no_redirect: Client,
     card_feed_public: Client,
     card_feed: Client,
     remote_audio: Client,
@@ -94,12 +101,12 @@ pub struct HttpClientFactory {
 }
 
 impl HttpClientFactory {
-    /// Build both clients with the default settings.
+    /// Build all outbound clients with the default settings.
     pub fn new() -> Result<Self, HttpClientError> {
         Self::with_settings(&HttpSettings::default())
     }
 
-    /// Build both clients from the deployment settings.
+    /// Build all outbound clients from the deployment settings.
     pub fn with_settings(settings: &HttpSettings) -> Result<Self, HttpClientError> {
         let builder = || {
             Client::builder()
@@ -107,6 +114,13 @@ impl HttpClientFactory {
                 .timeout(settings.timeout)
                 .connect_timeout(settings.connect_timeout)
                 .pool_max_idle_per_host(settings.max_idle_per_host)
+        };
+        let public_resolver = || {
+            Arc::new(FilteredResolver {
+                filter: IpFilter::Public,
+                timeout: PUBLIC_LOOKUP_TIMEOUT,
+                append_root_dot: true,
+            })
         };
         Ok(Self {
             client: builder().build()?,
@@ -121,15 +135,50 @@ impl HttpClientFactory {
                 }))
                 .build()?,
             // A caller that follows hops itself uses this once an answer
-            // came from the internet: a name that resolves only to private
-            // or loopback addresses is refused in the lookup.
+            // came from the internet: direct (no proxy) so a deployment proxy
+            // cannot bypass DNS filtering or peer checks, and a name that
+            // resolves only to private or loopback addresses is refused.
             public_no_redirect: builder()
                 .redirect(Policy::none())
-                .dns_resolver(Arc::new(PublicResolver))
+                .no_proxy()
+                .dns_resolver(public_resolver())
+                .build()?,
+            // Long-lived public streams (no total timeout): direct (no proxy),
+            // redirects off, and public-only DNS filtering.
+            public_direct_no_redirect: Client::builder()
+                .user_agent(settings.user_agent())
+                .connect_timeout(settings.connect_timeout)
+                .redirect(Policy::none())
+                .no_proxy()
+                .dns_resolver(public_resolver())
+                .build()?,
+            // Direct (no proxy) with standard request timeouts and a resolver
+            // that drops every always-blocked address while keeping single-label
+            // internal hostnames (K8s, Docker, Tailscale, localhost) resolving.
+            safe_lan_no_redirect: builder()
+                .redirect(Policy::none())
+                .no_proxy()
+                .dns_resolver(Arc::new(FilteredResolver {
+                    filter: IpFilter::SafeLan,
+                    timeout: PUBLIC_LOOKUP_TIMEOUT,
+                    append_root_dot: false,
+                }))
+                .build()?,
+            // Direct (no proxy) with standard request timeouts and a resolver
+            // that keeps only private and loopback addresses (`keep_lan_address`),
+            // so plain http traffic cannot DNS-rebind onto the public internet.
+            lan_no_redirect: builder()
+                .redirect(Policy::none())
+                .no_proxy()
+                .dns_resolver(Arc::new(FilteredResolver {
+                    filter: IpFilter::LanOnly,
+                    timeout: PUBLIC_LOOKUP_TIMEOUT,
+                    append_root_dot: false,
+                }))
                 .build()?,
             // Admin-configured named card feeds with `allow_lan = false`:
             // direct (no proxy), redirects off, tight 5 s / 3 s timeouts, and
-            // `PublicResolver` so a configured proxy or DNS rebind cannot reach
+            // public-only DNS so a configured proxy or DNS rebind cannot reach
             // LAN or cloud metadata addresses.
             card_feed_public: Client::builder()
                 .user_agent(settings.user_agent())
@@ -137,19 +186,22 @@ impl HttpClientFactory {
                 .connect_timeout(CARD_FEED_CONNECT_TIMEOUT)
                 .redirect(Policy::none())
                 .no_proxy()
-                .dns_resolver(Arc::new(PublicResolver))
+                .dns_resolver(public_resolver())
                 .build()?,
             // Admin-configured named card feeds with `allow_lan = true`:
             // direct (no proxy), redirects off, tight timeouts, and a resolver
-            // that strips every always-blocked address (metadata, link-local,
-            // 0/8, ::, and 6to4/NAT64 embeddings thereof) on every lookup.
+            // that strips every always-blocked address on every lookup.
             card_feed: Client::builder()
                 .user_agent(settings.user_agent())
                 .timeout(CARD_FEED_TIMEOUT)
                 .connect_timeout(CARD_FEED_CONNECT_TIMEOUT)
                 .redirect(Policy::none())
                 .no_proxy()
-                .dns_resolver(Arc::new(SafeFeedResolver))
+                .dns_resolver(Arc::new(FilteredResolver {
+                    filter: IpFilter::SafeLan,
+                    timeout: CARD_FEED_LOOKUP_TIMEOUT,
+                    append_root_dot: false,
+                }))
                 .build()?,
             // Remote server audio: no total timeout (a long track streams
             // for minutes; the caller times the answer and each chunk), and
@@ -159,8 +211,8 @@ impl HttpClientFactory {
                 .connect_timeout(settings.connect_timeout)
                 .redirect(Policy::none())
                 .build()?,
-            // No total timeout: it carries long audio streams, which the
-            // caller paces chunk by chunk instead.
+            // No total timeout: used for direct loopback/LAN health checks
+            // and callers that validate the peer themselves.
             direct: Client::builder()
                 .user_agent(settings.user_agent())
                 .connect_timeout(settings.connect_timeout)
@@ -176,7 +228,11 @@ impl HttpClientFactory {
                 .connect_timeout(LAN_PROBE_TIMEOUT)
                 .redirect(Policy::none())
                 .no_proxy()
-                .dns_resolver(Arc::new(LanResolver))
+                .dns_resolver(Arc::new(FilteredResolver {
+                    filter: IpFilter::LanOnly,
+                    timeout: LAN_LOOKUP_TIMEOUT,
+                    append_root_dot: true,
+                }))
                 .build()?,
         })
     }
@@ -223,7 +279,7 @@ impl HttpClientFactory {
         &self.lan_probe
     }
 
-    /// Redirects off: a name resolves only to the addresses
+    /// Redirects off and no proxy: a name resolves only to the addresses
     /// [`is_public_ip`] keeps, so it never lands on the user's network or a
     /// cloud metadata address. A URL naming an address instead of a host is
     /// not resolved, so its caller checks the address itself with
@@ -232,9 +288,29 @@ impl HttpClientFactory {
         &self.public_no_redirect
     }
 
+    /// As [`public_no_redirect`](Self::public_no_redirect), with no total
+    /// request timeout for long-lived public streams.
+    pub fn public_direct_no_redirect(&self) -> &Client {
+        &self.public_direct_no_redirect
+    }
+
+    /// Redirects off, no proxy, standard request timeouts, and DNS filtered to
+    /// drop every [`is_always_blocked_ip`] address while allowing private,
+    /// loopback, and public hosts (for `https://` OIDC and custom LRCLIB).
+    pub fn safe_lan_no_redirect(&self) -> &Client {
+        &self.safe_lan_no_redirect
+    }
+
+    /// Redirects off, no proxy, standard request timeouts, and DNS filtered to
+    /// keep only [`keep_lan_address`] addresses (for plain `http://` OIDC so
+    /// DNS rebinding cannot send cleartext credentials to the public internet).
+    pub fn lan_no_redirect(&self) -> &Client {
+        &self.lan_no_redirect
+    }
+
     /// For admin-configured named card feeds with `allow_lan = false`:
     /// redirects off, no proxy, tight 5 s total / 3 s connect timeouts, and
-    /// `PublicResolver` so names resolve only to globally routable addresses.
+    /// `FilteredResolver` so names resolve only to globally routable addresses.
     pub fn card_feed_public(&self) -> &Client {
         &self.card_feed_public
     }
@@ -259,28 +335,29 @@ pub const CARD_FEED_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// One DNS lookup timeout for [`HttpClientFactory::card_feed`].
 const CARD_FEED_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Whether the setup guide's client may connect to `address`: private
+/// Alibaba Cloud metadata IPv4 address (sits inside `100.64.0.0/10`).
+const METADATA_V4: Ipv4Addr = Ipv4Addr::new(100, 100, 100, 200);
+/// AWS IMDS IPv6 address (sits inside `fc00::/7`).
+const METADATA_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254);
+
+/// Whether a local-network client may connect to `address`: private
 /// (10/8, 172.16/12, 192.168/16), carrier-grade NAT (100.64/10), loopback
 /// and unique local (fc00::/7) addresses, IPv4 ones written as IPv6
-/// included. Everything else is refused, the cloud metadata addresses
-/// inside those ranges among them.
+/// included. Everything [`is_always_blocked_ip`] refuses is always rejected.
 pub fn keep_lan_address(address: IpAddr) -> bool {
-    const METADATA_V4: Ipv4Addr = Ipv4Addr::new(100, 100, 100, 200);
-    const METADATA_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254);
+    if is_always_blocked_ip(address) {
+        return false;
+    }
     match address.to_canonical() {
         IpAddr::V4(v4) => {
             let [a, b, ..] = v4.octets();
-            v4 != METADATA_V4
-                && (a == 10
-                    || a == 127
-                    || (a == 172 && (16..32).contains(&b))
-                    || (a == 192 && b == 168)
-                    || (a == 100 && (64..128).contains(&b)))
+            a == 10
+                || a == 127
+                || (a == 172 && (16..32).contains(&b))
+                || (a == 192 && b == 168)
+                || (a == 100 && (64..128).contains(&b))
         }
-        IpAddr::V6(v6) => {
-            v6 != METADATA_V6
-                && (v6 == Ipv6Addr::LOCALHOST || (v6.segments()[0] & 0xfe00) == 0xfc00)
-        }
+        IpAddr::V6(v6) => v6 == Ipv6Addr::LOCALHOST || (v6.segments()[0] & 0xfe00) == 0xfc00,
     }
 }
 
@@ -325,17 +402,25 @@ pub fn is_public_ip(ip: IpAddr) -> bool {
 
 /// Whether an address is never a legitimate service, LAN ones included:
 /// `0.0.0.0/8`, link-local (`169.254.0.0/16` and `fe80::/10`, cloud metadata's
-/// `169.254.169.254` among them), unspecified (`::`), RFC 8215 local-use NAT64
-/// (`64:ff9b:1::/48`), and the two metadata addresses `100.100.100.200` and
-/// `fd00:ec2::254`. IPv4 addresses embedded in IPv4-mapped (`::ffff:0:0/96`),
-/// IPv4-compatible (`::/96`), 6to4 (`2002::/16`), or well-known NAT64
-/// (`64:ff9b::/96`) IPv6 prefixes are judged by the embedded IPv4 address.
+/// `169.254.169.254` among them), unspecified (`::`), multicast (`224.0.0.0/4`
+/// and `ff00::/8`), broadcast / Class E reserved (`240.0.0.0/4`), Teredo
+/// (`2001:0000::/32`), RFC 8215 local-use NAT64 (`64:ff9b:1::/48`), and the two
+/// metadata addresses `100.100.100.200` and `fd00:ec2::254`. IPv4 addresses
+/// embedded in IPv4-mapped (`::ffff:0:0/96`), IPv4-translated
+/// (`::ffff:0:0:0/96`), IPv4-compatible (`::/96`), 6to4 (`2002::/16`), or
+/// well-known NAT64 (`64:ff9b::/96`) IPv6 prefixes are judged by the embedded
+/// IPv4 address.
 pub fn is_always_blocked_ip(ip: IpAddr) -> bool {
-    const METADATA_V4: Ipv4Addr = Ipv4Addr::new(100, 100, 100, 200);
-    const METADATA_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254);
     match ip.to_canonical() {
         IpAddr::V4(v4) => {
-            v4.octets()[0] == 0 || v4.is_link_local() || v4.is_unspecified() || v4 == METADATA_V4
+            let first = v4.octets()[0];
+            first == 0
+                || first >= 240
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || v4.is_broadcast()
+                || v4 == METADATA_V4
         }
         IpAddr::V6(v6) => {
             let segments = v6.segments();
@@ -352,13 +437,22 @@ pub fn is_always_blocked_ip(ip: IpAddr) -> bool {
                     return true;
                 }
                 // Well-known NAT64 (`64:ff9b::/96`): IPv4 sits in the low 32 bits.
-                if segments[2] == 0 && segments[3] == 0 && segments[4] == 0 && segments[5] == 0 {
+                if segments[2..6] == [0, 0, 0, 0] {
                     let oct = v6.octets();
                     if is_always_blocked_ip(IpAddr::V4(Ipv4Addr::new(
                         oct[12], oct[13], oct[14], oct[15],
                     ))) {
                         return true;
                     }
+                }
+            }
+            if segments[0..6] == [0, 0, 0, 0, 0xffff, 0] {
+                // RFC 2765 IPv4-translated (`::ffff:0:0:0/96`): IPv4 sits in the low 32 bits.
+                let oct = v6.octets();
+                if is_always_blocked_ip(IpAddr::V4(Ipv4Addr::new(
+                    oct[12], oct[13], oct[14], oct[15],
+                ))) {
+                    return true;
                 }
             }
             if segments[0..6] == [0, 0, 0, 0, 0, 0]
@@ -373,15 +467,22 @@ pub fn is_always_blocked_ip(ip: IpAddr) -> bool {
                     return true;
                 }
             }
-            v6.is_unspecified() || (segments[0] & 0xffc0) == 0xfe80 || v6 == METADATA_V6
+            v6.is_unspecified()
+                || v6.is_multicast()
+                || (segments[0] & 0xffc0) == 0xfe80
+                || (segments[0] == 0x2001 && segments[1] == 0x0000)
+                || v6 == METADATA_V6
         }
     }
 }
 
 /// The address a URL names, when it names one instead of a host.
-fn literal_ip(url: &Url) -> Option<IpAddr> {
-    url.host_str()
-        .and_then(|host| host.trim_matches(['[', ']']).parse().ok())
+pub fn literal_ip(url: &Url) -> Option<IpAddr> {
+    match url.host() {
+        Some(url::Host::Ipv4(v4)) => Some(IpAddr::V4(v4)),
+        Some(url::Host::Ipv6(v6)) => Some(IpAddr::V6(v6)),
+        _ => None,
+    }
 }
 
 /// Whether a URL names an address, or a loopback name, that a hop may not
@@ -396,6 +497,12 @@ pub fn url_is_non_public_literal(url: &Url) -> bool {
         let host = host.trim_end_matches('.').to_ascii_lowercase();
         host == "localhost" || host.ends_with(".localhost")
     })
+}
+
+/// Whether a URL names an IP literal that is not a private or loopback
+/// address [`keep_lan_address`] keeps.
+pub fn url_is_non_lan_literal(url: &Url) -> bool {
+    literal_ip(url).is_some_and(|ip| !keep_lan_address(ip))
 }
 
 /// Whether a URL names an address no service may be reached at, whatever
@@ -420,10 +527,18 @@ pub fn is_public_lookup_error(error: &reqwest::Error) -> bool {
         .any(|inner| inner.is::<PublicLookupError>())
 }
 
-/// Why [`HttpClientFactory::lan_probe`]'s lookup gave no address.
+/// Why a LAN-only lookup gave no address.
 #[derive(Debug, Error)]
 #[error("the name has no private address")]
 pub struct LanLookupError;
+
+/// Whether a LAN-only client failure came from its resolver refusing every
+/// resolved address: a policy refusal, not a transport fault.
+pub fn is_lan_lookup_error(error: &reqwest::Error) -> bool {
+    let first: &(dyn std::error::Error + 'static) = error;
+    std::iter::successors(Some(first), |inner| inner.source())
+        .any(|inner| inner.is::<LanLookupError>())
+}
 
 /// What a [`HttpClientFactory::lan_probe`] request's failure means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -438,9 +553,7 @@ pub enum LanProbeFailure {
 
 /// Read a [`HttpClientFactory::lan_probe`] request's error.
 pub fn lan_probe_failure(error: &reqwest::Error) -> LanProbeFailure {
-    let first: &(dyn std::error::Error + 'static) = error;
-    let mut causes = std::iter::successors(Some(first), |inner| inner.source());
-    if causes.any(|inner| inner.is::<LanLookupError>()) {
+    if is_lan_lookup_error(error) {
         return LanProbeFailure::NotFound;
     }
     if error.is_timeout() || error.is_connect() || error.is_body() || error.is_request() {
@@ -450,87 +563,76 @@ pub fn lan_probe_failure(error: &reqwest::Error) -> LanProbeFailure {
     }
 }
 
-/// Looks a name up as given, with a trailing dot so no search domain is
-/// added, and keeps only the addresses [`keep_lan_address`] keeps.
-struct LanResolver;
-
-impl Resolve for LanResolver {
-    fn resolve(&self, name: Name) -> Resolving {
-        let host = name.as_str().trim_end_matches('.').to_owned();
-        Box::pin(async move {
-            let lookup = tokio::net::lookup_host((format!("{host}."), 0));
-            let found: Vec<SocketAddr> =
-                match tokio::time::timeout(LAN_LOOKUP_TIMEOUT, lookup).await {
-                    Ok(Ok(addresses)) => addresses
-                        .filter(|address| keep_lan_address(address.ip()))
-                        .collect(),
-                    _ => Vec::new(),
-                };
-            if found.is_empty() {
-                return Err(Box::new(LanLookupError) as Box<dyn std::error::Error + Send + Sync>);
-            }
-            Ok(Box::new(found.into_iter()) as Addrs)
-        })
-    }
-}
-
-/// Why [`HttpClientFactory::card_feed`]'s lookup gave no allowed address.
+/// Why [`HttpClientFactory::card_feed`] or [`HttpClientFactory::safe_lan_no_redirect`]'s
+/// lookup gave no allowed address.
 #[derive(Debug, Error)]
 #[error("the name resolves only to blocked addresses")]
 pub struct CardFeedLookupError;
 
-/// Whether a [`HttpClientFactory::card_feed`] failure came from the resolver
-/// dropping every resolved address as always-blocked.
+/// Whether a safe-LAN client failure came from the resolver dropping every
+/// resolved address as always-blocked.
 pub fn is_card_feed_lookup_error(error: &reqwest::Error) -> bool {
     let first: &(dyn std::error::Error + 'static) = error;
     std::iter::successors(Some(first), |inner| inner.source())
         .any(|inner| inner.is::<CardFeedLookupError>())
 }
 
-/// Looks a name up as given, with a trailing dot so no search domain is
-/// added, and drops every address [`is_always_blocked_ip`] refuses.
-struct SafeFeedResolver;
+/// Address policy applied to every IP returned by [`FilteredResolver`].
+#[derive(Clone, Copy)]
+enum IpFilter {
+    Public,
+    SafeLan,
+    LanOnly,
+}
 
-impl Resolve for SafeFeedResolver {
-    fn resolve(&self, name: Name) -> Resolving {
-        let host = name.as_str().trim_end_matches('.').to_owned();
-        Box::pin(async move {
-            let lookup = tokio::net::lookup_host((format!("{host}."), 0));
-            let found: Vec<SocketAddr> =
-                match tokio::time::timeout(CARD_FEED_LOOKUP_TIMEOUT, lookup).await {
-                    Ok(Ok(addresses)) => addresses
-                        .filter(|address| !is_always_blocked_ip(address.ip()))
-                        .collect(),
-                    _ => Vec::new(),
-                };
-            if found.is_empty() {
-                return Err(
-                    Box::new(CardFeedLookupError) as Box<dyn std::error::Error + Send + Sync>
-                );
-            }
-            Ok(Box::new(found.into_iter()) as Addrs)
-        })
+impl IpFilter {
+    fn allows(self, ip: IpAddr) -> bool {
+        match self {
+            Self::Public => is_public_ip(ip),
+            Self::SafeLan => !is_always_blocked_ip(ip),
+            Self::LanOnly => keep_lan_address(ip),
+        }
+    }
+
+    fn error(self) -> Box<dyn std::error::Error + Send + Sync> {
+        match self {
+            Self::Public => Box::new(PublicLookupError),
+            Self::SafeLan => Box::new(CardFeedLookupError),
+            Self::LanOnly => Box::new(LanLookupError),
+        }
     }
 }
 
-/// Looks a name up as given, with a trailing dot so no search domain is
-/// added, and keeps only the addresses [`is_public_ip`] keeps.
-struct PublicResolver;
+/// Resolves names under a bounded timeout and keeps only addresses allowed by
+/// `filter`. When `append_root_dot` is true, forces a trailing dot so search
+/// domains cannot hijack lookups; when false, allows internal search domains
+/// and `/etc/hosts` names while still filtering every returned address.
+struct FilteredResolver {
+    filter: IpFilter,
+    timeout: Duration,
+    append_root_dot: bool,
+}
 
-impl Resolve for PublicResolver {
+impl Resolve for FilteredResolver {
     fn resolve(&self, name: Name) -> Resolving {
-        let host = name.as_str().trim_end_matches('.').to_owned();
+        let filter = self.filter;
+        let timeout = self.timeout;
+        let raw = name.as_str();
+        let query = if self.append_root_dot {
+            format!("{}.", raw.trim_end_matches('.'))
+        } else {
+            raw.to_owned()
+        };
         Box::pin(async move {
-            let lookup = tokio::net::lookup_host((format!("{host}."), 0));
-            let found: Vec<SocketAddr> =
-                match tokio::time::timeout(PUBLIC_LOOKUP_TIMEOUT, lookup).await {
-                    Ok(Ok(addresses)) => addresses
-                        .filter(|address| is_public_ip(address.ip()))
-                        .collect(),
-                    _ => Vec::new(),
-                };
+            let lookup = tokio::net::lookup_host((query.as_str(), 0));
+            let found: Vec<SocketAddr> = match tokio::time::timeout(timeout, lookup).await {
+                Ok(Ok(addresses)) => addresses
+                    .filter(|address| filter.allows(address.ip()))
+                    .collect(),
+                _ => Vec::new(),
+            };
             if found.is_empty() {
-                return Err(Box::new(PublicLookupError) as Box<dyn std::error::Error + Send + Sync>);
+                return Err(filter.error());
             }
             Ok(Box::new(found.into_iter()) as Addrs)
         })
@@ -591,19 +693,35 @@ pub fn header_safe_token(token: &str) -> bool {
 }
 
 /// Official MetaBrainz domains that user- or admin-configured outbound endpoints
-/// (custom scrobble servers, ntfy servers, webhooks) must never target.
-const METABRAINZ_DOMAINS: &[&str] = &["listenbrainz.org", "metabrainz.org", "musicbrainz.org"];
+/// (custom scrobble servers, card feeds, ntfy servers, webhooks) must never target.
+const METABRAINZ_DOMAINS: &[&str] = &[
+    "musicbrainz.org",
+    "listenbrainz.org",
+    "coverartarchive.org",
+    "metabrainz.org",
+    "acousticbrainz.org",
+    "bookbrainz.org",
+    "critiquebrainz.org",
+    "eventartarchive.org",
+    "messybrainz.org",
+];
 
 /// True when `host` is an official MetaBrainz domain or subdomain.
 #[must_use]
 pub fn is_metabrainz_host(host: &str) -> bool {
-    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    let lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
     METABRAINZ_DOMAINS.iter().any(|domain| {
         lower == *domain
             || lower
                 .strip_suffix(domain)
                 .is_some_and(|prefix| prefix.ends_with('.'))
     })
+}
+
+/// True when `url` targets an official MetaBrainz domain or subdomain.
+#[must_use]
+pub fn url_is_metabrainz(url: &Url) -> bool {
+    url.host_str().is_some_and(is_metabrainz_host)
 }
 
 /// Where one web redirect may go: [`check_web_url`]'s rule and never from
@@ -1179,5 +1297,288 @@ mod tests {
             is_public_lookup_error(&err),
             "card_feed_public must refuse loopback lookup: {err}"
         );
+    }
+
+    #[test]
+    fn always_blocked_ip_covers_multicast_broadcast_reserved_translated_and_teredo() {
+        for blocked in [
+            "224.0.0.1",
+            "239.255.255.250",
+            "255.255.255.255",
+            "240.0.0.1",
+            "ff02::1",
+            "ff0e::1",
+            "::ffff:0:169.254.169.254",
+            "::ffff:0:100.100.100.200",
+            "::ffff:0:0.0.0.1",
+            "2001:0::1",
+            "2001:0000:4136:e378:8000:63bf:3fff:fdd2",
+        ] {
+            let ip: IpAddr = blocked.parse().unwrap();
+            assert!(is_always_blocked_ip(ip), "{blocked} must be always-blocked");
+            assert!(!is_public_ip(ip), "{blocked} must not be public");
+            assert!(
+                !keep_lan_address(ip),
+                "{blocked} must never be kept by keep_lan_address"
+            );
+        }
+    }
+
+    #[test]
+    fn metabrainz_host_covers_cover_art_and_sister_domains() {
+        for blocked in [
+            "musicbrainz.org",
+            "beta.musicbrainz.org.",
+            "  MUSICBRAINZ.ORG.  ",
+            "api.listenbrainz.org",
+            "API.LISTENBRAINZ.ORG",
+            "coverartarchive.org",
+            "sub.coverartarchive.org.",
+            "metabrainz.org",
+            "acousticbrainz.org",
+            "bookbrainz.org",
+            "critiquebrainz.org",
+            "eventartarchive.org",
+            "messybrainz.org",
+        ] {
+            assert!(is_metabrainz_host(blocked), "{blocked} must be blocked");
+        }
+        for allowed in [
+            "notmusicbrainz.org",
+            "musicbrainz.org.example.com",
+            "coverartarchive.org.example.com",
+            "example.com",
+        ] {
+            assert!(!is_metabrainz_host(allowed), "{allowed} must be allowed");
+        }
+        for blocked_url in [
+            "https://musicbrainz.org/ws/2/artist",
+            "https://beta.musicbrainz.org./ws/2/artist",
+            "https://API.LISTENBRAINZ.ORG/1/user/x",
+            "https://coverartarchive.org/release/abc",
+            "https://sub.coverartarchive.org/release/abc",
+            "https://musicbrainz\u{3002}org/ws/2/artist",
+        ] {
+            let parsed = Url::parse(blocked_url).unwrap();
+            assert!(url_is_metabrainz(&parsed), "{blocked_url} must be blocked");
+        }
+        assert!(!url_is_metabrainz(
+            &Url::parse("https://notmusicbrainz.org/api").unwrap()
+        ));
+        assert!(url_is_non_lan_literal(
+            &Url::parse("http://8.8.8.8/token").unwrap()
+        ));
+        assert!(url_is_non_lan_literal(
+            &Url::parse("http://169.254.169.254/latest").unwrap()
+        ));
+        assert!(!url_is_non_lan_literal(
+            &Url::parse("http://127.0.0.1:8080/token").unwrap()
+        ));
+        assert!(!url_is_non_lan_literal(
+            &Url::parse("http://100.64.0.1/token").unwrap()
+        ));
+        assert!(!url_is_non_lan_literal(
+            &Url::parse("http://idp.local/token").unwrap()
+        ));
+    }
+
+    /// `public_no_redirect`, `public_direct_no_redirect`, `safe_lan_no_redirect`,
+    /// and `lan_no_redirect` all ignore `HTTP_PROXY` / `ALL_PROXY` so a
+    /// deployment proxy cannot bypass DNS filtering or `remote_addr()`.
+    #[tokio::test]
+    async fn public_no_redirect_ignores_http_proxy() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        if std::env::var("DN_PROXY_TRAP_CHILD").ok().as_deref() == Some("1") {
+            let localhost_target = std::env::var("DN_PROXY_TRAP_LOCALHOST").unwrap();
+            let loopback_target = std::env::var("DN_PROXY_TRAP_LOOPBACK").unwrap();
+            let factory = HttpClientFactory::new().unwrap();
+
+            for (label, client) in [
+                ("public_no_redirect", factory.public_no_redirect()),
+                (
+                    "public_direct_no_redirect",
+                    factory.public_direct_no_redirect(),
+                ),
+            ] {
+                let err = client
+                    .get(&localhost_target)
+                    .send()
+                    .await
+                    .expect_err("public client must bypass proxy and refuse localhost");
+                assert!(
+                    is_public_lookup_error(&err),
+                    "{label}: expected public lookup refusal, got: {err}"
+                );
+            }
+
+            for (label, client) in [
+                ("safe_lan_no_redirect", factory.safe_lan_no_redirect()),
+                ("lan_no_redirect", factory.lan_no_redirect()),
+            ] {
+                for target in [&loopback_target, &localhost_target] {
+                    let resp = client
+                        .get(target)
+                        .send()
+                        .await
+                        .unwrap_or_else(|e| panic!("{label} to {target} failed: {e}"));
+                    assert_eq!(resp.status().as_u16(), 200, "{label} {target}");
+                    let body = resp.text().await.unwrap();
+                    assert_eq!(
+                        body, "direct",
+                        "{label} {target} must reach target directly, not proxy"
+                    );
+                }
+            }
+            return;
+        }
+
+        let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let proxy_hits = Arc::new(AtomicUsize::new(0));
+        let hits_bg = Arc::clone(&proxy_hits);
+        let proxy_task = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = proxy_listener.accept().await {
+                hits_bg.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 1024];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\nconnection: close\r\n\r\nproxy",
+                    )
+                    .await;
+            }
+        });
+
+        let target_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_port = target_listener.local_addr().unwrap().port();
+        let target_task = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = target_listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\ncontent-length: 6\r\nconnection: close\r\n\r\ndirect",
+                    )
+                    .await;
+            }
+        });
+
+        let proxy_url = format!("http://{proxy_addr}");
+        let exe = std::env::current_exe().unwrap();
+        let output = tokio::process::Command::new(exe)
+            .args([
+                "--exact",
+                "http_client::tests::public_no_redirect_ignores_http_proxy",
+                "--nocapture",
+            ])
+            .env("DN_PROXY_TRAP_CHILD", "1")
+            .env(
+                "DN_PROXY_TRAP_LOCALHOST",
+                format!("http://localhost:{target_port}/"),
+            )
+            .env(
+                "DN_PROXY_TRAP_LOOPBACK",
+                format!("http://127.0.0.1:{target_port}/"),
+            )
+            .env("HTTP_PROXY", &proxy_url)
+            .env("http_proxy", &proxy_url)
+            .env("HTTPS_PROXY", &proxy_url)
+            .env("https_proxy", &proxy_url)
+            .env("ALL_PROXY", &proxy_url)
+            .env("all_proxy", &proxy_url)
+            .env("NO_PROXY", "")
+            .env("no_proxy", "")
+            .output()
+            .await
+            .unwrap();
+
+        proxy_task.abort();
+        target_task.abort();
+        assert_eq!(
+            proxy_hits.load(Ordering::SeqCst),
+            0,
+            "hardened clients must not send requests through HTTP_PROXY"
+        );
+        assert!(
+            output.status.success(),
+            "child test failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// `public_direct_no_redirect` refuses redirects and private lookups, while
+    /// `safe_lan_no_redirect` and `lan_no_redirect` refuse redirects and honor
+    /// `settings.timeout` instead of `card_feed`'s 5 s cap.
+    #[tokio::test]
+    async fn direct_and_lan_clients_enforce_redirects_and_timeouts() {
+        let factory = HttpClientFactory::new().unwrap();
+        let redirect: &[u8] = b"HTTP/1.1 302 Found\r\nlocation: http://169.254.169.254/latest/\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+
+        let (_, status) = one_request(factory.public_direct_no_redirect().clone(), redirect).await;
+        assert_eq!(status, 302, "public_direct_no_redirect refuses redirects");
+        let (_, status) = one_request(factory.safe_lan_no_redirect().clone(), redirect).await;
+        assert_eq!(status, 302, "safe_lan_no_redirect refuses redirects");
+        let (_, status) = one_request(factory.lan_no_redirect().clone(), redirect).await;
+        assert_eq!(status, 302, "lan_no_redirect refuses redirects");
+
+        // `public_direct_no_redirect` has no total timeout even when `settings.timeout` is tiny;
+        // `safe_lan_no_redirect` and `lan_no_redirect` enforce `settings.timeout`.
+        let tight = HttpClientFactory::with_settings(&HttpSettings {
+            timeout: Duration::from_millis(40),
+            ..HttpSettings::default()
+        })
+        .unwrap();
+        let hang_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hang_addr = hang_listener.local_addr().unwrap();
+        let hang_task = tokio::spawn(async move {
+            if let Ok((mut socket, _)) = hang_listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = socket.read(&mut buf).await;
+                std::future::pending::<()>().await;
+            }
+        });
+        let gated_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gated_addr = gated_listener.local_addr().unwrap();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let release_srv = Arc::clone(&release);
+        let gated_task = tokio::spawn(async move {
+            if let Ok((mut socket, _)) = gated_listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = socket.read(&mut buf).await;
+                release_srv.notified().await;
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok",
+                    )
+                    .await;
+            }
+        });
+
+        let direct_client = tight.public_direct_no_redirect().clone();
+        let direct_req = tokio::spawn(async move {
+            direct_client
+                .get(format!("http://{gated_addr}/"))
+                .send()
+                .await
+        });
+
+        let err = tight
+            .safe_lan_no_redirect()
+            .get(format!("http://{hang_addr}/"))
+            .send()
+            .await
+            .expect_err("safe_lan_no_redirect enforces settings.timeout");
+        assert!(err.is_timeout(), "expected timeout, got: {err}");
+
+        release.notify_one();
+        let resp = direct_req
+            .await
+            .unwrap()
+            .expect("public_direct_no_redirect has no total timeout");
+        assert_eq!(resp.status().as_u16(), 200);
+        hang_task.abort();
+        gated_task.abort();
     }
 }

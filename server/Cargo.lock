@@ -898,6 +898,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unicode-normalization",
+ "url",
  "utoipa",
  "utoipa-axum",
  "uuid",

@@ -83,7 +83,7 @@ pub use cache::{CacheKey, Fetched, Policy, ProviderCacheStore, Source};
 pub use calls::CallOutcome;
 pub use degradation::{IntegrationStatus, record_current, scoped};
 pub use error::{PayloadKind, ProviderError, TransportKind};
-pub use executor::{Executor, ReqwestWire, Wire};
+pub use executor::{Executor, PeerPolicy, ReqwestWire, Wire};
 pub use limiter::{LimiterSet, RateLimiter, RatePolicy, RequestPriority};
 pub use singleflight::Singleflight;
 pub use web_address::WebAddress;

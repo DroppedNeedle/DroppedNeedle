@@ -30,8 +30,8 @@ use droppedneedle_providers::{PayloadKind, ProviderError, RequestPriority};
 
 use super::oidc::{DISCOVERY_SUFFIX, DiscoveryDoc, OidcTokens, TokenRequest};
 use super::oidc_models::{DiscoveryWire, Jwk, JwksWire, TokenWire};
-use super::transport::check_provider_url;
-use super::{FederatedError, endpoint, web_address};
+use super::transport::{check_discovery_endpoint, check_provider_url};
+use super::{FederatedError, endpoint};
 
 /// How long a discovery document stays cached (v2 `_DISCOVERY_TTL`).
 const DISCOVERY_TTL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -132,36 +132,46 @@ fn transport_failure(error: &ProviderError) -> Option<FederatedError> {
 }
 
 /// Apply the transport rule to one provider URL.
-async fn require_allowed(url: &str) -> Result<(), FederatedError> {
+async fn require_allowed(url: &str) -> Result<reqwest::Url, FederatedError> {
     check_provider_url(url).await.map_err(|reason| {
         tracing::warn!(%reason, "OIDC provider URL refused");
         FederatedError::NotConfigured(reason)
     })
 }
 
-/// Issuers compare without a trailing slash; admins type both forms.
+/// Apply the discovery endpoint transport + non-downgrade rule.
+async fn require_discovery_endpoint(
+    issuer: &reqwest::Url,
+    url: &str,
+) -> Result<reqwest::Url, FederatedError> {
+    check_discovery_endpoint(issuer, url)
+        .await
+        .map_err(|reason| {
+            tracing::warn!(%reason, "OIDC discovery endpoint refused");
+            FederatedError::NotConfigured(reason)
+        })
+}
+
+/// Issuers compare without surrounding whitespace or a trailing slash; admins
+/// type both forms.
 fn same_issuer(left: &str, right: &str) -> bool {
-    left.trim_end_matches('/') == right.trim_end_matches('/')
+    left.trim().trim_end_matches('/') == right.trim().trim_end_matches('/')
 }
 
 impl OidcHttp {
     /// Fetch (and cache) the discovery document for `issuer`.
     pub async fn discover(&self, issuer: &str) -> Result<DiscoveryDoc, FederatedError> {
-        let key = issuer.trim_end_matches('/').to_owned();
+        let trimmed = issuer.trim();
+        let key = trimmed.trim_end_matches('/').to_owned();
         if let Some(doc) = self.cached(|cache| cache.discovery.get(&key), DISCOVERY_TTL) {
             return Ok(doc);
         }
-        require_allowed(&key).await?;
-        let Some(base) = web_address(&key) else {
-            return Err(FederatedError::NotConfigured(
-                "OIDC issuer is not a web address".to_owned(),
-            ));
-        };
+        let issuer_url = require_allowed(trimmed).await?;
         let segments: Vec<&str> = DISCOVERY_SUFFIX.split('/').collect();
         let wire: DiscoveryWire = self
             .idp
             .get_json(
-                endpoint(&base, &segments).as_str(),
+                endpoint(&issuer_url, &segments).as_str(),
                 None,
                 RequestPriority::UserInitiated,
             )
@@ -183,32 +193,38 @@ impl OidcHttp {
                     }
                 })
             })?;
-        if !same_issuer(&wire.issuer, issuer) {
+        if !same_issuer(&wire.issuer, trimmed) {
             return Err(FederatedError::NotConfigured(
                 "OIDC discovery document names a different issuer".to_owned(),
             ));
         }
+        // Every endpoint the document names follows the same transport rule
+        // as the issuer, cannot downgrade an https issuer to plain http, and
+        // is stored canonicalized with any #fragment stripped.
+        let authorization_endpoint =
+            require_discovery_endpoint(&issuer_url, wire.authorization_endpoint.as_str()).await?;
+        let token_endpoint = require_discovery_endpoint(&issuer_url, &wire.token_endpoint).await?;
+        let jwks_uri = require_discovery_endpoint(&issuer_url, &wire.jwks_uri).await?;
+        let userinfo_endpoint = match wire
+            .userinfo_endpoint
+            .as_deref()
+            .filter(|url| !url.is_empty())
+        {
+            Some(raw) => Some(
+                require_discovery_endpoint(&issuer_url, raw)
+                    .await?
+                    .to_string(),
+            ),
+            None => None,
+        };
         let doc = DiscoveryDoc {
             issuer: wire.issuer,
-            authorization_endpoint: wire.authorization_endpoint.into(),
-            token_endpoint: wire.token_endpoint,
-            userinfo_endpoint: wire.userinfo_endpoint.filter(|url| !url.is_empty()),
-            jwks_uri: wire.jwks_uri,
+            authorization_endpoint: authorization_endpoint.to_string(),
+            token_endpoint: token_endpoint.to_string(),
+            userinfo_endpoint,
+            jwks_uri: jwks_uri.to_string(),
             id_token_algs: wire.id_token_signing_alg_values_supported,
         };
-        // Every endpoint the document names follows the same rule as the
-        // issuer: a public https issuer cannot point at a public http one.
-        for url in [
-            Some(doc.authorization_endpoint.as_str()),
-            Some(doc.token_endpoint.as_str()),
-            Some(doc.jwks_uri.as_str()),
-            doc.userinfo_endpoint.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            require_allowed(url).await?;
-        }
         tracing::info!(issuer = %key, "OIDC discovery cached");
         self.remember(|cache| {
             cache.discovery.insert(key, (Instant::now(), doc.clone()));

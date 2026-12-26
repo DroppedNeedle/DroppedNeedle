@@ -926,26 +926,19 @@ impl VerifyProbes for LiveProbes {
     }
 
     fn oidc<'a>(&'a self, issuer: &'a str) -> BoxFuture<'a, ProbeVerdict> {
+        use droppedneedle_auth::federated::{endpoint, oidc::DISCOVERY_SUFFIX, transport};
         Box::pin(async move {
             let issuer = issuer.trim();
             if issuer.is_empty() {
                 return ProbeVerdict::failed("Issuer URL is required.");
             }
             // Same transport rule the login applies, so Test fails early.
-            if let Err(reason) =
-                droppedneedle_auth::federated::transport::check_provider_url(issuer).await
-            {
-                return ProbeVerdict::failed(reason);
-            }
-            let Some(base) =
-                droppedneedle_providers::web_address::web_address(issuer.trim_end_matches('/'))
-            else {
-                return ProbeVerdict::failed("Issuer URL is not a web address.");
+            let issuer_url = match transport::check_provider_url(issuer).await {
+                Ok(url) => url,
+                Err(reason) => return ProbeVerdict::failed(reason),
             };
-            let segments: Vec<&str> = droppedneedle_auth::federated::oidc::DISCOVERY_SUFFIX
-                .split('/')
-                .collect();
-            let url = droppedneedle_auth::federated::endpoint(&base, &segments);
+            let segments: Vec<&str> = DISCOVERY_SUFFIX.split('/').collect();
+            let url = endpoint(&issuer_url, &segments);
             // An admin waits on the Test button.
             let fetched = self
                 .oidc
@@ -953,6 +946,11 @@ impl VerifyProbes for LiveProbes {
                 .await;
             match fetched {
                 Ok(doc) => {
+                    if let Err(reason) =
+                        transport::check_discovery_json_endpoints(&issuer_url, &doc).await
+                    {
+                        return ProbeVerdict::failed(reason);
+                    }
                     let name = doc
                         .get("issuer")
                         .and_then(|value| value.as_str())

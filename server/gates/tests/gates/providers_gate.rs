@@ -197,7 +197,7 @@ const HTTP: Rule = Rule {
         },
         Shape {
             name: "factory",
-            pattern: r"\bHttpClientFactory\b|\.\s*(?:no_redirect|remote_audio|direct_no_redirect|lan_probe|public_no_redirect|card_feed_public|card_feed)\(\)|\b\w*(?:http|factory)\w*\s*\.\s*shared\(\)",
+            pattern: r"\bHttpClientFactory\b|\.\s*(?:no_redirect|remote_audio|direct_no_redirect|public_direct_no_redirect|lan_probe|public_no_redirect|safe_lan_no_redirect|lan_no_redirect|card_feed_public|card_feed)\(\)|\b\w*(?:http|factory)\w*\s*\.\s*shared\(\)",
         },
         Shape {
             name: "send",
@@ -543,6 +543,15 @@ fn the_gate_judges_each_shape() {
         (&HTTP, "use reqwest::{Client, Url};"),
         (&HTTP, "use reqwest::Client as Http;"),
         (&HTTP, "let client = factory.no_redirect().clone();"),
+        (
+            &HTTP,
+            "let client = factory.public_direct_no_redirect().clone();",
+        ),
+        (
+            &HTTP,
+            "let client = factory.safe_lan_no_redirect().clone();",
+        ),
+        (&HTTP, "let client = factory.lan_no_redirect().clone();"),
         (&HTTP, "let client = platform.http.shared().clone();"),
         (
             &HTTP,

@@ -15,7 +15,8 @@ use reqwest::{Client, Url};
 use serde::Deserialize;
 
 use droppedneedle_kernel::http_client::{
-    BodyError, check_web_url, is_always_blocked_ip, read_capped,
+    BodyError, check_web_url, is_always_blocked_ip, is_metabrainz_host, read_capped,
+    url_is_metabrainz,
 };
 
 use super::models::ServerCheck;
@@ -26,8 +27,6 @@ pub const MAX_BASE_BYTES: usize = 2_048;
 pub const MAX_TOKEN_BYTES: usize = 512;
 /// Largest validate-token answer read.
 const VALIDATE_CAP: usize = 16 * 1024;
-/// MetaBrainz domains an admin may never point a custom server at.
-const METABRAINZ_DOMAINS: &[&str] = &["listenbrainz.org", "metabrainz.org", "musicbrainz.org"];
 
 /// Why a server address was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,11 +97,7 @@ pub fn normalize_base(raw: &str) -> Result<String, BaseRefused> {
     let Some(raw_host) = url.host_str() else {
         return Err(BaseRefused::Invalid);
     };
-    let host = raw_host.trim_end_matches('.').to_ascii_lowercase();
-    if METABRAINZ_DOMAINS
-        .iter()
-        .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
-    {
+    if is_metabrainz_host(raw_host) {
         return Err(BaseRefused::Official);
     }
     let _ = url
@@ -379,6 +374,9 @@ impl ScrobblerClient {
 fn endpoint(base: &str, tail: &[&str]) -> Option<Url> {
     let parsed = Url::parse(base).ok()?;
     let mut url = check_web_url(&parsed)?;
+    if url_is_metabrainz(&url) {
+        return None;
+    }
     url.path_segments_mut().ok()?.extend(tail);
     Some(url)
 }
@@ -393,9 +391,9 @@ fn auth_header(token: &str) -> Option<HeaderValue> {
 }
 
 fn blocked_peer(response: &reqwest::Response) -> bool {
-    response
+    !response
         .remote_addr()
-        .is_some_and(|address| is_always_blocked_ip(address.ip()))
+        .is_some_and(|address| !is_always_blocked_ip(address.ip()))
 }
 
 /// Whether a response's Content-Type essence is HTML or XHTML.
@@ -469,11 +467,17 @@ mod tests {
             "https://musicbrainz.org/ws",
             "https://metabrainz.org/",
             "https://sub.metabrainz.org/",
+            "https://coverartarchive.org",
+            "https://sub.coverartarchive.org/",
             "https://scrobble.example\u{0007}/apis",
             "ftp://scrobble.example/apis",
         ] {
             assert!(normalize_base(refused).is_err(), "{refused}");
         }
+        assert!(
+            endpoint("https://coverartarchive.org", &["1", "validate-token"]).is_none(),
+            "send-time endpoint must refuse MetaBrainz hosts"
+        );
         let long = format!("https://scrobble.example/{}", "a".repeat(2_100));
         assert!(normalize_base(&long).is_err());
     }

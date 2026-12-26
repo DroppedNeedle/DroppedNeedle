@@ -17,8 +17,9 @@ use std::{path::Path, sync::Arc, time::Duration};
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::http_client::{
     BodyError, FileBodyError, HttpClientFactory, is_always_blocked_ip, is_card_feed_lookup_error,
-    is_public_ip, is_public_lookup_error, read_capped, read_capped_to,
-    url_is_always_blocked_literal, url_is_non_public_literal,
+    is_lan_lookup_error, is_public_ip, is_public_lookup_error, keep_lan_address, read_capped,
+    read_capped_to, url_is_always_blocked_literal, url_is_non_lan_literal,
+    url_is_non_public_literal,
 };
 use futures_util::future::BoxFuture;
 use serde::de::DeserializeOwned;
@@ -113,6 +114,25 @@ pub fn never_foreign(_: &Url, _: &Url) -> bool {
     false
 }
 
+/// Which peer addresses a request may connect to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PeerPolicy {
+    /// Any non-blocked address via the factory's default no-redirect client
+    /// (honors configured proxy).
+    #[default]
+    Any,
+    /// Globally routable addresses only, direct (no proxy), DNS-filtered and
+    /// verified against `response.remote_addr()`.
+    PublicOnly,
+    /// Direct (no proxy), DNS-filtered to drop every [`is_always_blocked_ip`]
+    /// address, and verified against `response.remote_addr()`; permits public,
+    /// private, and loopback services.
+    SafeLan,
+    /// Private and loopback addresses only (`keep_lan_address`), direct (no
+    /// proxy), DNS-filtered and verified against `response.remote_addr()`.
+    LanOnly,
+}
+
 /// One outgoing request. Built only from a parsed base URL, with path
 /// values added as segments, never joined as text.
 #[derive(Clone)]
@@ -125,12 +145,8 @@ pub struct Request {
     max_body: Option<usize>,
     large: Option<(usize, Duration)>,
     redirects: Redirects,
-    /// Whether only a publicly routable address may be reached.
-    pub public_only: bool,
-    /// Whether to send direct (no proxy) with `SafeFeedResolver` and
-    /// connected-peer filtering against always-blocked addresses (LAN and
-    /// loopback stay allowed for self-hosted services).
-    pub safe_lan: bool,
+    /// Which peer addresses this request may connect to.
+    pub peer_policy: PeerPolicy,
 }
 
 impl std::fmt::Debug for Request {
@@ -213,8 +229,7 @@ impl Request {
             max_body: None,
             large: None,
             redirects: Redirects::Refuse,
-            public_only: false,
-            safe_lan: false,
+            peer_policy: PeerPolicy::Any,
         }
     }
 
@@ -266,12 +281,23 @@ impl Request {
         self
     }
 
+    /// Set the peer-address policy for this request.
+    #[must_use]
+    pub fn peer_policy(mut self, policy: PeerPolicy) -> Self {
+        self.peer_policy = policy;
+        self
+    }
+
     /// Send only where an address [`is_public_ip`] keeps, once the caller
     /// knows the answer came from the internet: a hop to the user's
     /// network or a metadata address is refused before it is sent.
     #[must_use]
     pub fn public_only(mut self, public_only: bool) -> Self {
-        self.public_only = public_only;
+        if public_only {
+            self.peer_policy = PeerPolicy::PublicOnly;
+        } else if self.peer_policy == PeerPolicy::PublicOnly {
+            self.peer_policy = PeerPolicy::Any;
+        }
         self
     }
 
@@ -279,7 +305,11 @@ impl Request {
     /// resolver, keeping LAN and loopback reachable for self-hosted services.
     #[must_use]
     pub fn safe_lan(mut self, safe_lan: bool) -> Self {
-        self.safe_lan = safe_lan;
+        if safe_lan {
+            self.peer_policy = PeerPolicy::SafeLan;
+        } else if self.peer_policy == PeerPolicy::SafeLan {
+            self.peer_policy = PeerPolicy::Any;
+        }
         self
     }
 }
@@ -571,11 +601,8 @@ pub struct Prepared<'a> {
     pub url: &'a Url,
     /// The cap the body is read under.
     pub max_body: usize,
-    /// Whether only a publicly routable address may be reached.
-    pub public_only: bool,
-    /// Whether to send direct (no proxy) through the always-blocked-filtered
-    /// client for self-hosted LAN/loopback services.
-    pub safe_lan: bool,
+    /// Which peer addresses this request may connect to.
+    pub peer_policy: PeerPolicy,
 }
 
 impl std::fmt::Debug for Prepared<'_> {
@@ -662,15 +689,14 @@ pub struct WireDownload {
     pub body: Vec<u8>,
 }
 
-/// The production wire: the factory's client that never follows a
-/// redirect, since redirects are the executor's job, the public one for a
-/// hop that must stay on the internet, and the direct always-blocked-filtered
-/// client for admin-configured self-hosted addresses.
+/// The production wire: the factory's clients that never follow a redirect,
+/// since redirects are the executor's job, split by [`PeerPolicy`].
 #[derive(Debug, Clone)]
 pub struct ReqwestWire {
     client: reqwest::Client,
     public_client: reqwest::Client,
     safe_lan_client: reqwest::Client,
+    lan_only_client: reqwest::Client,
 }
 
 impl ReqwestWire {
@@ -680,7 +706,8 @@ impl ReqwestWire {
         Self {
             client: http.no_redirect().clone(),
             public_client: http.public_no_redirect().clone(),
-            safe_lan_client: http.card_feed().clone(),
+            safe_lan_client: http.safe_lan_no_redirect().clone(),
+            lan_only_client: http.lan_no_redirect().clone(),
         }
     }
 }
@@ -688,10 +715,10 @@ impl ReqwestWire {
 impl ReqwestWire {
     /// Send `prepared` and hand back the response with its status and
     /// headers. A `deadline` replaces the client's own total timeout, for
-    /// a body that takes longer to arrive. An address no service may be
-    /// reached at, or one outside the public internet when the caller asks
-    /// for public only, is refused before anything is sent; a public-only
-    /// name that resolves private is refused by its lookup.
+    /// a body that takes longer to arrive. Always-blocked literals and any
+    /// literal disallowed by [`PeerPolicy`] are refused before sending;
+    /// restricted policies also filter DNS and fail closed on the connected
+    /// peer address.
     async fn respond(
         &self,
         prepared: &Prepared<'_>,
@@ -700,19 +727,30 @@ impl ReqwestWire {
         if url_is_always_blocked_literal(prepared.url) {
             return Err(WireError::Refused("the address is never allowed"));
         }
-        if prepared.public_only && url_is_non_public_literal(prepared.url) {
-            return Err(WireError::Refused("the address is not public"));
+        match prepared.peer_policy {
+            PeerPolicy::Any | PeerPolicy::SafeLan => {}
+            PeerPolicy::PublicOnly => {
+                if url_is_non_public_literal(prepared.url) {
+                    return Err(WireError::Refused("the address is not public"));
+                }
+            }
+            PeerPolicy::LanOnly => {
+                if url_is_non_lan_literal(prepared.url) {
+                    return Err(WireError::Refused(
+                        "plain http requires a local network address",
+                    ));
+                }
+            }
         }
         let method = match prepared.request.method {
             Method::Get => reqwest::Method::GET,
             Method::Post => reqwest::Method::POST,
         };
-        let client = if prepared.public_only {
-            &self.public_client
-        } else if prepared.safe_lan {
-            &self.safe_lan_client
-        } else {
-            &self.client
+        let client = match prepared.peer_policy {
+            PeerPolicy::Any => &self.client,
+            PeerPolicy::PublicOnly => &self.public_client,
+            PeerPolicy::SafeLan => &self.safe_lan_client,
+            PeerPolicy::LanOnly => &self.lan_only_client,
         };
         let mut outgoing = client.request(method, prepared.url.clone());
         for (name, value) in &prepared.request.headers {
@@ -729,11 +767,17 @@ impl ReqwestWire {
             outgoing = outgoing.timeout(deadline);
         }
         let response = outgoing.send().await.map_err(|error| {
-            if prepared.public_only && is_public_lookup_error(&error) {
-                return WireError::Refused("the name has no public address");
-            }
-            if prepared.safe_lan && is_card_feed_lookup_error(&error) {
-                return WireError::Refused("the address is never allowed");
+            match prepared.peer_policy {
+                PeerPolicy::PublicOnly if is_public_lookup_error(&error) => {
+                    return WireError::Refused("the name has no public address");
+                }
+                PeerPolicy::SafeLan if is_card_feed_lookup_error(&error) => {
+                    return WireError::Refused("the address is never allowed");
+                }
+                PeerPolicy::LanOnly if is_lan_lookup_error(&error) => {
+                    return WireError::Refused("plain http requires a local network address");
+                }
+                _ => {}
             }
             let kind = if error.is_timeout() {
                 TransportKind::Timeout
@@ -749,12 +793,34 @@ impl ReqwestWire {
             );
             WireError::Transport(kind)
         })?;
-        if prepared.safe_lan
-            && response
-                .remote_addr()
-                .is_some_and(|peer| is_always_blocked_ip(peer.ip()))
-        {
-            return Err(WireError::Refused("the address is never allowed"));
+        match prepared.peer_policy {
+            PeerPolicy::Any => {}
+            PeerPolicy::PublicOnly => {
+                if !response
+                    .remote_addr()
+                    .is_some_and(|peer| is_public_ip(peer.ip()))
+                {
+                    return Err(WireError::Refused("the address is not public"));
+                }
+            }
+            PeerPolicy::SafeLan => {
+                if !response
+                    .remote_addr()
+                    .is_some_and(|peer| !is_always_blocked_ip(peer.ip()))
+                {
+                    return Err(WireError::Refused("the address is never allowed"));
+                }
+            }
+            PeerPolicy::LanOnly => {
+                if !response
+                    .remote_addr()
+                    .is_some_and(|peer| keep_lan_address(peer.ip()))
+                {
+                    return Err(WireError::Refused(
+                        "plain http requires a local network address",
+                    ));
+                }
+            }
         }
         let status = response.status().as_u16();
         let headers = response
@@ -1072,8 +1138,7 @@ impl Executor {
                     request: &request,
                     url: &request.url,
                     max_body: self.spec.max_body,
-                    public_only: request.public_only,
-                    safe_lan: request.safe_lan,
+                    peer_policy: request.peer_policy,
                 },
                 to,
                 (cap, deadline),
@@ -1190,12 +1255,18 @@ impl Executor {
         };
         let mut url = request.url.clone();
         let mut hops = 0;
-        let mut public_only = request.public_only;
+        let mut peer_policy = request.peer_policy;
         loop {
-            if public_only && url_is_non_public_literal(&url) {
+            if peer_policy == PeerPolicy::PublicOnly && url_is_non_public_literal(&url) {
                 return Err(ProviderError::Invalid {
                     provider,
                     reason: "the address is not public",
+                });
+            }
+            if peer_policy == PeerPolicy::LanOnly && url_is_non_lan_literal(&url) {
+                return Err(ProviderError::Invalid {
+                    provider,
+                    reason: "plain http requires a local network address",
                 });
             }
             let answer = self
@@ -1205,14 +1276,13 @@ impl Executor {
                     request,
                     url: &url,
                     max_body,
-                    public_only,
-                    safe_lan: request.safe_lan,
+                    peer_policy,
                 })
                 .await;
             let raw = answer.map_err(|error| wire_failure(provider, error, max_body as u64))?;
             seen.body_bytes = seen.body_bytes.saturating_add(raw.body.len() as u64);
             if raw.peer_public == Some(true) {
-                public_only = true;
+                peer_policy = PeerPolicy::PublicOnly;
             }
             let reply = Reply {
                 provider,
@@ -1250,7 +1320,10 @@ impl Executor {
                                 status: reply.status,
                             });
                         };
-                        if public_only && url_is_non_public_literal(&next) {
+                        if (peer_policy == PeerPolicy::PublicOnly
+                            && url_is_non_public_literal(&next))
+                            || (peer_policy == PeerPolicy::LanOnly && url_is_non_lan_literal(&next))
+                        {
                             return Err(ProviderError::Redirect {
                                 provider,
                                 status: reply.status,
@@ -1470,17 +1543,26 @@ mod tests {
         Url::parse(&format!("http://{address}/cover")).unwrap()
     }
 
-    async fn send(wire: &ReqwestWire, url: &Url) -> Result<WireAnswer, WireError> {
-        let request = Request::get(url, &[], &[]).unwrap();
+    async fn send_with_policy(
+        wire: &ReqwestWire,
+        url: &Url,
+        peer_policy: PeerPolicy,
+    ) -> Result<WireAnswer, WireError> {
+        let request = Request::get(url, &[], &[])
+            .unwrap()
+            .peer_policy(peer_policy);
         wire.send(Prepared {
             provider: "test",
             request: &request,
             url,
             max_body: CAP,
-            public_only: false,
-            safe_lan: false,
+            peer_policy,
         })
         .await
+    }
+
+    async fn send(wire: &ReqwestWire, url: &Url) -> Result<WireAnswer, WireError> {
+        send_with_policy(wire, url, PeerPolicy::Any).await
     }
 
     /// The real wire never buffers a body past its cap: a declared length
@@ -1499,6 +1581,64 @@ mod tests {
         assert!(matches!(
             send(&wire, &streamed).await,
             Err(WireError::TooLarge)
+        ));
+    }
+
+    /// `ReqwestWire` enforces `PeerPolicy` pre-connect literals and DNS/peer
+    /// filtering across `PublicOnly`, `SafeLan`, and `LanOnly`.
+    #[tokio::test]
+    async fn peer_policy_refuses_disallowed_targets_and_allows_loopback_for_lan_policies() {
+        let wire = ReqwestWire::new(&HttpClientFactory::new().unwrap());
+
+        for blocked in [
+            "http://169.254.169.254/latest",
+            "https://169.254.169.254/latest",
+            "http://100.100.100.200/latest",
+            "https://[fd00:ec2::254]/latest",
+            "http://[fe80::1]/",
+        ] {
+            let url = Url::parse(blocked).unwrap();
+            for policy in [
+                PeerPolicy::Any,
+                PeerPolicy::PublicOnly,
+                PeerPolicy::SafeLan,
+                PeerPolicy::LanOnly,
+            ] {
+                assert!(
+                    matches!(
+                        send_with_policy(&wire, &url, policy).await,
+                        Err(WireError::Refused(_))
+                    ),
+                    "{blocked} under {policy:?} must be refused pre-connect"
+                );
+            }
+        }
+
+        // LanOnly refuses public IP literals before opening any socket.
+        for public in ["http://8.8.8.8/token", "http://[2001:4860::8888]/token"] {
+            let url = Url::parse(public).unwrap();
+            assert!(
+                matches!(
+                    send_with_policy(&wire, &url, PeerPolicy::LanOnly).await,
+                    Err(WireError::Refused(_))
+                ),
+                "{public} must be refused under LanOnly"
+            );
+        }
+
+        // SafeLan and LanOnly both reach loopback cleanly; PublicOnly refuses loopback.
+        for policy in [PeerPolicy::SafeLan, PeerPolicy::LanOnly] {
+            let ok_url = serve_once("HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n", 2).await;
+            let answer = send_with_policy(&wire, &ok_url, policy)
+                .await
+                .unwrap_or_else(|e| panic!("loopback under {policy:?} failed: {e:?}"));
+            assert_eq!(answer.status, 200);
+        }
+
+        let loopback_url = Url::parse("http://127.0.0.1:9/").unwrap();
+        assert!(matches!(
+            send_with_policy(&wire, &loopback_url, PeerPolicy::PublicOnly).await,
+            Err(WireError::Refused(_))
         ));
     }
 }

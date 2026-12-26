@@ -11,13 +11,14 @@
 
 use std::time::Duration;
 
+use droppedneedle_kernel::http_client::check_web_url;
 use serde::de::DeserializeOwned;
 
 use crate::RequestPriority;
 use crate::client::decode;
 use crate::error::ProviderError;
 use crate::executor::{
-    Backoff, Executor, Request, Spec, USER_COOLDOWN_WAIT, Url, standard_classify,
+    Backoff, Executor, PeerPolicy, Request, Spec, USER_COOLDOWN_WAIT, Url, standard_classify,
 };
 
 /// The provider name errors carry, and its rate row.
@@ -97,7 +98,11 @@ impl OidcClient {
         bearer: Option<&str>,
         priority: RequestPriority,
     ) -> Result<T, ProviderError> {
-        let mut request = Request::get_url(parse(url)?).header("accept", "application/json");
+        let parsed = parse(url)?;
+        let policy = policy_for(&parsed);
+        let mut request = Request::get_url(parsed)
+            .peer_policy(policy)
+            .header("accept", "application/json");
         if let Some(token) = bearer {
             request = request.header("authorization", format!("Bearer {token}"));
         }
@@ -116,20 +121,43 @@ impl OidcClient {
         form: Vec<(String, String)>,
         priority: RequestPriority,
     ) -> Result<T, ProviderError> {
-        let request = Request::post_form_url(parse(url)?, form)
+        let parsed = parse(url)?;
+        let policy = policy_for(&parsed);
+        let request = Request::post_form_url(parsed, form)
+            .peer_policy(policy)
             .header("accept", "application/json")
             .idempotent(false);
         decode(&self.token.send(request, priority).await?)
     }
 }
 
-/// `raw` as an http or https URL.
+/// `raw` as an http or https URL with no credentials, control characters, or
+/// always-blocked literal addresses (fragment stripped).
 fn parse(raw: &str) -> Result<Url, ProviderError> {
-    Url::parse(raw)
+    let trimmed = raw.trim();
+    if trimmed.chars().any(char::is_control) {
+        return Err(ProviderError::Invalid {
+            provider: SOURCE,
+            reason: "the provider address is not usable",
+        });
+    }
+    Url::parse(trimmed)
         .ok()
-        .filter(|url| matches!(url.scheme(), "http" | "https"))
+        .and_then(|url| check_web_url(&url))
         .ok_or(ProviderError::Invalid {
             provider: SOURCE,
             reason: "the provider address is not usable",
         })
+}
+
+/// Transport policy for an OIDC URL: `https://` allows any non-blocked
+/// address (`SafeLan`), while plain `http://` stays strictly on local-network
+/// addresses (`LanOnly`) so credentials and codes cannot leave the LAN in
+/// cleartext even under DNS rebinding.
+fn policy_for(url: &Url) -> PeerPolicy {
+    if url.scheme() == "https" {
+        PeerPolicy::SafeLan
+    } else {
+        PeerPolicy::LanOnly
+    }
 }

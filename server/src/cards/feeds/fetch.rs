@@ -16,8 +16,8 @@ use serde_json::Value;
 
 use droppedneedle_kernel::http_client::{
     BodyError, check_web_url, is_always_blocked_ip, is_card_feed_lookup_error, is_public_ip,
-    is_public_lookup_error, read_capped, same_host_redirect, transport_error,
-    url_is_always_blocked_literal, url_is_non_public_literal, web_hop,
+    is_public_lookup_error, read_capped, same_host_redirect, transport_error, url_is_metabrainz,
+    url_is_non_public_literal, web_hop,
 };
 
 use super::models::{CardFeedRssItem, MAX_FEED_BODY_BYTES, MAX_JSON_DEPTH};
@@ -125,9 +125,9 @@ impl FeedFetcher {
         let initial = check_web_url(&initial_raw).ok_or_else(|| {
             FeedFetchError::Refused("Feed URL is refused by address policy.".to_owned())
         })?;
-        if url_is_always_blocked_literal(&initial) {
+        if url_is_metabrainz(&initial) {
             return Err(FeedFetchError::Refused(
-                "Feed URL targets a blocked address.".to_owned(),
+                "Official MetaBrainz hosts are not permitted as card feeds.".to_owned(),
             ));
         }
         if !spec.allow_lan && url_is_non_public_literal(&initial) {
@@ -136,12 +136,8 @@ impl FeedFetcher {
             ));
         }
 
-        let client = if spec.allow_lan {
-            &self.card_feed
-        } else {
-            &self.card_feed_public
-        };
         let has_secret_header = spec.secret_header.is_some();
+        let mut public_only = !spec.allow_lan;
         let mut current = initial.clone();
 
         for hop in 0..=MAX_REDIRECT_HOPS {
@@ -151,7 +147,17 @@ impl FeedFetcher {
                     "Feed request timed out.".to_owned(),
                 ));
             }
+            if public_only && url_is_non_public_literal(&current) {
+                return Err(FeedFetchError::Refused(
+                    "Feed redirect to a private or loopback address was refused.".to_owned(),
+                ));
+            }
 
+            let client = if public_only {
+                &self.card_feed_public
+            } else {
+                &self.card_feed
+            };
             let headers = build_request_headers(spec, &initial, &current)?;
             let response = client
                 .get(current.clone())
@@ -161,19 +167,25 @@ impl FeedFetcher {
                 .await
                 .map_err(map_send_error)?;
 
-            let remote_ip = response.remote_addr().map(|addr| addr.ip());
-            if let Some(ip) = remote_ip {
-                if is_always_blocked_ip(ip) {
-                    return Err(FeedFetchError::Refused(
-                        "Feed resolved to a blocked address.".to_owned(),
-                    ));
-                }
-                if !spec.allow_lan && !is_public_ip(ip) {
-                    return Err(FeedFetchError::Refused(
-                        "Feed resolved to a non-public address.".to_owned(),
-                    ));
-                }
+            let Some(ip) = response.remote_addr().map(|addr| addr.ip()) else {
+                return Err(FeedFetchError::Refused(
+                    "Feed peer address could not be verified.".to_owned(),
+                ));
+            };
+            if is_always_blocked_ip(ip) {
+                return Err(FeedFetchError::Refused(
+                    "Feed resolved to a blocked address.".to_owned(),
+                ));
             }
+            if public_only && !is_public_ip(ip) {
+                return Err(FeedFetchError::Refused(
+                    "Feed resolved to a non-public address.".to_owned(),
+                ));
+            }
+            if is_public_ip(ip) {
+                public_only = true;
+            }
+            let remote_ip = Some(ip);
 
             let status = response.status();
             let status_code = status.as_u16();
@@ -278,30 +290,35 @@ pub(crate) fn decide_redirect_hop(
     hop: usize,
     remote_ip: Option<IpAddr>,
 ) -> Result<Url, FeedFetchError> {
-    if allow_lan || has_secret_header {
-        return same_host_redirect(initial, resolved)
-            .and_then(|url| web_hop(current, &url))
-            .ok_or_else(|| {
-                FeedFetchError::Refused(
-                    "Cross-host or disallowed redirect refused by feed policy.".to_owned(),
-                )
-            });
-    }
-
     let checked = web_hop(current, resolved).ok_or_else(|| {
         FeedFetchError::Refused("Feed redirect target is refused by address policy.".to_owned())
     })?;
-    if url_is_non_public_literal(&checked) {
+
+    if url_is_metabrainz(&checked) {
+        return Err(FeedFetchError::Refused(
+            "Feed redirect to an official MetaBrainz host was refused.".to_owned(),
+        ));
+    }
+
+    if (allow_lan || has_secret_header) && same_host_redirect(initial, &checked).is_none() {
+        return Err(FeedFetchError::Refused(
+            "Cross-host or disallowed redirect refused by feed policy.".to_owned(),
+        ));
+    }
+
+    if (!allow_lan || remote_ip.is_some_and(is_public_ip)) && url_is_non_public_literal(&checked) {
         return Err(FeedFetchError::Refused(
             "Feed redirect to a private or loopback address was refused.".to_owned(),
         ));
     }
 
-    let is_cross_host = same_host_redirect(initial, &checked).is_none();
-    if (hop == 0 || is_cross_host) && !remote_ip.is_some_and(is_public_ip) {
-        return Err(FeedFetchError::Refused(
-            "Feed refused redirect from an unverified or non-public address.".to_owned(),
-        ));
+    if !allow_lan && !has_secret_header {
+        let is_cross_host = same_host_redirect(initial, &checked).is_none();
+        if (hop == 0 || is_cross_host) && !remote_ip.is_some_and(is_public_ip) {
+            return Err(FeedFetchError::Refused(
+                "Feed refused redirect from an unverified or non-public address.".to_owned(),
+            ));
+        }
     }
     Ok(checked)
 }
@@ -532,6 +549,49 @@ mod tests {
             .unwrap(),
             lan_same
         );
+
+        // Redirects to official MetaBrainz hosts are refused on both public and allow_lan branches
+        for mb in [
+            "https://musicbrainz.org/ws/2/artist",
+            "https://api.listenbrainz.org/1/user/x",
+            "https://coverartarchive.org/release/abc",
+        ] {
+            let mb_url = Url::parse(mb).unwrap();
+            assert!(
+                decide_redirect_hop(
+                    &public_initial,
+                    &public_initial,
+                    &mb_url,
+                    false,
+                    false,
+                    0,
+                    Some(public_ip)
+                )
+                .is_err(),
+                "public redirect to {mb} must be refused"
+            );
+            let mb_next = Url::parse(&format!("{mb}/next")).unwrap();
+            assert!(
+                decide_redirect_hop(&mb_url, &mb_url, &mb_next, true, false, 0, Some(public_ip))
+                    .is_err(),
+                "allow_lan same-host redirect on {mb} must be refused"
+            );
+        }
+
+        // allow_lan = true after a public peer hit latches public-only and refuses non-public literals
+        assert!(
+            decide_redirect_hop(
+                &lan_init,
+                &lan_init,
+                &lan_same,
+                true,
+                false,
+                0,
+                Some(public_ip)
+            )
+            .is_err(),
+            "allow_lan same-host redirect to non-public literal after public peer must be refused"
+        );
     }
 
     #[tokio::test]
@@ -574,5 +634,31 @@ mod tests {
             elapsed >= Duration::from_millis(35) && elapsed < Duration::from_secs(2),
             "slow-loris should abort near deadline, elapsed={elapsed:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn fetch_refuses_legacy_metabrainz_urls_before_network_io() {
+        let factory = HttpClientFactory::new().unwrap();
+        let fetcher = FeedFetcher::new(
+            factory.card_feed_public().clone(),
+            factory.card_feed().clone(),
+        );
+        for url in [
+            "https://musicbrainz.org/ws/2/artist",
+            "https://api.listenbrainz.org/1/user/test/listens",
+            "https://coverartarchive.org/release/abc",
+        ] {
+            let spec = FetchFeedSpec {
+                url,
+                format: CardFeedFormat::Json,
+                allow_lan: true,
+                secret_header: None,
+            };
+            let err = fetcher.fetch(&spec).await.unwrap_err();
+            assert!(
+                matches!(err, FeedFetchError::Refused(_)),
+                "{url}: expected Refused before connect, got {err:?}"
+            );
+        }
     }
 }
