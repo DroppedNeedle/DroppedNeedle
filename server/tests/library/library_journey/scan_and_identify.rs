@@ -3818,15 +3818,11 @@ async fn library_contribution_seed_callback_verify_links_album() {
     assert_eq!(status, StatusCode::OK, "{checked}");
     assert_eq!(checked["state"], json!("ready"));
 
-    let origin = [
-        ("authorization", auth.as_str()),
-        ("origin", "https://music.example"),
-    ];
     let (status, seed) = app
         .call(
             "POST",
             &format!("/api/v3/library/contributions/{id}/musicbrainz/seed"),
-            &origin,
+            &headers,
             Some(json!({"expected_row_revision": checked["row_revision"]})),
         )
         .await;
@@ -3840,9 +3836,7 @@ async fn library_contribution_seed_callback_verify_links_album() {
         .expect("redirect uri")
         .to_owned();
     let token = redirect
-        .strip_prefix(
-            "https://music.example/api/v3/library/contributions/musicbrainz/callback?token=",
-        )
+        .strip_prefix("http://test.local/api/v3/library/contributions/musicbrainz/callback?token=")
         .expect("callback points at this server")
         .to_owned();
 

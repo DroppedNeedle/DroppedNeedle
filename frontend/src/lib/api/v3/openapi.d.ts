@@ -2052,7 +2052,7 @@ export interface paths {
         put?: never;
         /**
          * Plex settings completion: polls the PIN and returns the raw auth token
-         *     untouched. Requires a session (the token is an account credential).
+         *     untouched. Requires an admin session (the token is an account credential).
          */
         post: operations["plex_poll_connect_handler"];
         delete?: never;
@@ -42605,7 +42605,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Access denied */
+            /** @description Admin role required, or access denied */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -52708,6 +52708,15 @@ export interface operations {
             };
             /** @description Not authenticated */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Curator role required */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

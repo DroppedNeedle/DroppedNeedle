@@ -2038,3 +2038,235 @@ fn tracks_align_like_v2() {
     );
     assert!(alignments[1].provider_position.is_none());
 }
+
+#[tokio::test]
+async fn get_contribution_requires_curator_and_trusted_origin() {
+    use axum::http::StatusCode;
+    use droppedneedle_kernel::config::TrustedProxies;
+    use droppedneedle_kernel::runtime_config::sections::PublicAddress;
+    use serde_json::json;
+
+    async fn seed_ready_contribution(app: &crate::common::TestApp, admin: &str) -> (String, i64) {
+        app.seed(
+            "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) \
+             VALUES ('artist-1', 'Test Artist', 'test artist', 'person', 1, 1); \
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+             album_artist_name, album_artist_id, year, grouping_source, created_at, updated_at) \
+             VALUES ('album-1', 'music', 'k', 'Test Album', 'test album', 'Test Artist', \
+             'artist-1', 2024, 'automatic', 1, 1);",
+        )
+        .await;
+        for (id, number, title) in [("t1", 1, "First Song"), ("t2", 2, "Second Song")] {
+            app.seed_with(
+                "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+                 path_hash, file_size_bytes, file_mtime_ns, stat_revision, tag_revision, title, \
+                 title_folded, artist_name, album_title, album_title_folded, track_number, \
+                 duration_seconds, file_format, ingest_source, imported_at, membership_source) \
+                 VALUES (?1, 'album-1', 'music', ?2, ?2, ?1, 1, 1, ?1, ?1, ?3, lower(?3), \
+                 'Test Artist', 'Test Album', 'test album', ?4, 200.0, 'flac', 'scan', 1, \
+                 'automatic')",
+                params![id, format!("album/{id}.flac"), title, number],
+            )
+            .await;
+        }
+        let headers = [("authorization", admin)];
+        let (status, created) = app
+            .call(
+                "POST",
+                "/api/v3/library/albums/album-1/contributions",
+                &headers,
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{created}");
+        let id = created["id"].as_str().unwrap().to_owned();
+        let (status, ready) = app
+            .call(
+                "PUT",
+                &format!("/api/v3/library/contributions/{id}/draft"),
+                &headers,
+                Some(json!({
+                    "expected_row_revision": created["row_revision"],
+                    "draft": created["draft"],
+                })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{ready}");
+        let (status, checked) = app
+            .call(
+                "POST",
+                &format!("/api/v3/library/contributions/{id}/musicbrainz/duplicates"),
+                &headers,
+                Some(json!({ "expected_row_revision": ready["row_revision"] })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{checked}");
+        (id, checked["row_revision"].as_i64().unwrap())
+    }
+
+    fn seed_redirect_uri(seed: &serde_json::Value) -> String {
+        seed["fields"]
+            .as_array()
+            .expect("seed fields")
+            .iter()
+            .find(|field| field["name"] == json!("redirect_uri"))
+            .and_then(|field| field["value"].as_str())
+            .expect("redirect_uri")
+            .to_owned()
+    }
+
+    // 1. Default app (no trusted proxies): plain User gets 403 on GET contribution,
+    //    Curator gets 200, and spoofed Origin / X-Forwarded-Host headers are ignored.
+    let mut outbound = crate::common::closed_outbound();
+    outbound.contribution_providers =
+        droppedneedle::bootstrap::Port::given(contrib::ContribProviders {
+            discogs: Arc::new(ScriptedDiscogs::new()),
+            musicbrainz: Arc::new(ScriptedMusicBrainz::new()),
+        });
+    let app = crate::common::TestApp::start_hooked_configured(
+        "contrib-posture-origin",
+        outbound,
+        |mut config| {
+            config.trusted_proxies = TrustedProxies::parse("").unwrap();
+            config
+        },
+    )
+    .await;
+    let admin = app.login_admin().await;
+    let plain_user = app.login_user("plain-reader").await.authorization;
+    let curator_account = app.login_user("curator-reader").await;
+    let (status, body) = app
+        .call(
+            "PUT",
+            &format!("/api/v3/admin/users/{}/role", curator_account.user_id),
+            &[("authorization", admin.as_str())],
+            Some(json!({ "role": "trusted" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let curator = curator_account.authorization;
+    let (id, rev) = seed_ready_contribution(&app, &admin).await;
+
+    let (status, body) = app
+        .call(
+            "GET",
+            &format!("/api/v3/library/contributions/{id}"),
+            &[("authorization", plain_user.as_str())],
+            None,
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "plain user must not read contributions: {body}"
+    );
+    let (status, body) = app
+        .call(
+            "GET",
+            &format!("/api/v3/library/contributions/{id}"),
+            &[("authorization", curator.as_str())],
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Spoofed Origin and untrusted X-Forwarded-* must be ignored in favor of Host (test.local).
+    let (status, seed) = app
+        .call(
+            "POST",
+            &format!("/api/v3/library/contributions/{id}/musicbrainz/seed"),
+            &[
+                ("authorization", admin.as_str()),
+                ("origin", "https://evil.test"),
+                ("x-forwarded-host", "evil.test"),
+                ("x-forwarded-proto", "https"),
+            ],
+            Some(json!({ "expected_row_revision": rev })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{seed}");
+    let redirect = seed_redirect_uri(&seed);
+    assert!(
+        redirect.starts_with(
+            "http://test.local/api/v3/library/contributions/musicbrainz/callback?token="
+        ),
+        "expected direct Host origin, got: {redirect}"
+    );
+
+    // Configured PublicAddress upgrades http://test.local -> https://test.local when unambiguous.
+    app.state()
+        .settings
+        .service()
+        .save(PublicAddress {
+            origins: vec!["https://test.local".to_owned()],
+        })
+        .await
+        .expect("public address saves");
+    let (_, refreshed) = app
+        .call(
+            "GET",
+            &format!("/api/v3/library/contributions/{id}"),
+            &[("authorization", admin.as_str())],
+            None,
+        )
+        .await;
+    let rev = refreshed["row_revision"].as_i64().unwrap();
+    let (status, seed_https) = app
+        .call(
+            "POST",
+            &format!("/api/v3/library/contributions/{id}/musicbrainz/seed"),
+            &[("authorization", admin.as_str())],
+            Some(json!({ "expected_row_revision": rev })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{seed_https}");
+    let redirect_https = seed_redirect_uri(&seed_https);
+    assert!(
+        redirect_https.starts_with(
+            "https://test.local/api/v3/library/contributions/musicbrainz/callback?token="
+        ),
+        "expected PublicAddress HTTPS upgrade, got: {redirect_https}"
+    );
+    app.stop().await;
+
+    // 2. Trusted proxy app: honors X-Forwarded-Host + X-Forwarded-Proto from trusted peer.
+    let mut outbound = crate::common::closed_outbound();
+    outbound.contribution_providers =
+        droppedneedle::bootstrap::Port::given(contrib::ContribProviders {
+            discogs: Arc::new(ScriptedDiscogs::new()),
+            musicbrainz: Arc::new(ScriptedMusicBrainz::new()),
+        });
+    let proxied = crate::common::TestApp::start_hooked_configured(
+        "contrib-trusted-proxy",
+        outbound,
+        |mut config| {
+            config.trusted_proxies = TrustedProxies::parse("127.0.0.1/32").unwrap();
+            config
+        },
+    )
+    .await;
+    let admin = proxied.login_admin().await;
+    let (id, rev) = seed_ready_contribution(&proxied, &admin).await;
+    let (status, seed_proxied) = proxied
+        .call(
+            "POST",
+            &format!("/api/v3/library/contributions/{id}/musicbrainz/seed"),
+            &[
+                ("authorization", admin.as_str()),
+                ("origin", "https://evil.test"),
+                ("x-forwarded-host", "music.example"),
+                ("x-forwarded-proto", "https"),
+            ],
+            Some(json!({ "expected_row_revision": rev })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{seed_proxied}");
+    let redirect_proxied = seed_redirect_uri(&seed_proxied);
+    assert!(
+        redirect_proxied.starts_with(
+            "https://music.example/api/v3/library/contributions/musicbrainz/callback?token="
+        ),
+        "expected trusted forwarded origin, got: {redirect_proxied}"
+    );
+    proxied.stop().await;
+}

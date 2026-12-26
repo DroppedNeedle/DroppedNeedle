@@ -33,7 +33,7 @@ impl TransportDto {
 }
 
 /// Local login body.
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Clone, Deserialize, ToSchema)]
 pub struct LoginBody {
     /// Username, matched case-insensitively.
     pub username: String,
@@ -42,6 +42,16 @@ pub struct LoginBody {
     /// Credential handoff; defaults to cookie.
     #[serde(default)]
     pub transport: TransportDto,
+}
+
+impl std::fmt::Debug for LoginBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginBody")
+            .field("username", &self.username)
+            .field("password", &"[REDACTED]")
+            .field("transport", &self.transport)
+            .finish()
+    }
 }
 
 /// First-admin setup body. Runs only against an empty user table.
@@ -74,7 +84,7 @@ pub struct SetupStatusBody {
 }
 
 /// Jellyfin login body.
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Clone, Deserialize, ToSchema)]
 pub struct JellyfinLoginBody {
     /// Jellyfin username.
     pub username: String,
@@ -85,9 +95,19 @@ pub struct JellyfinLoginBody {
     pub transport: TransportDto,
 }
 
+impl std::fmt::Debug for JellyfinLoginBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JellyfinLoginBody")
+            .field("username", &self.username)
+            .field("password", &"[REDACTED]")
+            .field("transport", &self.transport)
+            .finish()
+    }
+}
+
 /// OIDC callback query (IdP redirect target). All optional: a provider
 /// that turns the sign-in down sends `error` and no `code`.
-#[derive(Debug, Clone, Deserialize, IntoParams)]
+#[derive(Clone, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct OidcCallbackQuery {
     /// Authorization code from the IdP.
@@ -98,6 +118,16 @@ pub struct OidcCallbackQuery {
     pub error: Option<String>,
 }
 
+impl std::fmt::Debug for OidcCallbackQuery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OidcCallbackQuery")
+            .field("code", &self.code.as_ref().map(|_| "[REDACTED]"))
+            .field("state", &self.state)
+            .field("error", &self.error)
+            .finish()
+    }
+}
+
 /// OIDC authorize answer: the browser URL for this login.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct OidcAuthorizeBody {
@@ -106,7 +136,7 @@ pub struct OidcAuthorizeBody {
 }
 
 /// OIDC exchange body: swap the one-time callback code for a session.
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Clone, Deserialize, ToSchema)]
 pub struct OidcExchangeBody {
     /// Single-use code from the callback redirect.
     pub code: String,
@@ -115,8 +145,17 @@ pub struct OidcExchangeBody {
     pub transport: TransportDto,
 }
 
+impl std::fmt::Debug for OidcExchangeBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OidcExchangeBody")
+            .field("code", &"[REDACTED]")
+            .field("transport", &self.transport)
+            .finish()
+    }
+}
+
 /// Plex journey start answer.
-#[derive(Debug, Clone, Serialize, ToSchema)]
+#[derive(Clone, Serialize, ToSchema)]
 pub struct PlexStartBody {
     /// PIN id for the poll steps.
     pub pin_id: i64,
@@ -127,8 +166,18 @@ pub struct PlexStartBody {
     pub pin_secret: String,
 }
 
+impl std::fmt::Debug for PlexStartBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlexStartBody")
+            .field("pin_id", &self.pin_id)
+            .field("authorize_url", &self.authorize_url)
+            .field("pin_secret", &"[REDACTED]")
+            .finish()
+    }
+}
+
 /// One PIN to poll.
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Clone, Deserialize, ToSchema)]
 pub struct PlexPinBody {
     /// PIN id from the start step.
     pub pin_id: i64,
@@ -136,8 +185,17 @@ pub struct PlexPinBody {
     pub pin_secret: String,
 }
 
+impl std::fmt::Debug for PlexPinBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlexPinBody")
+            .field("pin_id", &self.pin_id)
+            .field("pin_secret", &"[REDACTED]")
+            .finish()
+    }
+}
+
 /// Login-completion poll body.
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Clone, Deserialize, ToSchema)]
 pub struct PlexLoginPollBody {
     /// PIN id from the start step.
     pub pin_id: i64,
@@ -148,10 +206,20 @@ pub struct PlexLoginPollBody {
     pub transport: TransportDto,
 }
 
+impl std::fmt::Debug for PlexLoginPollBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlexLoginPollBody")
+            .field("pin_id", &self.pin_id)
+            .field("pin_secret", &"[REDACTED]")
+            .field("transport", &self.transport)
+            .finish()
+    }
+}
+
 /// Login-completion poll answer. Pending carries only the flag; a completed
 /// poll carries the user (plus the token in Bearer mode, or the session cookie
 /// in cookie mode, like every login).
-#[derive(Debug, Clone, Serialize, ToSchema)]
+#[derive(Clone, Serialize, ToSchema)]
 pub struct PlexLoginPollResult {
     /// True once the user authorized the PIN.
     pub completed: bool,
@@ -161,6 +229,16 @@ pub struct PlexLoginPollResult {
     /// Present only when completed in Bearer mode.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
+}
+
+impl std::fmt::Debug for PlexLoginPollResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlexLoginPollResult")
+            .field("completed", &self.completed)
+            .field("user", &self.user)
+            .field("token", &self.token.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 /// Link-completion poll answer. The link itself is stored server-side; the
@@ -203,11 +281,23 @@ pub struct AuthProvidersBody {
 }
 
 /// Settings-completion poll answer: the raw auth token, untouched.
-#[derive(Debug, Clone, Serialize, ToSchema)]
+#[derive(Clone, Serialize, ToSchema)]
 pub struct PlexConnectPollResult {
     /// True once the user authorized the PIN.
     pub completed: bool,
     /// Present only when completed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auth_token: Option<String>,
+}
+
+impl std::fmt::Debug for PlexConnectPollResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlexConnectPollResult")
+            .field("completed", &self.completed)
+            .field(
+                "auth_token",
+                &self.auth_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }

@@ -9,9 +9,8 @@
 //!   `app_custom_css_saves`, the newest ten per person.
 //!   Each person's named CSS snapshots (up to 50) live in `app_css_themes`.
 //! - The site CSS and the switch that lets people add their own are the
-//!   `appearance` settings section. It controls none of the work a section
-//!   that cannot be read holds back, so such a section reads as no site CSS
-//!   with people's CSS allowed.
+//!   `appearance` settings section. An unreadable section fails closed as no
+//!   site CSS with people's custom CSS turned off.
 //! - Every person's view also carries the advanced section's direct remote
 //!   images switch, the one part of that admin-only section a browser
 //!   needs; an unreadable section reads as off.

@@ -19,7 +19,7 @@ pub const PRODUCT: &str = "DroppedNeedle";
 pub const AUTH_CLIENT_VERSION: &str = "1.4.0";
 
 /// Verified Jellyfin profile: ids and token the login hands back.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct JellyfinProfile {
     /// Jellyfin-side user id; the provider uid.
     pub jellyfin_user_id: String,
@@ -29,6 +29,17 @@ pub struct JellyfinProfile {
     pub access_token: String,
     /// Primary-image URL when the account has one.
     pub avatar_url: Option<String>,
+}
+
+impl std::fmt::Debug for JellyfinProfile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JellyfinProfile")
+            .field("jellyfin_user_id", &self.jellyfin_user_id)
+            .field("username", &self.username)
+            .field("access_token", &"[REDACTED]")
+            .field("avatar_url", &self.avatar_url)
+            .finish()
+    }
 }
 
 /// The Jellyfin login service.

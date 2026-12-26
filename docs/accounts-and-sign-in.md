@@ -136,8 +136,8 @@ Each key is created with one of three scopes:
 | Scope | What it can reach |
 |-|-|
 | **Stats & health** | Read-only allowlist of summary and status endpoints: library stats, system health, version, library activity, download activity summary, active request and approval counts, queue/cache/provider stats, active problems, current scan run, and cache sync status. |
-| **Read-only** | `GET` and `HEAD` requests across the API, excluding settings, plugins, backups, setup, diagnostics, Spotify/Lidarr import, share links, Jam guest links, and user/auth/connection routes. |
-| **Full access** | Full admin API access for automation scripts, except managing API keys, accounts, sessions, passwords, personal connections, share links, Jam guest links, auth/security/federated-login settings, plugins, and the live event stream. |
+| **Read-only** | `GET` and `HEAD` requests across the API, excluding settings, plugins, backups, setup, diagnostics, Spotify/Lidarr/ListenBrainz import, custom cards, layouts, appearance and CSS themes, notifications, share links, Jam guest links, and user/auth/connection routes. |
+| **Full access** | Full admin API access for automation scripts, except managing API keys, accounts, sessions, passwords, personal connections, share links, Jam guest links, auth/security/federated-login/media-server/download-client/indexer/appearance settings, Spotify and Lidarr import, backups, custom cards and card feeds, page layouts, CSS themes, notifications, plugins, and the live event stream. |
 
 Note that `/api/v3/library/stats` includes the creating admin account's favorite counts, and that a key reads the library as its creating admin's library: pass `view=server` to read everything the server holds. The library routes are in [Your library](your-library.md#for-apps-and-scripts).
 

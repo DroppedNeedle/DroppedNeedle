@@ -92,7 +92,7 @@ pub struct ProviderBinding {
 /// `initial_role`; a first create refuses with
 /// [`FederatedError::SetupRequired`] while first-admin setup asks for the
 /// code logged at boot.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct NewFederatedUser {
     /// `oidc`, `jellyfin`, or `plex`.
     pub provider: String,
@@ -114,8 +114,24 @@ pub struct NewFederatedUser {
     pub initial_role: Role,
 }
 
+impl std::fmt::Debug for NewFederatedUser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewFederatedUser")
+            .field("provider", &self.provider)
+            .field("provider_uid", &self.provider_uid)
+            .field("token_json", &"[REDACTED]")
+            .field("display_name", &self.display_name)
+            .field("email", &self.email)
+            .field("avatar_url", &self.avatar_url)
+            .field("username", &self.username)
+            .field("username_display", &self.username_display)
+            .field("initial_role", &self.initial_role)
+            .finish()
+    }
+}
+
 /// Provider-agnostic profile handed to [`find_or_create_federated_user`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct FederatedProfile {
     /// Provider-side user id.
     pub provider_uid: String,
@@ -130,6 +146,19 @@ pub struct FederatedProfile {
     /// Plaintext token JSON, e.g. `{"access_token":"..."}`. The store seals
     /// it with the deployment key before persisting it as `provider_data`.
     pub token_json: String,
+}
+
+impl std::fmt::Debug for FederatedProfile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FederatedProfile")
+            .field("provider_uid", &self.provider_uid)
+            .field("display_name", &self.display_name)
+            .field("email", &self.email)
+            .field("email_verified", &self.email_verified)
+            .field("avatar_url", &self.avatar_url)
+            .field("token_json", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// Run the shared import: existing binding, email link, or fresh create.

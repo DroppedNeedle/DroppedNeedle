@@ -48,7 +48,7 @@ pub const EXCHANGE_TTL_SECS: u64 = 60;
 pub const RANDOM_BYTES: usize = 32;
 
 /// OIDC connection settings (typed-config owned; this is the read view).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct OidcConfig {
     /// Master switch.
     pub enabled: bool,
@@ -72,6 +72,27 @@ pub struct OidcConfig {
     pub admin_groups: Vec<String>,
     /// Sync mapped roles on every sign-in for existing bindings.
     pub role_sync_on_login: bool,
+}
+
+impl std::fmt::Debug for OidcConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OidcConfig")
+            .field("enabled", &self.enabled)
+            .field("issuer", &self.issuer)
+            .field("client_id", &self.client_id)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("redirect_uri", &self.redirect_uri)
+            .field("scopes", &self.scopes)
+            .field("role_mapping_enabled", &self.role_mapping_enabled)
+            .field("role_claim", &self.role_claim)
+            .field("trusted_groups", &self.trusted_groups)
+            .field("admin_groups", &self.admin_groups)
+            .field("role_sync_on_login", &self.role_sync_on_login)
+            .finish()
+    }
 }
 
 impl OidcConfig {
@@ -99,7 +120,7 @@ pub struct DiscoveryDoc {
 }
 
 /// Tokens from the token endpoint.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct OidcTokens {
     /// Bearer token for userinfo calls.
     pub access_token: String,
@@ -109,11 +130,21 @@ pub struct OidcTokens {
     pub id_token: String,
 }
 
+impl std::fmt::Debug for OidcTokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OidcTokens")
+            .field("access_token", &"[REDACTED]")
+            .field("refresh_token", &"[REDACTED]")
+            .field("id_token", &"[REDACTED]")
+            .finish()
+    }
+}
+
 /// Code-exchange request. The production adapter POSTs this as a form to
 /// the token endpoint: `grant_type=authorization_code` plus these fields,
 /// `client_secret` only for confidential clients, `code_verifier` always
 /// (PKCE was used to start the flow).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TokenRequest {
     /// Token endpoint URL.
     pub token_endpoint: String,
@@ -127,6 +158,25 @@ pub struct TokenRequest {
     pub client_secret: Option<String>,
     /// The verifier stored against the state row.
     pub code_verifier: Option<String>,
+}
+
+impl std::fmt::Debug for TokenRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenRequest")
+            .field("token_endpoint", &self.token_endpoint)
+            .field("code", &"[REDACTED]")
+            .field("redirect_uri", &self.redirect_uri)
+            .field("client_id", &self.client_id)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "code_verifier",
+                &self.code_verifier.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 /// Raw claim fields before normalisation.

@@ -80,8 +80,13 @@
 		error = null;
 		try {
 			const data = await requestToken.mutateAsync();
+			const href = outsideLink(data.auth_url);
+			if (!href) {
+				error = 'Could not start Last.fm sign-in.';
+				return;
+			}
 			pendingLinks.setLastfm(data.token);
-			window.open(data.auth_url, '_blank', 'popup=yes,noopener,noreferrer');
+			window.open(href, '_blank', 'popup=yes,noopener,noreferrer');
 		} catch (e) {
 			// No Last.fm app key to link with: the admin has not saved the server's
 			// key pair and this person has not saved their own.

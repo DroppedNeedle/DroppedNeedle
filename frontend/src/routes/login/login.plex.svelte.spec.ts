@@ -45,6 +45,11 @@ describe('signing in with Plex while requests are limited', () => {
 
 			await page.getByRole('button', { name: /plex/i }).last().click();
 			await expect.poll(() => openSpy.mock.calls.length).toBe(1);
+			expect(openSpy).toHaveBeenCalledWith(
+				'https://plex.test/auth',
+				'_blank',
+				'width=800,height=600,noopener,noreferrer'
+			);
 
 			await vi.advanceTimersByTimeAsync(2000);
 			await expect.poll(() => polls).toBe(1);

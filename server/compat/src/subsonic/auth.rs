@@ -13,7 +13,7 @@ use super::error::{CONFLICTING_AUTH, PARAM_MISSING, SubsonicError};
 use super::params::SubsonicParameters;
 
 /// Which auth scheme the request attempted (verified elsewhere).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Credentials {
     /// `u` + `t=md5(secret+s)` + `s`.
     Token {
@@ -40,6 +40,34 @@ pub enum Credentials {
         /// Raw key.
         key: String,
     },
+}
+
+impl std::fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Token {
+                username, client, ..
+            } => f
+                .debug_struct("Token")
+                .field("username", username)
+                .field("token", &"[REDACTED]")
+                .field("salt", &"[REDACTED]")
+                .field("client", client)
+                .finish(),
+            Self::Password {
+                username, client, ..
+            } => f
+                .debug_struct("Password")
+                .field("username", username)
+                .field("password", &"[REDACTED]")
+                .field("client", client)
+                .finish(),
+            Self::ApiKey { .. } => f
+                .debug_struct("ApiKey")
+                .field("key", &"[REDACTED]")
+                .finish(),
+        }
+    }
 }
 
 /// Classify the auth params: duplicates of the auth keys, `t`/`s`

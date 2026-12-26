@@ -131,7 +131,7 @@ pub struct NotificationSettingsSaved {
 }
 
 /// Request body for `POST /api/v3/settings/notifications/test`.
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Clone, Deserialize, ToSchema)]
 pub struct TestNtfyServerRequest {
     pub ntfy_server: String,
     #[serde(default)]
@@ -140,6 +140,17 @@ pub struct TestNtfyServerRequest {
     pub ntfy_token: String,
     #[serde(default)]
     pub topic: Option<String>,
+}
+
+impl std::fmt::Debug for TestNtfyServerRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TestNtfyServerRequest")
+            .field("ntfy_server", &self.ntfy_server)
+            .field("ntfy_allow_lan", &self.ntfy_allow_lan)
+            .field("ntfy_token", &"[REDACTED]")
+            .field("topic", &self.topic)
+            .finish()
+    }
 }
 
 /// Outcome of one live test send.
@@ -226,12 +237,24 @@ pub struct UserNotificationsView {
 }
 
 /// Request body for `PUT /api/v3/me/notifications/targets/{kind}`.
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Clone, Deserialize, ToSchema)]
 pub struct PutUserTargetRequest {
     #[serde(default)]
     pub ntfy_topic: Option<String>,
     #[serde(default)]
     pub discord_webhook: Option<String>,
+}
+
+impl std::fmt::Debug for PutUserTargetRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PutUserTargetRequest")
+            .field("ntfy_topic", &self.ntfy_topic)
+            .field(
+                "discord_webhook",
+                &self.discord_webhook.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 /// Response of `POST /api/v3/me/notifications/test`.
@@ -303,7 +326,7 @@ pub struct AdminTargetsResponse {
 }
 
 /// Request body for `POST /api/v3/admin/notifications` and `PUT /api/v3/admin/notifications/{id}`.
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Clone, Deserialize, ToSchema)]
 pub struct AdminTargetInput {
     pub name: String,
     pub kind: NotificationKind,
@@ -318,6 +341,21 @@ pub struct AdminTargetInput {
     #[serde(default = "default_true")]
     pub enabled: bool,
     pub events: AdminEventsView,
+}
+
+impl std::fmt::Debug for AdminTargetInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdminTargetInput")
+            .field("name", &self.name)
+            .field("kind", &self.kind)
+            .field("ntfy_topic", &self.ntfy_topic)
+            .field("url", &self.url.as_ref().map(|_| "[REDACTED]"))
+            .field("secret", &self.secret.as_ref().map(|_| "[REDACTED]"))
+            .field("allow_lan", &self.allow_lan)
+            .field("enabled", &self.enabled)
+            .field("events", &self.events)
+            .finish()
+    }
 }
 
 const fn default_true() -> bool {

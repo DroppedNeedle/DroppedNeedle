@@ -31,11 +31,25 @@ pub const GLOBAL_DENY_PREFIXES: &[&str] = &[
     "/api/v3/settings/wrapped",
     "/api/v3/settings/jellyfin",
     "/api/v3/settings/plex",
+    "/api/v3/settings/navidrome",
+    "/api/v3/settings/download-client",
+    "/api/v3/settings/download-clients",
+    "/api/v3/settings/prowlarr",
+    "/api/v3/settings/indexers",
+    "/api/v3/settings/appearance",
     "/api/v3/settings/custom-cards",
     "/api/v3/plugins",
+    "/api/v3/acquire/lidarr-import",
+    "/api/v3/acquire/spotify",
+    "/api/v3/custom-cards",
     "/api/v3/admin/custom-cards",
     "/api/v3/admin/card-feeds",
+    "/api/v3/admin/layouts",
+    "/api/v3/admin/css-themes",
+    "/api/v3/admin/backups",
     "/api/v3/admin/scrobble-servers",
+    "/api/v3/me/layouts",
+    "/api/v3/me/appearance",
     "/api/v3/me/notifications",
     "/api/v3/admin/notifications",
     "/api/v3/settings/notifications",
@@ -48,9 +62,7 @@ pub const GLOBAL_DENY_EXACT: &[&str] = &[
     "/api/v3/me/username",
     "/api/v3/me/email",
     "/api/v3/remotes/{source}/connection",
-    "/api/v3/acquire/spotify/auth/url",
     "/api/v3/events/stream",
-    "/api/v3/custom-cards/runtime",
 ];
 
 /// Strict `GET`/`HEAD` exact route template allowlist for `stats_health` keys.
@@ -74,13 +86,7 @@ pub const STATS_HEALTH_ALLOWLIST: &[&str] = &[
 /// setup, backups, or mutating `GET` routes).
 pub const READ_ONLY_DENY_PREFIXES: &[&str] = &[
     "/api/v3/settings",
-    "/api/v3/acquire/lidarr-import",
     "/api/v3/acquire/listenbrainz",
-    "/api/v3/acquire/spotify",
-    "/api/v3/admin/backups",
-    "/api/v3/admin/css-themes",
-    "/api/v3/admin/layouts",
-    "/api/v3/custom-cards",
     "/api/v3/setup",
 ];
 
@@ -192,19 +198,40 @@ mod tests {
             "/api/v3/settings/plex",
             "/api/v3/settings/plex/libraries",
             "/api/v3/settings/plex/verify",
+            "/api/v3/settings/navidrome",
+            "/api/v3/settings/navidrome/verify",
+            "/api/v3/settings/download-client/config",
+            "/api/v3/settings/download-clients/sabnzbd",
+            "/api/v3/settings/prowlarr/config",
+            "/api/v3/settings/indexers",
+            "/api/v3/settings/appearance",
             "/api/v3/plugins",
             "/api/v3/plugins/install",
             "/api/v3/plugins/ext/{name}/{subpath}",
+            "/api/v3/acquire/lidarr-import/config",
+            "/api/v3/acquire/spotify/settings",
             "/api/v3/events/stream",
             "/api/v3/settings/custom-cards",
+            "/api/v3/custom-cards",
+            "/api/v3/custom-cards/{card_id}",
+            "/api/v3/custom-cards/feeds",
+            "/api/v3/custom-cards/runtime",
             "/api/v3/admin/custom-cards",
             "/api/v3/admin/custom-cards/{card_id}",
             "/api/v3/admin/custom-cards/usage",
             "/api/v3/admin/card-feeds",
             "/api/v3/admin/card-feeds/{slug}",
+            "/api/v3/admin/layouts/{page}",
+            "/api/v3/admin/layouts/{page}/reset-all",
+            "/api/v3/admin/css-themes",
+            "/api/v3/admin/css-themes/{theme_id}",
+            "/api/v3/admin/backups",
+            "/api/v3/admin/backups/{name}/restore-report",
             "/api/v3/admin/scrobble-servers",
             "/api/v3/admin/scrobble-servers/{id}",
-            "/api/v3/custom-cards/runtime",
+            "/api/v3/me/layouts/{page}",
+            "/api/v3/me/appearance",
+            "/api/v3/me/appearance/css-themes",
         ];
         for path in denied {
             for scope in ApiKeyScope::ALL {
@@ -240,6 +267,16 @@ mod tests {
             ApiKeyScope::FullAccess,
             &Method::PUT,
             Some("/api/v3/settings/library")
+        ));
+        assert!(check(
+            ApiKeyScope::FullAccess,
+            &Method::GET,
+            Some("/api/v3/library/artists/{id}/appearances")
+        ));
+        assert!(check(
+            ApiKeyScope::ReadOnly,
+            &Method::GET,
+            Some("/api/v3/library/artists/{id}/appearances")
         ));
     }
 

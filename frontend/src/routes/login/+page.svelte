@@ -140,7 +140,7 @@
 				plexLoading = false;
 				return;
 			}
-			window.open(authorizeLink, '_blank', 'width=800,height=600');
+			window.open(authorizeLink, '_blank', 'width=800,height=600,noopener,noreferrer');
 
 			plexPollInterval = setInterval(async () => {
 				try {

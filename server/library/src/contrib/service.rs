@@ -1273,18 +1273,16 @@ fn provider_failure_to_contrib(failure: ProviderFailure) -> ContribError {
 
 fn validate_public_base_url(base_url: &str) -> Result<(), ContribError> {
     let invalid = ContribError::validation("The public DroppedNeedle URL is not valid.");
-    let rest = base_url
-        .strip_prefix("https://")
-        .or_else(|| base_url.strip_prefix("http://"))
-        .ok_or_else(|| invalid.clone())?;
-    let authority = rest.split('/').next().unwrap_or("");
-    let authority = authority.split(['?', '#']).next().unwrap_or("");
-    // Quirk (v2): userinfo is rejected but an explicit port is fine.
-    if authority.is_empty() || authority.contains('@') {
+    if base_url
+        .bytes()
+        .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
         return Err(invalid);
     }
-    let host = authority.split(':').next().unwrap_or("");
-    if host.trim().is_empty() {
+    let Some(url) = droppedneedle_providers::web_address::web_address(base_url) else {
+        return Err(invalid);
+    };
+    if url.query().is_some() || url.fragment().is_some() {
         return Err(invalid);
     }
     Ok(())

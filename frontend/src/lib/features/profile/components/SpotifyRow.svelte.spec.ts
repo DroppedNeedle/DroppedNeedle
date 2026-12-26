@@ -121,4 +121,24 @@ describe('the Spotify row on Profile', () => {
 			.toHaveTextContent('Could not start Spotify sign-in. Ask an admin to set up Spotify.');
 		expect(api.calls('POST /api/v3/acquire/spotify/auth/url')).toHaveLength(1);
 	});
+
+	it('refuses a non-http(s) auth_url instead of navigating to it', async () => {
+		const api = fakeApi({
+			'GET /api/v3/me/connections': { connections: [] },
+			'GET /api/v3/acquire/spotify/link': {
+				linked: false,
+				username: null,
+				liked_songs: null,
+				followed_artists: null
+			},
+			'POST /api/v3/acquire/spotify/auth/url': { auth_url: 'javascript:void(0)' }
+		});
+		await renderWithQuery(ProfileRowTestHarness, { section: 'accounts', row: SpotifyRow });
+
+		await page.getByRole('button', { name: 'Spotify' }).click();
+		await page.getByRole('button', { name: 'Connect Spotify' }).click();
+
+		await expect.element(page.getByRole('alert')).toBeVisible();
+		expect(api.calls('POST /api/v3/acquire/spotify/auth/url')).toHaveLength(1);
+	});
 });

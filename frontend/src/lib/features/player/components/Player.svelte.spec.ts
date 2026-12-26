@@ -122,6 +122,48 @@ describe("the player bar's seek bar", () => {
 		await dragSeekBar(await seekBar(), 0.75);
 		await expectSeekNear(150);
 	});
+
+	it('opens YouTube links with encodeURIComponent and noopener,noreferrer', async () => {
+		const open = vi.spyOn(window, 'open').mockReturnValue(null);
+		vi.stubGlobal('YT', {
+			Player: class {
+				constructor(
+					_target: string | HTMLElement,
+					{ events }: ConstructorParameters<typeof window.YT.Player>[1]
+				) {
+					queueMicrotask(() => events?.onReady?.({ target: this }));
+				}
+				playVideo = vi.fn();
+				pauseVideo = vi.fn();
+				setVolume = vi.fn();
+				seekTo = vi.fn();
+				getPlayerState = () => 1;
+				getCurrentTime = () => 0;
+				getDuration = () => 100;
+				destroy = vi.fn();
+			}
+		});
+		await page.viewport(1280, 800);
+		await renderWithQuery(Player, {});
+		playerStore.playQueue([
+			{
+				trackSourceId: 'abc&list=1',
+				trackName: 'Track',
+				artistName: 'Artist',
+				trackNumber: 1,
+				albumId: 'album',
+				albumName: 'Album',
+				coverUrl: null,
+				sourceType: 'youtube'
+			}
+		]);
+		await page.getByRole('button', { name: 'Open in YouTube' }).click();
+		expect(open).toHaveBeenCalledWith(
+			'https://www.youtube.com/watch?v=abc%26list%3D1',
+			'_blank',
+			'noopener,noreferrer'
+		);
+	});
 });
 
 describe("the player bar's Repeat", () => {

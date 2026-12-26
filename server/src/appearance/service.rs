@@ -102,10 +102,10 @@ pub fn check_sheet(css: &str, limit: Limit, rules: &CssRules) -> Result<(), Appe
     }
 }
 
-/// The site's part of every person's appearance. An appearance section
-/// that cannot be read (logged once per revision) reads as no site CSS with
-/// people's own allowed: it holds back none of the work an unreadable
-/// section must. Direct remote images is a privacy choice, so an advanced
+/// The site's part of every person's appearance. An appearance section that
+/// cannot be read (logged once per revision) fails closed to no site CSS and
+/// `allow_user_css: false`, so unreadable settings never widen custom CSS
+/// permissions. Direct remote images is a privacy choice, so an advanced
 /// section that cannot be read keeps images on this server.
 pub fn site(section: &Live<Appearance>, advanced: &Live<AdvancedSettings>) -> SiteAppearance {
     let direct_remote_images = advanced
@@ -119,7 +119,7 @@ pub fn site(section: &Live<Appearance>, advanced: &Live<AdvancedSettings>) -> Si
         },
         None => SiteAppearance {
             css: String::new(),
-            allow_user_css: true,
+            allow_user_css: false,
             direct_remote_images,
         },
     }

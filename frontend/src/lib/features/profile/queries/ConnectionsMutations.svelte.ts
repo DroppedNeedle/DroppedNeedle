@@ -2,6 +2,7 @@ import { v3 } from '$lib/api/v3/endpoint';
 import { api } from '$lib/api/client';
 import type { components } from '$lib/api/v3/openapi';
 import { authStore } from '$lib/stores/authStore.svelte';
+import { outsideLink } from '$lib/ui/outsideLink';
 import { pollPlexFlow, startPlexFlow } from '$lib/features/settings/queries/plex.svelte';
 import type { PlexLinkPollResult } from '$lib/features/settings/queries/plex.svelte';
 import {
@@ -108,7 +109,9 @@ export const createConnectSpotifyMutation = () =>
 		effects: () => [],
 		mutationFn: async () => {
 			const data = await api.v3.POST(v3('/api/v3/acquire/spotify/auth/url'));
-			window.location.href = data.auth_url;
+			const href = outsideLink(data.auth_url);
+			if (!href) throw new Error('Spotify sign-in address refused.');
+			window.location.href = href;
 		}
 	}));
 

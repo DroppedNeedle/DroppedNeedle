@@ -740,7 +740,7 @@ pub async fn plex_poll_link_handler(
 }
 
 /// Plex settings completion: polls the PIN and returns the raw auth token
-/// untouched. Requires a session (the token is an account credential).
+/// untouched. Requires an admin session (the token is an account credential).
 #[utoipa::path(
     post,
     tag = "auth",
@@ -749,19 +749,19 @@ pub async fn plex_poll_link_handler(
     responses(
         (status = 200, description = "Pending flag, or the raw auth token", body = PlexConnectPollResult),
         (status = 401, description = "Missing or invalid session"),
-        (status = 403, description = "Access denied"),
+        (status = 403, description = "Admin role required, or access denied"),
         (status = 503, description = "Plex unreachable")
     )
 )]
 pub async fn plex_poll_connect_handler(
     State(state): State<PlexRouteState>,
-    User(caller): User,
+    admin: Admin,
     ValidJson(body): ValidJson<PlexPinBody>,
 ) -> Result<Json<PlexConnectPollResult>, ApiError> {
     let claim = PinClaim {
         pin_id: body.pin_id,
         pin_secret: &body.pin_secret,
-        user_id: Some(caller.user_id()),
+        user_id: Some(admin.user_id()),
     };
     match state.journey.poll_connect(&claim).await {
         Ok(PlexPoll::Pending) => Ok(Json(PlexConnectPollResult {

@@ -3,6 +3,7 @@
 	import type { LibraryContribution, ReleaseDraft } from '$lib/features/library/queries/types';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
+	import { outsideLink } from '$lib/ui/outsideLink';
 	import { formatDurationSec } from '$lib/utils/formatting';
 
 	type ComparisonField =
@@ -35,6 +36,7 @@
 
 	let { contribution, draft, canMutate, onuse, onusemedium, onusetrack }: Props = $props();
 	const release = $derived(contribution.discogs_source?.release ?? null);
+	const releaseHref = $derived(outsideLink(release?.canonical_release_url));
 	const firstLabel = $derived(release?.labels[0] ?? null);
 	const rows = $derived(
 		release
@@ -94,14 +96,16 @@
 					</p>
 				</div>
 			</div>
-			<a
-				class="link link-primary inline-flex items-center gap-1 text-xs"
-				href={release.canonical_release_url}
-				target="_blank"
-				rel="noopener noreferrer"
-			>
-				Data provided by Discogs <ExternalLink class="h-3 w-3" />
-			</a>
+			{#if releaseHref}
+				<a
+					class="link link-primary inline-flex items-center gap-1 text-xs"
+					href={releaseHref}
+					target="_blank"
+					rel="noopener noreferrer"
+				>
+					Data provided by Discogs <ExternalLink class="h-3 w-3" />
+				</a>
+			{/if}
 		</div>
 
 		<div

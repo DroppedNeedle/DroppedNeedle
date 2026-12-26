@@ -1670,3 +1670,66 @@ async fn phase_css_theme_sharing(app: &TestApp, admin: &str) {
     .await;
     assert_eq!(status, StatusCode::OK, "site reset: {body}");
 }
+
+/// An unreadable `appearance` settings row fails closed on `allow_user_css`:
+/// reads report `allow_user_css == false` and custom CSS writes/enables are
+/// refused with `403 CUSTOM_CSS_TURNED_OFF`, while non-CSS preferences still save.
+#[tokio::test]
+async fn unreadable_appearance_fails_closed_for_user_css() {
+    let app = TestApp::start("appearance-corrupt-fail-closed").await;
+    let admin = app.login_admin().await;
+
+    // Seed an appearance row, then corrupt its JSON while stopped.
+    let (status, body) = call(
+        &app,
+        &admin,
+        "PUT",
+        SITE,
+        Some(json!({"site_css": "", "allow_user_css": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (app, ()) = app
+        .while_stopped(|config| {
+            let db = rusqlite::Connection::open(&config.library_db_path).unwrap();
+            db.execute(
+                "UPDATE config_sections SET value_json = ?1 WHERE key = 'appearance'",
+                [r#"{"allow_user_css": "not-a-bool"}"#],
+            )
+            .unwrap();
+        })
+        .await;
+
+    let member = app.login_user("corrupt-css-ada").await.authorization;
+
+    let (status, body) = call(&app, &member, "GET", MINE, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["site"]["allow_user_css"],
+        json!(false),
+        "unreadable appearance section must fail closed: {body}"
+    );
+
+    let (status, body) = call(&app, &member, "PUT", MINE, Some(css(":root { --x: 1px; }"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], json!("CUSTOM_CSS_TURNED_OFF"));
+
+    let (status, body) = call(
+        &app,
+        &member,
+        "PUT",
+        MINE,
+        Some(json!({ "custom_css": { "enabled": true } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], json!("CUSTOM_CSS_TURNED_OFF"));
+
+    // Non-CSS theme updates remain allowed.
+    let (status, body) = call(&app, &member, "PUT", MINE, Some(json!({ "theme": "dark" }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["theme"], json!("dark"));
+
+    app.stop().await;
+}

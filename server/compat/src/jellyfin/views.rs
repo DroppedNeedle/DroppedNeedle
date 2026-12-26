@@ -33,7 +33,7 @@ use super::models::UserDto;
 
 /// Authenticated caller: id, display name, role, and the presented token
 /// (needed to embed `api_key` in `DirectStreamUrl`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Principal {
     pub id: String,
     pub name: String,
@@ -44,6 +44,19 @@ pub struct Principal {
     /// When the presented app password was last used before this request,
     /// unix seconds.
     pub last_used_at: Option<i64>,
+}
+
+impl std::fmt::Debug for Principal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Principal")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("role", &self.role)
+            .field("library", &self.library)
+            .field("token", &"[REDACTED]")
+            .field("last_used_at", &self.last_used_at)
+            .finish()
+    }
 }
 
 impl Principal {

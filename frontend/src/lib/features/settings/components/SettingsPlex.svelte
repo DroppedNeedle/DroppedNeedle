@@ -95,8 +95,13 @@
 		oauthUrl = null;
 		try {
 			const res = await startPlexFlow('connect');
-			oauthUrl = res.authorize_url;
-			window.open(res.authorize_url, '_blank', 'noopener');
+			const href = outsideLink(res.authorize_url);
+			if (!href) {
+				oauthPending = false;
+				return;
+			}
+			oauthUrl = href;
+			window.open(href, '_blank', 'noopener,noreferrer');
 			await pollForToken(res.pin_id);
 		} catch {
 			oauthPending = false;

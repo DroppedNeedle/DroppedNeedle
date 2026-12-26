@@ -107,7 +107,7 @@ pub struct CardFeedListResponse {
 }
 
 /// Request body for `POST /api/v3/admin/card-feeds`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateCardFeedRequest {
     /// Unique feed slug (`^[a-z0-9][a-z0-9-]{0,47}$`).
@@ -136,8 +136,24 @@ pub struct CreateCardFeedRequest {
     pub allow_members: bool,
 }
 
+impl std::fmt::Debug for CreateCardFeedRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreateCardFeedRequest")
+            .field("slug", &self.slug)
+            .field("description", &self.description)
+            .field("url", &self.url)
+            .field("format", &self.format)
+            .field("header_name", &self.header_name)
+            .field("header_value", &"[REDACTED]")
+            .field("cache_ttl_seconds", &self.cache_ttl_seconds)
+            .field("allow_lan", &self.allow_lan)
+            .field("allow_members", &self.allow_members)
+            .finish()
+    }
+}
+
 /// Request body for `PUT /api/v3/admin/card-feeds/{slug}`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateCardFeedRequest {
     /// Optional short plain-text description (up to 200 characters).
@@ -164,8 +180,23 @@ pub struct UpdateCardFeedRequest {
     pub allow_members: bool,
 }
 
+impl std::fmt::Debug for UpdateCardFeedRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpdateCardFeedRequest")
+            .field("description", &self.description)
+            .field("url", &self.url)
+            .field("format", &self.format)
+            .field("header_name", &self.header_name)
+            .field("header_value", &"[REDACTED]")
+            .field("cache_ttl_seconds", &self.cache_ttl_seconds)
+            .field("allow_lan", &self.allow_lan)
+            .field("allow_members", &self.allow_members)
+            .finish()
+    }
+}
+
 /// Request body for `POST /api/v3/admin/card-feeds/test`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TestCardFeedRequest {
     /// Existing feed slug when testing an edit whose secret header is masked.
@@ -184,6 +215,19 @@ pub struct TestCardFeedRequest {
     /// Allow loopback and private LAN addresses during the test.
     #[serde(default)]
     pub allow_lan: bool,
+}
+
+impl std::fmt::Debug for TestCardFeedRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TestCardFeedRequest")
+            .field("slug", &self.slug)
+            .field("url", &self.url)
+            .field("format", &self.format)
+            .field("header_name", &self.header_name)
+            .field("header_value", &"[REDACTED]")
+            .field("allow_lan", &self.allow_lan)
+            .finish()
+    }
 }
 
 /// Live probe result from `POST /api/v3/admin/card-feeds/test`.
@@ -296,7 +340,7 @@ impl FeedValidationError {
 }
 
 /// How an update or test request supplies its optional secret header value.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum HeaderInput {
     /// No custom header configured (clears any stored secret on update).
     None,
@@ -304,6 +348,22 @@ pub enum HeaderInput {
     KeepExisting { name: String },
     /// Replace/use a newly provided plaintext header value.
     Plaintext { name: String, value: String },
+}
+
+impl std::fmt::Debug for HeaderInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::None => f.write_str("None"),
+            Self::KeepExisting { name } => {
+                f.debug_struct("KeepExisting").field("name", name).finish()
+            }
+            Self::Plaintext { name, .. } => f
+                .debug_struct("Plaintext")
+                .field("name", name)
+                .field("value", &"[REDACTED]")
+                .finish(),
+        }
+    }
 }
 
 /// Validated feed configuration ready for persistence.

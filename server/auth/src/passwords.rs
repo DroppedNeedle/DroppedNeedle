@@ -90,7 +90,7 @@ pub struct HashSlot {
 /// A local credential as its row stores it: the scheme tag and the hash.
 /// The tag is kept as read, so an unknown one still reaches [`Passwords::verify`]
 /// and fails closed there.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct StoredPassword {
     /// Scheme tag (`bcrypt` or `argon2id`; anything else verifies as wrong).
     pub scheme: String,
@@ -98,8 +98,17 @@ pub struct StoredPassword {
     pub hash: String,
 }
 
+impl std::fmt::Debug for StoredPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredPassword")
+            .field("scheme", &self.scheme)
+            .field("hash", &"[REDACTED]")
+            .finish()
+    }
+}
+
 /// What a password check found.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Verdict {
     /// Wrong password, or no usable credential (after a dummy verify).
     Wrong,
@@ -110,6 +119,18 @@ pub enum Verdict {
         /// hash is at or above the pin (or the new hash could not be made).
         rehash: Option<String>,
     },
+}
+
+impl std::fmt::Debug for Verdict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Wrong => f.write_str("Wrong"),
+            Self::Verified { rehash } => f
+                .debug_struct("Verified")
+                .field("rehash", &rehash.as_ref().map(|_| "[REDACTED]"))
+                .finish(),
+        }
+    }
 }
 
 /// Hashes and verifies passwords. [`Passwords::hash`] and

@@ -12,9 +12,12 @@
 use axum::{
     Json,
     extract::{OriginalUri, Path, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
     response::{IntoResponse, Redirect, Response},
 };
+use droppedneedle_auth::Curator;
+use droppedneedle_auth::routes::native::PeerAddr;
+use droppedneedle_auth::session::middleware::effective_origin_parts;
 use droppedneedle_kernel::error::{ApiError, Unavailable};
 use droppedneedle_kernel::extract::{ValidJson, ValidQuery};
 use droppedneedle_kernel::mount::{Routes, routes};
@@ -27,8 +30,7 @@ use crate::contrib::models::{
     ContributionRecord, DiscogsReleaseCandidate, MusicBrainzSeed, ReleaseDraft,
 };
 use crate::contrib::service::ContributionService;
-use crate::wiring::LibraryServices;
-use droppedneedle_auth::{Curator, User};
+use crate::wiring::{ContribOrigin, LibraryServices};
 use std::sync::Arc;
 
 // ---------------------------------------------------------------------------
@@ -107,13 +109,22 @@ pub struct MusicBrainzResultBody {
 }
 
 /// What the MusicBrainz release editor sends back.
-#[derive(Debug, Clone, Deserialize, IntoParams)]
+#[derive(Clone, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct MusicBrainzCallbackQuery {
     /// The one-time token the seed carried.
     pub token: Option<String>,
     /// The release MusicBrainz created.
     pub release_mbid: Option<String>,
+}
+
+impl std::fmt::Debug for MusicBrainzCallbackQuery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MusicBrainzCallbackQuery")
+            .field("token", &self.token.as_ref().map(|_| "[REDACTED]"))
+            .field("release_mbid", &self.release_mbid)
+            .finish()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -170,7 +181,7 @@ type Answer<T> = Result<Json<T>, ApiError>;
 pub fn routes() -> Routes<LibraryServices> {
     Routes::new()
         .curator(routes!(create_contribution))
-        .user(routes!(get_contribution))
+        .curator(routes!(get_contribution))
         .curator(routes!(update_draft))
         .curator(routes!(rebuild))
         .curator(routes!(cancel))
@@ -216,12 +227,13 @@ pub async fn create_contribution(
     responses(
         (status = 200, description = "Contribution", body = ContributionRecord),
         (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Curator role required"),
         (status = 404, description = "Contribution not found"),
     )
 )]
 pub async fn get_contribution(
     State(contrib): State<Arc<ContributionService>>,
-    _caller: User,
+    _caller: Curator,
     Path(id): Path<String>,
 ) -> Answer<ContributionRecord> {
     Ok(Json(contrib.get(&id).await?))
@@ -493,15 +505,32 @@ pub async fn attach_existing(
         (status = 503, description = "MusicBrainz unavailable"),
     )
 )]
+#[allow(clippy::too_many_arguments)]
 pub async fn create_seed(
     State(contrib): State<Arc<ContributionService>>,
+    State(origin_cfg): State<ContribOrigin>,
     caller: Curator,
+    uri: Uri,
     OriginalUri(original): OriginalUri,
     headers: HeaderMap,
+    peer: PeerAddr,
     Path(id): Path<String>,
     ValidJson(body): ValidJson<ContributionRevisionBody>,
 ) -> Answer<MusicBrainzSeed> {
-    let base_url = format!("{}{}", public_origin(&headers), base_path(original.path()));
+    let mut origin = effective_origin_parts(&uri, &headers, peer.0, &origin_cfg.trusted_proxies)
+        .ok_or_else(|| ContribError::validation("The public DroppedNeedle URL is not valid."))?;
+    if !origin.is_https() {
+        let stated = origin_cfg.stated.origins();
+        if !stated.contains(&origin) {
+            let mut https_same_host = stated
+                .iter()
+                .filter(|address| address.is_https() && address.same_host(&origin));
+            if let (Some(only), None) = (https_same_host.next(), https_same_host.next()) {
+                origin = only.clone();
+            }
+        }
+    }
+    let base_url = format!("{}{}", origin.serialized(), base_path(original.path()));
     Ok(Json(
         contrib
             .create_seed(&id, body.expected_row_revision, caller.user_id(), &base_url)
@@ -614,30 +643,4 @@ fn base_path(original_path: &str) -> &str {
     original_path
         .find("/api/v3/")
         .map_or("", |index| &original_path[..index])
-}
-
-/// The origin the curator's browser uses for this server: the `Origin`
-/// header a same-site POST carries, else the forwarded or direct host.
-/// MusicBrainz sends the browser back here, so it must be the address
-/// the browser knows, not one the server guesses.
-fn public_origin(headers: &HeaderMap) -> String {
-    let text = |name: &str| {
-        headers
-            .get(name)
-            .and_then(|value| value.to_str().ok())
-            .map(|value| value.split(',').next().unwrap_or("").trim().to_owned())
-            .filter(|value| !value.is_empty() && value != "null")
-    };
-    if let Some(origin) = text("origin")
-        && (origin.starts_with("https://") || origin.starts_with("http://"))
-    {
-        return origin.trim_end_matches('/').to_owned();
-    }
-    let scheme = text("x-forwarded-proto")
-        .filter(|proto| proto.eq_ignore_ascii_case("https"))
-        .map_or("http", |_| "https");
-    let host = text("x-forwarded-host")
-        .or_else(|| text("host"))
-        .unwrap_or_else(|| "localhost".to_owned());
-    format!("{scheme}://{host}")
 }

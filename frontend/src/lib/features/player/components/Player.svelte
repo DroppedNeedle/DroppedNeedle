@@ -160,7 +160,11 @@
 	function openInYouTube(): void {
 		const trackSourceId = playerStore.nowPlaying?.trackSourceId;
 		if (trackSourceId) {
-			window.open(`https://www.youtube.com/watch?v=${trackSourceId}`, '_blank');
+			window.open(
+				`https://www.youtube.com/watch?v=${encodeURIComponent(trackSourceId)}`,
+				'_blank',
+				'noopener,noreferrer'
+			);
 		}
 	}
 

@@ -12,6 +12,7 @@ import type { IntegrationStatus } from '$lib/features/home/queries/home.svelte';
 import type { ListeningHistory } from '$lib/features/profile/queries/listening-history.svelte';
 import { confirmLeave, hasUnsavedSettings, unsavedLeave } from '$lib/ui/settingsSection.svelte';
 
+import { pendingLinks } from '$lib/features/profile/state/pendingLinks.svelte';
 import ProfileScrobbling from './ProfileScrobbling.svelte';
 
 const prefs: ScrobblePreferences = {
@@ -93,6 +94,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	pendingLinks.setLastfm(null);
 	vi.restoreAllMocks();
 	// The switch is read through the app's own query client.
 	queryClient.clear();
@@ -175,6 +177,27 @@ describe('Last.fm link on the profile', () => {
 				)
 			)
 			.toBeVisible();
+	});
+
+	it('refuses a non-http(s) Last.fm auth_url without opening a window or entering Waiting state', async () => {
+		const open = vi.spyOn(window, 'open').mockReturnValue(null);
+		serve({
+			'POST /api/v3/me/connections/lastfm/token': {
+				token: 'lfm-bad',
+				auth_url: 'javascript:alert(1)'
+			}
+		});
+		await renderWithQuery(ProfileScrobbling, {});
+
+		await page.getByRole('button', { name: 'Last.fm' }).click();
+		await page.getByRole('button', { name: 'Connect Last.fm' }).click();
+
+		await expect
+			.element(page.getByRole('alert'))
+			.toHaveTextContent('Could not start Last.fm sign-in.');
+		expect(open).not.toHaveBeenCalled();
+		expect(pendingLinks.lastfm).toBeNull();
+		await expect.element(page.getByText('Waiting', { exact: true })).not.toBeInTheDocument();
 	});
 });
 

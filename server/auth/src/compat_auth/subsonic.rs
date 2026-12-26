@@ -92,12 +92,21 @@ pub struct SubsonicPrincipal {
 
 /// One active app password: lookup hash plus recoverable plaintext (the
 /// token scheme needs the secret to compute `md5(secret+s)`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AppSecret {
     /// SHA-256 hex of the secret.
     pub sha256: String,
     /// The secret itself.
     pub plaintext: String,
+}
+
+impl std::fmt::Debug for AppSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppSecret")
+            .field("sha256", &"[REDACTED]")
+            .field("plaintext", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// Store failure. The router maps this to code 0 (generic), never to an

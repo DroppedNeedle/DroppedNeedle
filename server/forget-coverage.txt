@@ -1,5 +1,6 @@
 # What "Forget my history" (catalog/src/discover/forget.rs) does to each
-# table with a column whose name ends in user_id.
+# table with a column whose name ends in user_id or a foreign key referencing
+# auth_users.
 #
 # One table per line: its name, then one of
 #   forgotten     its rows for the person go, in a step of forget.rs
@@ -80,6 +81,7 @@ request_history_dismissals kept: requests they cleared from their list
 acquire_discovery_batches kept: their discovery batches, and the page each came from
 acquire_followed_artists kept: artists they follow
 acquire_held_entries kept: their held downloads and uploads waiting for a decision
+acquire_playlist_syncs kept: admin review attribution on playlist sync grants (grant_reviewed_by_id clears via SET NULL on account removal)
 auto_download_approvals kept: artists they asked to auto-download, and an admin's answer
 personal_mix_approvals kept: their Weekly Mix auto-request, and an admin's answer
 download_tasks kept: their downloads

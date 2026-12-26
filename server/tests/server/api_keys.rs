@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 use axum::http::{Method, StatusCode};
 use droppedneedle::docs::ApiDoc;
 use droppedneedle_auth::session::scope::{
-    GLOBAL_DENY_EXACT, READ_ONLY_DENY_EXACT, STATS_HEALTH_ALLOWLIST, check as check_scope,
+    GLOBAL_DENY_EXACT, GLOBAL_DENY_PREFIXES, READ_ONLY_DENY_EXACT, STATS_HEALTH_ALLOWLIST,
+    check as check_scope,
 };
 use droppedneedle_auth::users::models::ApiKeyScope;
 use serde_json::{Value, json};
@@ -774,6 +775,19 @@ fn openapi_routes_align_with_api_key_scope_policy() {
         );
     }
 
+    // Every global denylist prefix must match at least one documented OpenAPI
+    // path (catches stale or mistyped prefixes like /api/v3/settings/hibp).
+    for &prefix in GLOBAL_DENY_PREFIXES {
+        let matched = paths.keys().any(|path| {
+            path.strip_prefix(prefix)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        });
+        assert!(
+            matched,
+            "GLOBAL_DENY_PREFIXES entry matches no OpenAPI path: {prefix}"
+        );
+    }
+
     // Walk every documented path and verify critical sensitive/plugin/auth/key routes are denied.
     let mut checked_sensitive = BTreeSet::new();
     for (path, item) in paths {
@@ -800,12 +814,24 @@ fn openapi_routes_align_with_api_key_scope_policy() {
                 || path.starts_with("/api/v3/settings/oidc")
                 || path.starts_with("/api/v3/settings/jellyfin")
                 || path.starts_with("/api/v3/settings/plex")
+                || path.starts_with("/api/v3/settings/navidrome")
+                || path.starts_with("/api/v3/settings/download-client")
+                || path.starts_with("/api/v3/settings/prowlarr")
+                || path.starts_with("/api/v3/settings/indexers")
+                || path.starts_with("/api/v3/settings/appearance")
                 || path.starts_with("/api/v3/settings/wrapped")
                 || path.starts_with("/api/v3/settings/app-connect")
                 || path.starts_with("/api/v3/settings/public-address")
+                || path.starts_with("/api/v3/acquire/lidarr-import")
+                || path.starts_with("/api/v3/acquire/spotify")
+                || path.starts_with("/api/v3/custom-cards")
+                || path.starts_with("/api/v3/admin/layouts")
+                || path.starts_with("/api/v3/admin/css-themes")
+                || path.starts_with("/api/v3/admin/backups")
+                || path.starts_with("/api/v3/me/layouts")
+                || path.starts_with("/api/v3/me/appearance")
                 || path == "/api/v3/events/stream"
                 || path == "/api/v3/remotes/{source}/connection"
-                || path == "/api/v3/acquire/spotify/auth/url"
             {
                 checked_sensitive.insert(path.as_str());
                 for scope in ApiKeyScope::ALL {
@@ -828,6 +854,26 @@ fn openapi_routes_align_with_api_key_scope_policy() {
             }
         }
     }
+    // Guest appearances on albums stay allowed to API keys (exact segment match, not substring).
+    assert!(
+        paths.contains_key("/api/v3/library/artists/{id}/appearances"),
+        "expected /api/v3/library/artists/{{id}}/appearances in OpenAPI"
+    );
+    assert!(check_scope(
+        ApiKeyScope::FullAccess,
+        &Method::GET,
+        Some("/api/v3/library/artists/{id}/appearances")
+    ));
+    assert!(check_scope(
+        ApiKeyScope::ReadOnly,
+        &Method::GET,
+        Some("/api/v3/library/artists/{id}/appearances")
+    ));
+    // Verify the real HIBP verify route is covered by /api/v3/settings/security.
+    assert!(
+        checked_sensitive.contains("/api/v3/settings/security/verify-hibp"),
+        "/api/v3/settings/security/verify-hibp must be globally denied"
+    );
     // An admin's changes to people's libraries sit under the users prefix.
     for path in [
         "/api/v3/admin/users/{id}/library",
@@ -845,4 +891,275 @@ fn openapi_routes_align_with_api_key_scope_policy() {
         "expected OpenAPI walk to check sensitive routes, saw {}",
         checked_sensitive.len()
     );
+}
+
+#[tokio::test]
+async fn full_access_denied_credentials_cards_css_layouts_backups_hibp() {
+    let (e2e, _clock) = E2e::with_manual_clock("api-keys-mc05-lockdown").await;
+    let app = e2e.router_with_fresh_buckets();
+
+    let (_admin, admin_token) = setup_admin(app.clone(), "admin", ADMIN_PASS, "bearer").await;
+    let admin_token = admin_token.as_str().unwrap().to_owned();
+    let (status, created) = create_key(
+        app.clone(),
+        &admin_token,
+        "full-script",
+        "full_access",
+        "never",
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let key = created["token"].as_str().unwrap().to_owned();
+
+    let denied_routes = [
+        ("GET", "/api/v3/settings/navidrome", None),
+        ("GET", "/api/v3/settings/download-client/config", None),
+        ("GET", "/api/v3/settings/download-clients/sabnzbd", None),
+        ("GET", "/api/v3/settings/prowlarr/config", None),
+        ("GET", "/api/v3/settings/indexers", None),
+        ("GET", "/api/v3/settings/appearance", None),
+        (
+            "POST",
+            "/api/v3/settings/security/verify-hibp",
+            Some(json!({ "hibp_local_path": "/nonexistent" })),
+        ),
+        ("GET", "/api/v3/acquire/lidarr-import/config", None),
+        ("GET", "/api/v3/acquire/spotify/settings", None),
+        ("GET", "/api/v3/custom-cards", None),
+        ("GET", "/api/v3/admin/layouts/home", None),
+        ("GET", "/api/v3/admin/css-themes", None),
+        ("GET", "/api/v3/admin/backups", None),
+        ("GET", "/api/v3/me/layouts/home", None),
+        ("GET", "/api/v3/me/appearance", None),
+    ];
+    for (method, path, body) in denied_routes {
+        let (status, resp, _) = call_once(
+            app.clone(),
+            method,
+            path,
+            &[("x-api-key", key.as_str())],
+            body,
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "full_access key must be denied on {method} {path}, got {status}: {resp}"
+        );
+    }
+}
+
+#[test]
+fn secret_debug_impls_redact_sensitive_fields() {
+    use droppedneedle::cards::feeds::models::{CreateCardFeedRequest, HeaderInput};
+    use droppedneedle::cards::models::CardFeedFormat;
+    use droppedneedle::notifications::{
+        AdminEventsView, AdminTargetInput, NotificationKind, PutUserTargetRequest,
+        TestNtfyServerRequest,
+    };
+    use droppedneedle::upgrade_mode::routes::UpgradeSignInBody;
+    use droppedneedle_auth::compat_auth::jellyfin::JellyfinRequest;
+    use droppedneedle_auth::compat_auth::subsonic::AppSecret;
+    use droppedneedle_auth::federated::oidc::{OidcConfig, OidcTokens, TokenRequest};
+    use droppedneedle_auth::federated::plex::{PinClaim, PlexProfile, PlexStart};
+    use droppedneedle_auth::passwords::{StoredPassword, Verdict};
+    use droppedneedle_auth::routes::models::{LoginBody, PlexConnectPollResult, TransportDto};
+    use droppedneedle_auth::session::extract::{CredentialKind, ExtractedCredential, Transport};
+    use droppedneedle_auth::users::models::LastFmTokenResponse;
+    use droppedneedle_compat::subsonic::auth::Credentials;
+    use droppedneedle_media::playback::models::ListenBrainzConnectRequest;
+
+    const SENTINEL: &str = "SUPER_SECRET_SENTINEL_9f8e7d6c";
+    let assert_redacted = |label: &str, formatted: String| {
+        assert!(
+            !formatted.contains(SENTINEL),
+            "{label} leaked secret in Debug output: {formatted}"
+        );
+        assert!(
+            formatted.contains("[REDACTED]"),
+            "{label} should print [REDACTED]: {formatted}"
+        );
+    };
+
+    let oidc_cfg = OidcConfig {
+        client_secret: Some(SENTINEL.to_owned()),
+        ..Default::default()
+    };
+    assert_redacted("OidcConfig", format!("{oidc_cfg:?}"));
+    assert_redacted("Option<OidcConfig>", format!("{:?}", Some(&oidc_cfg)));
+    assert_redacted("Vec<OidcConfig>", format!("{:?}", vec![&oidc_cfg]));
+
+    let tokens = OidcTokens {
+        access_token: SENTINEL.to_owned(),
+        refresh_token: SENTINEL.to_owned(),
+        id_token: SENTINEL.to_owned(),
+    };
+    assert_redacted("OidcTokens", format!("{tokens:?}"));
+
+    let tok_req = TokenRequest {
+        token_endpoint: "https://idp.test/token".to_owned(),
+        code: SENTINEL.to_owned(),
+        redirect_uri: "https://app.test/cb".to_owned(),
+        client_id: "cid".to_owned(),
+        client_secret: Some(SENTINEL.to_owned()),
+        code_verifier: Some(SENTINEL.to_owned()),
+    };
+    assert_redacted("TokenRequest", format!("{tok_req:?}"));
+
+    let cred = ExtractedCredential {
+        token: SENTINEL.to_owned(),
+        transport: Transport::Bearer,
+        kind: CredentialKind::Session,
+    };
+    assert_redacted("ExtractedCredential", format!("{cred:?}"));
+
+    let app_secret = AppSecret {
+        sha256: SENTINEL.to_owned(),
+        plaintext: SENTINEL.to_owned(),
+    };
+    assert_redacted("AppSecret", format!("{app_secret:?}"));
+
+    let jf_req = JellyfinRequest {
+        authorization: Some(SENTINEL),
+        emby_authorization: Some(SENTINEL),
+        emby_token: Some(SENTINEL),
+        mediabrowser_token: Some(SENTINEL),
+        query_apikey: Some(SENTINEL),
+        query_api_key: Some(SENTINEL),
+    };
+    assert_redacted("JellyfinRequest", format!("{jf_req:?}"));
+
+    let login_body = LoginBody {
+        username: "ada".to_owned(),
+        password: SENTINEL.to_owned(),
+        transport: TransportDto::Cookie,
+    };
+    assert_redacted("LoginBody", format!("{login_body:?}"));
+
+    let plex_poll = PlexConnectPollResult {
+        completed: true,
+        auth_token: Some(SENTINEL.to_owned()),
+    };
+    assert_redacted("PlexConnectPollResult", format!("{plex_poll:?}"));
+
+    let plex_start = PlexStart {
+        pin_id: 1,
+        authorize_url: "https://app.plex.tv/auth".to_owned(),
+        pin_secret: SENTINEL.to_owned(),
+    };
+    assert_redacted("PlexStart", format!("{plex_start:?}"));
+
+    let pin_claim = PinClaim {
+        pin_id: 1,
+        pin_secret: SENTINEL,
+        user_id: Some("u1"),
+    };
+    assert_redacted("PinClaim", format!("{pin_claim:?}"));
+
+    let plex_profile = PlexProfile {
+        uuid: "u".to_owned(),
+        email: "a@b.c".to_owned(),
+        display_name: "Ada".to_owned(),
+        thumb: None,
+        auth_token: SENTINEL.to_owned(),
+        server_access_token: SENTINEL.to_owned(),
+    };
+    assert_redacted("PlexProfile", format!("{plex_profile:?}"));
+
+    let stored_pw = StoredPassword {
+        scheme: "argon2id".to_owned(),
+        hash: SENTINEL.to_owned(),
+    };
+    assert_redacted("StoredPassword", format!("{stored_pw:?}"));
+
+    let verdict = Verdict::Verified {
+        rehash: Some(SENTINEL.to_owned()),
+    };
+    assert_redacted("Verdict", format!("{verdict:?}"));
+
+    let sub_creds = Credentials::Password {
+        username: "ada".to_owned(),
+        password: SENTINEL.to_owned(),
+        client: None,
+    };
+    assert_redacted("Credentials::Password", format!("{sub_creds:?}"));
+
+    let lb = ListenBrainzConnectRequest {
+        user_token: SENTINEL.to_owned(),
+        username: "ada".to_owned(),
+        replace_history: false,
+        import_history: false,
+    };
+    assert_redacted("ListenBrainzConnectRequest", format!("{lb:?}"));
+
+    let feed_req = CreateCardFeedRequest {
+        slug: "s".to_owned(),
+        description: String::new(),
+        url: "https://feed.test".to_owned(),
+        format: CardFeedFormat::Json,
+        header_name: "Authorization".to_owned(),
+        header_value: SENTINEL.to_owned(),
+        cache_ttl_seconds: 300,
+        allow_lan: false,
+        allow_members: false,
+    };
+    assert_redacted("CreateCardFeedRequest", format!("{feed_req:?}"));
+
+    let header_in = HeaderInput::Plaintext {
+        name: "Authorization".to_owned(),
+        value: SENTINEL.to_owned(),
+    };
+    assert_redacted("HeaderInput::Plaintext", format!("{header_in:?}"));
+
+    let ntfy = TestNtfyServerRequest {
+        ntfy_server: "https://ntfy.test".to_owned(),
+        ntfy_allow_lan: false,
+        ntfy_token: SENTINEL.to_owned(),
+        topic: None,
+    };
+    assert_redacted("TestNtfyServerRequest", format!("{ntfy:?}"));
+
+    let user_target = PutUserTargetRequest {
+        ntfy_topic: None,
+        discord_webhook: Some(format!("https://discord.com/api/webhooks/1/{SENTINEL}")),
+    };
+    assert_redacted("PutUserTargetRequest", format!("{user_target:?}"));
+
+    let lastfm_tok = LastFmTokenResponse {
+        token: SENTINEL.to_owned(),
+        auth_url: format!("https://www.last.fm/api/auth/?api_key={SENTINEL}&token={SENTINEL}"),
+    };
+    assert_redacted("LastFmTokenResponse", format!("{lastfm_tok:?}"));
+
+    let admin_discord = AdminTargetInput {
+        name: "Ops".to_owned(),
+        kind: NotificationKind::Discord,
+        ntfy_topic: None,
+        url: Some(format!("https://discord.com/api/webhooks/1/{SENTINEL}")),
+        secret: Some(SENTINEL.to_owned()),
+        allow_lan: false,
+        enabled: true,
+        events: AdminEventsView::from_mask(0),
+    };
+    assert_redacted("AdminTargetInput(Discord)", format!("{admin_discord:?}"));
+
+    let admin_webhook = AdminTargetInput {
+        name: "Hook".to_owned(),
+        kind: NotificationKind::Webhook,
+        ntfy_topic: None,
+        url: Some(format!(
+            "https://hooks.example.test/notify?token={SENTINEL}"
+        )),
+        secret: None,
+        allow_lan: false,
+        enabled: true,
+        events: AdminEventsView::from_mask(0),
+    };
+    assert_redacted("AdminTargetInput(Webhook)", format!("{admin_webhook:?}"));
+
+    let upgrade_pw = UpgradeSignInBody::Password {
+        username: "admin".to_owned(),
+        password: SENTINEL.to_owned(),
+    };
+    assert_redacted("UpgradeSignInBody::Password", format!("{upgrade_pw:?}"));
 }

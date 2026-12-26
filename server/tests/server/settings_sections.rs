@@ -1769,3 +1769,97 @@ fn lastfm_stub(hits: Arc<std::sync::atomic::AtomicUsize>) -> Router {
     };
     Router::new().route("/2.0/", axum::routing::get(api))
 }
+
+#[test]
+fn verify_hibp_rejects_fifo_dev_zero_and_hides_path() {
+    use droppedneedle::settings::verify::check_hibp_file;
+    use std::time::{Duration, Instant};
+
+    let dir = ScratchDir::new("hibp-verify-hardening");
+
+    // Missing path must fail without echoing the caller's path.
+    let sentinel = dir.join("secret-sentinel-missing-hibp.txt");
+    let sentinel_str = sentinel.to_string_lossy().into_owned();
+    let missing = check_hibp_file(&sentinel_str);
+    assert!(!missing.valid);
+    assert!(
+        !missing.message.contains("secret-sentinel-missing-hibp.txt"),
+        "HIBP failure echoed raw path: {}",
+        missing.message
+    );
+
+    // Directory must fail cleanly without echoing its path.
+    let dir_str = dir.to_string_lossy().into_owned();
+    let as_dir = check_hibp_file(&dir_str);
+    assert!(!as_dir.valid);
+    assert!(!as_dir.message.contains(&dir_str));
+
+    // Non-hex 40-char alphanumeric hash must be rejected.
+    let non_hex = dir.join("non-hex.txt");
+    std::fs::write(&non_hex, "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ:12\n").unwrap();
+    assert!(!check_hibp_file(&non_hex.to_string_lossy()).valid);
+
+    // Regular file with 1 MiB and no newline must fail cleanly via bounded read.
+    let giant_line = dir.join("no-newline.txt");
+    std::fs::write(&giant_line, vec![b'A'; 1024 * 1024]).unwrap();
+    let giant = check_hibp_file(&giant_line.to_string_lossy());
+    assert!(!giant.valid);
+    assert!(!giant.message.contains("AAAA"));
+
+    // Special device nodes (/dev/zero, /dev/null) must fail non-blocking via fstat.
+    #[cfg(unix)]
+    for device in ["/dev/zero", "/dev/null"] {
+        let started = Instant::now();
+        let verdict = check_hibp_file(device);
+        assert!(!verdict.valid, "{device} must be rejected");
+        assert!(
+            started.elapsed() < Duration::from_millis(50),
+            "{device} took {:?}",
+            started.elapsed()
+        );
+        assert!(!verdict.message.contains(device));
+    }
+
+    // Valid 40-char hex SHA1:COUNT line (CRLF) succeeds.
+    let valid = dir.join("valid-hibp.txt");
+    std::fs::write(&valid, "000000005AD76BD555C1D6D771DE417A4B87E4B4:42\r\n").unwrap();
+    let ok = check_hibp_file(&valid.to_string_lossy());
+    assert!(ok.valid, "valid HIBP file rejected: {}", ok.message);
+
+    // Writerless FIFO must fail non-blocking without hanging.
+    #[cfg(unix)]
+    {
+        let fifo = dir.join("hibp.fifo");
+        let c_path = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
+        // SAFETY: `c_path` is a valid NUL-terminated path created by `CString::new`
+        // that lives for the duration of the `mkfifo` syscall.
+        let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+        assert_eq!(rc, 0, "mkfifo failed");
+        let fifo_str = fifo.to_string_lossy().into_owned();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let started = Instant::now();
+        std::thread::spawn(move || {
+            let verdict = check_hibp_file(&fifo_str);
+            let _ = tx.send(verdict);
+        });
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(verdict) => {
+                assert!(
+                    !verdict.valid,
+                    "FIFO must be rejected as non-regular file: {}",
+                    verdict.message
+                );
+                assert!(
+                    started.elapsed() < Duration::from_millis(200),
+                    "FIFO check took {:?}",
+                    started.elapsed()
+                );
+            }
+            Err(_) => {
+                // Unblock the old blocking open(O_RDONLY) so the worker thread exits cleanly.
+                let _ = std::fs::OpenOptions::new().write(true).open(&fifo);
+                panic!("check_hibp_file hung on writerless FIFO");
+            }
+        }
+    }
+}

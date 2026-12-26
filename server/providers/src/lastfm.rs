@@ -179,10 +179,18 @@ impl std::fmt::Debug for LastFmCredentials {
 /// An approved-token reply from `auth.getToken`. The token is required: v2
 /// `parse_token` raises when it is absent, so a payload missing it fails
 /// decode instead of yielding an empty success.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AuthToken {
     /// The token to approve in the browser.
     pub token: String,
+}
+
+impl std::fmt::Debug for AuthToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthToken")
+            .field("token", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// A session reply from `auth.getSession`. Name and key are both required:

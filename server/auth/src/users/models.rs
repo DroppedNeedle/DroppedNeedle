@@ -87,7 +87,7 @@ impl LibrarySetting {
 }
 
 /// A local-password credential row (the `local` auth provider).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct LocalCredential {
     /// Provider row id.
     pub id: String,
@@ -98,6 +98,17 @@ pub struct LocalCredential {
     /// Scheme-specific encoded hash. Never leaves the store except to the
     /// hasher.
     pub hash: String,
+}
+
+impl std::fmt::Debug for LocalCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocalCredential")
+            .field("id", &self.id)
+            .field("user_id", &self.user_id)
+            .field("scheme", &self.scheme)
+            .field("hash", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// One session row as the management surface sees it. No token hash:
@@ -135,7 +146,7 @@ pub struct SessionOwner {
 }
 
 /// One app-password row.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AppPasswordRecord {
     /// Row id.
     pub id: String,
@@ -155,9 +166,24 @@ pub struct AppPasswordRecord {
     pub last_client: Option<String>,
 }
 
+impl std::fmt::Debug for AppPasswordRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppPasswordRecord")
+            .field("id", &self.id)
+            .field("user_id", &self.user_id)
+            .field("name", &self.name)
+            .field("secret_sha256", &"[REDACTED]")
+            .field("secret_encrypted", &"[REDACTED]")
+            .field("created_at", &self.created_at)
+            .field("last_used_at", &self.last_used_at)
+            .field("last_client", &self.last_client)
+            .finish()
+    }
+}
+
 /// A per-user Last.fm link: own API credentials plus the linked session.
 /// Session keys are ciphertext at rest; plaintext exists only in memory.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Clone, PartialEq, Eq, Default)]
 pub struct LastFmConnection {
     /// Whether the user stored API credentials.
     pub configured: bool,
@@ -171,8 +197,29 @@ pub struct LastFmConnection {
     pub session_key_encrypted: Option<String>,
 }
 
+impl std::fmt::Debug for LastFmConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LastFmConnection")
+            .field("configured", &self.configured)
+            .field(
+                "api_key_encrypted",
+                &self.api_key_encrypted.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "shared_secret_encrypted",
+                &self.shared_secret_encrypted.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("username", &self.username)
+            .field(
+                "session_key_encrypted",
+                &self.session_key_encrypted.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
+}
+
 /// A pending recovery code row.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct RecoveryCode {
     /// Owning user id (single active code per user).
     pub user_id: String,
@@ -182,6 +229,17 @@ pub struct RecoveryCode {
     pub created_at: i64,
     /// Expiry time, unix seconds.
     pub expires_at: i64,
+}
+
+impl std::fmt::Debug for RecoveryCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecoveryCode")
+            .field("user_id", &self.user_id)
+            .field("code_hash", &"[REDACTED]")
+            .field("created_at", &self.created_at)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 /// Public account shape.
@@ -246,7 +304,7 @@ pub struct EmailUpdate {
 }
 
 /// Change password on an account that already has one.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
 pub struct PasswordChange {
     /// Current password, proving ownership.
     pub current_password: String,
@@ -254,11 +312,28 @@ pub struct PasswordChange {
     pub new_password: String,
 }
 
+impl std::fmt::Debug for PasswordChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PasswordChange")
+            .field("current_password", &"[REDACTED]")
+            .field("new_password", &"[REDACTED]")
+            .finish()
+    }
+}
+
 /// Set the first local password on an account without one.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
 pub struct LocalPasswordSet {
     /// New password (meets the configured minimum length).
     pub new_password: String,
+}
+
+impl std::fmt::Debug for LocalPasswordSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocalPasswordSet")
+            .field("new_password", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// One session row for the sessions UI.
@@ -312,7 +387,7 @@ pub struct DeviceSessionMint {
 }
 
 /// A minted companion token. The raw token appears here once, never again.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
 pub struct DeviceSessionResponse {
     /// Session id.
     pub id: String,
@@ -324,8 +399,19 @@ pub struct DeviceSessionResponse {
     pub expires_at: i64,
 }
 
+impl std::fmt::Debug for DeviceSessionResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeviceSessionResponse")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .field("token", &"[REDACTED]")
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
 /// Admin user creation.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
 pub struct AdminUserCreate {
     /// Login username, 3-32 chars.
     pub username: String,
@@ -337,6 +423,18 @@ pub struct AdminUserCreate {
     pub email: Option<String>,
     /// Defaults to `user`.
     pub role: Option<Role>,
+}
+
+impl std::fmt::Debug for AdminUserCreate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdminUserCreate")
+            .field("username", &self.username)
+            .field("password", &"[REDACTED]")
+            .field("display_name", &self.display_name)
+            .field("email", &self.email)
+            .field("role", &self.role)
+            .finish()
+    }
 }
 
 /// Admin user listing.
@@ -356,7 +454,7 @@ pub struct RoleUpdate {
 }
 
 /// A minted recovery code. The code appears here once, never again.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
 pub struct RecoveryCodeResponse {
     /// Display code (`XXXX-XXXX-XXXX-XXXX-XXXX`).
     pub recovery_code: String,
@@ -364,8 +462,17 @@ pub struct RecoveryCodeResponse {
     pub expires_at: i64,
 }
 
+impl std::fmt::Debug for RecoveryCodeResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecoveryCodeResponse")
+            .field("recovery_code", &"[REDACTED]")
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
 /// Public password reset with a recovery code.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
 pub struct PasswordReset {
     /// Account username.
     pub username: String,
@@ -375,14 +482,33 @@ pub struct PasswordReset {
     pub new_password: String,
 }
 
+impl std::fmt::Debug for PasswordReset {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PasswordReset")
+            .field("username", &self.username)
+            .field("recovery_code", &"[REDACTED]")
+            .field("new_password", &"[REDACTED]")
+            .finish()
+    }
+}
+
 /// Store per-user Last.fm API credentials. Either field may be the
 /// `********` mask, meaning keep the stored value.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
 pub struct LastFmCredentialsSet {
     /// Last.fm API key, or the mask sentinel to keep it.
     pub api_key: String,
     /// Last.fm shared secret, or the mask sentinel to keep it.
     pub shared_secret: String,
+}
+
+impl std::fmt::Debug for LastFmCredentialsSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LastFmCredentialsSet")
+            .field("api_key", &"[REDACTED]")
+            .field("shared_secret", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// Confirmation that credentials were stored.
@@ -395,7 +521,7 @@ pub struct LastFmConfiguredResponse {
 }
 
 /// A Last.fm sign-in token plus the URL to approve it at.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
 pub struct LastFmTokenResponse {
     /// Single-use token for the session exchange.
     pub token: String,
@@ -403,11 +529,28 @@ pub struct LastFmTokenResponse {
     pub auth_url: String,
 }
 
+impl std::fmt::Debug for LastFmTokenResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LastFmTokenResponse")
+            .field("token", &"[REDACTED]")
+            .field("auth_url", &"[REDACTED]")
+            .finish()
+    }
+}
+
 /// Exchange an approved token for a session.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
 pub struct LastFmSessionExchange {
     /// The token from the token step, after browser approval.
     pub token: String,
+}
+
+impl std::fmt::Debug for LastFmSessionExchange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LastFmSessionExchange")
+            .field("token", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// A linked Last.fm session.
@@ -449,7 +592,7 @@ pub struct AppPasswordCreate {
 }
 
 /// A created app password. The secret appears here once, never again.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
 pub struct AppPasswordCreatedResponse {
     /// Row id.
     pub id: String,
@@ -459,6 +602,17 @@ pub struct AppPasswordCreatedResponse {
     pub secret: String,
     /// Creation time, unix seconds.
     pub created_at: i64,
+}
+
+impl std::fmt::Debug for AppPasswordCreatedResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppPasswordCreatedResponse")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("secret", &"[REDACTED]")
+            .field("created_at", &self.created_at)
+            .finish()
+    }
 }
 
 /// One app password with its owner, for admin oversight.
@@ -631,10 +785,19 @@ pub struct ApiKeyListResponse {
 }
 
 /// A newly created API key. The raw token appears here once, never again.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
 pub struct CreateApiKeyResponse {
     /// Summary of the stored key.
     pub key: ApiKeySummary,
     /// Raw API key (`dnk_...`). Shown once.
     pub token: String,
+}
+
+impl std::fmt::Debug for CreateApiKeyResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreateApiKeyResponse")
+            .field("key", &self.key)
+            .field("token", &"[REDACTED]")
+            .finish()
+    }
 }

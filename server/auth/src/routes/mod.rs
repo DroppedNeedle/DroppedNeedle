@@ -25,7 +25,7 @@
 //! POST /api/v3/auth/plex/start/connect          (session-gated, admin)
 //! POST /api/v3/auth/plex/poll/login             (public)
 //! POST /api/v3/auth/plex/poll/link              (session-gated)
-//! POST /api/v3/auth/plex/poll/connect           (session-gated)
+//! POST /api/v3/auth/plex/poll/connect           (session-gated, admin)
 //! ```
 //!
 //! App connect ([`crate::app_connect`]) mounts next to them:

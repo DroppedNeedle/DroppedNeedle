@@ -6931,7 +6931,7 @@
         "tags": [
           "auth"
         ],
-        "summary": "Plex settings completion: polls the PIN and returns the raw auth token\nuntouched. Requires a session (the token is an account credential).",
+        "summary": "Plex settings completion: polls the PIN and returns the raw auth token\nuntouched. Requires an admin session (the token is an account credential).",
         "operationId": "plex_poll_connect_handler",
         "requestBody": {
           "content": {
@@ -6965,7 +6965,7 @@
             }
           },
           "403": {
-            "description": "Access denied",
+            "description": "Admin role required, or access denied",
             "content": {
               "application/json": {
                 "schema": {
@@ -6988,7 +6988,7 @@
         "security": [
           {
             "session": [
-              "user"
+              "admin"
             ]
           }
         ]
@@ -21410,6 +21410,16 @@
               }
             }
           },
+          "403": {
+            "description": "Curator role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Contribution not found",
             "content": {
@@ -21424,7 +21434,7 @@
         "security": [
           {
             "session": [
-              "user"
+              "curator"
             ]
           }
         ]

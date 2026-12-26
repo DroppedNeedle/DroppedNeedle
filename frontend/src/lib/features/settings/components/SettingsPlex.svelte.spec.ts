@@ -1,5 +1,5 @@
 import { page } from 'vitest/browser';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { apiError, fakeApi, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
@@ -21,6 +21,10 @@ function plexSettings(overrides: Partial<PlexSettings> = {}): PlexSettings {
 }
 
 describe('SettingsPlex login guard', () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
 	it('locks Allow login with Plex until Test passes, rejects whitespace locally, and re-locks on invalid URL', async () => {
 		const api = fakeApi({
 			'GET /api/v3/settings/plex': plexSettings(),
@@ -185,5 +189,23 @@ describe('SettingsPlex login guard', () => {
 			plex_url: '',
 			login_enabled: false
 		});
+	});
+
+	it('refuses a non-http(s) Plex connect authorize_url without opening a window', async () => {
+		const open = vi.spyOn(window, 'open').mockReturnValue(null);
+		fakeApi({
+			'GET /api/v3/settings/plex': plexSettings(),
+			'POST /api/v3/auth/plex/start/connect': {
+				pin_id: 99,
+				pin_secret: 'sec-99',
+				authorize_url: 'javascript:alert(1)'
+			}
+		});
+		await renderWithQuery(SettingsPlex, {});
+
+		await page.getByRole('button', { name: 'Sign in with Plex' }).click();
+
+		await expect.element(page.getByRole('button', { name: 'Sign in with Plex' })).toBeVisible();
+		expect(open).not.toHaveBeenCalled();
 	});
 });

@@ -4002,3 +4002,487 @@ mod tests {
         "expected all 4 shipping bait references caught and comments/#[cfg(test)] skipped: {caught:#?}"
     );
 }
+
+/// Extract string literals from `const <name>: &[&str] = &[ ... ];`.
+fn extract_str_slice_const(text: &str, const_name: &str) -> Vec<String> {
+    let (stripped, literals) = split_literals(text);
+    let needle = format!("const {const_name}");
+    let Some(start) = stripped.find(&needle) else {
+        return Vec::new();
+    };
+    let rest = &stripped[start..];
+    let Some(eq) = rest.find('=') else {
+        return Vec::new();
+    };
+    let after_eq = &rest[eq..];
+    let Some(open) = after_eq.find('[') else {
+        return Vec::new();
+    };
+    let Some(close) = find_matching_delim(after_eq.as_bytes(), open, b'[', b']') else {
+        return Vec::new();
+    };
+    let slice_start = start + eq + open + 1;
+    let slice_end = start + eq + close;
+    let before_count = stripped[..slice_start].matches("\"\"").count();
+    let inside_count = stripped[slice_start..slice_end].matches("\"\"").count();
+    literals
+        .into_iter()
+        .skip(before_count)
+        .take(inside_count)
+        .map(|(_, value)| value)
+        .collect()
+}
+
+fn find_matching_delim(bytes: &[u8], open_at: usize, open: u8, close: u8) -> Option<usize> {
+    let mut depth = 0usize;
+    for (idx, &b) in bytes.iter().enumerate().skip(open_at) {
+        if b == open {
+            depth += 1;
+        } else if b == close {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some(idx);
+            }
+        }
+    }
+    None
+}
+
+fn matches_segment_prefix(path: &str, prefix: &str) -> bool {
+    path.strip_prefix(prefix)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+fn scope_browser_surface_violations(sources: &[Source]) -> Vec<String> {
+    let scope_source = sources
+        .iter()
+        .find(|source| source.path == "auth/src/session/scope.rs")
+        .expect("auth/src/session/scope.rs must exist");
+    let scope_code = scope_source.shipping_code();
+    let prefixes = extract_str_slice_const(&scope_code, "GLOBAL_DENY_PREFIXES");
+    let exact = extract_str_slice_const(&scope_code, "GLOBAL_DENY_EXACT");
+    assert!(
+        !prefixes.is_empty(),
+        "failed to parse GLOBAL_DENY_PREFIXES from auth/src/session/scope.rs"
+    );
+
+    let utoipa_path = Regex::new(r#"path\s*=\s*"(/api/v3/[^"]+)""#).unwrap();
+    let section_route = Regex::new(r#"\bat\s+"(/api/v3/[^"]+)""#).unwrap();
+    let mut wrong = Vec::new();
+    for source in sources {
+        if source.path == "auth/src/session/scope.rs"
+            || source.is_unit_test_file()
+            || source.is_test_support_file()
+        {
+            continue;
+        }
+        let code = source.shipping_code();
+        for caps in utoipa_path
+            .captures_iter(&code)
+            .chain(section_route.captures_iter(&code))
+        {
+            let route = &caps[1];
+            let sensitive_segment = route.split('/').any(|seg| {
+                matches!(
+                    seg,
+                    "custom-cards" | "card-feeds" | "appearance" | "css-themes" | "layouts"
+                )
+            });
+            if !sensitive_segment {
+                continue;
+            }
+            let denied = exact.iter().any(|entry| entry == route)
+                || prefixes
+                    .iter()
+                    .any(|prefix| matches_segment_prefix(route, prefix));
+            if !denied {
+                let offset = caps.get(0).map_or(0, |m| m.start());
+                let line = code[..offset].matches('\n').count() + 1;
+                wrong.push(format!(
+                    "{}:{line}: browser-surface route {route} is not globally denied in auth/src/session/scope.rs",
+                    source.path
+                ));
+            }
+        }
+    }
+    wrong
+}
+
+/// Every route under `custom-cards`, `card-feeds`, `appearance`, `css-themes`,
+/// or `layouts` (matched by exact path segment, never substring) must be
+/// globally denied to API keys in `auth/src/session/scope.rs`.
+#[test]
+fn scope_covers_browser_surfaces() {
+    let wrong = scope_browser_surface_violations(&workspace_sources());
+    assert!(
+        wrong.is_empty(),
+        "add every browser-surface route prefix to GLOBAL_DENY_PREFIXES in \
+         server/auth/src/session/scope.rs:\n{}",
+        wrong.join("\n")
+    );
+
+    let bait = [
+        Source {
+            path: "auth/src/session/scope.rs".to_owned(),
+            text: r#"
+pub const GLOBAL_DENY_PREFIXES: &[&str] = &[
+    "/api/v3/ignored/]-bracket", // inline comment with ] must not end the slice
+    /* block comment with ] */
+    "/api/v3/admin/custom-cards",
+];
+pub const GLOBAL_DENY_EXACT: &[&str] = &[];
+"#
+            .to_owned(),
+        },
+        Source {
+            path: "src/bait.rs".to_owned(),
+            text: r#"
+#[utoipa::path(get, path = "/api/v3/admin/custom-cards/covered")]
+fn ok_covered_cards() {}
+#[utoipa::path(get, path = "/api/v3/me/layouts/{page}")]
+fn bad_layout() {}
+#[utoipa::path(get, path = "/api/v3/library/artists/{id}/appearances")]
+fn ok_artist_appearances() {}
+section_routes! { plain Appearance at "/api/v3/settings/appearance" }
+"#
+            .to_owned(),
+        },
+    ];
+    let caught = scope_browser_surface_violations(&bait);
+    assert_eq!(
+        caught.len(),
+        2,
+        "expected layout and appearance routes caught while /appearances stays allowed: {caught:#?}"
+    );
+}
+
+/// Unambiguous secret field names that must not appear on a shipping
+/// `#[derive(...Debug...)]` struct or enum struct-variant unless typed as
+/// `Secret` (or `Option<Secret>` / `Vec<Secret>`).
+const SECRET_DEBUG_FIELD_NAMES: &[&str] = &[
+    "password",
+    "client_secret",
+    "api_key",
+    "access_token",
+    "refresh_token",
+    "ntfy_token",
+    "user_token",
+    "header_value",
+    "discord_webhook",
+    "pin_secret",
+    "plaintext",
+    "new_password",
+    "current_password",
+    "shared_secret",
+    "auth_token",
+    "server_access_token",
+    "token_json",
+    "code_verifier",
+    "id_token",
+    "recovery_code",
+    "secret_encrypted",
+    "session_key_encrypted",
+];
+
+fn skip_ws_and_attrs(bytes: &[u8], mut i: usize) -> usize {
+    loop {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if bytes.get(i) == Some(&b'#')
+            && bytes.get(i + 1) == Some(&b'[')
+            && let Some(close) = find_matching_delim(bytes, i + 1, b'[', b']')
+        {
+            i = close + 1;
+            continue;
+        }
+        return i;
+    }
+}
+
+fn skip_visibility(bytes: &[u8], mut i: usize) -> usize {
+    if bytes.get(i..i + 3) == Some(b"pub")
+        && bytes.get(i + 3).is_none_or(|&b| !is_ident_continue(b))
+    {
+        i += 3;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if bytes.get(i) == Some(&b'(')
+            && let Some(close) = find_matching_delim(bytes, i, b'(', b')')
+        {
+            i = close + 1;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+        }
+    }
+    i
+}
+
+fn split_top_level_commas(text: &str) -> Vec<(usize, &str)> {
+    let bytes = text.as_bytes();
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let (mut paren, mut bracket, mut brace, mut angle) = (0usize, 0usize, 0usize, 0usize);
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' => paren += 1,
+            b')' => paren = paren.saturating_sub(1),
+            b'[' => bracket += 1,
+            b']' => bracket = bracket.saturating_sub(1),
+            b'{' => brace += 1,
+            b'}' => brace = brace.saturating_sub(1),
+            b'<' => angle += 1,
+            b'>' => {
+                if i == 0 || bytes[i - 1] != b'-' {
+                    angle = angle.saturating_sub(1);
+                }
+            }
+            b',' if paren == 0 && bracket == 0 && brace == 0 && angle == 0 => {
+                parts.push((start, &text[start..i]));
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if start < text.len() {
+        parts.push((start, &text[start..]));
+    }
+    parts
+}
+
+fn extract_named_fields(block: &str) -> Vec<(usize, String, String)> {
+    let mut fields = Vec::new();
+    for (item_off, item) in split_top_level_commas(block) {
+        let bytes = item.as_bytes();
+        let i = skip_visibility(bytes, skip_ws_and_attrs(bytes, 0));
+        let (name_start, mut cur) = if bytes.get(i..i + 2) == Some(b"r#") {
+            (i + 2, i + 2)
+        } else {
+            (i, i)
+        };
+        if !bytes.get(cur).is_some_and(|&b| is_ident_start(b)) {
+            continue;
+        }
+        while cur < bytes.len() && is_ident_continue(bytes[cur]) {
+            cur += 1;
+        }
+        let name = &item[name_start..cur];
+        while cur < bytes.len() && bytes[cur].is_ascii_whitespace() {
+            cur += 1;
+        }
+        if bytes.get(cur) != Some(&b':') || bytes.get(cur + 1) == Some(&b':') {
+            continue;
+        }
+        let ty = item[cur + 1..].trim();
+        if !ty.is_empty() {
+            fields.push((item_off + name_start, name.to_owned(), ty.to_owned()));
+        }
+    }
+    fields
+}
+
+fn is_secret_field_type(ty: &str) -> bool {
+    let compact: String = ty.chars().filter(|c| !c.is_whitespace()).collect();
+    let is_plain_secret = |s: &str| s == "Secret" || s.ends_with("::Secret");
+    if is_plain_secret(&compact) {
+        return true;
+    }
+    for wrapper in ["Option<", "std::option::Option<", "Vec<", "std::vec::Vec<"] {
+        if let Some(inner) = compact
+            .strip_prefix(wrapper)
+            .and_then(|rest| rest.strip_suffix('>'))
+            && is_plain_secret(inner)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn unredacted_secret_debug_violations(sources: &[Source]) -> Vec<String> {
+    let derive_re = Regex::new(r"#\[\s*derive\s*\(([^)]*)\)\s*\]").unwrap();
+    let debug_word = Regex::new(r"\bDebug\b").unwrap();
+    let mut wrong = Vec::new();
+
+    for source in sources {
+        if source.is_unit_test_file() || source.is_test_support_file() {
+            continue;
+        }
+        let code = source.shipping_code();
+        let (stripped, _) = split_literals(&code);
+        let bytes = stripped.as_bytes();
+        let mut seen_bodies = BTreeSet::new();
+
+        for caps in derive_re.captures_iter(&stripped) {
+            if !debug_word.is_match(&caps[1]) {
+                continue;
+            }
+            let after_derive = caps.get(0).map_or(0, |m| m.end());
+            let mut pos = skip_visibility(bytes, skip_ws_and_attrs(bytes, after_derive));
+            let is_enum = if bytes.get(pos..pos + 6) == Some(b"struct")
+                && bytes.get(pos + 6).is_some_and(|b| b.is_ascii_whitespace())
+            {
+                pos += 6;
+                false
+            } else if bytes.get(pos..pos + 4) == Some(b"enum")
+                && bytes.get(pos + 4).is_some_and(|b| b.is_ascii_whitespace())
+            {
+                pos += 4;
+                true
+            } else {
+                continue;
+            };
+            while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+                pos += 1;
+            }
+            let name_start = pos;
+            if !bytes.get(pos).is_some_and(|&b| is_ident_start(b)) {
+                continue;
+            }
+            while pos < bytes.len() && is_ident_continue(bytes[pos]) {
+                pos += 1;
+            }
+            let type_name = &stripped[name_start..pos];
+
+            // Skip optional generic parameter list `<...>`.
+            while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+                pos += 1;
+            }
+            if bytes.get(pos) == Some(&b'<')
+                && let Some(close) = find_matching_delim(bytes, pos, b'<', b'>')
+            {
+                pos = close + 1;
+            }
+            while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+                pos += 1;
+            }
+            // Tuple or unit structs have no named fields.
+            if matches!(bytes.get(pos), Some(b'(' | b';')) {
+                continue;
+            }
+            // Advance past any `where ...` clause to the opening `{`.
+            let (mut paren, mut bracket, mut angle) = (0usize, 0usize, 0usize);
+            let mut brace_pos = None;
+            while pos < bytes.len() {
+                match bytes[pos] {
+                    b'(' => paren += 1,
+                    b')' => paren = paren.saturating_sub(1),
+                    b'[' => bracket += 1,
+                    b']' => bracket = bracket.saturating_sub(1),
+                    b'<' => angle += 1,
+                    b'>' => {
+                        if pos == 0 || bytes[pos - 1] != b'-' {
+                            angle = angle.saturating_sub(1);
+                        }
+                    }
+                    b';' if paren == 0 && bracket == 0 && angle == 0 => break,
+                    b'{' if paren == 0 && bracket == 0 && angle == 0 => {
+                        brace_pos = Some(pos);
+                        break;
+                    }
+                    _ => {}
+                }
+                pos += 1;
+            }
+            let Some(open) = brace_pos else {
+                continue;
+            };
+            let Some(close) = find_matching_delim(bytes, open, b'{', b'}') else {
+                continue;
+            };
+            if !seen_bodies.insert(open) {
+                continue;
+            }
+            let body = &stripped[open + 1..close];
+            let mut field_hits = Vec::new();
+            if !is_enum {
+                for (rel_off, name, ty) in extract_named_fields(body) {
+                    field_hits.push((open + 1 + rel_off, name, ty));
+                }
+            } else {
+                for (var_off, variant) in split_top_level_commas(body) {
+                    let vbytes = variant.as_bytes();
+                    let vi = skip_ws_and_attrs(vbytes, 0);
+                    let Some(rel_open) = variant[vi..].find('{').map(|o| vi + o) else {
+                        continue;
+                    };
+                    let Some(rel_close) = find_matching_delim(vbytes, rel_open, b'{', b'}') else {
+                        continue;
+                    };
+                    let variant_fields = &variant[rel_open + 1..rel_close];
+                    for (rel_off, name, ty) in extract_named_fields(variant_fields) {
+                        field_hits.push((open + 1 + var_off + rel_open + 1 + rel_off, name, ty));
+                    }
+                }
+            }
+            for (abs_off, field_name, field_ty) in field_hits {
+                if SECRET_DEBUG_FIELD_NAMES.contains(&field_name.as_str())
+                    && !is_secret_field_type(&field_ty)
+                {
+                    let line = stripped[..abs_off].matches('\n').count() + 1;
+                    wrong.push(format!(
+                        "{}:{line}: `{type_name}.{field_name}: {field_ty}` derives Debug without redaction",
+                        source.path
+                    ));
+                }
+            }
+        }
+    }
+    wrong
+}
+
+/// No shipping struct or enum struct-variant may `#[derive(Debug)]` while
+/// holding an unredacted secret field unless typed as `Secret`.
+#[test]
+fn no_unredacted_secret_debug_derives() {
+    let wrong = unredacted_secret_debug_violations(&workspace_sources());
+    assert!(
+        wrong.is_empty(),
+        "remove Debug from #[derive(...)] and write an explicit redacting impl fmt::Debug \
+         (or wrap the field in Secret):\n{}",
+        wrong.join("\n")
+    );
+
+    let bait = [Source {
+        path: "src/bait.rs".to_owned(),
+        text: r#"
+#[derive(Debug, Clone)]
+pub struct BadStruct {
+    pub username: String,
+    pub password: String,
+}
+#[derive(Debug)]
+pub enum BadEnum {
+    Token { access_token: String },
+    Safe(String),
+}
+#[derive(Debug)]
+pub struct GoodSecret {
+    pub password: Secret,
+    pub api_key: Option<droppedneedle_kernel::runtime_config::Secret>,
+}
+#[derive(Clone)]
+pub struct GoodManualDebug {
+    pub password: String,
+}
+#[cfg(test)]
+mod tests {
+    #[derive(Debug)]
+    struct TestOnly {
+        password: String,
+    }
+}
+"#
+        .to_owned(),
+    }];
+    let caught = unredacted_secret_debug_violations(&bait);
+    assert_eq!(
+        caught.len(),
+        2,
+        "expected struct and enum-variant bait hits caught and Secret/manual/test skipped: {caught:#?}"
+    );
+}

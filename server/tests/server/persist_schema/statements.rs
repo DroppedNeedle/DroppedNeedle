@@ -10,10 +10,11 @@ use regex::Regex;
 use super::{column_names, migrated, table_names, texts};
 use crate::common::sources::{is_sql_file, split_literals, workspace_sources};
 
-/// Every table with a column whose name ends in `user_id` is named once in
-/// `server/forget-coverage.txt` as forgotten, kept with its reason, or
-/// not personal, and the list names no other table: a new table about a
-/// person fails here until it says what "Forget my history" does to it.
+/// Every table with a column whose name ends in `user_id` or a foreign key
+/// referencing `auth_users` is named once in `server/forget-coverage.txt` as
+/// forgotten, kept with its reason, or not personal, and the list names no
+/// other table: a new table about a person fails here until it says what
+/// "Forget my history" does to it.
 #[test]
 fn every_personal_table_says_what_forget_does() {
     let mut listed = BTreeMap::new();
@@ -42,12 +43,26 @@ fn every_personal_table_says_what_forget_does() {
         );
     }
     let connection = migrated();
+    let references_auth_users = |table: &str| -> bool {
+        let mut stmt = connection
+            .prepare("SELECT \"table\" FROM pragma_foreign_key_list(?1)")
+            .unwrap();
+        let targets: Vec<String> = stmt
+            .query_map([table], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        targets
+            .iter()
+            .any(|target| target.eq_ignore_ascii_case("auth_users"))
+    };
     let personal: Vec<String> = table_names(&connection)
         .into_iter()
         .filter(|table| {
             column_names(&connection, table)
                 .iter()
                 .any(|column| column.ends_with("user_id"))
+                || references_auth_users(table)
         })
         .collect();
     let unlisted: Vec<&String> = personal
@@ -64,7 +79,7 @@ fn every_personal_table_says_what_forget_does() {
         .collect();
     assert!(
         stray.is_empty(),
-        "listed but no such table with a user_id column: {stray:?}"
+        "listed but no such table with a user_id column or auth_users FK: {stray:?}"
     );
 }
 

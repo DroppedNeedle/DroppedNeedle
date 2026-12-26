@@ -28,7 +28,7 @@ pub struct DiscoveryWire {
 }
 
 /// Token endpoint answer.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct TokenWire {
     /// Bearer token for userinfo.
     pub access_token: String,
@@ -38,6 +38,19 @@ pub struct TokenWire {
     /// Signed identity token.
     #[serde(default)]
     pub id_token: Option<String>,
+}
+
+impl std::fmt::Debug for TokenWire {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenWire")
+            .field("access_token", &"[REDACTED]")
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("id_token", &self.id_token.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 /// One JSON Web Key. Members we do not verify with are ignored.

@@ -3291,3 +3291,154 @@ async fn imported_app_passwords_verify_on_both_compat_paths() {
         .unwrap();
     assert_eq!(user.id, "user-imma");
 }
+
+#[tokio::test]
+async fn plex_poll_connect_requires_admin() {
+    use crate::auth_e2e::{login, setup_admin};
+
+    // Private PIN counter so this test never collides with `plex_router`'s
+    // shared PIN counter in `plex_pins_are_bound_to_their_starter_and_gate_membership`.
+    fn connect_plex_router(_base: String) -> Router {
+        use std::sync::atomic::{AtomicI64, Ordering};
+        let next = Arc::new(AtomicI64::new(9001));
+        let create_pin = {
+            let next = Arc::clone(&next);
+            move || {
+                let id = next.fetch_add(1, Ordering::Relaxed);
+                async move {
+                    (
+                        StatusCode::CREATED,
+                        Json(json!({ "id": id, "code": "CONN" })),
+                    )
+                }
+            }
+        };
+        let poll_pin = |axum::extract::Path(id): axum::extract::Path<i64>| async move {
+            Json(json!({ "id": id, "authToken": "acct-connect" }))
+        };
+        Router::new()
+            .route("/pins", post(create_pin))
+            .route("/pins/{id}", get(poll_pin))
+    }
+
+    let mock = serve(connect_plex_router).await;
+    let e2e = E2e::open("plex-poll-connect-admin")
+        .await
+        .with_plex_tv(mock.clone());
+    let app = e2e.router_with_fresh_buckets();
+
+    // First admin sets up the server and creates a second admin and a trusted user.
+    let (admin1, admin1_token) =
+        setup_admin(app.clone(), "admin1", "Correct-Horse-Battery-1!", "bearer").await;
+    let admin1_id = admin1["id"].as_str().unwrap().to_owned();
+    let admin1_auth = bearer(admin1_token.as_str().unwrap());
+
+    for (username, role) in [("admin2", "admin"), ("curator", "trusted")] {
+        let (status, body, _) = call(
+            app.clone(),
+            "POST",
+            "/api/v3/admin/users",
+            &[("authorization", &admin1_auth)],
+            Some(json!({
+                "username": username,
+                "password": "Correct-Horse-Battery-2!",
+                "role": role,
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let (status, admin2_login, _) =
+        login(app.clone(), "admin2", "Correct-Horse-Battery-2!", "bearer").await;
+    assert_eq!(status, StatusCode::OK, "{admin2_login}");
+    let admin2_auth = bearer(admin2_login["token"].as_str().unwrap());
+
+    let (status, curator_login, _) =
+        login(app.clone(), "curator", "Correct-Horse-Battery-2!", "bearer").await;
+    assert_eq!(status, StatusCode::OK, "{curator_login}");
+    let curator_auth = bearer(curator_login["token"].as_str().unwrap());
+
+    // admin1 starts a connect PIN (pin 9001 resolves to "acct-connect" on the mock).
+    let (status, started, _) = call(
+        app.clone(),
+        "POST",
+        "/api/v3/auth/plex/start/connect",
+        &[("authorization", &admin1_auth)],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let pin_id = started["pin_id"].as_i64().unwrap();
+    let pin_secret = started["pin_secret"].as_str().unwrap().to_owned();
+
+    // admin2 demotes admin1 to a plain user before admin1 polls for the raw auth token.
+    let (status, body, _) = call(
+        app.clone(),
+        "PUT",
+        &format!("/api/v3/admin/users/{admin1_id}/role"),
+        &[("authorization", &admin2_auth)],
+        Some(json!({ "role": "user" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Demoted admin1 MUST be refused with 403 and NEVER receive the raw auth_token.
+    let (status, body, _) = call(
+        app.clone(),
+        "POST",
+        "/api/v3/auth/plex/poll/connect",
+        &[("authorization", &admin1_auth)],
+        Some(json!({ "pin_id": pin_id, "pin_secret": pin_secret })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "demoted admin must be refused on plex/poll/connect: {body}"
+    );
+    assert!(
+        body.get("auth_token").is_none(),
+        "auth_token must not leak to demoted user: {body}"
+    );
+
+    // Trusted curator is also refused by the admin extractor.
+    let (status, body, _) = call(
+        app.clone(),
+        "POST",
+        "/api/v3/auth/plex/poll/connect",
+        &[("authorization", &curator_auth)],
+        Some(json!({ "pin_id": pin_id, "pin_secret": pin_secret })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], json!("FORBIDDEN"), "{body}");
+
+    // Active admin2 can still start and poll a connect PIN.
+    let (status, started2, _) = call(
+        app.clone(),
+        "POST",
+        "/api/v3/auth/plex/start/connect",
+        &[("authorization", &admin2_auth)],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{started2}");
+    let (status, polled2, _) = call(
+        app.clone(),
+        "POST",
+        "/api/v3/auth/plex/poll/connect",
+        &[("authorization", &admin2_auth)],
+        Some(json!({
+            "pin_id": started2["pin_id"],
+            "pin_secret": started2["pin_secret"],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{polled2}");
+    assert_eq!(polled2["completed"], json!(true));
+    assert!(
+        polled2["auth_token"]
+            .as_str()
+            .is_some_and(|t| !t.is_empty())
+    );
+}

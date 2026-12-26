@@ -1095,47 +1095,7 @@ fn caps_are_empty(caps: &droppedneedle_providers::newznab::NewznabCaps) -> bool 
         && caps.categories.is_empty()
 }
 
-/// Check a submitted HIBP hash-list path: it must exist, start with a
-/// `40-char-SHA1:count` line, and read cleanly. Pure filesystem work,
-/// no network, so it lives outside the probe port.
-pub fn check_hibp_file(path: &str) -> ProbeVerdict {
-    use std::io::BufRead as _;
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return ProbeVerdict::failed("No path provided.");
-    }
-    let file = match std::fs::File::open(trimmed) {
-        Ok(file) => file,
-        Err(_) => return ProbeVerdict::failed(format!("File not found: {trimmed}.")),
-    };
-    let size = file.metadata().map(|meta| meta.len()).unwrap_or(0);
-    let mut lines = std::io::BufReader::new(file).lines();
-    let first = lines.next().and_then(|line| line.ok()).unwrap_or_default();
-    let first = first.trim();
-    let Some((hash, _)) = first.split_once(':') else {
-        return ProbeVerdict::failed(
-            "File does not appear to be a valid HIBP hash list (unexpected format).",
-        );
-    };
-    if hash.len() != 40 || !hash.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
-        return ProbeVerdict::failed(
-            "File does not appear to be a valid HIBP hash list (expected 40-char SHA-1 hash).",
-        );
-    }
-    ProbeVerdict::ok(format!("File looks valid. Size: {}.", format_bytes(size)))
-}
-
-/// Human byte size, v2's `_fmt_size` units.
-fn format_bytes(bytes: u64) -> String {
-    let mut size = bytes as f64;
-    for unit in ["B", "KB", "MB", "GB"] {
-        if size < 1024.0 {
-            return format!("{size:.1} {unit}");
-        }
-        size /= 1024.0;
-    }
-    format!("{size:.1} TB")
-}
+pub use super::hibp::check_hibp_file;
 
 /// The verdict over a built Usenet queue: health, then the category
 /// picker, the client-side completed dir and the mount diagnosis over

@@ -76,7 +76,7 @@ pub struct PlexAccount {
 }
 
 /// Verified profile returned by the link flow.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PlexProfile {
     /// Plex uuid; the provider uid.
     pub uuid: String,
@@ -90,6 +90,19 @@ pub struct PlexProfile {
     pub auth_token: String,
     /// Server-scoped token for the configured Plex server.
     pub server_access_token: String,
+}
+
+impl std::fmt::Debug for PlexProfile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlexProfile")
+            .field("uuid", &self.uuid)
+            .field("email", &self.email)
+            .field("display_name", &self.display_name)
+            .field("thumb", &self.thumb)
+            .field("auth_token", &"[REDACTED]")
+            .field("server_access_token", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// Reads the admin's configured Plex server's machine id. A trait because
@@ -140,7 +153,7 @@ pub enum PlexStartDenied {
 }
 
 /// A started PIN: what the browser gets back, once.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PlexStart {
     /// PIN id to poll.
     pub pin_id: i64,
@@ -150,9 +163,19 @@ pub struct PlexStart {
     pub pin_secret: String,
 }
 
+impl std::fmt::Debug for PlexStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlexStart")
+            .field("pin_id", &self.pin_id)
+            .field("authorize_url", &self.authorize_url)
+            .field("pin_secret", &"[REDACTED]")
+            .finish()
+    }
+}
+
 /// Who is polling: the PIN, its secret, and the signed-in user (link and
 /// connect only).
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct PinClaim<'a> {
     /// PIN id from the start.
     pub pin_id: i64,
@@ -162,12 +185,32 @@ pub struct PinClaim<'a> {
     pub user_id: Option<&'a str>,
 }
 
-#[derive(Debug)]
+impl std::fmt::Debug for PinClaim<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PinClaim")
+            .field("pin_id", &self.pin_id)
+            .field("pin_secret", &"[REDACTED]")
+            .field("user_id", &self.user_id)
+            .finish()
+    }
+}
+
 struct PendingPin {
     purpose: PlexPurpose,
     secret_hash: String,
     user_id: Option<String>,
     started: Instant,
+}
+
+impl std::fmt::Debug for PendingPin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingPin")
+            .field("purpose", &self.purpose)
+            .field("secret_hash", &"[REDACTED]")
+            .field("user_id", &self.user_id)
+            .field("started", &self.started)
+            .finish()
+    }
 }
 
 /// In-memory records of started PINs. A restart drops them; the user

@@ -1211,6 +1211,16 @@ impl LibraryCore {
     }
 }
 
+/// Trusted proxy and stated public-address config for building MusicBrainz
+/// contribution callback URLs without trusting caller-controlled headers.
+#[derive(Clone)]
+pub struct ContribOrigin {
+    /// Proxies whose `X-Forwarded-Host` and `X-Forwarded-Proto` headers are trusted.
+    pub trusted_proxies: droppedneedle_kernel::config::TrustedProxies,
+    /// Admin-stated public addresses for upgrading TLS-terminating proxies.
+    pub stated: droppedneedle_auth::session::stated::StatedAddresses,
+}
+
 /// Everything `create_app` needs to mount the library engine, built once.
 #[derive(Clone)]
 pub struct LibrarySetup {
@@ -1240,6 +1250,8 @@ pub struct LibrarySetup {
     pub identify: Arc<IdentifyService>,
     /// Contribution service.
     pub contrib: Arc<ContributionService>,
+    /// Origin config for MusicBrainz contribution callbacks.
+    pub contrib_origin: ContribOrigin,
     /// Contribution verification worker.
     pub contrib_worker: Arc<VerificationWorker>,
     /// Publish cell (empty until a usable root exists).
@@ -1500,6 +1512,12 @@ impl LibrarySetup {
             identify_store,
             identify,
             contrib,
+            contrib_origin: ContribOrigin {
+                trusted_proxies: platform.config.trusted_proxies.clone(),
+                stated: droppedneedle_auth::session::stated::StatedAddresses::new(
+                    platform.settings.live(),
+                ),
+            },
             contrib_worker,
             publish: core.publish.clone(),
             placement: core.placement.clone(),
@@ -1545,6 +1563,7 @@ pub struct LibraryServices {
     pub management: Management,
     pub mutations: Mutations,
     pub contrib: Arc<ContributionService>,
+    pub contrib_origin: ContribOrigin,
     pub loudness: Loudness,
     pub sound: SoundAnalysis,
 }
@@ -1570,6 +1589,7 @@ impl LibraryServices {
             management: Management::new(setup),
             mutations: Mutations::new(setup),
             contrib: setup.contrib.clone(),
+            contrib_origin: setup.contrib_origin.clone(),
             loudness: setup.loudness.clone(),
             sound: setup.sound.clone(),
             scans: setup.scans.clone(),
@@ -1667,6 +1687,7 @@ substate!(
     management: Management,
     mutations: Mutations,
     contrib: Arc<ContributionService>,
+    contrib_origin: ContribOrigin,
     loudness: Loudness,
     sound: SoundAnalysis,
 );

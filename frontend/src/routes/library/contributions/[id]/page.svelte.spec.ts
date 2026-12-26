@@ -210,4 +210,90 @@ describe('library contribution page', () => {
 		expect(api.calls('GET /api/v3/library/contributions/{id}')).toHaveLength(1);
 		expect(invalidateSpy).not.toHaveBeenCalled();
 	});
+
+	it('omits non-http(s) Discogs links in source, comparison, and search results', async () => {
+		const unsafeSelected = makeContribution({
+			id: 'contribution-unsafe-discogs',
+			source_selection: {
+				schema_version: 1,
+				sources: [
+					{
+						provider: 'discogs',
+						entity_type: 'release',
+						external_id: '12345',
+						canonical_url: 'javascript:alert(1)',
+						fetched_at: 1_700_000_000
+					}
+				],
+				alignments: []
+			},
+			discogs_source: {
+				expired: false,
+				expires_at: null,
+				release: {
+					release_id: '12345',
+					master_id: null,
+					canonical_release_url: 'javascript:alert(2)',
+					canonical_master_url: null,
+					title: 'Discogs Pressing',
+					artist_name: 'Signal Path',
+					artists: [],
+					released_date: '2024',
+					year: 2024,
+					country: 'UK',
+					labels: [],
+					barcode: null,
+					identifiers: [],
+					formats: [],
+					media: [],
+					source_fetched_at: 1_700_000_000
+				}
+			}
+		});
+		fakeApi({ 'GET /api/v3/library/contributions/{id}': unsafeSelected });
+
+		const first = await renderWithQuery(ContributionPage, {
+			data: { contributionId: unsafeSelected.id, user: null }
+		});
+		await expect.element(page.getByRole('heading', { name: 'Discogs Pressing' })).toBeVisible();
+		await expect
+			.element(page.getByRole('heading', { name: 'Compare edition metadata' }))
+			.toBeVisible();
+		await expect
+			.element(page.getByRole('link', { name: /Data provided by Discogs/i }))
+			.not.toBeInTheDocument();
+		await first.unmount();
+
+		const searchContribution = makeContribution({ id: 'contribution-unsafe-search' });
+		fakeApi({
+			'GET /api/v3/library/contributions/{id}': searchContribution,
+			'POST /api/v3/library/contributions/{id}/discogs/search': {
+				results: [
+					{
+						release_id: '999',
+						title: 'Unsafe Candidate',
+						artist_name: 'Signal Path',
+						canonical_url: 'javascript:alert(3)',
+						year: 2024,
+						country: 'UK',
+						label: null,
+						catalogue_number: null,
+						format_summary: null,
+						track_count: 1,
+						master_id: null,
+						fetched_at: 1_700_000_000
+					}
+				]
+			}
+		});
+		await renderWithQuery(ContributionPage, {
+			data: { contributionId: searchContribution.id, user: null }
+		});
+		await page.getByRole('textbox', { name: 'Discogs release' }).fill('Unsafe Candidate');
+		await page.getByRole('button', { name: 'Search', exact: true }).click();
+		await expect.element(page.getByText('Unsafe Candidate')).toBeVisible();
+		await expect
+			.element(page.getByRole('link', { name: /Data provided by Discogs/i }))
+			.not.toBeInTheDocument();
+	});
 });

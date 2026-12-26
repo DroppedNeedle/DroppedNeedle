@@ -470,7 +470,7 @@ pub struct ScrobblePreferencesUpdate {
 /// ListenBrainz connect request. The username is required: it drives every
 /// per-user read, and without it a "connected" account yields silently
 /// empty discovery.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ListenBrainzConnectRequest {
     /// User token.
     pub user_token: String,
@@ -486,6 +486,17 @@ pub struct ListenBrainzConnectRequest {
     /// Off by default so linking only scrobbles until the person opts in.
     #[serde(default)]
     pub import_history: bool,
+}
+
+impl std::fmt::Debug for ListenBrainzConnectRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ListenBrainzConnectRequest")
+            .field("user_token", &"[REDACTED]")
+            .field("username", &self.username)
+            .field("replace_history", &self.replace_history)
+            .field("import_history", &self.import_history)
+            .finish()
+    }
 }
 
 /// Why a scrobble service needs attention or is waiting.
