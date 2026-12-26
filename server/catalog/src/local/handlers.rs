@@ -18,8 +18,8 @@ use super::models::{
     LibraryAlbumStatus, LibraryMembershipRequest, LibraryMembershipResponse, ListPageQuery,
     LyricsView, PageQuery, PlayStatsQuery, RecentQuery, ResolveTracksRequest,
     ResolveTracksResponse, ServerPlaysQuery, StatsView, SuggestionsQuery, SuggestionsResponse,
-    TrackCopies, TrackListPage, TrackPage, TrackQuery, UnlinkedCopies, UnlinkedCopiesQuery,
-    ViewQuery,
+    TrackCopies, TrackListPage, TrackPage, TrackQuery, TrackView, UnlinkedCopies,
+    UnlinkedCopiesQuery, ViewQuery,
 };
 use super::services;
 use super::view::LibraryView;
@@ -212,6 +212,29 @@ pub async fn list_album_copies(
     Path(id): Path<String>,
 ) -> Result<Json<AlbumPage>, ApiError> {
     services::album_copies(&deps, &LibraryView::mine(&caller), &id)
+        .await
+        .map(Json)
+        .map_err(ApiError::from)
+}
+
+/// One playable track, as the track list answers it.
+#[utoipa::path(
+    get,
+    tag = "library",
+    path = "/api/v3/library/tracks/{id}",
+    params(("id" = String, Path, description = "Local track id")),
+    responses(
+        (status = 200, description = "The track", body = TrackView),
+        (status = 401, description = "Not authenticated"),
+        (status = 404, description = "Unknown track id"),
+    )
+)]
+pub async fn get_track(
+    State(deps): State<LibraryDeps>,
+    User(caller): User,
+    Path(id): Path<String>,
+) -> Result<Json<TrackView>, ApiError> {
+    services::track(&deps, &LibraryView::mine(&caller), &id)
         .await
         .map(Json)
         .map_err(ApiError::from)

@@ -12,7 +12,7 @@ use crate::local::models::{
     LyricAgentRole, LyricAgentView, LyricCueLineView, LyricLayerKind, LyricLayerView, LyricLine,
     LyricWordView, LyricsView, RecentQuery, ResolveTracksRequest, ResolveTracksResponse,
     ResolvedTrack, StatsView, SuggestionReason, SuggestionTrack, SuggestionsQuery,
-    SuggestionsResponse, TrackListPage, TrackQuery,
+    SuggestionsResponse, TrackListPage, TrackQuery, TrackView,
 };
 use crate::local::rules::TrackRuleGroup;
 use crate::local::rules::list::smart_page_start;
@@ -816,6 +816,22 @@ pub async fn album_status(
         track_count: tracks.len() as u64,
         tracks,
     })
+}
+
+/// The track `id` names now, over an alias. Unknown and unplayable tracks
+/// are 404.
+pub async fn track(
+    deps: &LibraryDeps,
+    view: &LibraryView,
+    id: &str,
+) -> Result<TrackView, LibraryFailure> {
+    let Some(record) = deps.catalog.get_track(id).await? else {
+        return Err(LibraryFailure::NotFound);
+    };
+    track_views(deps, view, vec![record])
+        .await?
+        .pop()
+        .ok_or(LibraryFailure::NotFound)
 }
 
 /// Resolve track positions (album id, disc, track) to playable local

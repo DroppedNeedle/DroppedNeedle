@@ -19,6 +19,7 @@
 	import { queueDjLabel, queueDjModeChoice } from '$lib/features/player/state/queueDjMode.svelte';
 	import { scrobbleManager } from '$lib/features/player/state/scrobble.svelte';
 	import SignalPathBadge from '$lib/features/player/components/SignalPathBadge.svelte';
+	import PlayerGenre from '$lib/features/player/components/PlayerGenre.svelte';
 	import PlayerStationBar from '$lib/features/player/components/PlayerStationBar.svelte';
 	import PlayerTrackMarks from '$lib/features/player/components/PlayerTrackMarks.svelte';
 	import DeckPlate from '$lib/features/library/components/local/DeckPlate.svelte';
@@ -466,6 +467,7 @@
 										compact
 										side="below"
 									/>
+									<PlayerGenre />
 									{#if scrobbleManager.enabled && scrobbleManager.status !== 'idle'}
 										<div class="tooltip tooltip-top" data-tip={scrobbleManager.tooltip}>
 											{#if scrobbleManager.status === 'scrobbled'}

@@ -45,6 +45,7 @@
 	import { toastStore } from '$lib/stores/toast';
 	import { deckSampler } from '$lib/features/discover/state/deckSampler.svelte';
 	import FoundOnDiscover from '$lib/features/discover/components/FoundOnDiscover.svelte';
+	import GenreLinks from '$lib/features/genre/components/GenreLinks.svelte';
 	import EditionPlate from '$lib/features/library/components/edition/EditionPlate.svelte';
 	import NoFilesBadge from '$lib/features/library/components/NoFilesBadge.svelte';
 	import {
@@ -135,6 +136,8 @@
 		laterPending?: boolean;
 		/** The formats the files are in, e.g. "FLAC". */
 		formats?: string | null;
+		/** The genres its files are tagged with. */
+		genres?: string[];
 		/** Probed audio spec segments (format, bit depth / sample rate, LUFS, DR) for local copies. */
 		techReceiptParts?: string[];
 		/** Compact album mastering integrity status (`corrupt | suspect | padded | verified`). */
@@ -196,6 +199,7 @@
 		onlater,
 		laterPending = false,
 		formats = null,
+		genres = [],
 		techReceiptParts = [],
 		integrityStatus = null,
 		oncopydrlog,
@@ -488,6 +492,10 @@
 		{#if formats && techReceiptParts.length === 0}
 			<span class="text-muted" aria-hidden="true">•</span>
 			<span>{formats}</span>
+		{/if}
+		{#if genres.length > 0}
+			<span class="opacity-50" aria-hidden="true">•</span>
+			<GenreLinks {genres} />
 		{/if}
 		{#if onrate}
 			<span class="flex items-center">

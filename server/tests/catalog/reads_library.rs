@@ -360,6 +360,7 @@ const ROUTES: &[&str] = &[
     "/api/v3/library/artists/a1/gap",
     "/api/v3/library/tracks",
     "/api/v3/library/tracks/letters",
+    "/api/v3/library/tracks/t1",
     "/api/v3/library/tracks/t1/lyrics",
     "/api/v3/library/stats",
     "/api/v3/library/recently-added",
@@ -2428,6 +2429,9 @@ async fn copies_match_the_release_group_in_any_case() {
             })
             .collect();
         assert_eq!(found, want, "{asked}");
+        let (status, one) = get(app.clone(), &format!("/api/v3/library/tracks/{asked}")).await;
+        assert_eq!(status, StatusCode::OK, "{one}");
+        assert_eq!(one, body["copies"][0]["track"], "{asked}: one track alone");
     }
     for unverified in ["t2", "t4"] {
         let (status, body) = get(
@@ -2460,6 +2464,8 @@ async fn copies_match_the_release_group_in_any_case() {
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{unknown}: {body}");
+        let (status, _) = get(app.clone(), &format!("/api/v3/library/tracks/{unknown}")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{unknown}");
     }
     let (status, body) = get(app, "/api/v3/library/albums/al1/tracks").await;
     assert_eq!(status, StatusCode::OK, "{body}");

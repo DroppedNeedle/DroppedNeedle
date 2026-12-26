@@ -61,8 +61,11 @@ async fn set_download_access(rig: &CompatApp, who: &str) {
 async fn a_share_link_plays_only_its_songs_until_it_closes() {
     let rig = CompatApp::start("shares").await;
     let tina = rig.trusted_secret("tina").await;
-    let songs = call(&rig, "tina", &tina, "search3?query=&songCount=5").await;
-    let song = &songs["searchResult3"]["song"][0];
+    let songs = call(&rig, "tina", &tina, "search3?query=&songCount=50").await;
+    let song = songs["searchResult3"]["song"]
+        .as_array()
+        .and_then(|songs| songs.iter().find(|song| song["genre"].is_string()))
+        .expect("a song with a genre");
     let song_id = song["id"].as_str().expect("a song").to_owned();
     let album_id = song["albumId"].as_str().expect("its album").to_owned();
 
@@ -111,13 +114,20 @@ async fn a_share_link_plays_only_its_songs_until_it_closes() {
     assert_eq!(status, StatusCode::OK);
     let html = String::from_utf8(body).expect("html");
     assert!(html.contains("&lt;b&gt;hi&lt;/b&gt;"), "{html}");
-    // A chat app's link preview says it is one song; with no public address
-    // stated there is no full address for its cover.
+    // The page and a chat app's link preview say it is one song, and its
+    // genre; with no public address stated there is no full address for its
+    // cover.
+    let genre = song["genre"].as_str().expect("the song's genre");
+    let line = format!(
+        "<meta property=\"og:description\" content=\"Song \u{b7} {} \u{b7} {genre}\">",
+        song["artist"].as_str().expect("its artist"),
+    );
     assert!(
         html.contains("<meta property=\"og:type\" content=\"music.song\">")
-            && html.contains("<meta property=\"og:description\" content=\"Song \u{b7} ")
+            && html.contains(&line)
+            && html.contains(&format!("<p class=cap>Song \u{b7} {genre}</p>"))
             && !html.contains("og:image"),
-        "{html}"
+        "{line}: {html}"
     );
     assert!(!html.contains("<b>hi"), "{html}");
     // One inline script runs, allowed by its hash; with nothing for it to

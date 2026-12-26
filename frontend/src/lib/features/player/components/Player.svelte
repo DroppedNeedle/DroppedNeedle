@@ -50,6 +50,7 @@
 	import { scrobbleManager } from '$lib/features/player/state/scrobble.svelte';
 	import { skipByRating } from '$lib/features/player/state/skipByRating.svelte';
 	import SignalPathBadge from '$lib/features/player/components/SignalPathBadge.svelte';
+	import PlayerGenre from '$lib/features/player/components/PlayerGenre.svelte';
 	import PlayerSourcePill from '$lib/features/player/components/PlayerSourcePill.svelte';
 	import PlayerStationBar from '$lib/features/player/components/PlayerStationBar.svelte';
 	import PlayerTrackMarks from '$lib/features/player/components/PlayerTrackMarks.svelte';
@@ -607,6 +608,7 @@
 										compact
 										side="above"
 									/>
+									<PlayerGenre />
 									{#if scrobbleManager.enabled && scrobbleManager.status !== 'idle'}
 										<span class="inline-flex" title={scrobbleManager.tooltip}>
 											{#if scrobbleManager.status === 'scrobbled'}

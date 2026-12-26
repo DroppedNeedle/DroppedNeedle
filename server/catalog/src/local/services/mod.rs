@@ -17,7 +17,7 @@ pub use browse::{
 pub(crate) use tracks_and_stats::{LOSSLESS_FORMATS, list_smart_tracks};
 pub use tracks_and_stats::{
     album_format_counts, album_status, decades, genres, list_tracks, lyrics, membership,
-    recently_added, resolve_tracks, stats, suggestions, tier_for, track_letters,
+    recently_added, resolve_tracks, stats, suggestions, tier_for, track, track_letters,
 };
 pub use views::LibraryFailure;
 pub(super) use views::album_views_for;
