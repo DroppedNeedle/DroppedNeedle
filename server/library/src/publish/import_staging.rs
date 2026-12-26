@@ -54,6 +54,24 @@ pub(crate) fn staging_settled(
     Ok(!unsettled)
 }
 
+/// Content hashes (lower-case hex SHA-256) of files staged under `task_dir`
+/// that reached the library, once every publish from `task_dir` is settled;
+/// `None` while any write from `task_dir` still waits on recovery or attention.
+pub(crate) fn staging_placed_sources(
+    conn: &rusqlite::Connection,
+    task_dir: &str,
+) -> rusqlite::Result<Option<std::collections::HashSet<String>>> {
+    if !staging_settled(conn, task_dir)? {
+        return Ok(None);
+    }
+    let folder = format!("{task_dir}/");
+    let mut stmt = conn.prepare_cached(crate::publish::sql::STAGING_PLACED_SOURCES.text())?;
+    let hashes = stmt
+        .query_map([&folder], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<std::collections::HashSet<String>>>()?;
+    Ok(Some(hashes))
+}
+
 /// Whether a publish that took files from `task_dir` needs a person: it
 /// needs attention and nobody has closed it yet.
 pub(crate) fn staging_needs_attention(

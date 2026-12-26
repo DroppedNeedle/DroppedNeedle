@@ -177,6 +177,17 @@ pub enum ImportFailure {
     ReadOnlyTags(String),
 }
 
+/// Why reading the publish journal for an import's staging folder failed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum JournalReadError {
+    /// The database was too busy to answer; try again briefly.
+    #[error("publish journal busy: {0}")]
+    Busy(String),
+    /// The publish journal could not be read.
+    #[error("publish journal unreadable: {0}")]
+    Failed(String),
+}
+
 /// The library as the landing sees it. MusicBrainz is asked at the
 /// caller's `priority`: user priority when a person waits on the answer,
 /// background for the landing and other work nobody watches.
@@ -369,5 +380,5 @@ pub trait LandingLibrary: Send + Sync {
     fn placed_sources<'a>(
         &'a self,
         staging: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, String>>;
+    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, JournalReadError>>;
 }

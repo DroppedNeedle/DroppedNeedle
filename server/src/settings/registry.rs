@@ -14,6 +14,7 @@ use axum::{Json, extract::State};
 
 use super::models::VerifyConnectionResponse;
 use super::wiring::SettingsSetup;
+use droppedneedle_acquire::import_folder::site::Unusable;
 use droppedneedle_auth::{Admin, User};
 use droppedneedle_kernel::error::ApiError;
 use droppedneedle_kernel::extract::ValidJson;
@@ -88,6 +89,42 @@ async fn save_backups(settings: &SettingsSetup, body: Backups) -> JsonResult<Bac
                     reason: refusal.reason(),
                 }));
             }
+        }
+    }
+    save_plain(settings, body).await
+}
+
+/// Save the import folder section, rejecting any path overlapping a library
+/// folder, recycle bin, download folder, or app data folder.
+async fn save_import_folder(
+    settings: &SettingsSetup,
+    body: ImportFolder,
+) -> JsonResult<ImportFolder> {
+    body.validate()
+        .map_err(|error| ApiError::from(SettingsError::from_config(error)))?;
+    let configured = body.path.trim().to_owned();
+    if !configured.is_empty() {
+        let check = settings.import_folder_check().clone();
+        let checked = tokio::task::spawn_blocking(move || check.check_save(&configured))
+            .await
+            .map_err(|error| {
+                ApiError::internal(format_args!("import folder check failed: {error}"))
+            })?;
+        match checked {
+            Ok(()) => {}
+            Err(Unusable::Overlaps(kind, _)) => {
+                return Err(ApiError::from(SettingsError::InvalidField {
+                    field: "path".to_owned(),
+                    reason: format!("That folder is, holds or sits inside a {}.", kind.label()),
+                }));
+            }
+            Err(Unusable::SettingsUnreadable) => {
+                return Err(ApiError::from(SettingsError::InvalidField {
+                    field: "path".to_owned(),
+                    reason: "A setting this folder is checked against cannot be read; save that setting again first.".to_owned(),
+                }));
+            }
+            Err(_) => {}
         }
     }
     save_plain(settings, body).await
@@ -180,12 +217,15 @@ macro_rules! section_routes {
     (@caller user) => { User };
     (@wire plain $ty:ident) => { $ty };
     (@wire checked $ty:ident) => { $ty };
+    (@wire checked_import_folder $ty:ident) => { $ty };
     (@wire secret $ty:ident) => { Masked<$ty> };
     (@read plain $settings:ident) => { read_plain(&$settings) };
     (@read checked $settings:ident) => { read_plain(&$settings) };
+    (@read checked_import_folder $settings:ident) => { read_plain(&$settings) };
     (@read secret $settings:ident) => { read_secret(&$settings) };
     (@save plain $settings:ident $body:ident) => { save_plain(&$settings, $body).await };
     (@save checked $settings:ident $body:ident) => { save_backups(&$settings, $body).await };
+    (@save checked_import_folder $settings:ident $body:ident) => { save_import_folder(&$settings, $body).await };
     (@save secret $settings:ident $body:ident) => { save_secret(&$settings, $body).await };
 }
 
@@ -202,7 +242,7 @@ section_routes! {
         put put_watcher: "Save the filesystem poller knobs."
             => "Saved poller knobs";
     }
-    plain ImportFolder at "/api/v3/settings/library/import-folder", read admin, write admin {
+    checked_import_folder ImportFolder at "/api/v3/settings/library/import-folder", read admin, write admin {
         get get_import_folder: "Read the import folder setting."
             => "Import folder";
         put put_import_folder: "Save the import folder. Music copied there is imported, then\nremoved from it."

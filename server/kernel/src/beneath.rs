@@ -57,6 +57,47 @@ pub fn open_file_beneath(root: &Path, path: &Path, links: RootLinks) -> io::Resu
     Ok(file)
 }
 
+/// Unlink the regular file at `path`, which must lie strictly below `root`,
+/// without following any link along the way or unlinking a link, folder or
+/// special file at `path` itself. Blocking.
+pub fn unlink_beneath(root: &Path, path: &Path, links: RootLinks) -> io::Result<()> {
+    let (dir, name) = parent_beneath(root, path, links)?;
+    // SAFETY: an all-zero `stat` is a valid buffer for `fstatat` to fill.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `dir` is an open directory descriptor and `name` is a
+    // NUL-terminated string, both alive for the call.
+    let status = unsafe {
+        libc::fstatat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            &mut stat,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if status != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    match stat.st_mode & libc::S_IFMT {
+        libc::S_IFREG => {}
+        libc::S_IFLNK => return Err(io::Error::from_raw_os_error(libc::ELOOP)),
+        libc::S_IFDIR => return Err(io::Error::from_raw_os_error(libc::EISDIR)),
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not a regular file",
+            ));
+        }
+    }
+    // SAFETY: `dir` is an open directory descriptor and `name` is a
+    // NUL-terminated string, both alive for the call.
+    let status = unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 /// The opened folder holding `path`, which must lie strictly below `root`,
 /// and the name of `path` in it. Every folder on the way is opened as
 /// [`open_file_beneath`] opens them; the name itself is not touched, so a
@@ -197,6 +238,84 @@ mod tests {
                 read(&music, &cover, links).is_err(),
                 "a parent swapped for a link"
             );
+        }
+    }
+
+    #[test]
+    fn unlink_beneath_refuses_intermediate_and_leaf_symlinks() {
+        let scratch = crate::test_support::ScratchDir::new("beneath-unlink").expect("scratch");
+        let base = scratch.path().canonicalize().expect("scratch path");
+        let (root, outside) = (base.join("held"), base.join("outside"));
+        std::fs::create_dir_all(root.join("sub")).expect("sub");
+        std::fs::create_dir_all(outside.join("sub")).expect("outside sub");
+        let plain = root.join("sub/plain.flac");
+        std::fs::write(&plain, b"plain").expect("plain");
+        let ext_leaf = outside.join("leaf.flac");
+        let ext_inter = outside.join("sub/inter.flac");
+        std::fs::write(&ext_leaf, b"ext-leaf").expect("ext leaf");
+        std::fs::write(&ext_inter, b"ext-inter").expect("ext inter");
+
+        // Plain regular file unlinks cleanly; second unlink returns NotFound.
+        unlink_beneath(&root, &plain, RootLinks::Refuse).expect("plain unlink");
+        assert!(!plain.exists());
+        let missing = unlink_beneath(&root, &plain, RootLinks::Refuse).expect_err("missing");
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+
+        // RootLinks::Follow vs RootLinks::Refuse through a linked root.
+        let alias = base.join("alias");
+        std::os::unix::fs::symlink(&root, &alias).expect("alias");
+        let via_alias = alias.join("sub/via_alias.flac");
+        std::fs::write(root.join("sub/via_alias.flac"), b"a").expect("file");
+        let refused =
+            unlink_beneath(&alias, &via_alias, RootLinks::Refuse).expect_err("refuse alias");
+        assert!(met_a_link(&refused), "expected ELOOP, got {refused:?}");
+        assert!(root.join("sub/via_alias.flac").is_file());
+        unlink_beneath(&alias, &via_alias, RootLinks::Follow).expect("follow alias");
+        assert!(!root.join("sub/via_alias.flac").exists());
+
+        // Live leaf symlink and dangling leaf symlink are refused with ELOOP;
+        // neither the link nor any target is removed.
+        let live_link = root.join("live.flac");
+        std::os::unix::fs::symlink(&ext_leaf, &live_link).expect("live link");
+        let err = unlink_beneath(&root, &live_link, RootLinks::Follow).expect_err("live link");
+        assert!(met_a_link(&err), "expected ELOOP, got {err:?}");
+        assert!(std::fs::symlink_metadata(&live_link).is_ok());
+        assert_eq!(std::fs::read(&ext_leaf).expect("ext leaf"), b"ext-leaf");
+
+        let dangling_link = root.join("dangling.flac");
+        std::os::unix::fs::symlink(outside.join("missing.flac"), &dangling_link).expect("dangling");
+        let err =
+            unlink_beneath(&root, &dangling_link, RootLinks::Follow).expect_err("dangling link");
+        assert!(met_a_link(&err), "expected ELOOP, got {err:?}");
+        assert!(std::fs::symlink_metadata(&dangling_link).is_ok());
+
+        // Intermediate symlink is refused with ELOOP; external target untouched.
+        let inter_link = root.join("linked_sub");
+        std::os::unix::fs::symlink(outside.join("sub"), &inter_link).expect("inter link");
+        let err = unlink_beneath(&root, &inter_link.join("inter.flac"), RootLinks::Follow)
+            .expect_err("inter link");
+        assert!(met_a_link(&err), "expected ELOOP, got {err:?}");
+        assert_eq!(std::fs::read(&ext_inter).expect("ext inter"), b"ext-inter");
+
+        // Directory returns EISDIR; non-regular file (Unix socket), root itself,
+        // outside path, and `..` return InvalidInput.
+        let err = unlink_beneath(&root, &root.join("sub"), RootLinks::Follow).expect_err("dir");
+        assert_eq!(err.raw_os_error(), Some(libc::EISDIR));
+        assert!(root.join("sub").is_dir());
+
+        let sock = root.join("special.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&sock).expect("unix socket");
+        let err = unlink_beneath(&root, &sock, RootLinks::Follow).expect_err("socket refused");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(std::fs::symlink_metadata(&sock).is_ok());
+
+        for bad in [
+            root.clone(),
+            ext_leaf.clone(),
+            root.join("sub/../sub/other.flac"),
+        ] {
+            let err = unlink_beneath(&root, &bad, RootLinks::Follow).expect_err("bad path");
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{bad:?}");
         }
     }
 }

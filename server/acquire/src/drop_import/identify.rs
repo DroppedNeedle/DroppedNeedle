@@ -634,7 +634,8 @@ mod tests {
         fn placed_sources<'a>(
             &'a self,
             _staging: &'a str,
-        ) -> BoxFuture<'a, Result<Option<HashSet<String>>, String>> {
+        ) -> BoxFuture<'a, Result<Option<HashSet<String>>, crate::landing::ports::JournalReadError>>
+        {
             Box::pin(async { Ok(None) })
         }
     }

@@ -102,25 +102,36 @@ pub fn below(dir: &Path, path: &str) -> Option<PathBuf> {
     plain.then(|| dir.join(relative))
 }
 
-/// Remove one held copy below `dir`. True once the copy is gone: removed
-/// now, already absent, or named by a path that cannot be ours. A copy
-/// that could not be removed (no permission, a read error) answers false
-/// and is logged, and the caller keeps its row so the held list still
-/// shows it.
+/// Remove one held copy below `dir` without following any link along the way
+/// or unlinking a link, folder or special file. True once the copy is gone:
+/// removed now, already absent, or named by a path that cannot be ours. A
+/// copy that could not be removed (a link, no permission, a read error)
+/// answers false and is logged, and the caller keeps its row so the held list
+/// still shows it.
 pub(crate) async fn remove_copy(dir: &Path, path: &str) -> bool {
-    let folders = HeldFolders {
-        held: dir.to_path_buf(),
-        drop: dir.to_path_buf(),
-    };
-    let Some(path) = folders.locate(HeldRoot::Held, path) else {
+    let Some(joined) = below(dir, path) else {
         tracing::warn!(path, "held copy path refused");
         return true;
     };
-    match tokio::fs::remove_file(&path).await {
-        Ok(()) => true,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+    let root = dir.to_path_buf();
+    let rel = path.to_owned();
+    match tokio::task::spawn_blocking(move || {
+        droppedneedle_kernel::beneath::unlink_beneath(
+            &root,
+            &joined,
+            droppedneedle_kernel::beneath::RootLinks::Follow,
+        )
+    })
+    .await
+    {
+        Ok(Ok(())) => true,
+        Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Ok(Err(error)) => {
+            tracing::warn!(path = %rel, %error, "held copy not removed");
+            false
+        }
         Err(error) => {
-            tracing::warn!(path = %path.display(), %error, "held copy not removed");
+            tracing::warn!(path = %rel, %error, "held copy removal did not run");
             false
         }
     }

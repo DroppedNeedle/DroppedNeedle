@@ -30,6 +30,43 @@ pub fn is_audio(path: &Path) -> bool {
     droppedneedle_library::tags::format_for_path(path).is_ok()
 }
 
+/// Whether an archive entry is a safe non-hidden sidecar (artwork, cue, log,
+/// lyrics, playlist, booklet) unpacked alongside audio for library sidecar
+/// pattern filtering.
+pub(crate) fn is_archive_sidecar(path: &Path) -> bool {
+    let hidden = path.components().any(
+        |part| matches!(part, Component::Normal(name) if name.to_string_lossy().starts_with('.')),
+    );
+    if hidden {
+        return false;
+    }
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "jpg"
+                    | "jpeg"
+                    | "png"
+                    | "webp"
+                    | "gif"
+                    | "cue"
+                    | "log"
+                    | "lrc"
+                    | "ttml"
+                    | "m3u"
+                    | "m3u8"
+                    | "pls"
+                    | "pdf"
+                    | "txt"
+                    | "nfo"
+                    | "md5"
+                    | "sfv"
+                    | "accurip"
+            )
+        })
+}
+
 /// Whether an upload's file name is something a drop accepts: an archive
 /// or audio.
 pub fn accepted_upload(name: &str) -> bool {
@@ -359,7 +396,7 @@ fn unpack(
     let mut written: u64 = 0;
     for index in 0..zip.len() {
         let mut entry = zip.by_index(index).map_err(|_| corrupt())?;
-        if entry.is_dir() {
+        if entry.is_dir() || entry.is_symlink() {
             continue;
         }
         let raw = PathBuf::from(entry.name().map_err(|_| corrupt())?.as_ref());
@@ -367,7 +404,7 @@ fn unpack(
             || raw
                 .components()
                 .any(|part| !matches!(part, Component::Normal(_)));
-        if escapes || !is_audio(&raw) {
+        if escapes || (!is_audio(&raw) && !is_archive_sidecar(&raw)) {
             skipped += 1;
             continue;
         }

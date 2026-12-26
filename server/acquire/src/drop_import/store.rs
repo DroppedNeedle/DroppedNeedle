@@ -639,12 +639,37 @@ impl DropStore {
         .await
     }
 
-    /// A settled import-folder item is done with its files.
-    pub async fn clear_removals(&self, item_id: i64) -> Result<(), StoreError> {
+    /// Remove confirmed-settled paths from a settled import-folder item's
+    /// pending `staging_paths`, preserving any concurrent appends or paths
+    /// whose unlink transiently failed, then settle finished folder jobs.
+    pub async fn prune_removals(
+        &self,
+        item_id: i64,
+        confirmed: &[String],
+    ) -> Result<(), StoreError> {
+        if confirmed.is_empty() {
+            return Ok(());
+        }
+        let confirmed: std::collections::HashSet<String> = confirmed.iter().cloned().collect();
         let clock = self.db.clock().clone();
         self.db
-            .write_background("drop_import.clear_removals", move |tx| {
-                tx.execute(sql::CLEAR_REMOVALS.text(), params![item_id, clock.now_ms()])?;
+            .write_background("drop_import.prune_removals", move |tx| {
+                let row: Option<(DropItemStatus, String)> = tx
+                    .query_row(sql::ITEM_STATUS_AND_PATHS.text(), params![item_id], |row| {
+                        Ok((row.get(0)?, row.get(1)?))
+                    })
+                    .optional()?;
+                if let Some((status, raw)) = row
+                    && status != DropItemStatus::Processing
+                {
+                    let mut paths: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+                    paths.retain(|path| !confirmed.contains(path));
+                    let json = serde_json::to_string(&paths).unwrap_or_else(|_| "[]".to_owned());
+                    tx.execute(
+                        sql::SET_REMOVALS.text(),
+                        params![item_id, json, clock.now_ms()],
+                    )?;
+                }
                 tx.execute(sql::SETTLE_FOLDER_JOBS.text(), [])?;
                 Ok(())
             })

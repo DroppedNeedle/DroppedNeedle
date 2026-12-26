@@ -8759,7 +8759,13 @@ impl LandingLibrary for Shaky {
     fn placed_sources<'a>(
         &'a self,
         staging: &'a str,
-    ) -> BoxFuture<'a, Result<Option<std::collections::HashSet<String>>, String>> {
+    ) -> BoxFuture<
+        'a,
+        Result<
+            Option<std::collections::HashSet<String>>,
+            droppedneedle_acquire::landing::ports::JournalReadError,
+        >,
+    > {
         self.inner.placed_sources(staging)
     }
 
@@ -12362,7 +12368,13 @@ async fn pinned_equivalent_sibling_defers_on_unreadable_settings_and_holds_on_re
         fn placed_sources<'a>(
             &'a self,
             staging: &'a str,
-        ) -> BoxFuture<'a, Result<Option<std::collections::HashSet<String>>, String>> {
+        ) -> BoxFuture<
+            'a,
+            Result<
+                Option<std::collections::HashSet<String>>,
+                droppedneedle_acquire::landing::ports::JournalReadError,
+            >,
+        > {
             self.0.placed_sources(staging)
         }
     }
@@ -15361,5 +15373,380 @@ async fn unmeasured_vbr_not_wrong_track_measured_still_rejects() {
     assert!(
         untagged_unmeasured.single_from_parent.is_none(),
         "untagged unmeasured VBR must NOT pass proof4 without measured length: {untagged_unmeasured:?}"
+    );
+}
+
+/// Holding files re-checks `already_held_files` inside the write transaction:
+/// an entry currently in `placing` (being expired or discarded) is never trusted
+/// as durable, and a row deleted between the read-pool pre-check and the write
+/// transaction is copied and re-committed instead of returning `held == 1` with
+/// nothing on disk.
+#[tokio::test]
+async fn hold_rechecks_already_held_inside_write_tx() {
+    use droppedneedle_acquire::held::store::{
+        EntryOrigin, GroupKey, HeldRoot, HeldRows, NewEntry, NewFile,
+    };
+    use droppedneedle_acquire::landing::hold::{HoldItem, hold};
+    use droppedneedle_acquire::test_support::hold_before_write;
+
+    let (acquire, dir, _auth) = bare_acquire().await;
+    let downloads = dir.join("downloads").canonicalize().unwrap_or_else(|_| {
+        std::fs::create_dir_all(dir.join("downloads")).expect("downloads dir");
+        dir.join("downloads").canonicalize().expect("canonical")
+    });
+    let held_dir = dir.join("held-toctou");
+    std::fs::create_dir_all(&held_dir).expect("held dir");
+    let src = downloads.join("01.flac");
+    std::fs::write(&src, b"track-one-audio").expect("source file");
+
+    let entry = NewEntry {
+        user_id: Some("u-ada".to_owned()),
+        origin: EntryOrigin::Download,
+        key: GroupKey::Album(GOOD_GROUP.to_owned()),
+        release_group_mbid: Some(GOOD_GROUP.to_owned()),
+        recording_mbid: None,
+        drop_item_id: None,
+        artist_name: Some("Portishead".to_owned()),
+        album_title: Some("Dummy".to_owned()),
+    };
+    let make_file =
+        |name: &str| NewFile::new(HeldRoot::Held, name, Reason::TagMismatch, "soulseek");
+
+    // 1. Existing held row in a `placing` entry (mid-discard / mid-expire) must
+    //    never be counted as durable: `hold()` must return 0 so sources stay safe.
+    let seeded_entry = entry.clone();
+    let seeded_file = make_file("existing_01.flac");
+    let entry_id = acquire
+        .db
+        .write("test.seed_placing", move |tx| {
+            let rows = HeldRows::new(tx);
+            let (entry_id, _) = rows.hold(&seeded_entry, &[seeded_file], 1_000)?;
+            tx.execute(
+                "UPDATE acquire_held_entries SET state = 'placing' WHERE id = ?1",
+                [entry_id],
+            )?;
+            Ok(entry_id)
+        })
+        .await
+        .expect("seed placing entry");
+
+    let mut item_for_placing = make_file("01.flac");
+    item_for_placing.original_name = "existing_01.flac".to_owned();
+    let held_during_placing = hold(
+        &acquire.db,
+        &held_dir,
+        std::slice::from_ref(&downloads),
+        &entry,
+        vec![HoldItem {
+            source: src.clone(),
+            file: item_for_placing.clone(),
+        }],
+    )
+    .await;
+    assert_eq!(
+        held_during_placing, 0,
+        "an entry in state='placing' must never count existing SAME_FILE hits as durable"
+    );
+
+    // 2. Deterministic vanish between read-pool pre-check and Pass 0 write tx:
+    //    return entry to `held`, delete the held row inside `before_write` right
+    //    after `downloads.held_known` reads `[true]`, and verify Pass 0 detects
+    //    the vanish and completes the bounded 1-retry copy & commit.
+    acquire
+        .db
+        .write("test.reopen_entry", move |tx| {
+            tx.execute(
+                "UPDATE acquire_held_entries SET state = 'held' WHERE id = ?1",
+                [entry_id],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("reopen entry");
+
+    let db_delete = acquire.db.clone();
+    let held_after_vanish = hold_before_write(
+        &acquire.db,
+        &held_dir,
+        std::slice::from_ref(&downloads),
+        &entry,
+        vec![HoldItem {
+            source: src.clone(),
+            file: item_for_placing.clone(),
+        }],
+        move || async move {
+            db_delete
+                .write("test.vanish_before_write", move |tx| {
+                    tx.execute(
+                        "UPDATE acquire_held_files SET state = 'discarded', resolved_at = 2000 \
+                         WHERE entry_id = ?1",
+                        [entry_id],
+                    )?;
+                    tx.execute(
+                        "UPDATE acquire_held_entries SET state = 'resolved', resolved_at = 2000 \
+                         WHERE id = ?1",
+                        [entry_id],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .expect("discard commits between read and write");
+        },
+    )
+    .await;
+
+    assert_eq!(
+        held_after_vanish, 1,
+        "hold must recover via bounded 1-retry"
+    );
+    let live_paths: Vec<String> = acquire.db.db().column(
+        "SELECT f.path FROM acquire_held_files f \
+         JOIN acquire_held_entries e ON e.id = f.entry_id \
+         WHERE f.state = 'held' AND e.state IN ('held', 'placing')",
+        [],
+    );
+    assert_eq!(
+        live_paths.len(),
+        1,
+        "a durable held file row must exist after the bounded retry: {live_paths:?}"
+    );
+    assert!(
+        held_dir.join(&live_paths[0]).is_file(),
+        "the re-copied held file must exist on disk at {}",
+        live_paths[0]
+    );
+
+    // 2b. Expiry boundary when `copied_files` is empty: a non-expired entry's
+    //     expiry is left untouched (zero extra WAL writes), while an entry that
+    //     has reached `expires_at <= now` is extended inside Pass 0 so
+    //     `expire_due` cannot prune it immediately after `hold` returns `1`.
+    let live_entry_id: i64 = acquire.db.db().one(
+        "SELECT id FROM acquire_held_entries WHERE state = 'held'",
+        [],
+    );
+    let initial_expiry: i64 = acquire.db.db().one(
+        "SELECT expires_at FROM acquire_held_entries WHERE id = ?1",
+        [live_entry_id],
+    );
+    let confirmed_non_expired = hold(
+        &acquire.db,
+        &held_dir,
+        std::slice::from_ref(&downloads),
+        &entry,
+        vec![HoldItem {
+            source: src.clone(),
+            file: item_for_placing.clone(),
+        }],
+    )
+    .await;
+    assert_eq!(confirmed_non_expired, 1);
+    let after_non_expired: i64 = acquire.db.db().one(
+        "SELECT expires_at FROM acquire_held_entries WHERE id = ?1",
+        [live_entry_id],
+    );
+    assert_eq!(
+        after_non_expired, initial_expiry,
+        "non-expired confirmation must not rewrite expires_at"
+    );
+
+    let now_ms = acquire.db.clock().now_ms();
+    acquire
+        .db
+        .write("test.at_expiry_boundary", move |tx| {
+            tx.execute(
+                "UPDATE acquire_held_entries SET expires_at = ?2 WHERE id = ?1",
+                rusqlite::params![live_entry_id, now_ms],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("set entry at expiry boundary");
+    let confirmed_at_expiry = hold(
+        &acquire.db,
+        &held_dir,
+        std::slice::from_ref(&downloads),
+        &entry,
+        vec![HoldItem {
+            source: src.clone(),
+            file: item_for_placing.clone(),
+        }],
+    )
+    .await;
+    assert_eq!(confirmed_at_expiry, 1);
+    let extended_expiry: i64 = acquire.db.db().one(
+        "SELECT expires_at FROM acquire_held_entries WHERE id = ?1",
+        [live_entry_id],
+    );
+    assert!(
+        extended_expiry > now_ms,
+        "confirmation at expires_at <= now must extend expiry ({extended_expiry} vs {now_ms})"
+    );
+
+    // 3. Vanish between read & write when the source is also gone on retry:
+    //    bounded retry fails to copy and returns 0 (`unheld == 1`) so callers
+    //    preserve source files rather than deleting them.
+    let db_delete2 = acquire.db.clone();
+    let src_to_remove = src.clone();
+    let held_when_retry_cannot_copy = hold_before_write(
+        &acquire.db,
+        &held_dir,
+        std::slice::from_ref(&downloads),
+        &entry,
+        vec![HoldItem {
+            source: src,
+            file: item_for_placing,
+        }],
+        move || async move {
+            db_delete2
+                .write("test.vanish_and_lose_source", |tx| {
+                    tx.execute(
+                        "UPDATE acquire_held_files SET state = 'discarded', resolved_at = 3000 \
+                         WHERE state = 'held'",
+                        [],
+                    )?;
+                    tx.execute(
+                        "UPDATE acquire_held_entries SET state = 'resolved', resolved_at = 3000 \
+                         WHERE state IN ('held', 'placing')",
+                        [],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .expect("discard second entry");
+            std::fs::remove_file(&src_to_remove).expect("remove source before retry copy");
+        },
+    )
+    .await;
+    assert_eq!(
+        held_when_retry_cannot_copy, 0,
+        "failed retry copy must be excluded from returned held count"
+    );
+}
+
+/// An import folder overlapping a download client's folder in either direction
+/// (nested inside OR holding it) is refused by its own guard and must never be
+/// placed in `skipped` where it would drop every download there.
+#[tokio::test]
+async fn nested_refused_import_folder_never_skips_downloads() {
+    use droppedneedle_kernel::runtime_config::sections::ImportFolder;
+
+    let (acquire, dir, _auth) = bare_acquire().await;
+    let mount = dir.join("downloads");
+    let file = land_file(
+        &mount.join("music").join("job"),
+        "01.flac",
+        "flac_full_01.flac",
+        "Mysterons",
+        1,
+    );
+    for (case, import_dir) in [("inside", mount.join("music")), ("holding", dir.clone())] {
+        let settings = dir.join(format!("settings-import-{case}"));
+        std::fs::create_dir_all(&settings).expect("settings dir");
+        let store =
+            droppedneedle_acquire::test_support::scratch_settings(&settings).expect("settings");
+        store
+            .save_blocking(ImportFolder {
+                path: import_dir.to_string_lossy().into_owned(),
+            })
+            .expect("import folder saves");
+        let landing = droppedneedle_acquire::landing::LandingService::new(
+            acquire.journal.clone(),
+            acquire.landing.library().clone(),
+            store.live(),
+            dir.join("held"),
+            store.live(),
+            store.live(),
+        );
+        let task_id = format!("t-import-overlap-{case}");
+        let task = new_task(&task_id, GOOD_GROUP);
+        acquire
+            .journal
+            .run("test.seed", move |store| store.insert_task(&task, 1.0))
+            .await
+            .expect("task");
+        let task = acquire.journal.read_task(&task_id).await.unwrap().unwrap();
+        let landed = Landed {
+            mounts: vec![mount.clone().into()],
+            files: vec![Reported::path(file.clone())],
+        };
+        let LandingResult::Rejected(rejection) =
+            landing.land(&task, None, landed, false).await.result
+        else {
+            panic!("{case}: this rig's MusicBrainz is closed, so the landing stops");
+        };
+        assert_eq!(
+            rejection.code,
+            Reason::MusicbrainzUnavailable,
+            "{case}: overlapping import folder must never skip downloads (got {:?})",
+            rejection.code
+        );
+        assert!(file.exists(), "{case}");
+    }
+}
+
+/// `LibraryLanding::placed_sources` escapes non-alphanumeric staging names
+/// through `import_staging::staging_rel` (`safe_name`), matching committed rows
+/// and returning `Ok(None)` while an unsettled publish exists under that folder.
+#[tokio::test]
+async fn placed_sources_uses_safe_name_staging_rel() {
+    let rig = LandingRig::new().await;
+    let landing = LibraryLanding::new(&rig.library, every_priority(Arc::new(Releases(vec![]))));
+
+    let source_rel = format!(
+        "{}import/task_abc_1/00_01.flac",
+        droppedneedle_library::publish::HIDDEN_PREFIX
+    );
+    let sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    rig.db
+        .write("test.seed_publish_journal", move |tx| {
+            tx.execute(
+                "INSERT INTO library_publish_journal (id, bundle_id, kind, source_root, \
+                 source_rel, dest_root, dest_rel, staged, source_sha256, staged_sha256, \
+                 state, seq, commit_as) \
+                 VALUES ('j-1', 'b-1', 'audio', 'r1', ?1, 'r1', 'Artist/Album/01.flac', \
+                 'staged/01', ?2, ?2, 'cleaned', 0, 'imported')",
+                rusqlite::params![source_rel, sha],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("seed committed journal row");
+
+    let placed = landing
+        .placed_sources("task:abc/1")
+        .await
+        .expect("placed_sources succeeds");
+    assert_eq!(
+        placed.as_ref().map(|hashes| hashes.contains(sha)),
+        Some(true),
+        "placed_sources must escape 'task:abc/1' via safe_name() to match task_abc_1: {placed:?}"
+    );
+
+    let open_rel = format!(
+        "{}import/task_abc_1/01_02.flac",
+        droppedneedle_library::publish::HIDDEN_PREFIX
+    );
+    rig.db
+        .write("test.seed_open_journal", move |tx| {
+            tx.execute(
+                "INSERT INTO library_publish_journal (id, bundle_id, kind, source_root, \
+                 source_rel, dest_root, dest_rel, staged, source_sha256, staged_sha256, \
+                 state, seq, commit_as) \
+                 VALUES ('j-2', 'b-2', 'audio', 'r1', ?1, 'r1', 'Artist/Album/02.flac', \
+                 'staged/02', ?2, ?2, 'staged', 0, 'imported')",
+                rusqlite::params![open_rel, sha],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("seed unsettled journal row");
+
+    let unsettled = landing
+        .placed_sources("task:abc/1")
+        .await
+        .expect("placed_sources succeeds while unsettled");
+    assert_eq!(
+        unsettled, None,
+        "unsettled publish under safe_name folder must return Ok(None)"
     );
 }

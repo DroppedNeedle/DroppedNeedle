@@ -137,6 +137,12 @@ struct Rig {
 
 impl Rig {
     async fn new() -> Self {
+        Self::with_sources(Arc::new(FixedReleases::one(release()))).await
+    }
+
+    async fn with_sources(
+        sources: Arc<dyn droppedneedle_library::identify::sources::ReleaseSource>,
+    ) -> Self {
         let scratch = AcquireDb::scratch().expect("scratch db");
         let clock = Arc::new(ManualClock::at(1_800_000_000_000));
         let db = AcquireDb::new(scratch.db().clone(), clock.clone());
@@ -164,10 +170,7 @@ impl Rig {
             )
             .expect("root adds");
         let auth = AuthRig::on(&platform);
-        let port = Arc::new(LibraryLanding::new(
-            &library,
-            every_priority(Arc::new(FixedReleases::one(release()))),
-        ));
+        let port = Arc::new(LibraryLanding::new(&library, every_priority(sources)));
         let acquire = crate::common::bundles::acquire_landing_at(
             &auth.platform,
             auth.deps.clone(),
@@ -914,7 +917,8 @@ async fn play_never_streams_through_a_folder_swapped_for_a_link() {
         std::fs::read(&odd).expect("leftover")
     );
 
-    let answer = play().await.expect("the file is checked");
+    let original_bytes = std::fs::read(&odd).expect("leftover");
+    let answer = play().await.expect("the file is opened once");
     assert_eq!(answer.status(), StatusCode::OK);
 
     let elsewhere = ScratchDir::new("import-elsewhere");
@@ -929,8 +933,28 @@ async fn play_never_streams_through_a_folder_swapped_for_a_link() {
     std::os::unix::fs::symlink(elsewhere.join("Odds"), rig.import.join("Odds"))
         .expect("swapped for a link");
 
-    let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
-    assert!(body.is_err(), "the swapped folder is refused at the read");
+    // The response opened before the swap keeps streaming the original inode
+    // (never the swapped target's bytes).
+    let body = axum::body::to_bytes(answer.into_body(), usize::MAX)
+        .await
+        .expect("already-opened fd streams original bytes");
+    assert_eq!(
+        body, original_bytes,
+        "in-flight stream never reads symlink target"
+    );
+
+    // A new play request after the swap fails immediately with 404 NotFound.
+    {
+        use axum::response::IntoResponse as _;
+        let err = play()
+            .await
+            .expect_err("post-swap audio_handler must refuse the symlinked folder immediately");
+        assert_eq!(
+            err.into_response().status(),
+            StatusCode::NOT_FOUND,
+            "post-swap audio_handler must return 404 NotFound"
+        );
+    }
 }
 
 /// A leftover a person moves out of the import folder (into another
@@ -1053,4 +1077,713 @@ async fn vanished_check_keeps_siblings_links_claims_and_old_folders() {
     assert_eq!(after_switch.len(), 1, "old folder's leftover stays listed");
     assert_eq!(after_switch[0].id, entry_id);
     assert_eq!(after_switch[0].files.len(), 1);
+}
+
+/// Settling an import-folder entry preserves pending `staging_paths` removals,
+/// child-album disc subfolders keep their own sidecars, global library faults
+/// wait with zero leftovers, and passed-over albums report `Retrying` instead
+/// of `Watching`.
+#[tokio::test]
+async fn settle_preserves_pending_removals_and_global_fault_waits() {
+    use droppedneedle_acquire::import_folder::ImportFolders;
+    use droppedneedle_acquire::import_folder::walk;
+    use droppedneedle_acquire::landing::ports::{
+        ImportFailure, ImportReceipt, ImportRequest, JournalReadError, LandingLibrary,
+        LocalOnlyAlbum, OwnedCopy, OwnedTracks, VersionRow,
+    };
+    use droppedneedle_kernel::db::DbError;
+    use droppedneedle_library::identify::sources::{HeardFiles, ReleaseHit, SourceError};
+    use droppedneedle_providers::RequestPriority;
+    use futures_util::future::BoxFuture;
+    use std::collections::HashSet;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    // 1. `walk::sidecars` excludes child-album disc subfolders while keeping
+    //    pure sidecar folders (`Scans/booklet.jpg`).
+    {
+        let scratch = ScratchDir::new("walk-sidecars-child-disc");
+        let root: &Path = &scratch;
+        std::fs::create_dir_all(root.join("Parent/MultiDisc/CD1")).expect("multidisc");
+        std::fs::create_dir_all(root.join("Parent/Scans")).expect("scans");
+        std::fs::write(root.join("Parent/loose.flac"), b"audio").expect("loose");
+        std::fs::write(root.join("Parent/parent_cover.jpg"), b"parent").expect("parent cover");
+        std::fs::write(root.join("Parent/Scans/booklet.jpg"), b"booklet").expect("booklet");
+        std::fs::write(root.join("Parent/MultiDisc/cover.jpg"), b"child cover")
+            .expect("child cover");
+        std::fs::write(root.join("Parent/MultiDisc/CD1/01.flac"), b"child audio")
+            .expect("child audio");
+        std::fs::write(root.join("Parent/MultiDisc/CD1/rip.log"), b"child log").expect("child log");
+
+        let sidecars = walk::sidecars(root, "Parent");
+        let rels: Vec<&str> = sidecars.iter().map(|(_, rel)| rel.as_str()).collect();
+        assert_eq!(
+            rels,
+            vec!["Scans/booklet.jpg", "parent_cover.jpg"],
+            "child multi-disc album sidecars must not be stolen by parent loose tracks: {rels:?}"
+        );
+    }
+
+    // 2. `SETTLE_ITEM` must not wipe pending `staging_paths` when a leftover
+    //    entry resolves before `remove_imported` finishes.
+    {
+        let rig = Rig::new().await;
+        let _odd = leftover(&rig.import);
+        rig.pass_after_quiet().await;
+        let entry = rig
+            .acquire
+            .held
+            .list(&admin(), None, None, false)
+            .await
+            .expect("held list")
+            .into_iter()
+            .find(|entry| entry.origin == EntryOrigin::ImportFolder)
+            .expect("leftover listed");
+        let item_id = entry.drop_item_id.expect("drop item id");
+        rig.acquire
+            .db
+            .write("test.seed_pending_removal", move |tx| {
+                tx.execute(
+                    "UPDATE drop_import_items SET staging_paths = '[\"Odds/already_in.flac\"]' \
+                     WHERE id = ?1",
+                    [item_id],
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("seed pending removal");
+
+        rig.acquire
+            .held
+            .discard(&admin(), entry.id, None)
+            .await
+            .expect("discard resolves entry");
+
+        let staging_paths: String = rig.acquire.db.db().one(
+            "SELECT staging_paths FROM drop_import_items WHERE id = ?1",
+            rusqlite::params![item_id],
+        );
+        assert_eq!(
+            staging_paths, "[\"Odds/already_in.flac\"]",
+            "SETTLE_ITEM must preserve pending import-folder removals"
+        );
+    }
+
+    // 3. Global `LocalFault` (disk full) returns Err(TickError) with 0 leftovers,
+    //    `Busy` retries 3x briefly and returns Ok(()) with `Retrying`, and
+    //    `PassOver` reports `Retrying` instead of `Watching`.
+    enum ImportFault {
+        None,
+        DiskFull,
+        Busy,
+    }
+    struct FaultyLibrary {
+        inner: Arc<LibraryLanding>,
+        import_fault: ImportFault,
+        unsettled_placed: bool,
+        import_calls: AtomicUsize,
+    }
+    impl LandingLibrary for FaultyLibrary {
+        fn search<'a>(
+            &'a self,
+            title: &'a str,
+            artist: &'a str,
+            priority: RequestPriority,
+        ) -> BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>> {
+            self.inner.search(title, artist, priority)
+        }
+        fn release<'a>(
+            &'a self,
+            mbid: &'a str,
+            priority: RequestPriority,
+        ) -> BoxFuture<'a, Result<Option<Release>, SourceError>> {
+            self.inner.release(mbid, priority)
+        }
+        fn canonical_recording<'a>(
+            &'a self,
+            mbid: &'a str,
+            priority: RequestPriority,
+        ) -> BoxFuture<'a, Result<Option<String>, SourceError>> {
+            self.inner.canonical_recording(mbid, priority)
+        }
+        fn chosen_edition<'a>(
+            &'a self,
+            group: &'a str,
+        ) -> BoxFuture<'a, Result<Option<String>, DbError>> {
+            self.inner.chosen_edition(group)
+        }
+        fn owned<'a>(
+            &'a self,
+            group: &'a str,
+            album: Option<&'a str>,
+        ) -> BoxFuture<'a, OwnedTracks> {
+            self.inner.owned(group, album)
+        }
+        fn held_tier<'a>(
+            &'a self,
+            group: &'a str,
+            album: Option<&'a str>,
+        ) -> BoxFuture<'a, Option<String>> {
+            self.inner.held_tier(group, album)
+        }
+        fn owned_copies<'a>(
+            &'a self,
+            group: &'a str,
+            album: Option<&'a str>,
+            release: &'a str,
+            track: &'a str,
+            recording: &'a str,
+        ) -> BoxFuture<'a, Result<Vec<OwnedCopy>, DbError>> {
+            self.inner
+                .owned_copies(group, album, release, track, recording)
+        }
+        fn version_row<'a>(
+            &'a self,
+            track_id: &'a str,
+            planned: &'a droppedneedle_acquire::downloads::PlannedAlbum,
+            release: &'a Release,
+        ) -> BoxFuture<'a, Result<Option<VersionRow>, DbError>> {
+            self.inner.version_row(track_id, planned, release)
+        }
+        fn fingerprints(
+            &self,
+            files: Vec<(String, PathBuf)>,
+            priority: RequestPriority,
+        ) -> BoxFuture<'_, HeardFiles> {
+            self.inner.fingerprints(files, priority)
+        }
+        fn library_dirs(&self) -> Vec<PathBuf> {
+            self.inner.library_dirs()
+        }
+        fn import(
+            &self,
+            request: ImportRequest,
+        ) -> BoxFuture<'_, Result<ImportReceipt, ImportFailure>> {
+            self.import_calls.fetch_add(1, Ordering::SeqCst);
+            match self.import_fault {
+                ImportFault::DiskFull => Box::pin(async {
+                    Err(ImportFailure::LocalFault(
+                        "no space left on device".to_owned(),
+                    ))
+                }),
+                ImportFault::Busy => {
+                    Box::pin(async { Err(ImportFailure::Busy("database is locked".to_owned())) })
+                }
+                ImportFault::None => self.inner.import(request),
+            }
+        }
+        fn import_local(
+            &self,
+            request: ImportRequest,
+            local: LocalOnlyAlbum,
+        ) -> BoxFuture<'_, Result<ImportReceipt, ImportFailure>> {
+            self.import_calls.fetch_add(1, Ordering::SeqCst);
+            match self.import_fault {
+                ImportFault::DiskFull => Box::pin(async {
+                    Err(ImportFailure::LocalFault(
+                        "no space left on device".to_owned(),
+                    ))
+                }),
+                ImportFault::Busy => {
+                    Box::pin(async { Err(ImportFailure::Busy("database is locked".to_owned())) })
+                }
+                ImportFault::None => self.inner.import_local(request, local),
+            }
+        }
+        fn publish_settled<'a>(&'a self, task_id: &'a str) -> BoxFuture<'a, Result<bool, String>> {
+            self.inner.publish_settled(task_id)
+        }
+        fn placed_sources<'a>(
+            &'a self,
+            staging: &'a str,
+        ) -> BoxFuture<'a, Result<Option<HashSet<String>>, JournalReadError>> {
+            if self.unsettled_placed {
+                Box::pin(async { Ok(None) })
+            } else {
+                self.inner.placed_sources(staging)
+            }
+        }
+    }
+
+    // 3a. Global LocalFault waits with 0 leftovers.
+    {
+        let scratch = AcquireDb::scratch().expect("scratch db");
+        let clock = Arc::new(ManualClock::at(1_800_000_000_000));
+        let db = AcquireDb::new(scratch.db().clone(), clock.clone());
+        db.add_user("u-admin", "Ada", "admin").await.expect("admin");
+        let dir = scratch.path().parent().expect("scratch dir").to_path_buf();
+        let config = Arc::new(
+            ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
+                .expect("config"),
+        );
+        let platform = crate::common::TestPlatform::on(db.db(), &dir)
+            .clock(clock.clone())
+            .settings(config.clone())
+            .build()
+            .await;
+        let (library, _) = library_at(&platform);
+        let music = dir.join("music");
+        std::fs::create_dir_all(&music).expect("music root");
+        library
+            .scans
+            .add_root(
+                Some("music".to_owned()),
+                music.to_string_lossy().into_owned(),
+                EffectivePolicy::Automatic,
+            )
+            .expect("root adds");
+        let auth = AuthRig::on(&platform);
+        let inner = Arc::new(LibraryLanding::new(
+            &library,
+            every_priority(Arc::new(FixedReleases::one(release()))),
+        ));
+        let faulty = Arc::new(FaultyLibrary {
+            inner,
+            import_fault: ImportFault::DiskFull,
+            unsettled_placed: false,
+            import_calls: AtomicUsize::new(0),
+        });
+        let acquire = crate::common::bundles::acquire_landing_at(
+            &auth.platform,
+            auth.deps.clone(),
+            &library,
+            &crate::common::bundles::collections_at(&auth.platform).stores,
+            faulty,
+        );
+        let import = ScratchDir::new("import-folder-disk-full");
+        config
+            .save_blocking(ImportFolder {
+                path: import.to_string_lossy().into_owned(),
+            })
+            .expect("save import folder");
+        tagged(
+            &import.join("Portishead - Dummy/01 Mysterons.flac"),
+            "flac_full_01.flac",
+            "Dummy",
+            "Mysterons",
+            1,
+        );
+        let _ = acquire.import_folder.pass().await;
+        clock.advance(QUIET);
+        let outcome = acquire.import_folder.pass().await;
+        assert!(
+            outcome.is_err(),
+            "global disk-full LocalFault must end the pass as an error to back off"
+        );
+        let status = acquire.import_folder.status().await;
+        assert_eq!(status.state, ImportFolderState::Retrying);
+        assert_eq!(status.waiting, 1, "album stays queued");
+        let leftovers = acquire
+            .held
+            .list(&admin(), None, None, false)
+            .await
+            .expect("held list");
+        assert!(
+            leftovers.is_empty(),
+            "global disk-full fault must create zero held leftovers: {leftovers:?}"
+        );
+    }
+
+    // 3b. PassOver sets Retrying instead of Watching while waiting > 0.
+    {
+        let scratch = AcquireDb::scratch().expect("scratch db");
+        let clock = Arc::new(ManualClock::at(1_800_000_000_000));
+        let db = AcquireDb::new(scratch.db().clone(), clock.clone());
+        db.add_user("u-admin", "Ada", "admin").await.expect("admin");
+        let dir = scratch.path().parent().expect("scratch dir").to_path_buf();
+        let config = Arc::new(
+            ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
+                .expect("config"),
+        );
+        let platform = crate::common::TestPlatform::on(db.db(), &dir)
+            .clock(clock.clone())
+            .settings(config.clone())
+            .build()
+            .await;
+        let (library, _) = library_at(&platform);
+        let music = dir.join("music");
+        std::fs::create_dir_all(&music).expect("music root");
+        library
+            .scans
+            .add_root(
+                Some("music".to_owned()),
+                music.to_string_lossy().into_owned(),
+                EffectivePolicy::Automatic,
+            )
+            .expect("root adds");
+        let auth = AuthRig::on(&platform);
+        let inner = Arc::new(LibraryLanding::new(
+            &library,
+            every_priority(Arc::new(FixedReleases::one(release()))),
+        ));
+        let unsettled = Arc::new(FaultyLibrary {
+            inner,
+            import_fault: ImportFault::None,
+            unsettled_placed: true,
+            import_calls: AtomicUsize::new(0),
+        });
+        let acquire = crate::common::bundles::acquire_landing_at(
+            &auth.platform,
+            auth.deps.clone(),
+            &library,
+            &crate::common::bundles::collections_at(&auth.platform).stores,
+            unsettled,
+        );
+        let import = ScratchDir::new("import-folder-passover");
+        config
+            .save_blocking(ImportFolder {
+                path: import.to_string_lossy().into_owned(),
+            })
+            .expect("save import folder");
+        tagged(
+            &import.join("Portishead - Dummy/01 Mysterons.flac"),
+            "flac_full_01.flac",
+            "Dummy",
+            "Mysterons",
+            1,
+        );
+        let _ = acquire.import_folder.pass().await;
+        clock.advance(QUIET);
+        let outcome = acquire.import_folder.pass().await;
+        assert!(outcome.is_ok(), "PassOver ends pass cleanly: {outcome:?}");
+        let status = acquire.import_folder.status().await;
+        assert_eq!(status.waiting, 1, "passed-over album still waits");
+        assert_eq!(
+            status.state,
+            ImportFolderState::Retrying,
+            "passed-over album must report Retrying, not Watching"
+        );
+    }
+
+    // 3c. Transient DB busy retries 3x briefly inside one pass (4 total tries)
+    //     then returns Ok(()) with `Retrying` instead of 30-min outage backoff.
+    {
+        let scratch = AcquireDb::scratch().expect("scratch db");
+        let clock = Arc::new(ManualClock::at(1_800_000_000_000));
+        let db = AcquireDb::new(scratch.db().clone(), clock.clone());
+        db.add_user("u-admin", "Ada", "admin").await.expect("admin");
+        let dir = scratch.path().parent().expect("scratch dir").to_path_buf();
+        let config = Arc::new(
+            ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
+                .expect("config"),
+        );
+        let platform = crate::common::TestPlatform::on(db.db(), &dir)
+            .clock(clock.clone())
+            .settings(config.clone())
+            .build()
+            .await;
+        let (library, _) = library_at(&platform);
+        let music = dir.join("music");
+        std::fs::create_dir_all(&music).expect("music root");
+        library
+            .scans
+            .add_root(
+                Some("music".to_owned()),
+                music.to_string_lossy().into_owned(),
+                EffectivePolicy::Automatic,
+            )
+            .expect("root adds");
+        let auth = AuthRig::on(&platform);
+        let inner = Arc::new(LibraryLanding::new(
+            &library,
+            every_priority(Arc::new(FixedReleases::one(release()))),
+        ));
+        let busy_lib = Arc::new(FaultyLibrary {
+            inner,
+            import_fault: ImportFault::Busy,
+            unsettled_placed: false,
+            import_calls: AtomicUsize::new(0),
+        });
+        let acquire = crate::common::bundles::acquire_landing_at(
+            &auth.platform,
+            auth.deps.clone(),
+            &library,
+            &crate::common::bundles::collections_at(&auth.platform).stores,
+            busy_lib.clone(),
+        );
+        let site = Arc::new(droppedneedle_acquire::import_folder::site::ImportSite::new(
+            config.live(),
+            busy_lib.clone(),
+            Arc::new(|| Some(Vec::new())),
+            config.live(),
+            Vec::new(),
+        ));
+        let folders = ImportFolders::new(site, acquire.drops.clone(), busy_lib.clone());
+        let import = ScratchDir::new("import-folder-db-busy");
+        config
+            .save_blocking(ImportFolder {
+                path: import.to_string_lossy().into_owned(),
+            })
+            .expect("save import folder");
+        tagged(
+            &import.join("Portishead - Dummy/01 Mysterons.flac"),
+            "flac_full_01.flac",
+            "Dummy",
+            "Mysterons",
+            1,
+        );
+        let _ = droppedneedle_acquire::test_support::import_folder_pass_with_busy_gaps(
+            &folders,
+            &[Duration::ZERO; 3],
+        )
+        .await;
+        clock.advance(QUIET);
+        let outcome = droppedneedle_acquire::test_support::import_folder_pass_with_busy_gaps(
+            &folders,
+            &[Duration::ZERO; 3],
+        )
+        .await;
+        assert!(
+            outcome.is_ok(),
+            "transient DB busy must return Ok(()) after bounded retries instead of Err backoff: {outcome:?}"
+        );
+        assert_eq!(
+            busy_lib.import_calls.load(Ordering::SeqCst),
+            4,
+            "initial try + 3 short bounded retries"
+        );
+        let status = folders.status().await;
+        assert_eq!(status.state, ImportFolderState::Retrying);
+        assert_eq!(status.waiting, 1);
+    }
+
+    // 4. Held-list Import of an import-folder leftover carries sidecars and
+    //    preserves prior pending removals (append-not-overwrite).
+    {
+        let rig = Rig::new().await;
+        let album = rig.import.join("Portishead - Dummy");
+        tagged(
+            &album.join("01 Mysterons.flac"),
+            "flac_full_01.flac",
+            "Dummy",
+            "Mysterons",
+            1,
+        );
+        std::fs::write(album.join("cover.jpg"), b"held-import-cover").expect("cover");
+        // Occupy the destination so the first automatic pass holds the file paired.
+        let taken = rig.music.join("Portishead/Dummy/0101 Mysterons.flac");
+        std::fs::create_dir_all(taken.parent().expect("parent")).expect("dir");
+        std::fs::write(&taken, b"stray occupant").expect("occupant");
+        rig.pass_after_quiet().await;
+
+        let entry = rig
+            .acquire
+            .held
+            .list(&admin(), None, None, false)
+            .await
+            .expect("held list")
+            .into_iter()
+            .find(|entry| entry.origin == EntryOrigin::ImportFolder)
+            .expect("paired leftover listed");
+        let item_id = entry.drop_item_id.expect("drop item");
+        // Seed an earlier pending removal to prove held.import appends rather than clobbers.
+        rig.acquire
+            .db
+            .write("test.seed_prior_removal", move |tx| {
+                tx.execute(
+                    "UPDATE drop_import_items \
+                     SET staging_paths = '[\"Portishead - Dummy/prior_track.flac\"]' \
+                     WHERE id = ?1",
+                    [item_id],
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("seed prior removal");
+
+        // Free the destination and import from the held list.
+        std::fs::remove_file(&taken).expect("free dest");
+        let acted = rig
+            .acquire
+            .held
+            .import(&admin(), entry.id, None, "u-admin")
+            .await
+            .expect("held import succeeds");
+        assert_eq!(acted.imported, 1, "{acted:?}");
+        assert_eq!(
+            std::fs::read(rig.music.join("Portishead/Dummy/cover.jpg"))
+                .expect("held-list import carries cover.jpg sidecar"),
+            b"held-import-cover"
+        );
+        assert!(
+            !album.join("01 Mysterons.flac").exists(),
+            "imported audio leaves import folder"
+        );
+        assert!(
+            !album.join("cover.jpg").exists(),
+            "imported cover leaves import folder"
+        );
+        let remaining: String = rig.acquire.db.db().one(
+            "SELECT staging_paths FROM drop_import_items WHERE id = ?1",
+            rusqlite::params![item_id],
+        );
+        assert_eq!(
+            remaining, "[\"Portishead - Dummy/prior_track.flac\"]",
+            "held.import append + surgical prune_removals must preserve prior pending removals"
+        );
+    }
+
+    // 5. Claimed import-folder Match through `drop_import.record` merges
+    //    newly imported removals with prior pending `staging_paths` instead
+    //    of overwriting them, and the next pass prunes only confirmed removals.
+    {
+        use droppedneedle_library::identify::sources::{
+            Edition, EditionPage, EditionQuery, ReleaseHit, ReleaseSource, SourceError,
+        };
+        struct MatchableRelease(Release);
+        impl ReleaseSource for MatchableRelease {
+            fn search<'a>(
+                &'a self,
+                _title: &'a str,
+                _artist: &'a str,
+            ) -> futures_util::future::BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>>
+            {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+            fn release<'a>(
+                &'a self,
+                mbid: &'a str,
+            ) -> futures_util::future::BoxFuture<'a, Result<Option<Release>, SourceError>>
+            {
+                let found = self.0.answers_to(mbid).then(|| self.0.clone());
+                Box::pin(async move { Ok(found) })
+            }
+            fn canonical_recording<'a>(
+                &'a self,
+                _mbid: &'a str,
+            ) -> futures_util::future::BoxFuture<'a, Result<Option<String>, SourceError>>
+            {
+                Box::pin(async { Ok(None) })
+            }
+            fn search_editions<'a>(
+                &'a self,
+                query: &'a EditionQuery,
+            ) -> futures_util::future::BoxFuture<'a, Result<EditionPage, SourceError>> {
+                let matches = query
+                    .release_group_mbid
+                    .as_deref()
+                    .is_some_and(|group| group.eq_ignore_ascii_case(&self.0.release_group_id));
+                let items = if matches {
+                    vec![Edition {
+                        release_mbid: self.0.id.clone(),
+                        release_group_mbid: self.0.release_group_id.clone(),
+                        title: self.0.title.clone(),
+                        disc_count: 1,
+                        track_count: self.0.tracks.len() as u32,
+                        score: 100,
+                        ..Edition::default()
+                    }]
+                } else {
+                    Vec::new()
+                };
+                let total = items.len() as u64;
+                Box::pin(async move {
+                    Ok(EditionPage {
+                        items,
+                        total,
+                        offset: u64::from(query.offset),
+                    })
+                })
+            }
+        }
+        let rig = Rig::with_sources(Arc::new(MatchableRelease(release()))).await;
+        let odd_dir = rig.import.join("Mystery Folder");
+        tagged(
+            &odd_dir.join("01 Mysterons.flac"),
+            "flac_full_01.flac",
+            "Unrecognized Album",
+            "Mysterons",
+            1,
+        );
+        // Second track with a different album tag so local-only holds both for review.
+        tagged(
+            &odd_dir.join("02 Sour Times.flac"),
+            "flac_full_02.flac",
+            "Other Split Album",
+            "Sour Times",
+            2,
+        );
+        rig.pass_after_quiet().await;
+
+        let entry = rig
+            .acquire
+            .held
+            .list(&admin(), None, None, false)
+            .await
+            .expect("held list")
+            .into_iter()
+            .find(|entry| entry.origin == EntryOrigin::ImportFolder)
+            .expect("unmatched leftover listed");
+        let item_id = entry.drop_item_id.expect("drop item");
+        // Seed a prior pending removal on disk with bytes matching a library
+        // publish so we verify it survives `drop_import.record` and gets
+        // removed on the next `remove_imported` pass rather than orphaned.
+        std::fs::copy(
+            odd_dir.join("01 Mysterons.flac"),
+            odd_dir.join("prior_before_match.flac"),
+        )
+        .expect("prior pending file");
+        rig.acquire
+            .db
+            .write("test.seed_prior_match_removal", move |tx| {
+                tx.execute(
+                    "UPDATE drop_import_items \
+                     SET staging_paths = '[\"Mystery Folder/prior_before_match.flac\"]' \
+                     WHERE id = ?1",
+                    [item_id],
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("seed prior removal before match");
+
+        let matched = rig
+            .acquire
+            .held
+            .match_album(&admin(), entry.id, GROUP, None, "u-admin")
+            .await
+            .expect("claimed import-folder match succeeds");
+        assert!(matched.imported >= 1, "match imports tracks: {matched:?}");
+
+        let raw_after_match: String = rig.acquire.db.db().one(
+            "SELECT staging_paths FROM drop_import_items WHERE id = ?1",
+            rusqlite::params![item_id],
+        );
+        let merged_paths: Vec<String> =
+            serde_json::from_str(&raw_after_match).expect("valid staging_paths JSON");
+        assert!(
+            merged_paths
+                .iter()
+                .any(|p| p == "Mystery Folder/prior_before_match.flac"),
+            "drop_import.record must preserve prior pending removals: {merged_paths:?}"
+        );
+        assert!(
+            merged_paths
+                .iter()
+                .any(|p| p == "Mystery Folder/01 Mysterons.flac"),
+            "drop_import.record must append newly matched import removals: {merged_paths:?}"
+        );
+
+        // Next import-folder pass removes both the newly matched track and the
+        // preserved prior removal, then prunes all confirmed paths.
+        rig.pass().await;
+        assert!(
+            !odd_dir.join("01 Mysterons.flac").exists(),
+            "matched track removed from import folder once verified in library"
+        );
+        assert!(
+            !odd_dir.join("prior_before_match.flac").exists(),
+            "preserved prior removal is actually cleaned up on the next pass"
+        );
+        let raw_after_prune: String = rig.acquire.db.db().one(
+            "SELECT staging_paths FROM drop_import_items WHERE id = ?1",
+            rusqlite::params![item_id],
+        );
+        let after_prune: Vec<String> =
+            serde_json::from_str(&raw_after_prune).expect("valid pruned JSON");
+        assert!(
+            after_prune.is_empty(),
+            "all confirmed removals must be pruned: {after_prune:?}"
+        );
+    }
 }

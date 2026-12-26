@@ -31,7 +31,7 @@ use droppedneedle_kernel::error::ApiError;
 use droppedneedle_kernel::extract::{ValidJson, ValidQuery};
 use droppedneedle_kernel::mount::{Routes, routes};
 use droppedneedle_media::stream::engine::content_type_for_extension;
-use droppedneedle_media::stream::framing::{DirectSpan, file_range, range_header};
+use droppedneedle_media::stream::framing::{DirectSpan, open_file_range, range_header};
 use droppedneedle_media::stream::local_files::LocatedFile;
 
 /// What a person can do with one held file, besides listening and
@@ -57,14 +57,15 @@ pub enum HeldFileAction {
 }
 
 /// The actions one held file offers. A file paired with no track offers
-/// no import: picking the album (Match) is the way forward. Import, Retry
-/// and "Use this file" are offered exactly for the files bulk Import takes.
-fn actions_for(file: &HeldFile) -> Vec<HeldFileAction> {
+/// no import unless its entry retries as a local-only album: picking the
+/// album (Match) is the way forward. Import, Retry and "Use this file" are
+/// offered exactly for the files bulk Import takes.
+fn actions_for(entry: &Entry, file: &HeldFile) -> Vec<HeldFileAction> {
     let mut actions = Vec::new();
     match file.reason {
         Reason::AlbumVersionOnly => actions.push(HeldFileAction::GetFromAlbum),
         Reason::VersionLowerQuality => actions.push(HeldFileAction::UseThisVersion),
-        _ if !imports_in_bulk(file) => {}
+        _ if !imports_in_bulk(entry, file) => {}
         Reason::NoBetterThanYours => actions.push(HeldFileAction::UseThisFile),
         reason if is_retry(reason) => actions.push(HeldFileAction::Retry),
         _ => actions.push(HeldFileAction::Import),
@@ -132,11 +133,11 @@ pub struct HeldFileResponse {
     pub created_at: i64,
 }
 
-impl From<HeldFile> for HeldFileResponse {
-    fn from(file: HeldFile) -> Self {
+impl HeldFileResponse {
+    fn from_file(file: HeldFile, actions: Vec<HeldFileAction>) -> Self {
         let reason_text = reason_text(&file);
         Self {
-            actions: actions_for(&file),
+            actions,
             id: file.id,
             original_name: file.original_name,
             release_mbid: file.pairing.release_mbid,
@@ -197,7 +198,21 @@ pub struct HeldEntryResponse {
 
 impl From<Entry> for HeldEntryResponse {
     fn from(entry: Entry) -> Self {
-        let retries = entry.files.iter().any(retries_by_itself);
+        let retries = entry
+            .files
+            .iter()
+            .any(|file| retries_by_itself(&entry, file));
+        let actions: Vec<Vec<HeldFileAction>> = entry
+            .files
+            .iter()
+            .map(|file| actions_for(&entry, file))
+            .collect();
+        let files = entry
+            .files
+            .into_iter()
+            .zip(actions)
+            .map(|(file, actions)| HeldFileResponse::from_file(file, actions))
+            .collect();
         Self {
             next_retry_at: entry.retry_at.filter(|_| retries),
             check_album_id: None,
@@ -211,7 +226,7 @@ impl From<Entry> for HeldEntryResponse {
             album_title: entry.album_title,
             created_at: entry.created_at,
             expires_at: entry.expires_at,
-            files: entry.files.into_iter().map(Into::into).collect(),
+            files,
         }
     }
 }
@@ -679,13 +694,37 @@ pub async fn audio_handler(
     Path(file_id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let path = service
+    let (root, path) = service
         .audio_path(&viewer(&principal), id_of(&file_id)?)
         .await?;
-    let Ok(meta) = tokio::fs::metadata(&path).await else {
-        return Err(ApiError::from(RequestsError::NotFound));
+    let content_type = path
+        .extension()
+        .and_then(|ext| content_type_for_extension(&ext.to_string_lossy()))
+        .unwrap_or("application/octet-stream");
+    // Open once beneath the real base folder (`held`, `drop`, or import
+    // folder) without following any link below it; read length from the open
+    // fd and stream directly from that handle.
+    let located = LocatedFile {
+        root,
+        path,
+        links: RootLinks::Follow,
     };
-    let total = meta.len();
+    let opened = tokio::task::spawn_blocking(move || {
+        let opened = located.open()?;
+        let total = opened.metadata()?.len();
+        Ok::<_, std::io::Error>((opened, total))
+    })
+    .await
+    .map_err(|_| ApiError::from(RequestsError::NotFound))?;
+    let (opened, total) = match opened {
+        Ok(opened) => opened,
+        Err(error) => {
+            if droppedneedle_kernel::beneath::met_a_link(&error) {
+                tracing::warn!(%error, "held audio read refused on link");
+            }
+            return Err(ApiError::from(RequestsError::NotFound));
+        }
+    };
     let Some(span) = DirectSpan::for_request(range_header(&headers), total) else {
         let mut response = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
         if let Ok(value) = HeaderValue::from_str(&format!("bytes */{total}")) {
@@ -693,22 +732,9 @@ pub async fn audio_handler(
         }
         return Ok(response);
     };
-    let content_type = path
-        .extension()
-        .and_then(|ext| content_type_for_extension(&ext.to_string_lossy()))
-        .unwrap_or("application/octet-stream");
-    // The held copy's real path, checked to lie in its folder. The read
-    // walks it from `/` with no link followed, so a folder swapped for a
-    // link after the check is refused.
-    let Some(root) = path.parent().map(std::path::Path::to_path_buf) else {
-        return Err(ApiError::from(RequestsError::NotFound));
-    };
-    let file = LocatedFile {
-        root,
-        path,
-        links: RootLinks::Refuse,
-    };
-    let mut response = Response::new(Body::from_stream(file_range(file, span.start, span.len)));
+    let mut response = Response::new(Body::from_stream(open_file_range(
+        opened, span.start, span.len,
+    )));
     *response.status_mut() = span.status();
     span.write_headers(response.headers_mut());
     response

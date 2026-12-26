@@ -797,3 +797,147 @@ async fn a_library_folder_inside_a_download_or_import_folder_is_warned_about() {
     assert_eq!(overlap_warnings(&read), expected, "{read}");
     app.stop().await;
 }
+
+/// Saving the import folder rejects any path that overlaps a download folder,
+/// library folder, recycle bin, or app data folder (including not-yet-created
+/// subfolders and symlinked ancestors) with 400 `INVALID_INPUT`, while
+/// accepting clear or empty paths.
+#[tokio::test]
+async fn import_folder_save_rejects_overlapping_paths() {
+    let folders = ScratchDir::new("import-folder-save-overlap");
+    let downloads = folders.join("slskd");
+    let music = folders.join("music");
+    let bin = folders.join("recycle-bin");
+    let clear = folders.join("clean-import");
+    let real_nas = folders.join("raid-nas");
+    let linked_nas = folders.join("nas-link");
+    for dir in [&downloads, &music, &bin, &real_nas] {
+        std::fs::create_dir_all(dir).expect("folder builds");
+    }
+    std::os::unix::fs::symlink(&real_nas, &linked_nas).expect("symlinked ancestor");
+    // Configured download directory that does not exist yet beneath a symlinked ancestor.
+    let missing_via_link = linked_nas.join("usenet/complete");
+    let missing_via_real = real_nas.join("usenet/complete");
+    let slskd_downloads = downloads.clone();
+    let app = crate::common::TestApp::start_configured("import-overlap", move |mut config| {
+        config.slskd_downloads_path = slskd_downloads;
+        config
+    })
+    .await;
+    let app_cache_dir = app.config.cache_dir.clone();
+    let admin = app.login_admin().await;
+    let headers = [("authorization", admin.as_str())];
+    let slskd = app.slskd().await;
+
+    let (status, body) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/download-client/config",
+            &headers,
+            Some(json!({
+                "enabled": true,
+                "url": slskd.base_url(),
+                "api_key": "slskd-key",
+                "slskd_incomplete_mount": missing_via_link.to_string_lossy(),
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, lib) = app
+        .call("GET", "/api/v3/settings/library", &headers, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{lib}");
+    let mut proposed = lib.clone();
+    proposed["library_roots"] = json!([
+        {"id": "r-music", "label": "Music", "path": music.to_string_lossy()},
+    ]);
+    let (status, body) = app
+        .call(
+            "PUT",
+            "/api/v3/settings/library",
+            &headers,
+            Some(json!({
+                "settings": proposed,
+                "expected_policy_revision": lib["policy_revision"],
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    app.state()
+        .settings
+        .service()
+        .store
+        .save_blocking(
+            droppedneedle_kernel::runtime_config::sections::LibraryManagement {
+                recycle_bin_path: bin.to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+        )
+        .expect("recycle bin saves");
+
+    // Overlapping paths (including a not-yet-created nested download subfolder) fail with 400.
+    for (label, bad_path) in [
+        (
+            "nested inside downloads (not yet created)",
+            downloads.join("music"),
+        ),
+        ("holding downloads", folders.to_path_buf()),
+        (
+            "exact not-yet-created download under symlinked ancestor",
+            missing_via_link.clone(),
+        ),
+        (
+            "child of not-yet-created download under symlinked ancestor",
+            missing_via_link.join("music"),
+        ),
+        (
+            "exact not-yet-created download via real ancestor",
+            missing_via_real.clone(),
+        ),
+        (
+            "child of not-yet-created download via real ancestor",
+            missing_via_real.join("music"),
+        ),
+        ("nested inside library", music.join("incoming")),
+        ("nested inside recycle bin", bin.join("sub")),
+        ("inside app data dir", app_cache_dir.join("sub")),
+    ] {
+        let (status, body) = app
+            .call(
+                "PUT",
+                "/api/v3/settings/library/import-folder",
+                &headers,
+                Some(json!({"path": bad_path.to_string_lossy()})),
+            )
+            .await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "{label}: expected 400 INVALID_INPUT, got {status} {body}"
+        );
+        assert_eq!(body["error"]["code"], "INVALID_INPUT", "{label}: {body}");
+        assert_eq!(body["error"]["details"]["field"], "path", "{label}: {body}");
+    }
+
+    // Clear (even not-yet-created) path and empty (off) both succeed with 200.
+    for (label, ok_path) in [
+        (
+            "clear non-overlapping",
+            clear.to_string_lossy().into_owned(),
+        ),
+        ("turning off", String::new()),
+    ] {
+        let (status, body) = app
+            .call(
+                "PUT",
+                "/api/v3/settings/library/import-folder",
+                &headers,
+                Some(json!({"path": ok_path})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{label}: {body}");
+    }
+    app.stop().await;
+}

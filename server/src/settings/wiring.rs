@@ -27,6 +27,7 @@ use crate::settings::musicbrainz::MusicBrainzLifecycle;
 use crate::settings::section_prefs::SectionPrefs;
 use crate::settings::services::SettingsService;
 use crate::settings::verify::{LiveProbes, VerifyProbes};
+use droppedneedle_acquire::import_folder::site::ImportFolderCheck;
 use droppedneedle_acquire::probes::DeemixChecks;
 use droppedneedle_catalog::metadata::library::LocalCatalog;
 use droppedneedle_kernel::mount::{Routes, routes};
@@ -64,6 +65,8 @@ pub struct SettingsSetup {
     deemix: Arc<DeemixChecks>,
     /// Checks and marks the second backups folder an admin saves.
     second_folder: SecondFolderSite,
+    /// Save-time overlap checks for the import folder setting.
+    import_folder_check: ImportFolderCheck,
 }
 
 impl SettingsSetup {
@@ -96,6 +99,12 @@ impl SettingsSetup {
             SettingsService::new(store.clone(), effects.clone(), platform.ids.clone(), probes)
                 .with_timezone(platform.config.timezone.clone()),
         );
+        let downloads = droppedneedle_acquire::wiring::recycle_guard(
+            &platform.settings,
+            platform.config.imports_dir(),
+            platform.config.slskd_downloads_path.clone(),
+            platform.config.plugins_dir(),
+        );
         Self {
             policy: Arc::new(LibraryPolicyService::new(
                 service.clone(),
@@ -119,18 +128,16 @@ impl SettingsSetup {
                 app_lists,
             )),
             bins,
-            other_folders: OtherFolders::new(
-                droppedneedle_acquire::wiring::recycle_guard(
-                    &platform.settings,
-                    platform.config.imports_dir(),
-                    platform.config.slskd_downloads_path.clone(),
-                    platform.config.plugins_dir(),
-                ),
-                platform.settings.live(),
-            ),
+            other_folders: OtherFolders::new(downloads.clone(), platform.settings.live()),
             scans: Arc::new(LocalCatalog::new(platform.db.clone())),
             deemix,
             second_folder: SecondFolderSite::new(platform),
+            import_folder_check: ImportFolderCheck::new(
+                platform.settings.live(),
+                platform.settings.live(),
+                downloads,
+                droppedneedle_acquire::wiring::app_dirs(&platform.config),
+            ),
         }
     }
 
@@ -155,6 +162,11 @@ impl SettingsSetup {
     /// The second backups folder's checks.
     pub fn second_folder(&self) -> &SecondFolderSite {
         &self.second_folder
+    }
+
+    /// Save-time overlap checks for the import folder setting.
+    pub fn import_folder_check(&self) -> &ImportFolderCheck {
+        &self.import_folder_check
     }
 
     /// Each settings section's key, whether it was ever saved, and whether

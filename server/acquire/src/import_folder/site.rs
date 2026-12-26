@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use droppedneedle_kernel::runtime_config::Live;
+use droppedneedle_kernel::runtime_config::secret_sections::TypedLibrary;
 use droppedneedle_kernel::runtime_config::sections::{ImportFolder, LibraryManagement};
 use droppedneedle_library::publish::bin::DownloadTrees;
 use serde::Serialize;
@@ -33,6 +34,18 @@ pub enum ImportFolderOverlap {
     Downloads,
     /// One of the app's own folders (data, cache, config).
     App,
+}
+
+impl ImportFolderOverlap {
+    /// Plain description completing "That folder is, holds or sits inside a ...".
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Library => "library folder",
+            Self::RecycleBin => "recycle bin",
+            Self::Downloads => "download folder",
+            Self::App => "folder DroppedNeedle keeps its data in",
+        }
+    }
 }
 
 /// Why the import folder is not used now.
@@ -183,4 +196,60 @@ fn usable_dir(path: &Path) -> Result<PathBuf, Unusable> {
         return Err(Unusable::ReadOnly);
     }
     Ok(real)
+}
+
+/// Save-time overlap check for the import folder setting, shared with the
+/// settings HTTP handler without requiring an active `LandingLibrary`.
+#[derive(Clone)]
+pub struct ImportFolderCheck {
+    library: Live<TypedLibrary>,
+    management: Live<LibraryManagement>,
+    downloads: DownloadTrees,
+    app: Vec<PathBuf>,
+}
+
+impl ImportFolderCheck {
+    pub fn new(
+        library: Live<TypedLibrary>,
+        management: Live<LibraryManagement>,
+        downloads: DownloadTrees,
+        app: Vec<PathBuf>,
+    ) -> Self {
+        Self {
+            library,
+            management,
+            downloads,
+            app,
+        }
+    }
+
+    /// Check whether a candidate import folder path overlaps a library
+    /// folder, recycle bin, download folder, or app data folder, resolving
+    /// through existing ancestor symlinks even when trailing folders do not
+    /// exist yet. Blocking.
+    pub fn check_save(&self, configured: &str) -> Result<(), Unusable> {
+        let real = crate::landing::resolve_existing(Path::new(configured));
+        let library = self
+            .library
+            .read()
+            .ok_or(Unusable::SettingsUnreadable)?
+            .library_roots
+            .iter()
+            .map(|root| PathBuf::from(&root.path))
+            .collect();
+        let management = self.management.read().ok_or(Unusable::SettingsUnreadable)?;
+        let downloads = (self.downloads)().ok_or(Unusable::SettingsUnreadable)?;
+        let recycle_bin: Vec<PathBuf> = Some(management.recycle_bin_path.trim())
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+            .into_iter()
+            .collect();
+        let neighbours = Neighbours {
+            library,
+            recycle_bin,
+            downloads,
+            app: self.app.clone(),
+        };
+        neighbours.clear(&real)
+    }
 }

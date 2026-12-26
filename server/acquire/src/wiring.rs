@@ -682,7 +682,7 @@ impl AppFolders {
 }
 
 /// The cache, config and database folders.
-fn app_dirs(config: &droppedneedle_kernel::config::AppConfig) -> Vec<PathBuf> {
+pub fn app_dirs(config: &droppedneedle_kernel::config::AppConfig) -> Vec<PathBuf> {
     [
         Some(config.cache_dir.clone()),
         Some(config.config_dir.clone()),

@@ -10,8 +10,8 @@ use futures_util::future::BoxFuture;
 use rusqlite::{Connection, OptionalExtension, Params, params};
 
 use super::ports::{
-    ImportFailure, ImportReceipt, ImportRequest, LandingLibrary, LocalOnlyAlbum, OwnedCopy,
-    OwnedTracks, VersionRow,
+    ImportFailure, ImportReceipt, ImportRequest, JournalReadError, LandingLibrary, LocalOnlyAlbum,
+    OwnedCopy, OwnedTracks, VersionRow,
 };
 use super::sql;
 use crate::downloads::plan::PlannedAlbum;
@@ -250,10 +250,9 @@ impl LibraryLanding {
                 Some(folders) => super::confine::open_beneath(folders, path),
                 None => std::fs::File::open(path),
             };
-            match (&local, &beneath) {
-                (Some(local), _) => library.import_local(&import, local, &open, &sidecars),
-                (None, Some(_)) => library.import_with_sidecars(&import, join, &open, &sidecars),
-                (None, None) => library.import_download_joined(&import, join),
+            match &local {
+                Some(local) => library.import_local(&import, local, &open, &sidecars),
+                None => library.import_with_sidecars(&import, join, &open, &sidecars),
             }
         })
         .await
@@ -616,29 +615,17 @@ impl LandingLibrary for LibraryLanding {
     fn placed_sources<'a>(
         &'a self,
         staging: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, String>> {
+    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, JournalReadError>> {
         Box::pin(async move {
-            if !self.publish_settled(staging).await? {
-                return Ok(None);
-            }
-            // An import stages under `<hidden prefix>import/<name>/` below
-            // the library root (the held list's names need no escaping) and
-            // records the hash of each file it copied in as the row's
-            // source hash.
-            let folder = format!(
-                "{}import/{staging}/",
-                droppedneedle_library::publish::HIDDEN_PREFIX
-            );
-            let hashes: Vec<String> = self
-                .library
-                .db
-                .read("landing.placed_sources", move |conn| {
-                    read_rows(conn, sql::PLACED_SOURCES.text(), [folder], |row| row.get(0))
-                        .map_err(DbError::from)
-                })
+            self.management
+                .placed_import_sources(staging)
                 .await
-                .map_err(|error| format!("publish journal unreadable: {error}"))?;
-            Ok(Some(hashes.into_iter().collect()))
+                .map_err(|error| match error {
+                    droppedneedle_library::management::models::ManagementError::Busy(cause) => {
+                        JournalReadError::Busy(cause)
+                    }
+                    other => JournalReadError::Failed(other.to_string()),
+                })
         })
     }
 }

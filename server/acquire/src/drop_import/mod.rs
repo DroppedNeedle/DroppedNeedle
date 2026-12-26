@@ -51,7 +51,7 @@ use crate::intake;
 use crate::landing::canonical_dirs;
 use crate::landing::confine;
 use crate::landing::matching::{FilePlan, FoundRelease, MatchSummary, plan};
-use crate::landing::ports::LandingLibrary;
+use crate::landing::ports::{JournalReadError, LandingLibrary};
 use crate::landing::probe::{LandedFile, Landing, probe_beneath};
 use crate::landing::specs::Target;
 use crate::reason::Reason;
@@ -86,10 +86,15 @@ pub(crate) enum FolderRun {
     /// It waits on something of its own (an earlier publish of it still
     /// being recovered): it stays queued and the albums after it go on.
     PassOver,
+    /// The database was transiently busy: retry briefly inside this pass,
+    /// never escalating to outage backoff or creating a leftover.
+    Busy,
     /// Something every album needs is not there now (MusicBrainz, AcoustID,
-    /// the library, the database): nothing was recorded and it stays
-    /// queued, spending no try.
+    /// the library folder, disk full, unreadable library): nothing was
+    /// recorded and it stays queued, spending no try.
     Waits,
+    /// The library was switched off mid-pass.
+    LibraryOff,
     /// The database closed for a shutdown.
     Stopped,
 }
@@ -227,7 +232,7 @@ impl ClaimedEntry {
 }
 
 /// What a hand match of an upload's held files did.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Matched {
     /// Files now in the library.
     pub imported: usize,
@@ -235,6 +240,15 @@ pub struct Matched {
     pub owned: usize,
     /// Files still waiting.
     pub held: usize,
+    /// Why each still-held file waits, in order.
+    pub held_reasons: Vec<Reason>,
+}
+
+/// Outcome of recording one item transaction.
+#[derive(Debug, Clone, Copy, Default)]
+struct RecordOutcome {
+    written: bool,
+    entry_resolved: bool,
 }
 
 /// What organising one item counted.
@@ -269,6 +283,8 @@ struct Organised {
     fates: Vec<Fate>,
     /// Files to remove once the record is written.
     consumed: Vec<PathBuf>,
+    /// Upload sidecars to remove from staging only once the entry resolves.
+    upload_sidecars: Vec<PathBuf>,
     release: droppedneedle_library::matching::Release,
     placed: usize,
     fulfills: bool,
@@ -435,7 +451,7 @@ impl DropImports {
         // The library put the import off: the files stay held as they
         // were, with their reason and pairing, so nothing retried later
         // goes onto the album this Match replaced.
-        self.settle_claimed(&claimed, organised, entry, "drop match import")
+        self.settle_claimed(&claimed, organised, entry, "drop match import", true)
             .await
     }
 
@@ -467,6 +483,7 @@ impl DropImports {
             self.give_back(&claimed.item).await?;
             return Ok(Matched {
                 held: files.len(),
+                held_reasons: files.iter().map(|file| file.reason).collect(),
                 ..Matched::default()
             });
         }
@@ -494,13 +511,23 @@ impl DropImports {
             .deferred
             .is_some_and(|reason| reason != Reason::JournalUnreadable);
         if put_off && files.iter().all(|file| local_only_reason(file.reason)) {
-            self.finish(&claimed.job, organised, Some(entry)).await;
+            let held_reasons: Vec<Reason> = organised
+                .fates
+                .iter()
+                .filter_map(|fate| match fate.outcome {
+                    FileFate::Held(reason, _) => Some(reason),
+                    _ => None,
+                })
+                .collect();
+            self.finish(&claimed.job, organised, Some(entry), false)
+                .await;
             return Ok(Matched {
                 held: files.len(),
+                held_reasons,
                 ..Matched::default()
             });
         }
-        self.settle_claimed(&claimed, organised, entry, "drop retry import")
+        self.settle_claimed(&claimed, organised, entry, "drop retry import", false)
             .await
     }
 
@@ -530,30 +557,43 @@ impl DropImports {
             )));
         }
         let beneath = self.folder_of(&job).await?;
-        let mut paths: Vec<PathBuf> = Vec::with_capacity(files.len());
-        for file in files {
-            let path = match &beneath {
-                Some(folder) => crate::held::below(folder, &file.path),
-                None => Some(self.root.join(&file.path)),
-            };
-            let Some(path) = path else { continue };
-            let Ok(meta) = tokio::fs::symlink_metadata(&path).await else {
-                continue;
-            };
-            if !meta.is_file() {
-                continue;
+        let root_dir = beneath.clone().unwrap_or_else(|| self.root.clone());
+        let is_import_folder = beneath.is_some();
+        let candidates: Vec<(PathBuf, HeldFile)> = files
+            .iter()
+            .filter_map(|file| Some((crate::held::below(&root_dir, &file.path)?, file.clone())))
+            .collect();
+        let paths = tokio::task::spawn_blocking(move || {
+            let mut paths = Vec::with_capacity(candidates.len());
+            for (path, file) in candidates {
+                let Ok(opened) = droppedneedle_kernel::beneath::open_file_beneath(
+                    &root_dir,
+                    &path,
+                    droppedneedle_kernel::beneath::RootLinks::Follow,
+                ) else {
+                    continue;
+                };
+                let Ok(meta) = opened.metadata() else {
+                    continue;
+                };
+                if !meta.is_file() {
+                    continue;
+                }
+                // A file of the import folder that changed since it was listed
+                // is not the one that was held.
+                if is_import_folder && !crate::held::as_listed(&file, &meta) {
+                    return Err(DropError::Conflict(
+                        "A file in the import folder changed since it was listed. \
+                         DroppedNeedle looks at it again by itself."
+                            .into(),
+                    ));
+                }
+                paths.push(path);
             }
-            // A file of the import folder that changed since it was listed
-            // is not the one that was held.
-            if beneath.is_some() && !crate::held::as_listed(file, &meta) {
-                return Err(DropError::Conflict(
-                    "A file in the import folder changed since it was listed. \
-                     DroppedNeedle looks at it again by itself."
-                        .into(),
-                ));
-            }
-            paths.push(path);
-        }
+            Ok(paths)
+        })
+        .await
+        .map_err(|error| DropError::Unavailable(format!("entry check did not run: {error}")))??;
         if paths.is_empty() {
             return Err(DropError::Invalid(match job.source {
                 DropJobSource::Upload => {
@@ -593,6 +633,7 @@ impl DropImports {
         organised: Organised,
         entry: &Entry,
         busy: &str,
+        update_entry_identity: bool,
     ) -> Result<Matched, DropError> {
         if let Some(reason) = organised.deferred {
             self.give_back(&claimed.item).await?;
@@ -610,10 +651,14 @@ impl DropImports {
             match fate.outcome {
                 FileFate::Imported => matched.imported += 1,
                 FileFate::Owned => matched.owned += 1,
-                FileFate::Held(..) => matched.held += 1,
+                FileFate::Held(reason, _) => {
+                    matched.held += 1;
+                    matched.held_reasons.push(reason);
+                }
             }
         }
-        self.finish(&claimed.job, organised, Some(entry)).await;
+        self.finish(&claimed.job, organised, Some(entry), update_entry_identity)
+            .await;
         Ok(matched)
     }
 
@@ -912,7 +957,7 @@ impl DropImports {
                 let organised = self
                     .organise(job, item, library.as_ref(), &landing, &summary, false)
                     .await;
-                self.finish(job, organised, None).await;
+                self.finish(job, organised, None, false).await;
             }
             Outcome::Review { reason, .. }
                 if identify::places_local(library.as_ref(), &landing, reason).await =>
@@ -920,7 +965,7 @@ impl DropImports {
                 let organised = self
                     .place_local(job, item, library.as_ref(), &landing, folder)
                     .await;
-                self.finish(job, organised, None).await;
+                self.finish(job, organised, None, false).await;
             }
             Outcome::Review { reason, detail } => {
                 let detail = with_unreadable(detail, unreadable);
@@ -973,6 +1018,13 @@ impl DropImports {
                 tracing::warn!(item_id = item.id, "import folder: the album's job vanished");
                 return FolderRun::PassOver;
             }
+            Err(StoreError::Busy { .. }) => {
+                tracing::info!(
+                    item_id = item.id,
+                    "import folder: database busy reading job"
+                );
+                return FolderRun::Busy;
+            }
             Err(error) => {
                 tracing::warn!(item_id = item.id, %error, "import folder: the album's job does not read");
                 return FolderRun::Waits;
@@ -987,6 +1039,13 @@ impl DropImports {
                     "import folder: an earlier publish of the album waits for recovery"
                 );
                 return FolderRun::PassOver;
+            }
+            Err(JournalReadError::Busy(_)) => {
+                tracing::info!(
+                    item_id = item.id,
+                    "import folder: database busy reading publish journal"
+                );
+                return FolderRun::Busy;
             }
             Err(error) => {
                 tracing::warn!(item_id = item.id, %error, "import folder: the publish journal does not read");
@@ -1100,7 +1159,7 @@ impl DropImports {
                 );
                 return FolderRun::Waits;
             }
-            Outcome::Busy => return FolderRun::Waits,
+            Outcome::Busy => return FolderRun::Busy,
             Outcome::Closed => return FolderRun::Stopped,
         }
         FolderRun::Done
@@ -1131,7 +1190,8 @@ impl DropImports {
                     audio.peek().is_some() && audio.all(|(_, track)| summary.owns(track));
                 (found.release.clone(), fulfills)
             }),
-            Outcome::Unavailable(_) | Outcome::AcoustidUnavailable | Outcome::Busy => {
+            Outcome::Busy => return FolderRun::Busy,
+            Outcome::Unavailable(_) | Outcome::AcoustidUnavailable => {
                 return FolderRun::Waits;
             }
             Outcome::Closed => return FolderRun::Stopped,
@@ -1171,7 +1231,7 @@ impl DropImports {
             staging_paths: leaving,
             ..item
         };
-        if !self.record(job, &imported, &[], None).await {
+        if !self.record(job, &imported, &[], None, false).await.written {
             return FolderRun::PassOver;
         }
         if let Some((release, fulfills)) = release {
@@ -1218,7 +1278,7 @@ impl DropImports {
         };
         let mut settled = settled(item, status, reason, specifics);
         settled.staging_paths = done;
-        self.record(job, &settled, &fates, None).await;
+        self.record(job, &settled, &fates, None, false).await;
     }
 
     /// Every staged file of an item waits in the held list for `reason`.
@@ -1237,7 +1297,7 @@ impl DropImports {
             .collect();
         let mut review = settled(item, DropItemStatus::NeedsReview, reason, specifics);
         review.staging_paths = Vec::new();
-        self.record(job, &review, &fates, None).await;
+        self.record(job, &review, &fates, None, false).await;
     }
 
     /// Put an identified item's files in the library and work out what
@@ -1262,6 +1322,7 @@ impl DropImports {
                 item,
                 fates,
                 consumed: Vec::new(),
+                upload_sidecars: Vec::new(),
                 release: droppedneedle_library::matching::Release::default(),
                 placed: 0,
                 fulfills: false,
@@ -1277,6 +1338,7 @@ impl DropImports {
                 item,
                 fates,
                 consumed: Vec::new(),
+                upload_sidecars: Vec::new(),
                 release: release.clone(),
                 placed: 0,
                 fulfills: false,
@@ -1284,7 +1346,7 @@ impl DropImports {
             };
         };
         let folder = PathBuf::from(&job.staging_dir);
-        let (origin, sidecars) = batch_origin(job, &item).await;
+        let (origin, sidecars) = batch_origin(job, &item, landing).await;
         let batch = intake::IntakeBatch {
             files: landing
                 .audio
@@ -1342,6 +1404,7 @@ impl DropImports {
                     item,
                     fates,
                     consumed: Vec::new(),
+                    upload_sidecars: Vec::new(),
                     release: release.clone(),
                     placed: 0,
                     fulfills: false,
@@ -1488,11 +1551,21 @@ impl DropImports {
         } else {
             Vec::new()
         };
+        let upload_sidecars = if !from_folder && placed > 0 {
+            batch
+                .sidecars
+                .iter()
+                .map(|sidecar| sidecar.path.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let item = item_outcome(item, &fates, first_held, &done, unreadable, fulfills);
         Organised {
             item,
             fates,
             consumed,
+            upload_sidecars,
             release: release.clone(),
             placed,
             fulfills,
@@ -1520,6 +1593,7 @@ impl DropImports {
                 item,
                 fates,
                 consumed: Vec::new(),
+                upload_sidecars: Vec::new(),
                 release: droppedneedle_library::matching::Release::default(),
                 placed: 0,
                 fulfills: false,
@@ -1543,7 +1617,7 @@ impl DropImports {
             release_group_mbid: None,
             ..item
         };
-        let (origin, sidecars) = batch_origin(job, &item).await;
+        let (origin, sidecars) = batch_origin(job, &item, landing).await;
         let batch = intake::IntakeBatch {
             files: landing
                 .audio
@@ -1647,6 +1721,15 @@ impl DropImports {
         } else {
             Vec::new()
         };
+        let upload_sidecars = if !from_folder && placed > 0 {
+            batch
+                .sidecars
+                .iter()
+                .map(|sidecar| sidecar.path.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let item = item_outcome(
             item,
             &fates,
@@ -1659,6 +1742,7 @@ impl DropImports {
             item,
             fates,
             consumed,
+            upload_sidecars,
             release: droppedneedle_library::matching::Release::default(),
             placed,
             fulfills: false,
@@ -1676,22 +1760,38 @@ impl DropImports {
         mut organised: Organised,
         already: Vec<String>,
     ) -> FolderRun {
-        // A wait every album shares leaves this one queued; one of its own
-        // (a naming script, a fault of this import) holds it as a leftover,
-        // which the held list retries by itself.
-        if let Some(
-            reason @ (Reason::LibraryOff
-            | Reason::LibraryFolderMissing
-            | Reason::JournalUnreadable
-            | Reason::AcoustidUnavailable),
-        ) = organised.deferred
-        {
-            tracing::info!(
-                item_id = organised.item.id,
-                code = reason.code(),
-                "import folder: the library put the album off; it waits"
-            );
-            return FolderRun::Waits;
+        // Distinguish transient DB busy, mid-pass library off, and global
+        // library outages (disk full, missing folder, unreadable library,
+        // AcoustID outage) from genuine per-album faults (naming script,
+        // tags unsupported, library changed), which hold as leftovers.
+        match organised.deferred {
+            Some(Reason::JournalUnreadable) => {
+                tracing::info!(
+                    item_id = organised.item.id,
+                    "import folder: database busy; the album waits"
+                );
+                return FolderRun::Busy;
+            }
+            Some(Reason::LibraryOff) => {
+                tracing::info!(
+                    item_id = organised.item.id,
+                    "import folder: library switched off; the album waits"
+                );
+                return FolderRun::LibraryOff;
+            }
+            Some(
+                reason @ (Reason::LibraryFolderMissing
+                | Reason::LibraryUnavailable
+                | Reason::AcoustidUnavailable),
+            ) => {
+                tracing::info!(
+                    item_id = organised.item.id,
+                    code = reason.code(),
+                    "import folder: the library put the album off; it waits"
+                );
+                return FolderRun::Waits;
+            }
+            _ => {}
         }
         // Sidecars an earlier publish placed leave with its files.
         if !already.is_empty() {
@@ -1708,28 +1808,40 @@ impl DropImports {
             }
         }
         organised.item.staging_paths.extend(already);
-        self.finish(job, organised, None).await;
+        self.finish(job, organised, None, false).await;
         FolderRun::Done
     }
 
     /// Write what organising an item did, then remove the files it
     /// consumed and settle requests. A hand match passes the entry it
-    /// claimed.
-    async fn finish(&self, job: &JobRecord, organised: Organised, entry: Option<&Entry>) {
+    /// claimed and `update_entry_identity = true`.
+    async fn finish(
+        &self,
+        job: &JobRecord,
+        organised: Organised,
+        entry: Option<&Entry>,
+        update_entry_identity: bool,
+    ) {
         let Organised {
             item,
             fates,
-            consumed,
+            mut consumed,
+            upload_sidecars,
             release,
             placed,
             fulfills,
             ..
         } = organised;
-        let recorded = self.record(job, &item, &fates, entry).await;
+        let outcome = self
+            .record(job, &item, &fates, entry, update_entry_identity)
+            .await;
         // The import folder's files leave it only by its own check, once
         // the library holds their exact bytes.
-        if recorded && job.source == DropJobSource::Upload {
-            intake::dispose::remove_sources(consumed, vec![PathBuf::from(&job.staging_dir)]).await;
+        if outcome.written && job.source == DropJobSource::Upload {
+            if outcome.entry_resolved {
+                consumed.extend(upload_sidecars);
+            }
+            intake::dispose::remove_sources(consumed, vec![self.root.clone()]).await;
         }
         self.tidy(job).await;
         // A local-only album names no release to tell anyone about.
@@ -1743,14 +1855,16 @@ impl DropImports {
     /// still waiting join the item's entry in the held list (made for it,
     /// or the one a hand match claimed), and the claimed entry's files that
     /// went in or were already in the library are decided. Answers whether
-    /// it was written; a lost race or a failure is logged.
+    /// it was written and whether zero held files remain; a lost race or a
+    /// failure is logged.
     async fn record(
         &self,
         job: &JobRecord,
         item: &ItemRecord,
         fates: &[Fate],
         entry: Option<&Entry>,
-    ) -> bool {
+        update_entry_identity: bool,
+    ) -> RecordOutcome {
         let from_folder = job.source == DropJobSource::ImportFolder;
         let root = if from_folder {
             PathBuf::from(&job.staging_dir)
@@ -1763,23 +1877,51 @@ impl DropImports {
                 .map(|rel| rel.to_string_lossy().into_owned())
         };
         // A file left in the import folder is listed as it is now, so one
-        // that changes later is never acted on as this file.
-        let listed: std::collections::HashMap<PathBuf, (i64, i64)> = if from_folder {
-            let paths: Vec<PathBuf> = fates.iter().map(|fate| fate.path.clone()).collect();
-            tokio::task::spawn_blocking(move || {
-                paths
-                    .into_iter()
-                    .filter_map(|path| {
-                        let meta = std::fs::symlink_metadata(&path).ok()?;
-                        Some((path, crate::held::listed_identity(&meta)))
-                    })
-                    .collect()
-            })
-            .await
-            .unwrap_or_default()
-        } else {
-            std::collections::HashMap::new()
-        };
+        // that changes later is never acted on as this file. Open through the
+        // root without following symlinks so intermediate or leaf links never
+        // yield metadata.
+        let listed: std::collections::HashMap<PathBuf, (i64, i64)> =
+            if from_folder && entry.is_none() {
+                let scan_root = root.clone();
+                let paths: Vec<PathBuf> = fates
+                    .iter()
+                    .filter(|fate| matches!(fate.outcome, FileFate::Held(..)))
+                    .map(|fate| fate.path.clone())
+                    .collect();
+                tokio::task::spawn_blocking(move || {
+                    paths
+                        .into_iter()
+                        .filter_map(|path| {
+                            let opened = match droppedneedle_kernel::beneath::open_file_beneath(
+                                &scan_root,
+                                &path,
+                                droppedneedle_kernel::beneath::RootLinks::Follow,
+                            ) {
+                                Ok(file) => file,
+                                Err(error) => {
+                                    if droppedneedle_kernel::beneath::met_a_link(&error) {
+                                        tracing::warn!(
+                                            path = %path.display(),
+                                            %error,
+                                            "import folder file skipped on link"
+                                        );
+                                    }
+                                    return None;
+                                }
+                            };
+                            let meta = opened.metadata().ok()?;
+                            if !meta.is_file() {
+                                return None;
+                            }
+                            Some((path, crate::held::listed_identity(&meta)))
+                        })
+                        .collect()
+                })
+                .await
+                .unwrap_or_default()
+            } else {
+                std::collections::HashMap::new()
+            };
         let mut waiting: Vec<NewFile> = Vec::new();
         let mut decided: Vec<(String, FileFate, Option<HeldPairing>)> = Vec::new();
         for fate in fates {
@@ -1835,21 +1977,88 @@ impl DropImports {
             )
         });
         let item_id = item.id;
-        let (settled_folder, settled_status, settled_reason) =
-            (item.folder_name.clone(), item.status, item.reason_code);
-        let item = item.clone();
+        let settled_folder = item.folder_name.clone();
+        let mut item = item.clone();
         let clock = self.store.db().clock().clone();
         let notifications = self.store.db().notifications().clone();
         let written = self
             .store
             .db()
             .write_background("drop_import.record", move |tx| {
+                use rusqlite::OptionalExtension as _;
                 let at = crate::db::unix_secs_f64(clock.as_ref());
                 let now = clock.now_ms();
-                if !store::write_item(tx, &item, DropItemStatus::Processing, at)? {
-                    return Ok(false);
-                }
                 let rows = HeldRows::new(tx);
+                if let Some((entry_id, by_path)) = claimed {
+                    // Verify the item is still `processing` before touching any row,
+                    // and read its existing `staging_paths` so prior pending removals
+                    // are merged rather than overwritten.
+                    let existing: Option<(DropItemStatus, String)> = tx
+                        .query_row(
+                            sql::ITEM_STATUS_AND_PATHS.text(),
+                            rusqlite::params![item.id],
+                            |row| Ok((row.get(0)?, row.get(1)?)),
+                        )
+                        .optional()?;
+                    let Some((DropItemStatus::Processing, raw_paths)) = existing else {
+                        return Ok(None);
+                    };
+                    if from_folder {
+                        let mut merged: Vec<String> =
+                            serde_json::from_str(&raw_paths).unwrap_or_default();
+                        for path in &item.staging_paths {
+                            if !merged.contains(path) {
+                                merged.push(path.clone());
+                            }
+                        }
+                        item.staging_paths = merged;
+                    }
+                    for (rel, outcome, pairing) in &decided {
+                        let Some(id) = by_path.get(rel) else {
+                            continue;
+                        };
+                        match outcome {
+                            FileFate::Imported => {
+                                rows.resolve_claimed(*id, FileState::Imported, now)?;
+                            }
+                            FileFate::Owned => {
+                                rows.resolve_claimed(*id, FileState::AlreadyOwned, now)?;
+                            }
+                            FileFate::Held(reason, detail) => {
+                                rows.rehold(*id, *reason, Some(detail))?;
+                                // A file the Match left unpaired loses the
+                                // pairing it had, so nothing retried later
+                                // places it on the album this Match replaced.
+                                rows.pair(*id, &pairing.clone().unwrap_or_default())?;
+                            }
+                        }
+                    }
+                    let entry_resolved = match rows.first_held_reason(entry_id)? {
+                        Some(remaining_reason) => {
+                            if update_entry_identity {
+                                rows.update_entry_identity(
+                                    entry_id,
+                                    item.release_group_mbid.as_deref(),
+                                    item.artist_name.as_deref(),
+                                    item.album_title.as_deref(),
+                                )?;
+                            }
+                            item.status = DropItemStatus::NeedsReview;
+                            item.reason_code = item.reason_code.or(Some(remaining_reason));
+                            false
+                        }
+                        None => true,
+                    };
+                    if !store::write_item(tx, &item, DropItemStatus::Processing, at)? {
+                        return Ok(None);
+                    }
+                    rows.release(entry_id, now)?;
+                    return Ok(Some((item.status, item.reason_code, entry_resolved)));
+                }
+                if !store::write_item(tx, &item, DropItemStatus::Processing, at)? {
+                    return Ok(None);
+                }
+                let entry_resolved = waiting.is_empty();
                 if !waiting.is_empty() {
                     let (entry_id, recorded) = rows.hold(&new_entry, &waiting, now)?;
                     crate::held::store::record_import_held(
@@ -1861,34 +2070,11 @@ impl DropImports {
                         &recorded,
                     )?;
                 }
-                if let Some((entry_id, by_path)) = claimed {
-                    for (rel, outcome, pairing) in &decided {
-                        let Some(id) = by_path.get(rel) else {
-                            continue;
-                        };
-                        match outcome {
-                            FileFate::Imported => {
-                                rows.resolve(entry_id, &[*id], FileState::Imported, now)?;
-                            }
-                            FileFate::Owned => {
-                                rows.resolve(entry_id, &[*id], FileState::AlreadyOwned, now)?;
-                            }
-                            FileFate::Held(reason, detail) => {
-                                rows.rehold(*id, *reason, Some(detail))?;
-                                // A file the Match left unpaired loses the
-                                // pairing it had, so nothing retried later
-                                // places it on the album this Match replaced.
-                                rows.pair(*id, &pairing.clone().unwrap_or_default())?;
-                            }
-                        }
-                    }
-                    rows.release(entry_id, now)?;
-                }
-                Ok(true)
+                Ok(Some((item.status, item.reason_code, entry_resolved)))
             })
             .await;
         match written {
-            Ok(true) => {
+            Ok(Some((settled_status, settled_reason, entry_resolved))) => {
                 if from_folder {
                     tracing::info!(
                         item_id,
@@ -1898,15 +2084,18 @@ impl DropImports {
                         "import folder: album settled"
                     );
                 }
-                true
+                RecordOutcome {
+                    written: true,
+                    entry_resolved,
+                }
             }
-            Ok(false) => {
+            Ok(None) => {
                 tracing::warn!(item_id, "drop item changed under the import");
-                false
+                RecordOutcome::default()
             }
             Err(error) => {
                 tracing::warn!(%error, "drop item and its held files not saved");
-                false
+                RecordOutcome::default()
             }
         }
     }
@@ -2223,38 +2412,44 @@ fn unreadable_fates(landing: &Landing, from_folder: bool) -> Vec<Fate> {
         .collect()
 }
 
-/// Where an item's files come from for the intake, with the import
-/// folder's sidecars beside them.
+/// Where an item's files come from for the intake, with the album's sidecars
+/// collected through the shared helper for both the import folder and uploads.
 async fn batch_origin(
     job: &JobRecord,
     item: &ItemRecord,
+    landing: &Landing,
 ) -> (intake::Origin, Vec<intake::SidecarFile>) {
+    let base_root = PathBuf::from(&job.staging_dir);
     if job.source != DropJobSource::ImportFolder {
+        let albums: Vec<String> = landing
+            .audio
+            .iter()
+            .filter_map(|file| {
+                let rel = file.path.strip_prefix(&base_root).ok()?;
+                Some(crate::import_folder::walk::album_folder(
+                    &rel.to_string_lossy(),
+                ))
+            })
+            .collect();
+        let sidecars = crate::import_folder::walk::collect_sidecars(base_root, albums).await;
         return (
             intake::Origin::Upload {
                 drop_item_id: item.id,
             },
-            Vec::new(),
+            sidecars,
         );
     }
-    let folder = PathBuf::from(&job.staging_dir);
-    let (root, album) = (folder.clone(), item.folder_name.clone());
-    let found =
-        tokio::task::spawn_blocking(move || crate::import_folder::walk::sidecars(&root, &album))
-            .await
-            .unwrap_or_default();
+    let sidecars = crate::import_folder::walk::collect_sidecars(
+        base_root.clone(),
+        vec![item.folder_name.clone()],
+    )
+    .await;
     (
         intake::Origin::Folder {
             drop_item_id: item.id,
-            folders: vec![folder.clone()],
+            folders: vec![base_root],
         },
-        found
-            .into_iter()
-            .map(|(below, rel)| intake::SidecarFile {
-                path: folder.join(below),
-                rel,
-            })
-            .collect(),
+        sidecars,
     )
 }
 

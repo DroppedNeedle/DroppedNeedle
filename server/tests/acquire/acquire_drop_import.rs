@@ -2030,3 +2030,446 @@ async fn an_upload_whose_tags_cannot_be_kept_says_so() {
         );
     }
 }
+
+/// Held copy removal and held audio playback refuse intermediate and leaf
+/// symlinks under both the held and drop folders, leaving external files
+/// untouched while streaming real held copies with byte ranges.
+#[tokio::test]
+async fn held_remove_and_audio_refuse_symlinks() {
+    use axum::extract::{Path as AxumPath, State};
+    use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+    use droppedneedle_acquire::held::http::audio_handler;
+    use droppedneedle_acquire::held::store::{
+        EntryOrigin, GroupKey, HeldRoot, HeldRows, NewEntry, NewFile,
+    };
+    use droppedneedle_auth::session::store::SessionKind;
+    use droppedneedle_auth::{Role, User};
+
+    let (_db, library, dir, auth) = bundles().await;
+    let acquire = acquire_over(
+        &auth,
+        &library,
+        Arc::new(LibraryLanding::new(
+            &library,
+            every_priority(Arc::new(one_release(release(&["Mysterons"], &[None])))),
+        )),
+    );
+    let outside = dir.join("outside");
+    let outside_sub = outside.join("sub");
+    std::fs::create_dir_all(&outside_sub).expect("outside sub");
+    let victim_inter = outside_sub.join("secret_inter.flac");
+    let victim_leaf = outside.join("secret_leaf.flac");
+    let victim_drop = outside_sub.join("secret_drop.flac");
+    std::fs::write(&victim_inter, b"external-inter-bytes").expect("victim inter");
+    std::fs::write(&victim_leaf, b"external-leaf-bytes").expect("victim leaf");
+    std::fs::write(&victim_drop, b"external-drop-bytes").expect("victim drop");
+
+    let held_root = acquire.held.folders().held.clone();
+    let drop_root = acquire.held.folders().drop.clone();
+    std::fs::create_dir_all(&held_root).expect("held dir");
+    std::fs::create_dir_all(&drop_root).expect("drop dir");
+
+    let real_bytes = b"genuine-held-audio-payload".to_vec();
+    std::fs::write(held_root.join("real.flac"), &real_bytes).expect("real file");
+    std::os::unix::fs::symlink(&outside_sub, held_root.join("linked_sub"))
+        .expect("held inter symlink");
+    std::os::unix::fs::symlink(&victim_leaf, held_root.join("leaf.flac"))
+        .expect("held leaf symlink");
+    std::os::unix::fs::symlink(&outside_sub, drop_root.join("linked_job"))
+        .expect("drop inter symlink");
+
+    let (held_entry_id, real_id, inter_id, leaf_id, drop_entry_id, drop_inter_id) = acquire
+        .db
+        .write("test.seed_symlink_holds", move |tx| {
+            let rows = HeldRows::new(tx);
+            let entry = NewEntry {
+                user_id: Some("u-curator".to_owned()),
+                origin: EntryOrigin::Download,
+                key: GroupKey::Task("t-symlink-held".to_owned()),
+                release_group_mbid: Some(GROUP.to_owned()),
+                recording_mbid: None,
+                drop_item_id: None,
+                artist_name: Some("Portishead".to_owned()),
+                album_title: Some("Dummy".to_owned()),
+            };
+            let files = vec![
+                NewFile::new(HeldRoot::Held, "real.flac", Reason::TagMismatch, "soulseek"),
+                NewFile::new(
+                    HeldRoot::Held,
+                    "linked_sub/secret_inter.flac",
+                    Reason::TagMismatch,
+                    "soulseek",
+                ),
+                NewFile::new(HeldRoot::Held, "leaf.flac", Reason::TagMismatch, "soulseek"),
+            ];
+            let (entry_id, ids) = rows.hold(&entry, &files, 1_000)?;
+            let drop_entry = NewEntry {
+                user_id: Some("u-curator".to_owned()),
+                origin: EntryOrigin::Upload,
+                key: GroupKey::Task("t-symlink-drop".to_owned()),
+                release_group_mbid: None,
+                recording_mbid: None,
+                drop_item_id: None,
+                artist_name: Some("Portishead".to_owned()),
+                album_title: Some("Drop".to_owned()),
+            };
+            let drop_files = vec![NewFile::upload(
+                "linked_job/secret_drop.flac",
+                Reason::NoAlbumMatch,
+            )];
+            let (drop_entry_id, drop_ids) = rows.hold(&drop_entry, &drop_files, 1_000)?;
+            Ok((
+                entry_id,
+                ids[0].expect("real id"),
+                ids[1].expect("inter id"),
+                ids[2].expect("leaf id"),
+                drop_entry_id,
+                drop_ids[0].expect("drop inter id"),
+            ))
+        })
+        .await
+        .expect("seed symlink holds");
+
+    let play = |file_id: i64, headers: HeaderMap| {
+        let held = acquire.held.clone();
+        async move {
+            audio_handler(
+                State(held),
+                User(crate::common::auth::test_principal(
+                    "u-curator",
+                    Role::Trusted,
+                    "sess-curator",
+                    SessionKind::Standard,
+                )),
+                AxumPath(file_id.to_string()),
+                headers,
+            )
+            .await
+        }
+    };
+
+    // Real held file plays 200 and 206 byte ranges cleanly.
+    let full = play(real_id, HeaderMap::new()).await.expect("real plays");
+    assert_eq!(full.status(), StatusCode::OK);
+    assert_eq!(
+        axum::body::to_bytes(full.into_body(), usize::MAX)
+            .await
+            .expect("full body"),
+        real_bytes
+    );
+    let mut range_headers = HeaderMap::new();
+    range_headers.insert(header::RANGE, HeaderValue::from_static("bytes=0-6"));
+    let partial = play(real_id, range_headers).await.expect("range plays");
+    assert_eq!(partial.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        axum::body::to_bytes(partial.into_body(), usize::MAX)
+            .await
+            .expect("range body"),
+        &real_bytes[..7]
+    );
+
+    // Intermediate and leaf symlinks under held/ and drop/ are refused with 404 NotFound.
+    for (label, id) in [
+        ("held intermediate symlink", inter_id),
+        ("held leaf symlink", leaf_id),
+        ("drop intermediate symlink", drop_inter_id),
+    ] {
+        use axum::response::IntoResponse as _;
+        let err = match play(id, HeaderMap::new()).await {
+            Ok(resp) => panic!(
+                "{label} must be refused by audio_handler, got {}",
+                resp.status()
+            ),
+            Err(err) => err,
+        };
+        assert_eq!(
+            err.into_response().status(),
+            StatusCode::NOT_FOUND,
+            "{label} must return 404 NotFound"
+        );
+    }
+
+    // Discard refuses symlinks under held/ and drop/, leaving external files and rows intact.
+    let viewer = HeldViewer {
+        user_id: "u-curator".to_owned(),
+        admin: false,
+    };
+    let held_discard = acquire
+        .held
+        .discard(&viewer, held_entry_id, Some(vec![inter_id, leaf_id]))
+        .await;
+    assert!(
+        held_discard.is_err(),
+        "discarding symlinked held copies must fail: {held_discard:?}"
+    );
+    let drop_discard = acquire
+        .held
+        .discard(&viewer, drop_entry_id, Some(vec![drop_inter_id]))
+        .await;
+    assert!(
+        drop_discard.is_err(),
+        "discarding symlinked drop copies must fail: {drop_discard:?}"
+    );
+
+    assert_eq!(
+        std::fs::read(&victim_inter).expect("inter victim untouched"),
+        b"external-inter-bytes"
+    );
+    assert_eq!(
+        std::fs::read(&victim_leaf).expect("leaf victim untouched"),
+        b"external-leaf-bytes"
+    );
+    assert_eq!(
+        std::fs::read(&victim_drop).expect("drop victim untouched"),
+        b"external-drop-bytes"
+    );
+    assert!(
+        std::fs::symlink_metadata(held_root.join("leaf.flac")).is_ok(),
+        "leaf symlink itself stays untouched"
+    );
+    let still_held: i64 = acquire.db.db().one(
+        "SELECT COUNT(*) FROM acquire_held_files WHERE id IN (?1, ?2, ?3) AND state = 'held'",
+        rusqlite::params![inter_id, leaf_id, drop_inter_id],
+    );
+    assert_eq!(still_held, 3, "refused symlink rows remain held");
+
+    // Upload source and sidecar disposal (`intake::dispose::remove_sources`)
+    // refuses intermediate symlinks beneath drop staging (both a symlinked
+    // subfolder inside a job dir and a symlinked job dir itself) and leaf
+    // symlinks, leaving external targets and symlinks untouched.
+    let victim_sidecar = outside.join("sub/cover.jpg");
+    std::fs::write(&victim_sidecar, b"external-sidecar-bytes").expect("victim sidecar");
+    let drop_job_dir = drop_root.join("job-1");
+    std::fs::create_dir_all(&drop_job_dir).expect("drop job dir");
+    std::os::unix::fs::symlink(outside.join("sub"), drop_job_dir.join("linked_sub"))
+        .expect("drop nested dir symlink");
+    let drop_job_link = drop_root.join("job-symlink");
+    std::os::unix::fs::symlink(outside.join("sub"), &drop_job_link).expect("job dir symlink");
+    let drop_leaf_link = drop_job_dir.join("leaf-cover.jpg");
+    std::os::unix::fs::symlink(&victim_sidecar, &drop_leaf_link).expect("drop leaf symlink");
+    let plain_drop_sidecar = drop_job_dir.join("plain-cover.jpg");
+    std::fs::write(&plain_drop_sidecar, b"plain-sidecar").expect("plain sidecar");
+    droppedneedle_acquire::intake::dispose::remove_sources(
+        vec![
+            drop_job_dir.join("linked_sub/cover.jpg"),
+            drop_job_link.join("cover.jpg"),
+            drop_leaf_link.clone(),
+            plain_drop_sidecar.clone(),
+        ],
+        vec![drop_root.clone()],
+    )
+    .await;
+    assert_eq!(
+        std::fs::read(&victim_sidecar).expect("external sidecar stays untouched"),
+        b"external-sidecar-bytes"
+    );
+    assert!(
+        std::fs::symlink_metadata(&drop_leaf_link).is_ok(),
+        "leaf symlink under drop staging stays untouched"
+    );
+    assert!(
+        !plain_drop_sidecar.exists(),
+        "plain regular sidecar under drop staging is still removed"
+    );
+}
+
+/// A partial curator Match updates the held entry's album identity and keeps
+/// its drop item open in `needs_review` so a follow-up Match works; an
+/// unpaired retryable upload surfaces `next_retry_at`, offers `Retry`, and
+/// imports on manual Retry; and upload zips carry their `cover.jpg` sidecar.
+#[tokio::test]
+async fn claimed_match_updates_entry_and_unpaired_retry_surfaces() {
+    use droppedneedle_acquire::held::http::{HeldEntryResponse, HeldFileAction};
+    use droppedneedle_kernel::runtime_config::secret_sections::TypedLibrary;
+
+    let (_db, library, dir, auth) = bundles().await;
+    let music = dir.join("music");
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).expect("work dir");
+    let mysterons = tagged(&work, "flac_full_01.flac", "Odds", "Mysterons", 1);
+    let sour_times = tagged(&work, "flac_full_02.flac", "Evens", "Sour Times", 2);
+    let lengths = [length_ms(&mysterons, &work), length_ms(&sour_times, &work)];
+    let dummy = release(&["Mysterons", "Sour Times"], &lengths);
+    let acquire = acquire_over(
+        &auth,
+        &library,
+        Arc::new(LibraryLanding::new(
+            &library,
+            every_priority(Arc::new(LargeGroups(vec![dummy]))),
+        )),
+    );
+    let curator = Viewer {
+        user_id: "u-curator".to_owned(),
+        admin: false,
+    };
+    let held_viewer = HeldViewer {
+        user_id: curator.user_id.clone(),
+        admin: false,
+    };
+
+    // 1. Partial Match updates acquire_held_entries identity and keeps drop_import_items open.
+    let job = drop_zip(
+        &acquire,
+        &curator,
+        "odds-with-cover",
+        &[
+            ("Odds/01 Mysterons.flac", &mysterons),
+            ("Odds/02 Sour Times.flac", &sour_times),
+            ("Odds/cover.jpg", &b"front-cover-bytes".to_vec()),
+        ],
+    )
+    .await;
+    let item = &job.items[0];
+    assert_eq!(
+        item.status,
+        DropItemStatus::NeedsReview,
+        "{:?}",
+        item.detail
+    );
+    let (entry, _) = entry_of(&acquire, &curator.user_id, item.id).await;
+    assert_eq!(entry.files.len(), 2, "{:?}", entry.files);
+    let file1 = entry
+        .files
+        .iter()
+        .find(|file| file.original_name.contains("Mysterons"))
+        .expect("file 1")
+        .id;
+    let file2 = entry
+        .files
+        .iter()
+        .find(|file| file.original_name.contains("Sour Times"))
+        .expect("file 2")
+        .id;
+
+    let first_match = acquire
+        .held
+        .match_album(
+            &held_viewer,
+            entry.id,
+            GROUP,
+            Some(vec![file1]),
+            &curator.user_id,
+        )
+        .await
+        .expect("first partial match");
+    assert_eq!(first_match.imported, 1, "{first_match:?}");
+
+    let (entry_after, _) = entry_of(&acquire, &curator.user_id, item.id).await;
+    assert_eq!(
+        entry_after.release_group_mbid.as_deref(),
+        Some(GROUP),
+        "claimed Match must update acquire_held_entries.release_group_mbid"
+    );
+    assert_eq!(
+        entry_after.album_title.as_deref(),
+        Some("Dummy"),
+        "claimed Match must update acquire_held_entries.album_title"
+    );
+    assert_eq!(
+        entry_after.artist_name.as_deref(),
+        Some("Portishead"),
+        "claimed Match must update acquire_held_entries.artist_name"
+    );
+    let item_status: String = acquire.db.db().one(
+        "SELECT status FROM drop_import_items WHERE id = ?1",
+        rusqlite::params![item.id],
+    );
+    assert_eq!(
+        item_status, "needs_review",
+        "drop_import_items must remain needs_review while held files remain"
+    );
+
+    // Sidecar cover.jpg carried from upload zip into the library album folder.
+    let cover_path = music.join("Portishead/Dummy/cover.jpg");
+    assert_eq!(
+        std::fs::read(&cover_path).expect("upload zip cover.jpg carried into library"),
+        b"front-cover-bytes"
+    );
+
+    // Second Match on the remaining held file succeeds because the item stayed needs_review.
+    let second_match = acquire
+        .held
+        .match_album(
+            &held_viewer,
+            entry.id,
+            GROUP,
+            Some(vec![file2]),
+            &curator.user_id,
+        )
+        .await
+        .expect("second match on remaining held file must succeed");
+    assert_eq!(second_match.imported, 1, "{second_match:?}");
+
+    // 2. Unpaired retryable upload (held for LibraryOff) surfaces next_retry_at + Retry action
+    //    and succeeds on manual Retry once the library turns back on.
+    let switch = |on: bool| {
+        library
+            .settings
+            .store()
+            .update_secret_blocking::<TypedLibrary, String, _>(move |stored| {
+                let mut settings = stored.into_inner();
+                settings.enabled = on;
+                Ok(settings)
+            })
+            .expect("library switch saved");
+        library.core.refresh_registry();
+    };
+    switch(false);
+
+    let local_track = tagged(&work, "flac_full_01.flac", "Private Tape", "Intro", 1);
+    let local_job = drop_zip(
+        &acquire,
+        &curator,
+        "private-tape",
+        &[("Private Tape/01 Intro.flac", &local_track)],
+    )
+    .await;
+    let local_item = &local_job.items[0];
+    assert_eq!(
+        local_item.status,
+        DropItemStatus::NeedsReview,
+        "{:?}",
+        local_item.detail
+    );
+    let (local_entry, _) = entry_of(&acquire, &curator.user_id, local_item.id).await;
+    assert_eq!(local_entry.files.len(), 1);
+    assert_eq!(local_entry.files[0].reason, Reason::LibraryOff);
+    assert!(!local_entry.files[0].is_paired());
+
+    // Schedule retry timestamp (as the held loop does after a failed retry while library is off).
+    let local_entry_id = local_entry.id;
+    acquire
+        .db
+        .write("test.set_retry_at", move |tx| {
+            tx.execute(
+                "UPDATE acquire_held_entries SET retry_tries = 1, retry_at = 1900000000000 \
+                 WHERE id = ?1",
+                rusqlite::params![local_entry_id],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("set retry_at");
+
+    let (reloaded, _) = entry_of(&acquire, &curator.user_id, local_item.id).await;
+    let wire = HeldEntryResponse::from(reloaded);
+    assert_eq!(
+        wire.next_retry_at,
+        Some(1_900_000_000_000),
+        "unpaired retryable local entry must surface next_retry_at"
+    );
+    assert!(
+        wire.files[0].actions.contains(&HeldFileAction::Retry),
+        "unpaired retryable local file must offer Retry action: {:?}",
+        wire.files[0].actions
+    );
+
+    // Re-enable library and press manual Retry (import): routes to retry_entry and succeeds.
+    switch(true);
+    let retried = acquire
+        .held
+        .import(&held_viewer, local_entry_id, None, &curator.user_id)
+        .await
+        .expect("manual Retry on unpaired local-only upload must succeed");
+    assert_eq!(retried.imported, 1, "{retried:?}");
+}

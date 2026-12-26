@@ -438,6 +438,22 @@ impl HeldService {
     ) -> Result<Acted, HeldError> {
         let entry = self.claim(viewer, entry_id).await?;
         let result = match Self::chosen(&entry, file_ids.as_deref()) {
+            Ok(files)
+                if !files.is_empty()
+                    && is_unpaired_local_retry_entry(&entry)
+                    && files.iter().all(|file| retries_by_itself(&entry, file)) =>
+            {
+                self.drops
+                    .retry_entry(&entry, &files)
+                    .await
+                    .map(|matched| Acted {
+                        imported: matched.imported,
+                        owned: matched.owned,
+                        held: matched.held_reasons,
+                        ..Acted::default()
+                    })
+                    .map_err(HeldError::from)
+            }
             Ok(files) => self.place(&entry, files, actor, asker).await,
             Err(error) => Err(error),
         };
@@ -475,6 +491,7 @@ impl HeldService {
                     .map(|matched| Acted {
                         imported: matched.imported,
                         owned: matched.owned,
+                        held: matched.held_reasons,
                         ..Acted::default()
                     })
                     .map_err(HeldError::from),
@@ -633,7 +650,7 @@ impl HeldService {
         let ids: Vec<i64> = entry
             .files
             .iter()
-            .filter(|file| imports_in_bulk(file))
+            .filter(|file| imports_in_bulk(&entry, file))
             .map(|file| file.id)
             .collect();
         if ids.is_empty() {
@@ -890,9 +907,15 @@ impl HeldService {
         })
     }
 
-    /// Where a held file can be read for listening: a regular file below
-    /// its own folder, reached through no link.
-    pub async fn audio_path(&self, viewer: &Viewer, file_id: i64) -> Result<PathBuf, HeldError> {
+    /// Where a held file can be read for listening: `(base_root, full_path)`
+    /// verified lexically below its own folder (`held`, `drop`, or the active
+    /// import folder). The caller opens once via `LocatedFile` without
+    /// following links below `base_root`.
+    pub async fn audio_path(
+        &self,
+        viewer: &Viewer,
+        file_id: i64,
+    ) -> Result<(PathBuf, PathBuf), HeldError> {
         let file = self
             .read("held.file", move |rows| {
                 let Some(file) = rows.file(file_id)? else {
@@ -904,58 +927,62 @@ impl HeldService {
             .filter(|(_, entry)| entry.state.is_open() && touches(viewer, entry.user_id.as_deref()))
             .ok_or(HeldError::NotFound("That held file was not found."))?;
         let (file, entry) = file;
-        let path = self
-            .located(&entry, &file)
-            .await?
-            .ok_or(HeldError::NotFound("That held file was not found."))?;
         let root = match self.folders.dir(file.root) {
             Some(dir) => dir.to_path_buf(),
             None => self.import_folder_of(&entry).await?,
         };
-        let checked = tokio::task::spawn_blocking(move || {
-            let meta = std::fs::symlink_metadata(&path).ok()?;
-            let real = std::fs::canonicalize(&path).ok()?;
-            let base = std::fs::canonicalize(&root).ok()?;
-            (meta.file_type().is_file() && real.starts_with(&base)).then_some(real)
-        })
-        .await
-        .ok()
-        .flatten();
-        checked.ok_or(HeldError::NotFound("That held file is no longer on disk."))
+        let path = super::below(&root, &file.path)
+            .ok_or(HeldError::NotFound("That held file was not found."))?;
+        Ok((root, path))
     }
 
-    /// The held copy of a file, when it is still there. A copy that
-    /// vanished is resolved as discarded, so it stops showing. A folder
-    /// that cannot be read refuses the action and changes nothing: the
-    /// copy may well still be there.
+    /// The held copy of a file, when it is still there. Opened beneath its
+    /// base folder without following any link below it. A copy that vanished
+    /// (`NotFound`) is resolved as discarded, so it stops showing. A symlink,
+    /// folder, or unreadable copy refuses the action and changes nothing.
     async fn on_disk(&self, entry: &Entry, file: &HeldFile) -> Result<Option<PathBuf>, HeldError> {
-        let Some(path) = self.located(entry, file).await? else {
+        let Some((root_dir, path)) = self.located_with_root(entry, file).await? else {
             return Ok(None);
         };
-        // A person's own file in the import folder is never followed
-        // through a link.
-        let found = match file.root {
-            HeldRoot::Import => match tokio::fs::symlink_metadata(&path).await {
-                Ok(meta) if meta.is_file() && !super::as_listed(file, &meta) => {
+        let check_path = path.clone();
+        let opened = tokio::task::spawn_blocking(move || {
+            let opened = droppedneedle_kernel::beneath::open_file_beneath(
+                &root_dir,
+                &check_path,
+                droppedneedle_kernel::beneath::RootLinks::Follow,
+            )?;
+            let meta = opened.metadata()?;
+            Ok::<_, std::io::Error>(meta)
+        })
+        .await;
+        match opened {
+            Ok(Ok(meta)) => {
+                if file.root == HeldRoot::Import && !super::as_listed(file, &meta) {
                     return Err(HeldError::Refused(CHANGED.to_owned()));
                 }
-                Ok(meta) if meta.is_file() => Ok(true),
-                Ok(_) => {
-                    return Err(HeldError::Refused(
-                        "That file in the import folder is a link or a folder now, so it is left alone."
-                            .to_owned(),
-                    ));
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-                Err(error) => Err(error),
-            },
-            HeldRoot::Held | HeldRoot::Drop => tokio::fs::try_exists(&path).await,
-        };
-        match found {
-            Ok(true) => return Ok(Some(path)),
-            Ok(false) => {}
-            Err(error) => {
+                return Ok(Some(path));
+            }
+            Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(Err(error))
+                if droppedneedle_kernel::beneath::met_a_link(&error)
+                    || error.kind() == std::io::ErrorKind::InvalidInput =>
+            {
+                tracing::warn!(file_id = file.id, %error, "held file refused as link or non-regular");
+                let message = if file.root == HeldRoot::Import {
+                    "That file in the import folder is a link or a folder now, so it is left alone."
+                } else {
+                    "That held file is a link or a folder now, so it is left alone."
+                };
+                return Err(HeldError::Refused(message.to_owned()));
+            }
+            Ok(Err(error)) => {
                 tracing::warn!(file_id = file.id, %error, "held file could not be checked");
+                return Err(HeldError::Refused(
+                    "The held file could not be read. Try again in a minute.".to_owned(),
+                ));
+            }
+            Err(error) => {
+                tracing::warn!(file_id = file.id, %error, "held file check did not run");
                 return Err(HeldError::Refused(
                     "The held file could not be read. Try again in a minute.".to_owned(),
                 ));
@@ -973,17 +1000,19 @@ impl HeldService {
         Ok(None)
     }
 
-    /// Where a held file is: below its own folder, or below the import
-    /// folder while that is still the folder its entry's files came from.
-    /// `None` for a path that cannot be ours.
-    async fn located(&self, entry: &Entry, file: &HeldFile) -> Result<Option<PathBuf>, HeldError> {
-        match self.folders.dir(file.root) {
-            Some(dir) => Ok(super::below(dir, &file.path)),
-            None => Ok(super::below(
-                &self.import_folder_of(entry).await?,
-                &file.path,
-            )),
-        }
+    /// `(base_root, full_path)` for a held file: below its own folder, or
+    /// below the import folder while that is still the folder its entry's
+    /// files came from. `None` for a path that cannot be ours.
+    async fn located_with_root(
+        &self,
+        entry: &Entry,
+        file: &HeldFile,
+    ) -> Result<Option<(PathBuf, PathBuf)>, HeldError> {
+        let root = match self.folders.dir(file.root) {
+            Some(dir) => dir.to_path_buf(),
+            None => self.import_folder_of(entry).await?,
+        };
+        Ok(super::below(&root, &file.path).map(|path| (root, path)))
     }
 
     /// The import folder's real path for an import-folder entry, checked
@@ -1059,24 +1088,44 @@ impl HeldService {
         };
         let listed = file.clone();
         let removed = tokio::task::spawn_blocking(move || {
-            match std::fs::symlink_metadata(&path) {
+            let opened = match droppedneedle_kernel::beneath::open_file_beneath(
+                &folder,
+                &path,
+                droppedneedle_kernel::beneath::RootLinks::Refuse,
+            ) {
+                Ok(opened) => opened,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     return Ok(Removal::Gone);
                 }
-                Err(error) => return Err(error),
-                Ok(meta) if !meta.is_file() || !super::as_listed(&listed, &meta) => {
+                Err(error)
+                    if droppedneedle_kernel::beneath::met_a_link(&error)
+                        || error.kind() == std::io::ErrorKind::InvalidInput =>
+                {
                     return Ok(Removal::Changed);
                 }
-                Ok(_) => {}
-            }
-            let folders = vec![folder.clone()];
-            match confine::remove_beneath(&folders, &path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
+            };
+            let meta = opened.metadata()?;
+            if !meta.is_file() || !super::as_listed(&listed, &meta) {
+                return Ok(Removal::Changed);
             }
-            crate::import_folder::remove_empty_folders(&folder, &path);
-            Ok(Removal::Gone)
+            let identity = confine::Identity::of(&meta);
+            drop(opened);
+            let folders = vec![folder.clone()];
+            match confine::remove_beneath_if_unchanged(&folders, &path, &identity) {
+                Ok(true) => {
+                    crate::import_folder::remove_empty_folders(&folder, &path);
+                    Ok(Removal::Gone)
+                }
+                Ok(false) => match confine::exists_beneath(&folders, &path) {
+                    Ok(false) => {
+                        crate::import_folder::remove_empty_folders(&folder, &path);
+                        Ok(Removal::Gone)
+                    }
+                    _ => Ok(Removal::Changed),
+                },
+                Err(error) => Err(error),
+            }
         })
         .await;
         match removed {
@@ -1095,8 +1144,8 @@ impl HeldService {
     /// Remove the files that went into the library from where they were
     /// held. An import-folder file goes only while it has the exact bytes
     /// the library took for this entry and is unchanged up to the unlink;
-    /// any other stays where it is, logged.
-    async fn consume(&self, entry: &Entry, files: &[HeldFile]) {
+    /// confirmed removals are pruned surgically from `staging_paths`.
+    async fn consume(&self, entry: &Entry, files: &[HeldFile], sidecar_rels: &[String]) {
         let (own, import): (Vec<&HeldFile>, Vec<&HeldFile>) =
             files.iter().partition(|file| file.root != HeldRoot::Import);
         for file in own {
@@ -1126,13 +1175,28 @@ impl HeldService {
                 return;
             }
         };
-        let rels: Vec<String> = import.iter().map(|file| file.path.clone()).collect();
-        if let Err(error) = tokio::task::spawn_blocking(move || {
-            crate::import_folder::remove_imported_files(&folder, &rels, &placed);
+        let mut rels: Vec<String> = import.iter().map(|file| file.path.clone()).collect();
+        for rel in sidecar_rels {
+            if !rels.contains(rel) {
+                rels.push(rel.clone());
+            }
+        }
+        let confirmed = match tokio::task::spawn_blocking(move || {
+            crate::import_folder::remove_imported_files(&folder, &rels, &placed)
         })
         .await
         {
-            tracing::warn!(entry_id = entry.id, %error, "import-folder removal did not run");
+            Ok(confirmed) => confirmed,
+            Err(error) => {
+                tracing::warn!(entry_id = entry.id, %error, "import-folder removal did not run");
+                return;
+            }
+        };
+        if !confirmed.is_empty()
+            && let Some(item_id) = entry.drop_item_id
+            && let Err(error) = self.drops.store().prune_removals(item_id, &confirmed).await
+        {
+            tracing::warn!(entry_id = entry.id, item_id, %error, "import-folder removals not pruned");
         }
     }
 
@@ -1235,6 +1299,54 @@ impl HeldService {
             EntryOrigin::ImportFolder => Some(self.import_folder_of(entry).await?),
             EntryOrigin::Upload | EntryOrigin::Download => None,
         };
+        let (sidecars, import_sidecar_rels, upload_sidecar_rels) = match (entry.origin, &folder) {
+            (EntryOrigin::ImportFolder, Some(folder)) => {
+                let albums = files
+                    .iter()
+                    .map(|file| crate::import_folder::walk::album_folder(&file.path))
+                    .collect();
+                let sidecars =
+                    crate::import_folder::walk::collect_sidecars(folder.clone(), albums).await;
+                let rels: Vec<String> = sidecars
+                    .iter()
+                    .filter_map(|sidecar| {
+                        sidecar
+                            .path
+                            .strip_prefix(folder)
+                            .ok()
+                            .map(|rel| rel.to_string_lossy().into_owned())
+                    })
+                    .collect();
+                (sidecars, rels, Vec::new())
+            }
+            (EntryOrigin::Upload, _) => {
+                let mut by_job: HashMap<String, Vec<String>> = HashMap::new();
+                for file in &files {
+                    if let Some((job_id, below_job)) = file.path.split_once('/') {
+                        let album = crate::import_folder::walk::album_folder(below_job);
+                        if !album.is_empty() {
+                            by_job.entry(job_id.to_owned()).or_default().push(album);
+                        }
+                    }
+                }
+                let mut sidecars = Vec::new();
+                let mut rels = Vec::new();
+                for (job_id, albums) in by_job {
+                    let Some(job_dir) = super::below(&self.folders.drop, &job_id) else {
+                        continue;
+                    };
+                    let found = crate::import_folder::walk::collect_sidecars(job_dir, albums).await;
+                    for sidecar in &found {
+                        if let Ok(rel) = sidecar.path.strip_prefix(&self.folders.drop) {
+                            rels.push(rel.to_string_lossy().into_owned());
+                        }
+                    }
+                    sidecars.extend(found);
+                }
+                (sidecars, Vec::new(), rels)
+            }
+            _ => (Vec::new(), Vec::new(), Vec::new()),
+        };
         let origin = self.origin_of(entry, first, task.as_ref(), folder);
         let presser = match asker {
             Asker::Person { admin } => actor.map(|actor| (actor, admin)),
@@ -1261,7 +1373,7 @@ impl HeldService {
             gate: asker.gate(),
             owner: actor.map(str::to_owned),
             holders,
-            sidecars: Vec::new(),
+            sidecars,
         };
         let placement = match intake::place(library.as_ref(), &batch, pairing, None).await {
             Ok(placement) => placement,
@@ -1327,27 +1439,55 @@ impl HeldService {
             }
         }
         let (entry_id, item, now) = (entry.id, entry.drop_item_id, self.now());
+        let entry_origin = entry.origin;
         let count = imported.len();
         let done = imported.clone();
-        self.write("held.import", move |rows, _| {
-            if let Some(item) = item {
-                rows.add_item_imports(item, count)?;
-            }
-            rows.resolve(entry_id, &done, FileState::Imported, now)?;
-            for (id, reason, detail) in &reheld {
-                rows.rehold(*id, *reason, Some(detail))?;
-            }
-            Ok(())
-        })
-        .await
-        .map_err(|error| self.record_failed(entry_id, error))?;
-        acted.imported += count;
         let went_in: Vec<HeldFile> = files
             .iter()
             .filter(|file| imported.contains(&file.id))
             .cloned()
             .collect();
-        self.consume(entry, &went_in).await;
+        let mut pending_removals: Vec<String> =
+            if entry_origin == EntryOrigin::ImportFolder && count > 0 {
+                went_in.iter().map(|file| file.path.clone()).collect()
+            } else {
+                Vec::new()
+            };
+        if entry_origin == EntryOrigin::ImportFolder && count > 0 {
+            for rel in &import_sidecar_rels {
+                if !pending_removals.contains(rel) {
+                    pending_removals.push(rel.clone());
+                }
+            }
+        }
+        let entry_resolved = self
+            .write("held.import", move |rows, _| {
+                if let Some(item) = item {
+                    rows.add_item_imports(item, count)?;
+                    if entry_origin == EntryOrigin::ImportFolder && !pending_removals.is_empty() {
+                        rows.append_item_removals(item, &pending_removals, now)?;
+                    }
+                }
+                rows.resolve(entry_id, &done, FileState::Imported, now)?;
+                for (id, reason, detail) in &reheld {
+                    rows.rehold(*id, *reason, Some(detail))?;
+                }
+                Ok(rows.first_held_reason(entry_id)?.is_none())
+            })
+            .await
+            .map_err(|error| self.record_failed(entry_id, error))?;
+        acted.imported += count;
+        let consume_sidecars = if count > 0 {
+            import_sidecar_rels.as_slice()
+        } else {
+            &[]
+        };
+        self.consume(entry, &went_in, consume_sidecars).await;
+        if entry.origin == EntryOrigin::Upload && count > 0 && entry_resolved {
+            for rel in &upload_sidecar_rels {
+                super::remove_copy(&self.folders.drop, rel).await;
+            }
+        }
         if count > 0 {
             tracing::info!(entry_id = entry.id, files = count, "held files imported");
             match (item, task) {
@@ -1657,6 +1797,9 @@ impl HeldService {
                 }
             }
             let (entry_id, now) = (entry.id, self.now());
+            let match_group = release.release_group_id.clone();
+            let match_artist = release.artist_text();
+            let match_album = release.title.clone();
             self.write("held.match", move |rows, _| {
                 for (id, state, held) in &decided {
                     if let Some(state) = state {
@@ -1667,11 +1810,19 @@ impl HeldService {
                         rows.pair(*id, pairing)?;
                     }
                 }
+                if rows.first_held_reason(entry_id)?.is_some() {
+                    rows.update_entry_identity(
+                        entry_id,
+                        Some(&match_group),
+                        Some(&match_artist),
+                        Some(&match_album),
+                    )?;
+                }
                 Ok(())
             })
             .await
             .map_err(|error| self.record_failed(entry_id, error))?;
-            self.consume(entry, &consumed).await;
+            self.consume(entry, &consumed, &[]).await;
             if let Some(task) = task
                 && acted.imported > 0
             {
@@ -1946,10 +2097,7 @@ impl HeldService {
                     // So does one held as no album match, or for tags
                     // naming an album the files don't fit, once only: a
                     // hold from before local-only albums existed.
-                    let again = matches!(
-                        entry.origin,
-                        EntryOrigin::Upload | EntryOrigin::ImportFolder
-                    ) && entry.files.iter().all(|file| !file.is_paired());
+                    let again = is_unpaired_local_retry_entry(&entry);
                     let files = entry
                         .files
                         .iter()
@@ -1957,7 +2105,7 @@ impl HeldService {
                             if again {
                                 is_retry(file.reason) || (look && local_only_reason(file.reason))
                             } else {
-                                retries_by_itself(file)
+                                retries_by_itself(&entry, file)
                             }
                         })
                         .map(|file| file.id)
@@ -2036,6 +2184,7 @@ impl HeldService {
                 .map(|matched| Acted {
                     imported: matched.imported,
                     owned: matched.owned,
+                    held: matched.held_reasons,
                     ..Acted::default()
                 })
                 .map_err(HeldError::from),
@@ -2085,7 +2234,7 @@ impl HeldService {
             let mut committed = Vec::new();
             let mut absent = Vec::new();
             for file in &entry.files {
-                let Ok(Some(path)) = self.located(&entry, file).await else {
+                let Ok(Some((root_dir, path))) = self.located_with_root(&entry, file).await else {
                     continue;
                 };
                 // A discard cut off after it removed the copy: the row goes
@@ -2094,29 +2243,77 @@ impl HeldService {
                     Some(dir) => tokio::fs::try_exists(dir).await.unwrap_or(false),
                     None => true,
                 };
-                if folder_there
-                    && matches!(
-                        tokio::fs::symlink_metadata(&path).await,
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound
-                    )
-                {
-                    absent.push(file.id);
-                    continue;
-                }
-                let relative = file.path.clone();
-                let hashed = tokio::task::spawn_blocking(move || hash_held(&path, &relative)).await;
-                if let Ok(Ok(sha)) = hashed
-                    && placed.contains(&sha)
-                {
-                    committed.push(file.clone());
+                let checked = tokio::task::spawn_blocking(move || {
+                    let opened = droppedneedle_kernel::beneath::open_file_beneath(
+                        &root_dir,
+                        &path,
+                        droppedneedle_kernel::beneath::RootLinks::Follow,
+                    )?;
+                    let before = confine::Identity::of(&opened.metadata()?);
+                    let (sha, _) = droppedneedle_kernel::db::backup::read_sha256(&opened)?;
+                    if confine::Identity::of(&opened.metadata()?) != before {
+                        return Err(std::io::Error::other("the file changed while it was read"));
+                    }
+                    Ok::<_, std::io::Error>(sha)
+                })
+                .await;
+                match checked {
+                    Ok(Ok(sha)) if placed.contains(&sha) => committed.push(file.clone()),
+                    Ok(Err(error))
+                        if folder_there && error.kind() == std::io::ErrorKind::NotFound =>
+                    {
+                        absent.push(file.id);
+                    }
+                    _ => {}
                 }
             }
+            let sidecar_rels: Vec<String> =
+                if entry.origin == EntryOrigin::ImportFolder && !committed.is_empty() {
+                    if let Ok(folder) = self.import_folder_of(&entry).await {
+                        let albums = committed
+                            .iter()
+                            .map(|file| crate::import_folder::walk::album_folder(&file.path))
+                            .collect();
+                        crate::import_folder::walk::collect_sidecars(folder.clone(), albums)
+                            .await
+                            .into_iter()
+                            .filter_map(|sidecar| {
+                                sidecar
+                                    .path
+                                    .strip_prefix(&folder)
+                                    .ok()
+                                    .map(|rel| rel.to_string_lossy().into_owned())
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    }
+                } else {
+                    Vec::new()
+                };
             let ids: Vec<i64> = committed.iter().map(|file| file.id).collect();
-            let (item, now) = (entry.drop_item_id, self.now());
+            let mut pending_removals: Vec<String> =
+                if entry.origin == EntryOrigin::ImportFolder && !committed.is_empty() {
+                    committed.iter().map(|file| file.path.clone()).collect()
+                } else {
+                    Vec::new()
+                };
+            if entry.origin == EntryOrigin::ImportFolder && !committed.is_empty() {
+                for rel in &sidecar_rels {
+                    if !pending_removals.contains(rel) {
+                        pending_removals.push(rel.clone());
+                    }
+                }
+            }
+            let (item, now, entry_origin) = (entry.drop_item_id, self.now(), entry.origin);
             let written = self
                 .write("held.finish_cut_off", move |rows, _| {
                     if let Some(item) = item {
                         rows.add_item_imports(item, ids.len())?;
+                        if entry_origin == EntryOrigin::ImportFolder && !pending_removals.is_empty()
+                        {
+                            rows.append_item_removals(item, &pending_removals, now)?;
+                        }
                     }
                     rows.resolve(entry_id, &ids, FileState::Imported, now)?;
                     rows.resolve(entry_id, &absent, FileState::Discarded, now)?;
@@ -2131,7 +2328,7 @@ impl HeldService {
                         imported = committed.len(),
                         "held action cut off by a restart finished"
                     );
-                    self.consume(&entry, &committed).await;
+                    self.consume(&entry, &committed, &sidecar_rels).await;
                     self.forget_cut_off(entry_id);
                 }
                 Err(error) => tracing::warn!(entry_id, %error, "cut-off held entry not finished"),
@@ -2335,22 +2532,6 @@ fn refused(reason: Reason) -> HeldError {
     HeldError::Refused(format!("{} {}", reason.message(), reason.action()))
 }
 
-/// The SHA-256 of the held file at `path`, which lies at `relative` below
-/// its folder: read beneath that folder's real path, never through a link
-/// below it. Blocking.
-fn hash_held(path: &Path, relative: &str) -> std::io::Result<String> {
-    let depth = Path::new(relative).components().count();
-    let folder = path
-        .ancestors()
-        .nth(depth)
-        .filter(|_| depth > 0)
-        .ok_or_else(|| std::io::Error::other("held file path is not below its folder"))?;
-    let real = std::fs::canonicalize(folder)?;
-    let at = super::below(&real, relative)
-        .ok_or_else(|| std::io::Error::other("held file path is not below its folder"))?;
-    Ok(confine::hash_beneath(&[real], &at)?.sha256)
-}
-
 /// Read files off the async workers, never entering the library.
 async fn probe_files(library: &dyn LandingLibrary, paths: Vec<PathBuf>) -> Landing {
     let library_dirs = library.library_dirs();
@@ -2399,14 +2580,26 @@ fn track_on(release: &Release, pairing: &Pairing) -> Option<usize> {
         })
 }
 
+/// Whether `entry` is an upload or import-folder entry with no paired files
+/// and no resolved sibling files (a local-only album put off), matching
+/// `sql::RETRIES`.
+pub fn is_unpaired_local_retry_entry(entry: &Entry) -> bool {
+    matches!(
+        entry.origin,
+        EntryOrigin::Upload | EntryOrigin::ImportFolder
+    ) && !entry.has_resolved_files
+        && !entry.files.is_empty()
+        && entry.files.iter().all(|file| !file.is_paired())
+}
+
 /// Whether bulk Import takes a file: one its entry offers Import, Retry or
 /// "Use this file" for. A lower-quality version, a single found only on its
-/// album and a file paired with no track wait for their own button.
-pub fn imports_in_bulk(file: &HeldFile) -> bool {
+/// album and an unpaired file not retried by itself wait for their own button.
+pub fn imports_in_bulk(entry: &Entry, file: &HeldFile) -> bool {
     match file.reason {
         Reason::AlbumVersionOnly | Reason::VersionLowerQuality => false,
         Reason::NoBetterThanYours => true,
-        _ => file.is_paired(),
+        _ => file.is_paired() || retries_by_itself(entry, file),
     }
 }
 
@@ -2425,10 +2618,18 @@ fn settles_as_automatic(file: &HeldFile) -> bool {
         && file.is_paired()
 }
 
-/// Whether a held file is retried by itself: paired with a track, and held
-/// for a library reason or waiting for AcoustID as an upload.
-pub fn retries_by_itself(file: &HeldFile) -> bool {
-    file.is_paired() && (is_retry(file.reason) || settles_as_automatic(file))
+/// Whether a held file is retried by itself: paired with a track and held
+/// for a library reason or waiting for AcoustID as an upload, or an unpaired
+/// upload/import-folder file held for a library reason in an entry where
+/// nothing is paired and nothing has resolved yet.
+pub fn retries_by_itself(entry: &Entry, file: &HeldFile) -> bool {
+    if file.is_paired() {
+        is_retry(file.reason) || settles_as_automatic(file)
+    } else {
+        is_retry(file.reason)
+            && matches!(file.root, HeldRoot::Drop | HeldRoot::Import)
+            && is_unpaired_local_retry_entry(entry)
+    }
 }
 
 /// The held list's loop runs every five minutes, the first pass a minute

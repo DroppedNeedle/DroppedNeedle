@@ -28,8 +28,10 @@ pub fn folder_clear<K>(
 
 /// Whether one folder is, holds or sits inside the other, by whole path
 /// components.
-fn overlaps(left: &Path, right: &Path) -> bool {
-    !right.as_os_str().is_empty() && (left.starts_with(right) || right.starts_with(left))
+pub(crate) fn overlaps(left: &Path, right: &Path) -> bool {
+    !left.as_os_str().is_empty()
+        && !right.as_os_str().is_empty()
+        && (left.starts_with(right) || right.starts_with(left))
 }
 
 #[cfg(test)]

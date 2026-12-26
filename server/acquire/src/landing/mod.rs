@@ -260,21 +260,20 @@ impl LandingService {
     }
 
     /// The person's folders a download never reads from, as set: the
-    /// import folder and the recycle bin, either of which a client's folder
-    /// may hold. `None` while either setting cannot be read.
-    fn kept_out(&self) -> Option<Vec<PathBuf>> {
+    /// import folder and the recycle bin, returned separately so overlap
+    /// rules match each folder's own guard. `None` while either setting
+    /// cannot be read.
+    fn kept_out(&self) -> Option<(Option<PathBuf>, Option<PathBuf>)> {
         let import_folder = self.import_folder.read()?;
         let management = self.management.read()?;
-        Some(
-            [
-                import_folder.path.trim(),
-                management.recycle_bin_path.trim(),
-            ]
-            .into_iter()
-            .filter(|path| !path.is_empty())
-            .map(PathBuf::from)
-            .collect(),
-        )
+        let non_empty = |path: &str| {
+            let trimmed = path.trim();
+            (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
+        };
+        Some((
+            non_empty(&import_folder.path),
+            non_empty(&management.recycle_bin_path),
+        ))
     }
 
     /// The library files land in.
@@ -296,7 +295,7 @@ impl LandingService {
     ) -> LandingReport {
         let library = self.library.clone();
         let library_dirs = library.library_dirs();
-        let Some(kept_out) = self.kept_out() else {
+        let Some((import_folder, recycle_bin)) = self.kept_out() else {
             let rejection = Rejection {
                 code: Reason::SettingsUnreadable,
                 disposition: Disposition::Temporary,
@@ -314,14 +313,29 @@ impl LandingService {
                 .collect();
             let confined = confine(landed, &libraries);
             // The probe enters neither the library nor the person's own
-            // folders inside a client's folder. One that is or holds a
-            // client's folder is refused as the bin or import folder by its
-            // own guard, and skipping it would skip every download there.
-            let kept_out: Vec<PathBuf> = canonical_dirs(&kept_out)
-                .into_iter()
+            // folders inside a client's folder. An import folder overlapping
+            // a client's folder in either direction is refused by its own
+            // guard, so skipping it would drop every download there. A
+            // recycle bin inside a client's folder may already hold recycled
+            // copies, so only a bin that is or holds a client's folder is
+            // dropped from `skipped`.
+            let mut skipped = libraries;
+            if let Some(import) = import_folder
+                .and_then(|dir| canonical_dirs(&[dir]).into_iter().next())
+                .filter(|kept| {
+                    !folders
+                        .iter()
+                        .any(|folder| crate::folder_overlap::overlaps(folder, kept))
+                })
+            {
+                skipped.push(import);
+            }
+            if let Some(bin) = recycle_bin
+                .and_then(|dir| canonical_dirs(&[dir]).into_iter().next())
                 .filter(|kept| !folders.iter().any(|folder| folder.starts_with(kept)))
-                .collect();
-            let skipped = [libraries, kept_out].concat();
+            {
+                skipped.push(bin);
+            }
             (confined, skipped, folders)
         })
         .await;
@@ -1784,16 +1798,40 @@ async fn heard_through_merges(
     (!failed || proved(&proof)).then_some(proof)
 }
 
-/// Library folders as the filesystem resolves them.
+/// The real path of `path`: its longest existing ancestor resolved through
+/// any symlinks, with any non-existent trailing components added back.
+pub(crate) fn resolve_existing(path: &Path) -> PathBuf {
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return real;
+    }
+    let normalized = lexical_absolute(path).unwrap_or_else(|| path.to_path_buf());
+    let mut missing = Vec::new();
+    let mut existing = normalized.as_path();
+    loop {
+        match std::fs::canonicalize(existing) {
+            Ok(real) => {
+                return missing
+                    .iter()
+                    .rev()
+                    .fold(real, |path: PathBuf, part| path.join(part));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let (Some(parent), Some(name)) = (existing.parent(), existing.file_name()) else {
+                    break;
+                };
+                missing.push(name.to_owned());
+                existing = parent;
+            }
+            Err(_) => break,
+        }
+    }
+    normalized
+}
+
+/// Library and neighbour folders as the filesystem resolves them, including
+/// existing symlinked ancestors of folders not yet created.
 pub(crate) fn canonical_dirs(dirs: &[PathBuf]) -> Vec<PathBuf> {
-    dirs.iter()
-        .map(|dir| {
-            dir.canonicalize()
-                .ok()
-                .or_else(|| lexical_absolute(dir))
-                .unwrap_or_else(|| dir.clone())
-        })
-        .collect()
+    dirs.iter().map(|dir| resolve_existing(dir)).collect()
 }
 
 /// The deepest folder holding every landed audio file.

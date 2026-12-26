@@ -8,9 +8,12 @@ droppedneedle_kernel::sql! {
     /// an open entry.
     pub fragment OPEN = "('held', 'placing')";
     /// Every entry column, in the order `Entry::from_row` reads them.
-    pub(super) fragment ENTRY_ROW = "SELECT id, user_id, origin, group_key, release_group_mbid, \
-             recording_mbid, drop_item_id, artist_name, album_title, state, created_at, \
-             expires_at, retry_at FROM acquire_held_entries";
+    pub(super) fragment ENTRY_ROW = "SELECT e.id, e.user_id, e.origin, e.group_key, \
+             e.release_group_mbid, e.recording_mbid, e.drop_item_id, e.artist_name, \
+             e.album_title, e.state, e.created_at, e.expires_at, e.retry_at, \
+             EXISTS (SELECT 1 FROM acquire_held_files o \
+                 WHERE o.entry_id = e.id AND o.state != 'held') \
+             FROM acquire_held_entries e";
     /// Every file column, in the order `HeldFile::from_row` reads them.
     pub(super) fragment FILE_ROW = "SELECT id, entry_id, root, path, original_name, release_mbid, \
              release_track_mbid, recording_mbid, disc_number, track_number, track_title, \
@@ -18,8 +21,9 @@ droppedneedle_kernel::sql! {
              evidence_artist, evidence_score, source, source_task_id, reason, reason_detail, \
              created_at, file_size, file_modified_at, sample_rate, bit_depth, bit_rate \
              FROM acquire_held_files";
-    /// The open entry of user `?1` (NULL for no user's) under key `?2`.
-    pub(super) OPEN_ENTRY = "SELECT id FROM acquire_held_entries \
+    /// The open entry of user `?1` (NULL for no user's) under key `?2`, with
+    /// its current state (`held` or `placing`) and expiry timestamp.
+    pub(super) OPEN_ENTRY = "SELECT id, state, expires_at FROM acquire_held_entries \
              WHERE user_id IS ?1 AND group_key = ?2 AND state IN " + OPEN;
     /// A new open entry.
     pub(super) INSERT_ENTRY = "INSERT INTO acquire_held_entries (user_id, origin, group_key, \
@@ -33,6 +37,10 @@ droppedneedle_kernel::sql! {
                  release_group_mbid = COALESCE(release_group_mbid, ?3), \
                  artist_name = COALESCE(artist_name, ?4), album_title = COALESCE(album_title, ?5) \
              WHERE id = ?1";
+    /// Push entry `?1`'s expiry out to `?2`, never earlier, without resetting
+    /// retry counters. Used when confirming existing rows right at expiry.
+    pub(super) EXTEND_EXPIRY = "UPDATE acquire_held_entries \
+             SET expires_at = MAX(expires_at, ?2) WHERE id = ?1";
     /// A held file of entry `?1` for release track `?2`, or with no track
     /// and the name `?3`.
     pub(super) SAME_FILE = "SELECT id FROM acquire_held_files \
@@ -52,14 +60,14 @@ droppedneedle_kernel::sql! {
     /// Open entries of owner `?1` (NULL for everyone), album `?2` and
     /// download `?3` (each NULL for any), newest first; with `?4`, an
     /// admin's view, entries of no user too.
-    pub(super) LIST_ENTRIES = ENTRY_ROW + " e WHERE e.state IN " + OPEN + " \
+    pub(super) LIST_ENTRIES = ENTRY_ROW + " WHERE e.state IN " + OPEN + " \
              AND (?1 IS NULL OR e.user_id = ?1 OR (e.user_id IS NULL AND ?4)) \
              AND (?2 IS NULL OR e.release_group_mbid = lower(?2)) \
              AND (?3 IS NULL OR EXISTS (SELECT 1 FROM acquire_held_files f \
                  WHERE f.entry_id = e.id AND f.state = 'held' AND f.source_task_id = ?3)) \
              ORDER BY e.created_at DESC, e.id DESC";
     /// One entry, whatever its state.
-    pub(super) ENTRY_BY_ID = ENTRY_ROW + " WHERE id = ?1";
+    pub(super) ENTRY_BY_ID = ENTRY_ROW + " WHERE e.id = ?1";
     /// The held files of entry `?1`, in album order.
     pub(super) HELD_FILES_OF = FILE_ROW + " WHERE entry_id = ?1 AND state = 'held' \
              ORDER BY disc_number, track_number, original_name, id";
@@ -242,8 +250,22 @@ droppedneedle_kernel::sql! {
     /// (NULL with no tries: at the next pass).
     pub(super) SET_RETRY = "UPDATE acquire_held_entries SET retry_tries = ?2, retry_at = ?3 \
              WHERE id = ?1";
+    /// Update entry `?1`'s album identity after a person's Match leaves files held.
+    pub(super) UPDATE_ENTRY_MATCH = "UPDATE acquire_held_entries \
+             SET release_group_mbid = COALESCE(?2, release_group_mbid), \
+                 artist_name = COALESCE(?3, artist_name), \
+                 album_title = COALESCE(?4, album_title) \
+             WHERE id = ?1";
+    /// The reason of the first file still held in entry `?1`.
+    pub(super) FIRST_HELD_REASON = "SELECT reason FROM acquire_held_files \
+             WHERE entry_id = ?1 AND state = 'held' ORDER BY id LIMIT 1";
+    /// Pending removal paths currently stored on drop item `?1`.
+    pub(super) ITEM_STAGING_PATHS = "SELECT staging_paths FROM drop_import_items WHERE id = ?1";
+    /// Update pending removal paths on drop item `?1` at `?3`.
+    pub(super) SET_ITEM_STAGING_PATHS = "UPDATE drop_import_items \
+             SET staging_paths = ?2, updated_at = ?3 WHERE id = ?1";
     /// Entries an action had claimed.
-    pub(super) PLACING_ENTRIES = ENTRY_ROW + " WHERE state = 'placing' ORDER BY id";
+    pub(super) PLACING_ENTRIES = ENTRY_ROW + " WHERE e.state = 'placing' ORDER BY e.id";
     /// Every file of import folder `?1` (root `import`) an open entry still
     /// holds, as listed, and whether its entry waits for a person (rather
     /// than being acted on): the import folder leaves them where they are.
@@ -260,7 +282,7 @@ droppedneedle_kernel::sql! {
              JOIN acquire_held_entries e ON e.id = f.entry_id \
              WHERE f.root = 'held' AND f.state = 'held' AND e.state IN " + OPEN;
     /// The open entry of drop item `?1`.
-    pub(super) ENTRY_OF_ITEM = ENTRY_ROW + " WHERE drop_item_id = ?1 AND state IN " + OPEN;
+    pub(super) ENTRY_OF_ITEM = ENTRY_ROW + " WHERE e.drop_item_id = ?1 AND e.state IN " + OPEN;
     /// Add `?2` imported files to drop item `?1`.
     pub(super) ITEM_IMPORTED = "UPDATE drop_import_items \
              SET files_imported = files_imported + ?2 WHERE id = ?1";
@@ -279,7 +301,7 @@ droppedneedle_kernel::sql! {
                  WHEN " + ITEM_OWNED + " THEN ?4 ELSE ?2 END, \
              reason_code = CASE WHEN files_imported = 0 AND " + ITEM_OWNED + " \
                  THEN 'already_owned' END, \
-             staging_paths = '[]', updated_at = ?3 \
+             updated_at = ?3 \
              WHERE id = ?1 AND status IN ('needs_review', 'processing')";
 }
 

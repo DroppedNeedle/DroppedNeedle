@@ -250,7 +250,7 @@ pub struct Identity {
 }
 
 impl Identity {
-    fn of(meta: &std::fs::Metadata) -> Self {
+    pub(crate) fn of(meta: &std::fs::Metadata) -> Self {
         use std::os::unix::fs::MetadataExt as _;
         Self {
             dev: meta.dev(),

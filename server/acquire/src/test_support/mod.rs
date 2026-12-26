@@ -170,3 +170,37 @@ pub fn downloads_router(worker: Arc<DownloadWorker>) -> Result<axum::Router, Str
         ))
         .into_router())
 }
+
+/// Hold items with a deterministic hook right after the read-pool pre-check
+/// and copy phase and before the Pass 0 write transaction.
+pub async fn hold_before_write<F, Fut>(
+    db: &AcquireDb,
+    held_dir: &std::path::Path,
+    downloads_folders: &[std::path::PathBuf],
+    entry: &crate::held::store::NewEntry,
+    items: Vec<crate::landing::hold::HoldItem>,
+    before_write: F,
+) -> usize
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let Some(prepared) =
+        crate::landing::hold::prepare_hold(db, held_dir, downloads_folders, entry, items).await
+    else {
+        return 0;
+    };
+    before_write().await;
+    crate::landing::hold::commit_hold(db, held_dir, downloads_folders, entry, prepared).await
+}
+
+/// Run one import-folder pass with caller-supplied DB-busy retry gaps for
+/// deterministic zero-sleep tests.
+pub async fn import_folder_pass_with_busy_gaps(
+    folders: &crate::import_folder::ImportFolders,
+    gaps: &[std::time::Duration],
+) -> Result<(), droppedneedle_kernel::jobs::TickError> {
+    folders
+        .pass_inner(&droppedneedle_kernel::jobs::CancellationToken::new(), gaps)
+        .await
+}

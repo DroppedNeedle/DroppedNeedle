@@ -71,9 +71,4 @@ droppedneedle_kernel::sql! {
            WHERE i.local_track_id = t.id AND i.provider = 'musicbrainz' \
            AND lower(i.release_track_mbid) = j.value), \
          t.local_album_id FROM local_tracks t WHERE t.id = ?1";
-    /// The source hashes of the files an import staged under one folder
-    /// (`?1`) placed.
-    pub(super) PLACED_SOURCES = "SELECT DISTINCT source_sha256 FROM library_publish_journal \
-         WHERE substr(source_rel, 1, length(?1)) = ?1 AND source_sha256 IS NOT NULL \
-           AND state IN ('committed', 'cleanup_pending', 'cleaned')";
 }

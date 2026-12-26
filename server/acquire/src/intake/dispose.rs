@@ -1,21 +1,43 @@
 //! Removing what a batch consumed, after the door's own record of it is
 //! durable.
 
+use std::os::fd::AsRawFd as _;
 use std::path::{Path, PathBuf};
+
+use droppedneedle_kernel::beneath::{self, RootLinks};
 
 use crate::landing::confine;
 
 /// Remove consumed source files from one of the app's own folders (a
-/// drop's staging folder), then each folder they leave empty, but only a
-/// folder strictly beneath one of `roots` (resolved the way the paths
-/// are): the folder itself always stays, even when a file landed straight
-/// in it was its last. Best effort: a leftover is the orphan sweep's.
+/// drop's staging root), then each folder they leave empty, but only a
+/// folder strictly beneath one of `roots`. Every unlink walks from the
+/// holding root with `O_NOFOLLOW` so intermediate and leaf symlinks are
+/// refused. Best effort: a leftover is the orphan sweep's.
 pub async fn remove_sources(paths: Vec<PathBuf>, roots: Vec<PathBuf>) {
-    remove_with(paths, roots, |_, path, dir| {
+    remove_with(paths, roots, |roots, path, dir| {
+        let root = roots
+            .iter()
+            .find(|root| path.strip_prefix(root).is_ok())
+            .map(PathBuf::as_path)
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "path is not below its staging folder",
+                )
+            })?;
         if dir {
-            std::fs::remove_dir(path)
+            let (parent, name) = beneath::parent_beneath(root, path, RootLinks::Follow)?;
+            // SAFETY: `parent` is an open directory descriptor and `name` is a
+            // NUL-terminated C string, both alive for the call.
+            let status =
+                unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) };
+            if status == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
         } else {
-            std::fs::remove_file(path)
+            beneath::unlink_beneath(root, path, RootLinks::Follow)
         }
     })
     .await;

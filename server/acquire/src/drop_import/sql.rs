@@ -93,10 +93,12 @@ droppedneedle_kernel::sql! {
     /// How many import-folder items of folder `?1` are still to run.
     pub(super) FOLDER_WAITING = "SELECT COUNT(*) FROM drop_import_items \
              WHERE status = 'processing' AND reason_code IS NULL AND job_id IN " + FOLDER_JOBS;
-    /// Settled item `?1`'s files are out of the folder, or stay for a reason
-    /// logged: its removal list empties at `?2`.
-    pub(super) CLEAR_REMOVALS = "UPDATE drop_import_items SET staging_paths = '[]', \
-             updated_at = ?2 WHERE id = ?1 AND status != 'processing'";
+    /// Status and pending paths of drop item `?1`.
+    pub(crate) ITEM_STATUS_AND_PATHS = "SELECT status, staging_paths FROM drop_import_items \
+             WHERE id = ?1";
+    /// Write settled item `?1`'s remaining pending removal paths (`?2`) at `?3`.
+    pub(super) SET_REMOVALS = "UPDATE drop_import_items SET staging_paths = ?2, \
+             updated_at = ?3 WHERE id = ?1 AND status != 'processing'";
     /// Import-folder jobs none of whose items is still to run complete.
     pub(super) SETTLE_FOLDER_JOBS = "UPDATE drop_import_jobs SET status = 'completed' \
              WHERE source = 'import_folder' AND status = 'processing' \

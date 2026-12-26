@@ -163,6 +163,27 @@ impl Management {
             })
     }
 
+    /// Source content hashes (lower-case hex SHA-256) of files an import staged
+    /// under `staging_name` placed into the library, once every write from that
+    /// staging folder is settled; `None` while any write still waits for recovery
+    /// or needs attention. Escapes `staging_name` via `staging_rel` (`safe_name`).
+    pub async fn placed_import_sources(
+        &self,
+        staging_name: &str,
+    ) -> Result<Option<std::collections::HashSet<String>>, ManagementError> {
+        let task_dir = crate::publish::import_staging::staging_rel(staging_name);
+        // Share one read-pool WAL snapshot across the settlement check and the
+        // source-hash query so an in-flight publish cannot slip between them.
+        self.parts
+            .db
+            .read("management.placed_import_sources", move |conn| {
+                crate::publish::import_staging::staging_placed_sources(conn, &task_dir)
+                    .map_err(droppedneedle_kernel::db::DbError::from)
+                    .map_err(ManagementError::from)
+            })
+            .await
+    }
+
     /// What the publish journal holds. Blocking.
     pub fn recovery_diagnostics(&self) -> Result<Diagnostics, ManagementError> {
         self.parts

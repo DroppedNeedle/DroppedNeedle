@@ -288,6 +288,8 @@ pub struct Entry {
     /// When the held loop next retries its files our side could not take;
     /// `None` for at its next pass.
     pub retry_at: Option<i64>,
+    /// True when at least one sibling file in this entry is already resolved.
+    pub has_resolved_files: bool,
     pub files: Vec<HeldFile>,
 }
 
@@ -307,6 +309,7 @@ impl Entry {
             created_at: row.get(10)?,
             expires_at: row.get(11)?,
             retry_at: row.get(12)?,
+            has_resolved_files: row.get(13)?,
             files: Vec::new(),
         })
     }
@@ -404,6 +407,22 @@ pub struct HeldRows<'c> {
     conn: &'c Connection,
 }
 
+/// Identity, claim state, and expiry of an existing open held entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenEntry {
+    pub id: i64,
+    pub state: EntryState,
+    pub expires_at: Option<i64>,
+}
+
+/// Result of checking which files are already held in an open entry.
+#[derive(Debug, Clone)]
+pub struct AlreadyHeld {
+    pub flags: Vec<bool>,
+    /// True when the open entry is currently claimed (`state = 'placing'`).
+    pub placing: bool,
+}
+
 /// A held file a removed-album clean-up claimed: file id, entry id and path.
 pub type ClaimedFile = (i64, i64, String);
 
@@ -435,12 +454,7 @@ impl<'c> HeldRows<'c> {
         now: i64,
     ) -> rusqlite::Result<(i64, Vec<Option<i64>>)> {
         let key = entry.key.text();
-        let found: Option<i64> = self
-            .conn
-            .query_row(sql::OPEN_ENTRY.text(), params![entry.user_id, key], |row| {
-                row.get(0)
-            })
-            .optional()?;
+        let found: Option<i64> = self.open_entry_state(entry)?.map(|open| open.id);
         // The import folder's files are a person's own copies: no expiry.
         let expires = (entry.origin != EntryOrigin::ImportFolder).then_some(now + KEEP_MS);
         let group = entry
@@ -552,27 +566,49 @@ impl<'c> HeldRows<'c> {
         Ok((entry_id, held))
     }
 
-    /// For each file in `files`, whether the open entry `entry` names already
-    /// holds its track (or, unpaired, a file of its name), using one entry
-    /// lookup for the whole batch.
-    pub fn already_held_files(
-        &self,
-        entry: &NewEntry,
-        files: &[NewFile],
-    ) -> rusqlite::Result<Vec<bool>> {
-        let found: Option<i64> = self
-            .conn
+    /// The open entry id, state (`held` or `placing`), and expiry for `entry`.
+    pub fn open_entry_state(&self, entry: &NewEntry) -> rusqlite::Result<Option<OpenEntry>> {
+        self.conn
             .query_row(
                 sql::OPEN_ENTRY.text(),
                 params![entry.user_id, entry.key.text()],
-                |row| row.get(0),
+                |row| {
+                    Ok(OpenEntry {
+                        id: row.get(0)?,
+                        state: row.get(1)?,
+                        expires_at: row.get(2)?,
+                    })
+                },
             )
-            .optional()?;
-        let Some(entry_id) = found else {
-            return Ok(vec![false; files.len()]);
+            .optional()
+    }
+
+    /// Push `entry_id`'s expiry to 90 days after `now` without resetting retry
+    /// counters.
+    pub fn extend_expiry(&self, entry_id: i64, now: i64) -> rusqlite::Result<()> {
+        self.conn
+            .execute(sql::EXTEND_EXPIRY.text(), params![entry_id, now + KEEP_MS])?;
+        Ok(())
+    }
+
+    /// For each file in `files`, whether the open entry `entry` names already
+    /// holds its track (or, unpaired, a file of its name), plus whether that
+    /// entry is currently claimed (`placing`), using one entry lookup.
+    pub fn already_held_files_checked(
+        &self,
+        entry: &NewEntry,
+        files: &[NewFile],
+    ) -> rusqlite::Result<AlreadyHeld> {
+        let Some(open) = self.open_entry_state(entry)? else {
+            return Ok(AlreadyHeld {
+                flags: vec![false; files.len()],
+                placing: false,
+            });
         };
+        let entry_id = open.id;
+        let state = open.state;
         let mut same = self.conn.prepare_cached(sql::SAME_FILE.text())?;
-        let mut out = Vec::with_capacity(files.len());
+        let mut flags = Vec::with_capacity(files.len());
         for file in files {
             let exists = same
                 .query_row(
@@ -588,9 +624,12 @@ impl<'c> HeldRows<'c> {
                 )
                 .optional()?
                 .is_some();
-            out.push(exists);
+            flags.push(exists);
         }
-        Ok(out)
+        Ok(AlreadyHeld {
+            flags,
+            placing: state == EntryState::Placing,
+        })
     }
 
     /// Open entries with their held files, newest first: one owner's (or
@@ -719,6 +758,67 @@ impl<'c> HeldRows<'c> {
                 params![item_id, i64::try_from(imported).unwrap_or(i64::MAX)],
             )?;
         }
+        Ok(())
+    }
+
+    /// Update an entry's album identity after a person's Match leaves files held.
+    pub fn update_entry_identity(
+        &self,
+        entry_id: i64,
+        group: Option<&str>,
+        artist: Option<&str>,
+        album: Option<&str>,
+    ) -> rusqlite::Result<()> {
+        let group = group.filter(|s| !s.is_empty()).map(str::to_ascii_lowercase);
+        let artist = artist.filter(|s| !s.is_empty());
+        let album = album.filter(|s| !s.is_empty());
+        self.conn.execute(
+            sql::UPDATE_ENTRY_MATCH.text(),
+            params![entry_id, group, artist, album],
+        )?;
+        Ok(())
+    }
+
+    /// The reason of the first file still held in `entry_id`, if any.
+    pub fn first_held_reason(&self, entry_id: i64) -> rusqlite::Result<Option<Reason>> {
+        self.conn
+            .query_row(sql::FIRST_HELD_REASON.text(), params![entry_id], |row| {
+                Ok(Reason::from_stored(&row.get::<_, String>(0)?))
+            })
+            .optional()
+    }
+
+    /// Append deduplicated pending import-folder removal paths onto `item_id`
+    /// inside the caller's write transaction.
+    pub fn append_item_removals(
+        &self,
+        item_id: i64,
+        paths: &[String],
+        now: i64,
+    ) -> rusqlite::Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let Some(raw): Option<String> = self
+            .conn
+            .query_row(sql::ITEM_STAGING_PATHS.text(), params![item_id], |row| {
+                row.get(0)
+            })
+            .optional()?
+        else {
+            return Ok(());
+        };
+        let mut merged: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+        for path in paths {
+            if !merged.contains(path) {
+                merged.push(path.clone());
+            }
+        }
+        let json = serde_json::to_string(&merged).unwrap_or_else(|_| "[]".to_owned());
+        self.conn.execute(
+            sql::SET_ITEM_STAGING_PATHS.text(),
+            params![item_id, json, now],
+        )?;
         Ok(())
     }
 
