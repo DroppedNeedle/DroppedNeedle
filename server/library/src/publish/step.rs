@@ -1800,6 +1800,7 @@ impl Run<'_> {
             removal: plan.removal.clone(),
             put_back,
             sidecars,
+            from_match: plan.from_match,
             commit_as_undone: plan.commit_as_undone,
         };
         durable(self.db, "publish.bundle_commit", |tx| {

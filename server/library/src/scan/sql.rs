@@ -549,7 +549,8 @@ droppedneedle_kernel::sql! {
     pub(super) READ_TRACK_GENRES = "SELECT position, name, folded_name, source \
          FROM local_track_genres WHERE local_track_id = ?1 ORDER BY position";
     /// Current grouping and display fields of an album for inline publish sync.
-    pub(super) READ_ALBUM_FOR_PUBLISH_SYNC = "SELECT grouping_source, retired_into_album_id, \
+    pub(super) READ_ALBUM_FOR_PUBLISH_SYNC = "SELECT grouping_source, \
+         grouping_locked = 1 AS grouping_locked, retired_into_album_id, \
          grouping_key, title, album_artist_name, tag_album_title, tag_album_artist_name, \
          album_artist_id, album_artist_sort_name, year, original_release_date, primary_genre, \
          is_compilation FROM local_albums WHERE id = ?1";
@@ -558,6 +559,12 @@ droppedneedle_kernel::sql! {
          FROM local_tracks INDEXED BY idx_local_tracks_album_availability \
          WHERE local_album_id = ?1 AND availability = 'indexed' \
          AND id NOT IN (SELECT value FROM json_each(?2))";
+    /// Invalidate `stat_revision` on a track refreshed by a `from_match` bundle
+    /// when its album could not sync a grouping key shift inline, so the next
+    /// scan reconciles all tracks of the album together without splitting.
+    pub(super) INVALIDATE_PUBLISHED_TRACK_STAT = "UPDATE local_tracks SET \
+         stat_revision = '', stat_revision_kind = 'exact' \
+         WHERE id = ?1 AND stat_revision <> ''";
     /// Inline album grouping & metadata sync after all indexed tracks of an automatic
     /// album were refreshed by `publish::commit_bundle`.
     pub(super) SYNC_PUBLISHED_ALBUM = "UPDATE local_albums SET \
@@ -1458,6 +1465,7 @@ droppedneedle_kernel::sql! {
     }
     pub(super) row AlbumPublishSyncRow for [READ_ALBUM_FOR_PUBLISH_SYNC] {
         grouping_source: GroupingSource,
+        grouping_locked: bool,
         retired_into_album_id: Option<String>,
         grouping_key: String,
         title: String,

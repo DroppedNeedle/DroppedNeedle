@@ -29,7 +29,6 @@ pub(crate) enum PublishedStatAction {
 pub(crate) struct PublishedAlbumTrack {
     pub album_id: String,
     pub track_id: String,
-    pub locked: bool,
     pub grouping_key: String,
     pub album_title: String,
     pub album_title_folded: String,
@@ -74,9 +73,6 @@ pub(crate) fn refresh_published_track(
         .prepare_cached(crate::scan::sql::TRACK_MEMBERSHIP.text())?
         .query_row(params![track_id], crate::scan::sql::TrackMembership::read)
         .optional()?;
-    let locked = membership
-        .as_ref()
-        .is_some_and(|row| row.locked || row.album_grouping_locked);
     if let Some(earlier) = resolved
         .earlier_album_artists
         .iter()
@@ -422,7 +418,6 @@ pub(crate) fn refresh_published_track(
     Ok(Some(PublishedAlbumTrack {
         album_id,
         track_id: track_id.to_owned(),
-        locked,
         grouping_key,
         album_title: resolved.album_title,
         album_title_folded,
@@ -443,9 +438,13 @@ pub(crate) fn refresh_published_track(
 
 /// Keep `local_albums` (`grouping_key`, title/artist/year, and `local_album_artists`)
 /// aligned with inline-refreshed tracks when a `from_match` bundle updates all
-/// indexed tracks of an automatic-grouped album to a shared grouping key.
-/// Skips manual albums, partial-album updates, and no-op refreshes so no extra
-/// triggers fire when album-level fields did not change.
+/// indexed tracks of an unlocked automatic album to a shared grouping key.
+/// Skips retired, locked, manual, and no-op refreshes so no extra triggers fire
+/// when album-level fields did not change. When an unlocked automatic album
+/// cannot sync inline (`other_indexed > 0` or tracks disagree on `grouping_key`)
+/// and any refreshed track shifted `grouping_key` away from the album,
+/// invalidates `local_tracks.stat_revision` on those tracks so the next scan
+/// reconciles the album together without splitting.
 pub(crate) fn sync_published_album_groupings(
     tx: &Connection,
     refreshed: &[PublishedAlbumTrack],
@@ -463,18 +462,9 @@ pub(crate) fn sync_published_album_groupings(
             .push(track);
     }
     for (album_id, tracks) in by_album {
-        if tracks.iter().any(|track| track.locked) {
-            continue;
-        }
         let Some(first) = tracks.first() else {
             continue;
         };
-        if !tracks
-            .iter()
-            .all(|track| track.grouping_key == first.grouping_key)
-        {
-            continue;
-        }
         let Some(current) = tx
             .prepare_cached(crate::scan::sql::READ_ALBUM_FOR_PUBLISH_SYNC.text())?
             .query_row(
@@ -486,21 +476,38 @@ pub(crate) fn sync_published_album_groupings(
             continue;
         };
         if current.retired_into_album_id.is_some()
+            || current.grouping_locked
             || current.grouping_source == GroupingSource::Manual
         {
             continue;
         }
-        let track_ids_json = serde_json::to_string(
-            &tracks
+        let all_agree = tracks
+            .iter()
+            .all(|track| track.grouping_key == first.grouping_key);
+        let other_indexed: i64 = if all_agree {
+            let track_ids_json = serde_json::to_string(
+                &tracks
+                    .iter()
+                    .map(|track| track.track_id.as_str())
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap_or_else(|_| "[]".to_owned());
+            tx.prepare_cached(crate::scan::sql::COUNT_OTHER_INDEXED_ALBUM_TRACKS.text())?
+                .query_row(params![album_id, track_ids_json], |row| row.get(0))?
+        } else {
+            1
+        };
+        if !all_agree || other_indexed > 0 {
+            if tracks
                 .iter()
-                .map(|track| track.track_id.as_str())
-                .collect::<Vec<_>>(),
-        )
-        .unwrap_or_else(|_| "[]".to_owned());
-        let other_indexed: i64 = tx
-            .prepare_cached(crate::scan::sql::COUNT_OTHER_INDEXED_ALBUM_TRACKS.text())?
-            .query_row(params![album_id, track_ids_json], |row| row.get(0))?;
-        if other_indexed > 0 {
+                .any(|track| track.grouping_key != current.grouping_key)
+            {
+                let mut invalidate =
+                    tx.prepare_cached(crate::scan::sql::INVALIDATE_PUBLISHED_TRACK_STAT.text())?;
+                for track in &tracks {
+                    invalidate.execute(params![track.track_id])?;
+                }
+            }
             continue;
         }
 

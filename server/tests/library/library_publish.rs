@@ -92,7 +92,8 @@ fn seed_catalog(db_path: &std::path::Path) {
     conn.execute_batch(
         "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
          album_artist_id, grouping_source, created_at, updated_at) VALUES ('album', 'music', \
-         'k', 'Album', 'album', '00000000-0000-4000-8000-000000000002', 'automatic', 0, 0);",
+         'mbid:10000000-0000-4000-8000-000000000002', 'Album', 'album', \
+         '00000000-0000-4000-8000-000000000002', 'automatic', 0, 0);",
     )
     .unwrap();
     for (id, rel) in CATALOG_TRACKS {
@@ -12170,10 +12171,13 @@ async fn mixed_ten_track_bundle_syncs_clean_siblings_and_rescans_only_edited_tra
         assert_eq!(tracks.len(), 10);
         let album_id = tracks[0].1.clone();
 
-        // Seed identity + matching loudness/sound/curated tags for all 10 tracks.
+        // Seed identity + matching loudness/sound/curated tags for all 10 tracks,
+        // and clear the initial scan's identify offer so we can verify the
+        // post-publish rescan queues identification on the original album.
         h.setup
             .db
             .write_blocking(Lane::Background, "test.seed_mixed_10", |tx| {
+                tx.execute("DELETE FROM library_identify_jobs", [])?;
                 tx.execute(
                     "INSERT OR REPLACE INTO local_album_external_identities \
                      (local_album_id, provider, release_group_mbid, release_mbid, \
@@ -12193,18 +12197,6 @@ async fn mixed_ten_track_bundle_syncs_clean_siblings_and_rescans_only_edited_tra
                     seed_loudness_and_sound_at(tx, id, rev);
                 }
                 Ok::<_, droppedneedle_kernel::db::DbError>(())
-            })
-            .unwrap();
-
-        let original_album_title: String = h
-            .setup
-            .db
-            .read_blocking("test.orig_album_title", |conn| {
-                Ok::<_, droppedneedle_kernel::db::DbError>(conn.query_row(
-                    "SELECT title FROM local_albums WHERE id = ?1",
-                    [&album_id],
-                    |r| r.get(0),
-                )?)
             })
             .unwrap();
 
@@ -12266,6 +12258,14 @@ async fn mixed_ten_track_bundle_syncs_clean_siblings_and_rescans_only_edited_tra
                 updates.insert(
                     TagTarget::Field(TagField::Album),
                     vec!["Synced Album Name".to_owned()],
+                );
+                updates.insert(
+                    TagTarget::Field(TagField::AlbumArtist),
+                    vec!["Alpha".to_owned()],
+                );
+                updates.insert(
+                    TagTarget::Field(TagField::MusicBrainzReleaseId),
+                    vec!["rel-mixed".to_owned()],
                 );
                 updates.insert(
                     TagTarget::Field(TagField::Title),
@@ -12391,14 +12391,18 @@ async fn mixed_ten_track_bundle_syncs_clean_siblings_and_rescans_only_edited_tra
                     }
                 }
                 if is_from_match_tag_edit {
-                    let album_title: String = conn.query_row(
-                        "SELECT title FROM local_albums WHERE id = ?1",
+                    let (album_title, grouping_key): (String, String) = conn.query_row(
+                        "SELECT title, grouping_key FROM local_albums WHERE id = ?1",
                         [&album_id],
-                        |r| r.get(0),
+                        |r| Ok((r.get(0)?, r.get(1)?)),
                     )?;
                     assert_eq!(
-                        album_title, original_album_title,
-                        "mixed bundle with 1 unsynced track must defer local_albums sync to scan"
+                        album_title, "Synced Album Name",
+                        "from_match bundle must sync local_albums.title inline even with 1 externally edited track"
+                    );
+                    assert_eq!(
+                        grouping_key, "mbid:rel-mixed",
+                        "from_match bundle must sync local_albums.grouping_key inline so rescan does not split the album"
                     );
                 }
                 Ok::<_, droppedneedle_kernel::db::DbError>(())
@@ -12512,6 +12516,51 @@ async fn mixed_ten_track_bundle_syncs_clean_siblings_and_rescans_only_edited_tra
             changed, 1,
             "ONLY externally edited #10 must classify as Changed"
         );
+        if is_from_match_tag_edit {
+            let (same_album_tracks, total_albums, album_identify_jobs, total_identify_jobs): (
+                i64,
+                i64,
+                i64,
+                i64,
+            ) = h
+                .setup
+                .db
+                .read_blocking("test.verify_mixed_no_split", |conn| {
+                    let same_album_tracks: i64 = conn.query_row(
+                        "SELECT COUNT(*) FROM local_tracks WHERE local_album_id = ?1",
+                        [&album_id],
+                        |r| r.get(0),
+                    )?;
+                    let total_albums: i64 =
+                        conn.query_row("SELECT COUNT(*) FROM local_albums", [], |r| r.get(0))?;
+                    let album_identify_jobs: i64 = conn.query_row(
+                        "SELECT COUNT(*) FROM library_identify_jobs WHERE local_album_id = ?1",
+                        [&album_id],
+                        |r| r.get(0),
+                    )?;
+                    let total_identify_jobs: i64 =
+                        conn.query_row("SELECT COUNT(*) FROM library_identify_jobs", [], |r| {
+                            r.get(0)
+                        })?;
+                    Ok::<_, droppedneedle_kernel::db::DbError>((
+                        same_album_tracks,
+                        total_albums,
+                        album_identify_jobs,
+                        total_identify_jobs,
+                    ))
+                })
+                .unwrap();
+            assert_eq!(
+                same_album_tracks, 10,
+                "all 10 tracks must remain on the original album_id after rescan"
+            );
+            assert_eq!(total_albums, 1, "rescan must not split off a second album");
+            assert_eq!(
+                album_identify_jobs, 1,
+                "original album_id must be offered to identification for the externally edited track"
+            );
+            assert_eq!(total_identify_jobs, 1);
+        }
 
         // Now that scan wrote S3 onto t10, loudness and sound re-measure ONLY t10 (1 track).
         assert!(
@@ -12579,6 +12628,985 @@ async fn mixed_ten_track_bundle_syncs_clean_siblings_and_rescans_only_edited_tra
             );
             assert_eq!(sound_report.kept, 1);
         }
+    }
+}
+
+#[tokio::test]
+async fn pure_move_of_folder_grouped_album_does_not_split_on_rescan() {
+    use droppedneedle_kernel::jobs::CancellationToken;
+    use droppedneedle_kernel::runtime_config::sections::SoundAnalysisSettings;
+    use droppedneedle_library::loudness::{PACE as LOUD_PACE, Sweep as LoudSweep};
+    use droppedneedle_library::scan::pool::BlockingPool;
+    use droppedneedle_library::scan::watcher::{
+        WatcherAction, WatcherSettings, WatcherState, poll_once,
+    };
+    use droppedneedle_library::sound::{
+        EMBEDDING, PACE as SOUND_PACE, SoundEngine, Sweep as SoundSweep, TAG_COUNT, TrackSound,
+        Unanalysed,
+    };
+    use droppedneedle_library::wiring::{NoopTrackRetargeter, RootActivityGate};
+    use std::time::Instant;
+
+    struct StubEngine;
+    impl SoundEngine for StubEngine {
+        fn ensure_loaded(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn unload(&mut self) {}
+        fn analyse_file(
+            &self,
+            _file: droppedneedle_library::tags::TrackFile<'_>,
+            _deadline: Instant,
+            _stop: &dyn Fn() -> bool,
+        ) -> Result<TrackSound, Unanalysed> {
+            let mut vector = vec![0.0f32; EMBEDDING];
+            vector[0] = 1.0;
+            Ok(TrackSound {
+                vector,
+                tags: vec![10u8; TAG_COUNT],
+                patches: 1,
+                seconds: 10.0,
+            })
+        }
+    }
+
+    for mixed_stale in [true, false] {
+        let tag = if mixed_stale {
+            "pure-move-folder-grouped-mixed"
+        } else {
+            "pure-move-folder-grouped-clean"
+        };
+        let h = AncestorImportHarness::start(tag).await;
+        for idx in 1..=10 {
+            h.seed_music_fixture(
+                &format!("Artist/Album/{idx:02} Track.flac"),
+                "flac_no_tags.flac",
+            );
+        }
+        h.rescan().await;
+
+        let tracks: Vec<(String, String, String, String)> = h
+            .setup
+            .db
+            .read_blocking("test.folder_grouped_tracks", |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT id, local_album_id, relative_path, stat_revision \
+                     FROM local_tracks ORDER BY relative_path ASC",
+                )?;
+                let rows = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, droppedneedle_kernel::db::DbError>(rows)
+            })
+            .unwrap();
+        assert_eq!(tracks.len(), 10);
+        let album_id = tracks[0].1.clone();
+        let initial_key: String = h
+            .setup
+            .db
+            .read_blocking("test.folder_grouped_key", |conn| {
+                Ok::<_, droppedneedle_kernel::db::DbError>(conn.query_row(
+                    "SELECT grouping_key FROM local_albums WHERE id = ?1",
+                    [&album_id],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert!(
+            initial_key.contains('\0'),
+            "untagged album must be folder-grouped, got {initial_key:?}"
+        );
+
+        // Mark track #1 as a joined track (`membership_locked = 1`) on an
+        // unlocked automatic album, and seed loudness + sound on all 10 tracks.
+        h.setup
+            .db
+            .write_blocking(Lane::Background, "test.seed_folder_grouped_id", |tx| {
+                tx.execute(
+                    "UPDATE local_tracks SET membership_source = 'manual', membership_locked = 1 \
+                     WHERE id = ?1",
+                    [&tracks[0].0],
+                )?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO local_album_external_identities \
+                     (local_album_id, provider, release_group_mbid, release_mbid, \
+                      decision_source, selected_at, row_revision) \
+                     VALUES (?1, 'musicbrainz', 'rg-fg', 'rel-fg', 'manual', 0, 9)",
+                    [&album_id],
+                )?;
+                for (id, _, _, rev) in &tracks {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO local_track_external_identities \
+                         (local_track_id, provider, recording_mbid, release_mbid, \
+                          release_track_mbid, decision_source, selected_at, row_revision) \
+                         VALUES (?1, 'musicbrainz', 'rec-fg', 'rel-fg', 'rt-fg', 'manual', 0, 4)",
+                        [id],
+                    )?;
+                    seed_loudness_and_sound_at(tx, id, rev);
+                }
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            })
+            .unwrap();
+        h.setup
+            .settings
+            .store()
+            .save_blocking(SoundAnalysisSettings {
+                sound_analysis_enabled: true,
+                sound_analysis_paused: false,
+            })
+            .unwrap();
+
+        // Establish watcher baseline before the move / external edit.
+        let pool = BlockingPool::new(1);
+        let root_activity = RootActivityGate::new();
+        let stop = CancellationToken::new();
+        let settings = WatcherSettings {
+            enabled: true,
+            poll_interval_seconds: 1.0,
+            batch_window_seconds: 0.0,
+        };
+        let registry = h.setup.core.live_registry();
+        let root_dirs = registry.root_paths();
+        let mut watcher_state = WatcherState::new();
+        let init = poll_once(
+            &mut watcher_state,
+            &settings,
+            &registry,
+            &[],
+            &root_dirs,
+            &pool,
+            &h.setup.scan_store,
+            h.setup.core.watcher_sync(),
+            &root_activity,
+            100.0,
+            &stop,
+        )
+        .await;
+        assert!(matches!(init, WatcherAction::Idle { .. }));
+
+        if mixed_stale {
+            let t10_path = h.music.join(&tracks[9].2);
+            let stat = publish::paths::FileStat::read(&t10_path).unwrap();
+            set_file_mtime_ns(&t10_path, stat.mtime_ns + 5_000_000_000);
+        }
+
+        let mut items = Vec::with_capacity(10);
+        let mut docs = BTreeMap::new();
+        for (idx, (id, _, rel, rev)) in tracks.iter().enumerate() {
+            let abs = h.music.join(rel);
+            let bytes = std::fs::read(&abs).unwrap();
+            let stat = publish::paths::FileStat::read(&abs).unwrap();
+            let fp = FileFingerprint {
+                size: stat.size,
+                sha256: sha256_hex(&bytes),
+                stat: Some(stat),
+            };
+            let dest_rel = format!("Moved/Album/{:02} Track.flac", idx + 1);
+            let mut item = plan_item(id, rel, &dest_rel, fp, PlanKind::Move);
+            item.capabilities = vec![Capability::SameRootMove];
+            item.managed_updates = TagUpdates::new();
+            item.identity = ReleaseIdentity {
+                release_mbid: "rel-fg".to_owned(),
+                release_group_mbid: "rg-fg".to_owned(),
+                recording_mbid: "rec-fg".to_owned(),
+                release_track_mbid: "rt-fg".to_owned(),
+                album_identity_revision: 9,
+                mapping_revision: 4,
+            };
+            item.sealed = Some(SealedRow {
+                album_id: album_id.clone(),
+                stat_revision: rev.clone(),
+                album_release_group_mbid: "rg-fg".to_owned(),
+                album_release_mbid: Some("rel-fg".to_owned()),
+                recording_mbid: Some("rec-fg".to_owned()),
+                release_track_mbid: Some("rt-fg".to_owned()),
+            });
+            items.push(item);
+            docs.insert(id.clone(), TagDocument::empty());
+        }
+        let bundle = PlanBundle {
+            id: format!("bundle-{tag}"),
+            items,
+            profile_revision: 7,
+            naming_revision: 3,
+            policy_revision: 5,
+            put_back: None,
+            added: None,
+            removal: None,
+            from_match: false,
+            commit_as_undone: false,
+        };
+        let (sealed, live) = seal(&bundle);
+        let sandbox = Sandbox::new(vec![Root::library("music", h.music.clone())]).unwrap();
+        let publisher = Publisher::new_synced(
+            sandbox,
+            h.setup.db.clone(),
+            FixedSpace(u64::MAX),
+            jobs(&h.setup.db),
+            std::sync::Arc::new(ManualClock::at(DAY_50_MS)),
+            BlobStore::new(UndoDir::new(h.music.parent().unwrap().join("undo-fg"))),
+            h.setup.core.watcher_sync().clone(),
+            std::sync::Arc::new(NoopTrackRetargeter),
+        );
+        assert_eq!(
+            publisher.publish(&sealed, &live, &docs).unwrap(),
+            PublishOutcome::Committed
+        );
+
+        // Before rescan: all 10 tracks (including joined track #1) must have
+        // stat_revision == "", watcher must NOT be suppressed, and DUE queries
+        // must ignore invalidated rows.
+        h.setup
+            .db
+            .read_blocking("test.verify_folder_grouped_post_commit", |conn| {
+                for (idx, (id, _, _, _)) in tracks.iter().enumerate() {
+                    let rev: String = conn.query_row(
+                        "SELECT stat_revision FROM local_tracks WHERE id = ?1",
+                        [id],
+                        |r| r.get(0),
+                    )?;
+                    assert_eq!(
+                        rev, "",
+                        "{tag}: track #{idx} must invalidate stat_revision on folder-grouped pure move"
+                    );
+                }
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            })
+            .unwrap();
+        let after_watcher = poll_once(
+            &mut watcher_state,
+            &settings,
+            &registry,
+            &[],
+            &root_dirs,
+            &pool,
+            &h.setup.scan_store,
+            h.setup.core.watcher_sync(),
+            &root_activity,
+            105.0,
+            &stop,
+        )
+        .await;
+        assert!(
+            matches!(
+                after_watcher,
+                WatcherAction::Due | WatcherAction::Batching { .. }
+            ),
+            "{tag}: folder-grouped pure move must not suppress watcher, got {after_watcher:?}"
+        );
+        assert!(
+            !h.setup.loudness.files_due().unwrap(),
+            "{tag}: loudness::DUE must ignore invalidated stat_revision == ''"
+        );
+        let mut pre_sound_sweep = SoundSweep::default();
+        let mut engine = StubEngine;
+        let pre_sound = h
+            .setup
+            .sound
+            .pass(
+                &mut pre_sound_sweep,
+                &mut engine,
+                &SOUND_PACE,
+                &|| false,
+                &|| false,
+                &|_| true,
+            )
+            .unwrap();
+        assert_eq!(pre_sound.read, 0);
+
+        h.rescan().await;
+
+        // Clean tracks carried forward loudness & sound to S3, so clean case
+        // performs 0 re-measures and mixed-stale case re-measures ONLY track #10.
+        let mut loud_sweep = LoudSweep::default();
+        let loud_report = h
+            .setup
+            .loudness
+            .pass(&mut loud_sweep, &LOUD_PACE, &|| false, &|_| true)
+            .unwrap();
+        let mut sound_sweep = SoundSweep::default();
+        let sound_report = h
+            .setup
+            .sound
+            .pass(
+                &mut sound_sweep,
+                &mut engine,
+                &SOUND_PACE,
+                &|| false,
+                &|| false,
+                &|_| true,
+            )
+            .unwrap();
+        if mixed_stale {
+            assert_eq!(
+                loud_report.decoded, 1,
+                "{tag}: loudness must re-measure ONLY externally edited track #10"
+            );
+            assert_eq!(
+                sound_report.read, 1,
+                "{tag}: sound analysis must re-analyse ONLY externally edited track #10"
+            );
+            assert_eq!(sound_report.kept, 1);
+        } else {
+            assert_eq!(
+                loud_report.decoded, 0,
+                "{tag}: clean folder-grouped pure move must carry forward loudness (0 re-decodes)"
+            );
+            assert_eq!(
+                sound_report.read, 0,
+                "{tag}: clean folder-grouped pure move must carry forward sound (0 re-analyses)"
+            );
+            // A subsequent single-track edit on the moved folder-grouped album
+            // must also keep all 10 tracks on the same album_id.
+            let t10_moved = h.music.join("Moved/Album/10 Track.flac");
+            let stat = publish::paths::FileStat::read(&t10_moved).unwrap();
+            set_file_mtime_ns(&t10_moved, stat.mtime_ns + 5_000_000_000);
+            h.rescan().await;
+        }
+
+        let (same_album_tracks, total_albums, key_after): (i64, i64, String) = h
+            .setup
+            .db
+            .read_blocking("test.verify_folder_grouped_no_split", |conn| {
+                let same_album_tracks: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM local_tracks WHERE local_album_id = ?1",
+                    [&album_id],
+                    |r| r.get(0),
+                )?;
+                let total_albums: i64 =
+                    conn.query_row("SELECT COUNT(*) FROM local_albums", [], |r| r.get(0))?;
+                let key_after: String = conn.query_row(
+                    "SELECT grouping_key FROM local_albums WHERE id = ?1",
+                    [&album_id],
+                    |r| r.get(0),
+                )?;
+                Ok::<_, droppedneedle_kernel::db::DbError>((
+                    same_album_tracks,
+                    total_albums,
+                    key_after,
+                ))
+            })
+            .unwrap();
+        assert_eq!(
+            same_album_tracks, 10,
+            "{tag}: all 10 tracks must remain on original album_id after pure move + rescan"
+        );
+        assert_eq!(
+            total_albums, 1,
+            "{tag}: pure move of folder-grouped album must not split into a second album"
+        );
+        assert!(
+            key_after.starts_with("Moved/Album\0"),
+            "{tag}: grouping_key must follow the moved directory, got {key_after:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn partial_from_match_grouping_shift_and_joined_track_do_not_split() {
+    use droppedneedle_kernel::jobs::CancellationToken;
+    use droppedneedle_kernel::runtime_config::sections::SoundAnalysisSettings;
+    use droppedneedle_library::loudness::{PACE as LOUD_PACE, Sweep as LoudSweep};
+    use droppedneedle_library::scan::pool::BlockingPool;
+    use droppedneedle_library::scan::watcher::{
+        WatcherAction, WatcherSettings, WatcherState, poll_once,
+    };
+    use droppedneedle_library::sound::{
+        EMBEDDING, PACE as SOUND_PACE, SoundEngine, Sweep as SoundSweep, TAG_COUNT, TrackSound,
+        Unanalysed,
+    };
+    use droppedneedle_library::tags::save::TagEdit;
+    use droppedneedle_library::wiring::{NoopTrackRetargeter, RootActivityGate};
+    use std::time::Instant;
+
+    struct StubEngine;
+    impl SoundEngine for StubEngine {
+        fn ensure_loaded(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn unload(&mut self) {}
+        fn analyse_file(
+            &self,
+            _file: droppedneedle_library::tags::TrackFile<'_>,
+            _deadline: Instant,
+            _stop: &dyn Fn() -> bool,
+        ) -> Result<TrackSound, Unanalysed> {
+            let mut vector = vec![0.0f32; EMBEDDING];
+            vector[0] = 1.0;
+            Ok(TrackSound {
+                vector,
+                tags: vec![10u8; TAG_COUNT],
+                patches: 1,
+                seconds: 10.0,
+            })
+        }
+    }
+
+    // 1) Partial from_match bundle (tracks #1..#9 shift grouping_key while
+    //    track #10 is omitted):
+    //    - Case `omitted_retagged = true`: track #10 was already retagged to
+    //      the new release on disk -> all 10 stay on original album_id with
+    //      0 loudness/sound re-measures on clean tracks #1..#9.
+    //    - Case `omitted_retagged = false`: track #10 stays unmodified on the
+    //      old release and track #9 was externally edited -> tracks #1..#9 all
+    //      invalidate together and stay grouped on one 9-track album (no 8+1
+    //      split), with loudness/sound re-measuring ONLY track #9.
+    for omitted_retagged in [true, false] {
+        let tag = if omitted_retagged {
+            "partial-fm-omitted-retagged"
+        } else {
+            "partial-fm-omitted-unmodified"
+        };
+        let h = AncestorImportHarness::start(tag).await;
+        for idx in 1..=10 {
+            h.seed_music_fixture(
+                &format!("Artist/Album/{idx:02} Track.flac"),
+                "management_full.flac",
+            );
+        }
+        h.rescan().await;
+
+        let tracks: Vec<(String, String, String, String)> = h
+            .setup
+            .db
+            .read_blocking("test.partial_tracks", |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT id, local_album_id, relative_path, stat_revision \
+                     FROM local_tracks ORDER BY relative_path ASC",
+                )?;
+                let rows = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, droppedneedle_kernel::db::DbError>(rows)
+            })
+            .unwrap();
+        assert_eq!(tracks.len(), 10);
+        let album_id = tracks[0].1.clone();
+        let initial_key: String = h
+            .setup
+            .db
+            .read_blocking("test.partial_initial_key", |conn| {
+                Ok::<_, droppedneedle_kernel::db::DbError>(conn.query_row(
+                    "SELECT grouping_key FROM local_albums WHERE id = ?1",
+                    [&album_id],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_ne!(initial_key, "mbid:rel-partial");
+
+        h.setup
+            .db
+            .write_blocking(Lane::Background, "test.seed_partial", |tx| {
+                tx.execute(
+                    "INSERT OR REPLACE INTO local_album_external_identities \
+                     (local_album_id, provider, release_group_mbid, release_mbid, \
+                      decision_source, selected_at, row_revision) \
+                     VALUES (?1, 'musicbrainz', 'rg-partial', 'rel-partial', 'manual', 0, 9)",
+                    [&album_id],
+                )?;
+                for (id, _, _, rev) in &tracks {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO local_track_external_identities \
+                         (local_track_id, provider, recording_mbid, release_mbid, \
+                          release_track_mbid, decision_source, selected_at, row_revision) \
+                         VALUES (?1, 'musicbrainz', 'rec-partial', 'rel-partial', 'rt-partial', \
+                                 'manual', 0, 4)",
+                        [id],
+                    )?;
+                    seed_loudness_and_sound_at(tx, id, rev);
+                }
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            })
+            .unwrap();
+        h.setup
+            .settings
+            .store()
+            .save_blocking(SoundAnalysisSettings {
+                sound_analysis_enabled: true,
+                sound_analysis_paused: false,
+            })
+            .unwrap();
+
+        let pool = BlockingPool::new(1);
+        let root_activity = RootActivityGate::new();
+        let stop = CancellationToken::new();
+        let settings = WatcherSettings {
+            enabled: true,
+            poll_interval_seconds: 1.0,
+            batch_window_seconds: 0.0,
+        };
+        let registry = h.setup.core.live_registry();
+        let root_dirs = registry.root_paths();
+        let mut watcher_state = WatcherState::new();
+        let init = poll_once(
+            &mut watcher_state,
+            &settings,
+            &registry,
+            &[],
+            &root_dirs,
+            &pool,
+            &h.setup.scan_store,
+            h.setup.core.watcher_sync(),
+            &root_activity,
+            100.0,
+            &stop,
+        )
+        .await;
+        assert!(matches!(init, WatcherAction::Idle { .. }));
+
+        if omitted_retagged {
+            // Track #10 already has the new release tags on disk outside the app.
+            droppedneedle_library::test_support::save_tags(
+                &h.music.join(&tracks[9].2),
+                &[
+                    TagEdit::verbatim(TagField::Album, vec!["Partial Synced".to_owned()]),
+                    TagEdit::verbatim(TagField::AlbumArtist, vec!["Alpha".to_owned()]),
+                    TagEdit::verbatim(
+                        TagField::MusicBrainzReleaseId,
+                        vec!["rel-partial".to_owned()],
+                    ),
+                ],
+            )
+            .unwrap();
+        } else {
+            // Track #9 was externally edited before the partial bundle ran,
+            // while track #10 stays unmodified on the old release.
+            let t9_path = h.music.join(&tracks[8].2);
+            let stat = publish::paths::FileStat::read(&t9_path).unwrap();
+            set_file_mtime_ns(&t9_path, stat.mtime_ns + 5_000_000_000);
+        }
+
+        // Bundle refreshes only tracks #1..#9 (omitting track #10 -> other_indexed == 1).
+        let mut items = Vec::with_capacity(9);
+        let mut docs = BTreeMap::new();
+        for (idx, (id, _, rel, rev)) in tracks.iter().take(9).enumerate() {
+            let abs = h.music.join(rel);
+            let bytes = std::fs::read(&abs).unwrap();
+            let stat = publish::paths::FileStat::read(&abs).unwrap();
+            let fp = FileFingerprint {
+                size: stat.size,
+                sha256: sha256_hex(&bytes),
+                stat: Some(stat),
+            };
+            let mut updates = TagUpdates::new();
+            updates.insert(
+                TagTarget::Field(TagField::Album),
+                vec!["Partial Synced".to_owned()],
+            );
+            updates.insert(
+                TagTarget::Field(TagField::AlbumArtist),
+                vec!["Alpha".to_owned()],
+            );
+            updates.insert(
+                TagTarget::Field(TagField::MusicBrainzReleaseId),
+                vec!["rel-partial".to_owned()],
+            );
+            updates.insert(
+                TagTarget::Field(TagField::Title),
+                vec![format!("Partial Track {:02}", idx + 1)],
+            );
+            let mut item = plan_item(id, rel, rel, fp, PlanKind::SamePath);
+            item.capabilities = vec![Capability::Metadata];
+            item.managed_updates = updates;
+            item.identity = ReleaseIdentity {
+                release_mbid: "rel-partial".to_owned(),
+                release_group_mbid: "rg-partial".to_owned(),
+                recording_mbid: "rec-partial".to_owned(),
+                release_track_mbid: "rt-partial".to_owned(),
+                album_identity_revision: 9,
+                mapping_revision: 4,
+            };
+            item.sealed = Some(SealedRow {
+                album_id: album_id.clone(),
+                stat_revision: rev.clone(),
+                album_release_group_mbid: "rg-partial".to_owned(),
+                album_release_mbid: Some("rel-partial".to_owned()),
+                recording_mbid: Some("rec-partial".to_owned()),
+                release_track_mbid: Some("rt-partial".to_owned()),
+            });
+            items.push(item);
+            docs.insert(id.clone(), TagDocument::empty());
+        }
+        let bundle = PlanBundle {
+            id: format!("bundle-{tag}"),
+            items,
+            profile_revision: 7,
+            naming_revision: 3,
+            policy_revision: 5,
+            put_back: None,
+            added: None,
+            removal: None,
+            from_match: true,
+            commit_as_undone: false,
+        };
+        let (sealed, live) = seal(&bundle);
+        let sandbox = Sandbox::new(vec![Root::library("music", h.music.clone())]).unwrap();
+        let publisher = Publisher::new_synced(
+            sandbox,
+            h.setup.db.clone(),
+            FixedSpace(u64::MAX),
+            jobs(&h.setup.db),
+            std::sync::Arc::new(ManualClock::at(DAY_50_MS)),
+            BlobStore::new(UndoDir::new(h.music.parent().unwrap().join("undo-partial"))),
+            h.setup.core.watcher_sync().clone(),
+            std::sync::Arc::new(NoopTrackRetargeter),
+        );
+        assert_eq!(
+            publisher.publish(&sealed, &live, &docs).unwrap(),
+            PublishOutcome::Committed
+        );
+
+        // Immediately after commit: album grouping_key stayed on initial_key
+        // because other_indexed > 0, and ALL 9 shifted tracks invalidated stat_revision.
+        h.setup
+            .db
+            .read_blocking("test.verify_partial_post_commit", |conn| {
+                let key_now: String = conn.query_row(
+                    "SELECT grouping_key FROM local_albums WHERE id = ?1",
+                    [&album_id],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(key_now, initial_key);
+                for (idx, (id, _, _, _)) in tracks.iter().take(9).enumerate() {
+                    let rev: String = conn.query_row(
+                        "SELECT stat_revision FROM local_tracks WHERE id = ?1",
+                        [id],
+                        |r| r.get(0),
+                    )?;
+                    assert_eq!(
+                        rev, "",
+                        "{tag}: partial grouping_key shift must invalidate track #{idx}"
+                    );
+                }
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            })
+            .unwrap();
+
+        let after_watcher = poll_once(
+            &mut watcher_state,
+            &settings,
+            &registry,
+            &[],
+            &root_dirs,
+            &pool,
+            &h.setup.scan_store,
+            h.setup.core.watcher_sync(),
+            &root_activity,
+            105.0,
+            &stop,
+        )
+        .await;
+        assert!(
+            matches!(
+                after_watcher,
+                WatcherAction::Due | WatcherAction::Batching { .. }
+            ),
+            "{tag}: invalidated partial from_match shift must not suppress watcher, got {after_watcher:?}"
+        );
+
+        h.rescan().await;
+
+        let mut loud_sweep = LoudSweep::default();
+        let loud_report = h
+            .setup
+            .loudness
+            .pass(&mut loud_sweep, &LOUD_PACE, &|| false, &|_| true)
+            .unwrap();
+        let mut sound_sweep = SoundSweep::default();
+        let mut engine = StubEngine;
+        let sound_report = h
+            .setup
+            .sound
+            .pass(
+                &mut sound_sweep,
+                &mut engine,
+                &SOUND_PACE,
+                &|| false,
+                &|| false,
+                &|_| true,
+            )
+            .unwrap();
+        assert_eq!(
+            loud_report.decoded, 1,
+            "{tag}: loudness must re-measure ONLY the single externally edited track"
+        );
+        assert_eq!(
+            sound_report.read, 1,
+            "{tag}: sound analysis must re-analyse ONLY the single externally edited track"
+        );
+
+        if omitted_retagged {
+            let (same_album_tracks, total_albums, key_after): (i64, i64, String) = h
+                .setup
+                .db
+                .read_blocking("test.verify_partial_retagged_merged", |conn| {
+                    Ok::<_, droppedneedle_kernel::db::DbError>((
+                        conn.query_row(
+                            "SELECT COUNT(*) FROM local_tracks WHERE local_album_id = ?1",
+                            [&album_id],
+                            |r| r.get(0),
+                        )?,
+                        conn.query_row("SELECT COUNT(*) FROM local_albums", [], |r| r.get(0))?,
+                        conn.query_row(
+                            "SELECT grouping_key FROM local_albums WHERE id = ?1",
+                            [&album_id],
+                            |r| r.get(0),
+                        )?,
+                    ))
+                })
+                .unwrap();
+            assert_eq!(same_album_tracks, 10);
+            assert_eq!(total_albums, 1);
+            assert_eq!(key_after, "mbid:rel-partial");
+        } else {
+            let (retagged_album_ids, t10_album): (Vec<String>, String) = h
+                .setup
+                .db
+                .read_blocking("test.verify_partial_unmodified_grouped", |conn| {
+                    let mut stmt = conn.prepare(
+                        "SELECT DISTINCT local_album_id FROM local_tracks WHERE id <> ?1",
+                    )?;
+                    let ids = stmt
+                        .query_map([&tracks[9].0], |r| r.get(0))?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let t10_album: String = conn.query_row(
+                        "SELECT local_album_id FROM local_tracks WHERE id = ?1",
+                        [&tracks[9].0],
+                        |r| r.get(0),
+                    )?;
+                    Ok::<_, droppedneedle_kernel::db::DbError>((ids, t10_album))
+                })
+                .unwrap();
+            assert_eq!(
+                retagged_album_ids.len(),
+                1,
+                "{tag}: all 9 retagged tracks must stay grouped together on one album"
+            );
+            assert_eq!(t10_album, album_id);
+        }
+    }
+
+    // 2) Full from_match bundle on an unlocked automatic album with one joined
+    //    (`membership_locked = 1`) track and one externally edited track:
+    //    sync_published_album_groupings must STILL sync local_albums inline
+    //    (skipping only album-level grouping_locked / manual / retired).
+    {
+        let h = AncestorImportHarness::start("fm-joined-track-inline-sync").await;
+        for idx in 1..=10 {
+            h.seed_music_fixture(
+                &format!("Artist/Album/{idx:02} Track.flac"),
+                "management_full.flac",
+            );
+        }
+        h.rescan().await;
+
+        let tracks: Vec<(String, String, String, String)> = h
+            .setup
+            .db
+            .read_blocking("test.joined_fm_tracks", |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT id, local_album_id, relative_path, stat_revision \
+                     FROM local_tracks ORDER BY relative_path ASC",
+                )?;
+                let rows = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, droppedneedle_kernel::db::DbError>(rows)
+            })
+            .unwrap();
+        assert_eq!(tracks.len(), 10);
+        let album_id = tracks[0].1.clone();
+
+        h.setup
+            .db
+            .write_blocking(Lane::Background, "test.seed_joined_fm", |tx| {
+                tx.execute(
+                    "UPDATE local_tracks SET membership_source = 'manual', membership_locked = 1 \
+                     WHERE id = ?1",
+                    [&tracks[0].0],
+                )?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO local_album_external_identities \
+                     (local_album_id, provider, release_group_mbid, release_mbid, \
+                      decision_source, selected_at, row_revision) \
+                     VALUES (?1, 'musicbrainz', 'rg-joined', 'rel-joined', 'manual', 0, 9)",
+                    [&album_id],
+                )?;
+                for (id, _, _, rev) in &tracks {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO local_track_external_identities \
+                         (local_track_id, provider, recording_mbid, release_mbid, \
+                          release_track_mbid, decision_source, selected_at, row_revision) \
+                         VALUES (?1, 'musicbrainz', 'rec-joined', 'rel-joined', 'rt-joined', \
+                                 'manual', 0, 4)",
+                        [id],
+                    )?;
+                    seed_loudness_and_sound_at(tx, id, rev);
+                }
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            })
+            .unwrap();
+        h.setup
+            .settings
+            .store()
+            .save_blocking(SoundAnalysisSettings {
+                sound_analysis_enabled: true,
+                sound_analysis_paused: false,
+            })
+            .unwrap();
+
+        let t10_path = h.music.join(&tracks[9].2);
+        let stat = publish::paths::FileStat::read(&t10_path).unwrap();
+        set_file_mtime_ns(&t10_path, stat.mtime_ns + 5_000_000_000);
+
+        let mut items = Vec::with_capacity(10);
+        let mut docs = BTreeMap::new();
+        for (idx, (id, _, rel, rev)) in tracks.iter().enumerate() {
+            let abs = h.music.join(rel);
+            let bytes = std::fs::read(&abs).unwrap();
+            let stat = publish::paths::FileStat::read(&abs).unwrap();
+            let fp = FileFingerprint {
+                size: stat.size,
+                sha256: sha256_hex(&bytes),
+                stat: Some(stat),
+            };
+            let mut updates = TagUpdates::new();
+            updates.insert(
+                TagTarget::Field(TagField::Album),
+                vec!["Joined Synced".to_owned()],
+            );
+            updates.insert(
+                TagTarget::Field(TagField::AlbumArtist),
+                vec!["Alpha".to_owned()],
+            );
+            updates.insert(
+                TagTarget::Field(TagField::MusicBrainzReleaseId),
+                vec!["rel-joined".to_owned()],
+            );
+            updates.insert(
+                TagTarget::Field(TagField::Title),
+                vec![format!("Joined Track {:02}", idx + 1)],
+            );
+            let mut item = plan_item(id, rel, rel, fp, PlanKind::SamePath);
+            item.capabilities = vec![Capability::Metadata];
+            item.managed_updates = updates;
+            item.identity = ReleaseIdentity {
+                release_mbid: "rel-joined".to_owned(),
+                release_group_mbid: "rg-joined".to_owned(),
+                recording_mbid: "rec-joined".to_owned(),
+                release_track_mbid: "rt-joined".to_owned(),
+                album_identity_revision: 9,
+                mapping_revision: 4,
+            };
+            item.sealed = Some(SealedRow {
+                album_id: album_id.clone(),
+                stat_revision: rev.clone(),
+                album_release_group_mbid: "rg-joined".to_owned(),
+                album_release_mbid: Some("rel-joined".to_owned()),
+                recording_mbid: Some("rec-joined".to_owned()),
+                release_track_mbid: Some("rt-joined".to_owned()),
+            });
+            items.push(item);
+            docs.insert(id.clone(), TagDocument::empty());
+        }
+        let bundle = PlanBundle {
+            id: "bundle-fm-joined".to_owned(),
+            items,
+            profile_revision: 7,
+            naming_revision: 3,
+            policy_revision: 5,
+            put_back: None,
+            added: None,
+            removal: None,
+            from_match: true,
+            commit_as_undone: false,
+        };
+        let (sealed, live) = seal(&bundle);
+        let sandbox = Sandbox::new(vec![Root::library("music", h.music.clone())]).unwrap();
+        let publisher = Publisher::new_synced(
+            sandbox,
+            h.setup.db.clone(),
+            FixedSpace(u64::MAX),
+            jobs(&h.setup.db),
+            std::sync::Arc::new(ManualClock::at(DAY_50_MS)),
+            BlobStore::new(UndoDir::new(h.music.parent().unwrap().join("undo-joined"))),
+            h.setup.core.watcher_sync().clone(),
+            std::sync::Arc::new(NoopTrackRetargeter),
+        );
+        assert_eq!(
+            publisher.publish(&sealed, &live, &docs).unwrap(),
+            PublishOutcome::Committed
+        );
+
+        let (title_now, key_now): (String, String) = h
+            .setup
+            .db
+            .read_blocking("test.verify_joined_inline", |conn| {
+                Ok::<_, droppedneedle_kernel::db::DbError>(conn.query_row(
+                    "SELECT title, grouping_key FROM local_albums WHERE id = ?1",
+                    [&album_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(title_now, "Joined Synced");
+        assert_eq!(key_now, "mbid:rel-joined");
+
+        h.rescan().await;
+        let (unchanged, changed, same_album_tracks, total_albums): (i64, i64, i64, i64) = h
+            .setup
+            .db
+            .read_blocking("test.verify_joined_rescan", |conn| {
+                let (unchanged, changed): (i64, i64) = conn.query_row(
+                    "SELECT unchanged_count, changed_count FROM library_scan_runs \
+                     ORDER BY rowid DESC LIMIT 1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                let same_album_tracks: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM local_tracks WHERE local_album_id = ?1",
+                    [&album_id],
+                    |r| r.get(0),
+                )?;
+                let total_albums: i64 =
+                    conn.query_row("SELECT COUNT(*) FROM local_albums", [], |r| r.get(0))?;
+                Ok::<_, droppedneedle_kernel::db::DbError>((
+                    unchanged,
+                    changed,
+                    same_album_tracks,
+                    total_albums,
+                ))
+            })
+            .unwrap();
+        assert_eq!(unchanged, 9);
+        assert_eq!(changed, 1);
+        assert_eq!(same_album_tracks, 10);
+        assert_eq!(total_albums, 1);
+
+        let mut loud_sweep = LoudSweep::default();
+        let loud_report = h
+            .setup
+            .loudness
+            .pass(&mut loud_sweep, &LOUD_PACE, &|| false, &|_| true)
+            .unwrap();
+        let mut sound_sweep = SoundSweep::default();
+        let mut engine = StubEngine;
+        let sound_report = h
+            .setup
+            .sound
+            .pass(
+                &mut sound_sweep,
+                &mut engine,
+                &SOUND_PACE,
+                &|| false,
+                &|| false,
+                &|_| true,
+            )
+            .unwrap();
+        assert_eq!(loud_report.decoded, 1);
+        assert_eq!(sound_report.read, 1);
+        assert_eq!(sound_report.kept, 1);
     }
 }
 

@@ -84,10 +84,10 @@ pub struct TrackCommit {
     /// transaction so `commit_bundle` keeps `local_tracks` fresh inline.
     pub placed_file_stat: Option<paths::FileStat>,
     /// Whether `commit_bundle` should advance `local_tracks.stat_revision` to
-    /// the placed file's stat (and sync album grouping / carry forward
-    /// analyses). True only when `source_fresh` holds AND (`!tags_changed ||
-    /// from_match`); false for user tag edits, undos, and writes over unscanned
-    /// outside changes so the next scan still refreshes and re-identifies.
+    /// the placed file's stat (and carry forward analyses). True only when
+    /// `source_fresh` holds AND (`!tags_changed || from_match`); false for
+    /// user tag edits, undos, and writes over unscanned outside changes so the
+    /// next scan still refreshes and re-identifies.
     pub sync_stat: bool,
     /// True iff the live source file's stat matched `sealed.stat_revision`
     /// (`S2 == S1`) when this publish was recorded (and re-verified in
@@ -133,6 +133,9 @@ pub struct BundleCommit {
     pub put_back: Option<super::put_back::PutBackCommit>,
     /// Sidecars committed by non-adopted tracks in this bundle.
     pub sidecars: Vec<SidecarCommit>,
+    /// True when this bundle was written from the album's match
+    /// ([`PlanBundle::from_match`]).
+    pub from_match: bool,
     /// True when this bundle is an Undo apply (advances existing sidecar
     /// baselines without inserting brand-new baseline rows).
     pub commit_as_undone: bool,
@@ -347,17 +350,31 @@ pub(super) fn commit_bundle(
                     .push((track.track_id.clone(), on.clone()));
             }
         } else {
-            let old_stat: Option<crate::publish::sql::TrackStatRow> = conn
-                .prepare_cached(crate::publish::sql::TRACK_STAT_REVISION.text())?
+            let old_stat: Option<crate::publish::sql::TrackCommitStatRow> = conn
+                .prepare_cached(crate::publish::sql::TRACK_COMMIT_STAT.text())?
                 .query_row(
                     rusqlite::params![track.track_id],
-                    crate::publish::sql::TrackStatRow::read,
+                    crate::publish::sql::TrackCommitStatRow::read,
                 )
                 .optional()?;
             give_up_destination(conn, track)?;
             let tags_changed = track.source_sha256.as_deref() != Some(track.fingerprint.as_str());
+            let rel_path_changed = track
+                .source
+                .as_ref()
+                .is_some_and(|(_, src_rel)| src_rel != &track.rel_path);
+            let folder_grouped_move = track.refreshed_meta.is_none()
+                && rel_path_changed
+                && old_stat.as_ref().is_some_and(|row| {
+                    !row.album_grouping_locked
+                        && row.album_grouping_source
+                            != Some(crate::scan::models::GroupingSource::Manual)
+                        && row.album_grouping_key.contains('\0')
+                });
             let stat_action = match (
-                track.sync_stat && !(tags_changed && track.refreshed_meta.is_none()),
+                track.sync_stat
+                    && !(tags_changed && track.refreshed_meta.is_none())
+                    && !folder_grouped_move,
                 track.placed_file_stat,
             ) {
                 (true, Some(stat)) => crate::scan::sqlite_store::PublishedStatAction::Set(stat),
@@ -365,6 +382,7 @@ pub(super) fn commit_bundle(
                     let must_invalidate = !track.source_fresh
                         || track.placed_file_stat.is_none()
                         || (tags_changed && track.refreshed_meta.is_none())
+                        || folder_grouped_move
                         || match (old_stat.as_ref(), track.placed_file_stat) {
                             (Some(old), Some(placed)) => stat_collides_with_db(old, placed),
                             _ => true,
@@ -394,10 +412,7 @@ pub(super) fn commit_bundle(
                         format!("track {} is not in the catalog", track.track_id).into(),
                     ));
                 };
-                if matches!(
-                    stat_action,
-                    crate::scan::sqlite_store::PublishedStatAction::Set(_)
-                ) {
+                if commit.from_match {
                     synced_album_tracks.push(album_track);
                 }
             } else {
@@ -410,11 +425,13 @@ pub(super) fn commit_bundle(
                         .refreshed_meta
                         .as_ref()
                         .is_some_and(|meta| meta.audio_verified_unchanged));
-            if let (Some(old), crate::scan::sqlite_store::PublishedStatAction::Set(stat)) =
-                (old_stat.as_ref(), stat_action)
-            {
+            if let (Some(old), Some(stat)) = (old_stat.as_ref(), track.placed_file_stat) {
+                let is_set = matches!(
+                    stat_action,
+                    crate::scan::sqlite_store::PublishedStatAction::Set(_)
+                );
                 let new_rev = crate::scan::exact_stat_revision(stat.size, stat.mtime_ns);
-                if audio_unchanged {
+                if audio_unchanged && (is_set || (folder_grouped_move && track.sync_stat)) {
                     crate::loudness::carry_forward_stat(
                         conn,
                         &track.track_id,
@@ -427,7 +444,7 @@ pub(super) fn commit_bundle(
                         &old.stat_revision,
                         &new_rev,
                     )?;
-                } else if old.stat_revision == new_rev {
+                } else if is_set && !audio_unchanged && old.stat_revision == new_rev {
                     crate::loudness::invalidate_stat(conn, &track.track_id, &old.stat_revision)?;
                     crate::sound::invalidate_stat(conn, &track.track_id, &old.stat_revision)?;
                 }
@@ -621,7 +638,10 @@ pub(super) fn give_up(
 /// True if `placed` would be classified as `Verdict::Unchanged` against `old`
 /// under `scan::sqlite_store::catalog::classify` rules (exact revision string
 /// match, or legacy/unclassified same-size match within `legacy_mtime_eps_seconds`).
-fn stat_collides_with_db(old: &crate::publish::sql::TrackStatRow, placed: paths::FileStat) -> bool {
+fn stat_collides_with_db(
+    old: &crate::publish::sql::TrackCommitStatRow,
+    placed: paths::FileStat,
+) -> bool {
     let placed_rev = crate::scan::exact_stat_revision(placed.size, placed.mtime_ns);
     if old.stat_revision == placed_rev {
         return true;
@@ -924,6 +944,7 @@ pub(super) fn read_non_adopted_before_commit(
     from_match: bool,
     staged_meta: &BTreeMap<String, StagedTrackMeta>,
 ) {
+    let mut any_tag_read_failed = false;
     for track in tracks.iter_mut().filter(|track| track.adopt.is_none()) {
         match paths::FileStat::read(Path::new(&track.file_path)) {
             Ok(stat) => {
@@ -978,6 +999,11 @@ pub(super) fn read_non_adopted_before_commit(
             }
         }
         if track.refreshed_meta.is_none() {
+            any_tag_read_failed = true;
+        }
+    }
+    if any_tag_read_failed {
+        for track in tracks.iter_mut().filter(|track| track.adopt.is_none()) {
             track.sync_stat = false;
             track.placed_stat = None;
         }
@@ -3230,5 +3256,69 @@ fn prune_below(root: &Path, source: &Path) {
             }
         }
         cursor = dir.parent();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track_commit(track_id: &str, rel_path: &str, file_path: String) -> TrackCommit {
+        TrackCommit {
+            track_id: track_id.to_owned(),
+            root_id: "music".to_owned(),
+            rel_path: rel_path.to_owned(),
+            file_path,
+            fingerprint: "new-sha".to_owned(),
+            source: Some(("music".to_owned(), rel_path.to_owned())),
+            source_sha256: Some("old-sha".to_owned()),
+            mgmt_state: MgmtState::Managed,
+            adopt: None,
+            replaces: None,
+            indexed: None,
+            placed_stat: None,
+            placed_file_stat: None,
+            sync_stat: false,
+            source_fresh: true,
+            refreshed_meta: None,
+            sealed: None,
+            identity: None,
+        }
+    }
+
+    #[test]
+    fn recovery_tag_read_failure_clears_sync_stat_across_sibling_tracks() {
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let good = manifest_dir.join("../tests/fixtures/library/management_full.flac");
+        let unreadable = manifest_dir.join("Cargo.toml");
+        let mut tracks = vec![
+            track_commit(
+                "track-1",
+                "Artist/Album/01.flac",
+                good.to_string_lossy().into_owned(),
+            ),
+            track_commit(
+                "track-2",
+                "Artist/Album/02.flac",
+                unreadable.to_string_lossy().into_owned(),
+            ),
+        ];
+
+        read_non_adopted_before_commit(&mut tracks, true, &BTreeMap::new());
+
+        assert!(tracks[0].refreshed_meta.is_some());
+        assert!(tracks[1].refreshed_meta.is_none());
+        for track in &tracks {
+            assert!(
+                !track.sync_stat,
+                "track {} must not sync stat when a sibling tag read failed",
+                track.track_id
+            );
+            assert!(
+                track.placed_stat.is_none(),
+                "track {} must clear placed_stat when a sibling tag read failed",
+                track.track_id
+            );
+        }
     }
 }

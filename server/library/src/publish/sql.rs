@@ -2,7 +2,7 @@
 //! maintenance tick's purge and sweep.
 
 use super::journal::{JournalKind, JournalState, MgmtState};
-use crate::scan::models::Availability;
+use crate::scan::models::{Availability, GroupingSource};
 use crate::scan::store::RevisionKind;
 
 /// Where a file is in the recycle bin, over a replacement alias and its
@@ -565,11 +565,22 @@ droppedneedle_kernel::sql! {
     /// `UNIQUE(root_id, relative_path)` before Pass 2 writes the final path.
     pub(super) PARK_TRACK_PLACE = "UPDATE local_tracks SET relative_path = ?2, file_path = ?3, \
          path_hash = ?4 WHERE id = ?1";
-    /// Read a track's pre-commit stat columns before updating its row, so
-    /// `commit_bundle` can carry forward or invalidate loudness and sound
-    /// caches and detect coarse-FS or legacy-mtime stat collisions.
+    /// Read a track's stat columns to detect invalidated (`stat_revision = ''`)
+    /// rows after commit.
     pub(super) TRACK_STAT_REVISION = "SELECT stat_revision, stat_revision_kind, \
          file_size_bytes, file_mtime_ns FROM local_tracks WHERE id = ?1";
+    /// Read a track's pre-commit stat columns and its album's grouping state
+    /// before updating its row, so `commit_bundle` can carry forward or
+    /// invalidate loudness and sound caches, detect coarse-FS or legacy-mtime
+    /// stat collisions, and defer folder-grouped pure moves to the scan.
+    pub(super) TRACK_COMMIT_STAT = "SELECT t.stat_revision, t.stat_revision_kind, \
+         t.file_size_bytes, t.file_mtime_ns, \
+         COALESCE(a.grouping_key, '') AS album_grouping_key, \
+         a.grouping_source AS album_grouping_source, \
+         COALESCE(a.grouping_locked, 0) = 1 AS album_grouping_locked \
+         FROM local_tracks t \
+         LEFT JOIN local_albums a ON a.id = t.local_album_id \
+         WHERE t.id = ?1";
     /// Pure-move placement refresh: updates only path and stat columns so no
     /// genre, artwork, format, FTS, or artist-count triggers fire.
     pub(super) WRITE_TRACK_PLACE = "UPDATE local_tracks SET root_id = ?2, relative_path = ?3, \
@@ -917,6 +928,15 @@ droppedneedle_kernel::sql! {
         stat_revision_kind: RevisionKind,
         file_size_bytes: i64,
         file_mtime_ns: i64,
+    }
+    pub(super) row TrackCommitStatRow for [TRACK_COMMIT_STAT] {
+        stat_revision: String,
+        stat_revision_kind: RevisionKind,
+        file_size_bytes: i64,
+        file_mtime_ns: i64,
+        album_grouping_key: String,
+        album_grouping_source: Option<GroupingSource>,
+        album_grouping_locked: bool,
     }
     pub(super) row SnapshotRow for [SNAPSHOT_ROW] {
         track_id: String,
