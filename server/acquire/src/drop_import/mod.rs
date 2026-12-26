@@ -146,9 +146,12 @@ fn item_paths(unit: &extract::Unit) -> (String, Vec<String>) {
     (unit.folder_name.clone(), paths)
 }
 
-/// Probed audio properties carried onto a held file row.
+/// Probed audio properties, and the title and artist the file's tags name,
+/// carried onto a held file row.
 #[derive(Debug, Clone, Default)]
 struct HeldAudio {
+    title: Option<String>,
+    artist: Option<String>,
     file_format: Option<String>,
     duration_seconds: Option<f64>,
     sample_rate: Option<i64>,
@@ -158,7 +161,10 @@ struct HeldAudio {
 
 impl HeldAudio {
     fn from_landed(file: &LandedFile) -> Self {
+        let named = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
         Self {
+            title: named(&file.tag.title),
+            artist: named(&file.tag.artist),
             file_format: Some(file.format.as_str().to_owned()),
             duration_seconds: file.header.duration_seconds,
             sample_rate: file.header.sample_rate.map(i64::from),
@@ -1801,6 +1807,8 @@ impl DropImports {
                     sample_rate: fate.audio.sample_rate,
                     bit_depth: fate.audio.bit_depth,
                     bit_rate: fate.audio.bit_rate,
+                    evidence_title: fate.audio.title.clone(),
+                    evidence_artist: fate.audio.artist.clone(),
                     reason_detail: Some(detail.clone()).filter(|detail| !detail.is_empty()),
                     file_size: identity.map(|identity| identity.0),
                     file_modified_at: identity.map(|identity| identity.1),
