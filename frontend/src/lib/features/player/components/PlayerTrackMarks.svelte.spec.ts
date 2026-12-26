@@ -29,6 +29,7 @@ vi.mock('$lib/features/player/state/player.svelte', () => ({
 	}
 }));
 
+import PlayerGenre from './PlayerGenre.svelte';
 import PlayerTrackMarks from './PlayerTrackMarks.svelte';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toAuthUser } from '$lib/features/auth/queries/types';
@@ -36,40 +37,38 @@ import { queryClient } from '$lib/queries/QueryClient';
 
 type TrackPage = RouteData<'GET /api/v3/library/tracks'>;
 
+const track: TrackPage['items'][number] = {
+	id: 'track-1',
+	title: 'Myth',
+	album_id: 'album-1',
+	album_title: 'Bloom',
+	artist_id: 'artist-1',
+	artist_name: 'Beach House',
+	album_artist_id: 'artist-1',
+	album_artist_name: 'Beach House',
+	row_revision: 1,
+	disc_number: 1,
+	track_number: 1,
+	year: 2012,
+	genre: null,
+	duration_seconds: 258,
+	format: 'mp3',
+	bit_rate: 320,
+	sample_rate: 44100,
+	bit_depth: null,
+	channels: 2,
+	file_size_bytes: 1,
+	date_added: 1,
+	cover_available: true,
+	art_missing: false,
+	favorite: true,
+	place: 'yours'
+};
+
 const favorites = (hearted: boolean): TrackPage => ({
 	total: hearted ? 1 : 0,
 	next: null,
-	items: hearted
-		? [
-				{
-					id: 'track-1',
-					title: 'Myth',
-					album_id: 'album-1',
-					album_title: 'Bloom',
-					artist_id: 'artist-1',
-					artist_name: 'Beach House',
-					album_artist_id: 'artist-1',
-					album_artist_name: 'Beach House',
-					row_revision: 1,
-					disc_number: 1,
-					track_number: 1,
-					year: 2012,
-					genre: null,
-					duration_seconds: 258,
-					format: 'mp3',
-					bit_rate: 320,
-					sample_rate: 44100,
-					bit_depth: null,
-					channels: 2,
-					file_size_bytes: 1,
-					date_added: 1,
-					cover_available: true,
-					art_missing: false,
-					favorite: true,
-					place: 'yours'
-				}
-			]
-		: []
+	items: hearted ? [track] : []
 });
 
 beforeEach(() => {
@@ -125,5 +124,17 @@ describe('the player heart and stars', () => {
 		const rated = api.calls('PUT /api/v3/ratings/{kind}/{item_id}');
 		expect(rated[0].params.item_id).toBe('track-1');
 		expect(rated[0].body).toEqual({ rating: 4 });
+	});
+});
+
+describe("the player's genre", () => {
+	it('links the genre of the library copy of the track playing', async () => {
+		const api = fakeApi({ 'GET /api/v3/library/tracks/{id}': { ...track, genre: 'Dream Pop' } });
+		await renderWithQuery(PlayerGenre, {}, { client: queryClient });
+
+		await expect
+			.element(page.getByRole('link', { name: 'Dream Pop' }))
+			.toHaveAttribute('href', '/genre?name=Dream%20Pop');
+		expect(api.calls('GET /api/v3/library/tracks/{id}')[0].params.id).toBe('track-1');
 	});
 });

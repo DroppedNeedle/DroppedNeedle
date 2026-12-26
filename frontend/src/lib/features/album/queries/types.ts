@@ -69,6 +69,7 @@ export type LocalTrackInfo = {
 	cover_url?: string | null;
 	/** True when the server knows this track's album has no cover art. */
 	art_missing?: boolean;
+	genre?: string | null;
 	/** What removing this file sends back. Absent where the view offers no removal. */
 	row_revision?: Schemas['TrackView']['row_revision'];
 	title: string;

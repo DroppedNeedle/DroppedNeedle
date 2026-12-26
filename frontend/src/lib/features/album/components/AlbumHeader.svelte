@@ -49,6 +49,7 @@
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import AlbumHero, { type AlbumFact } from './AlbumHero.svelte';
 	import FavoriteHeart from '$lib/features/library/components/FavoriteHeart.svelte';
+	import GenreLinks from '$lib/features/genre/components/GenreLinks.svelte';
 	import { getUnlinkedCopiesQuery } from '../queries/AlbumQueries.svelte';
 	import UnlinkedCopyNote from './UnlinkedCopyNote.svelte';
 	import AlbumPlaceActions from './AlbumPlaceActions.svelte';
@@ -117,6 +118,8 @@
 		laterPending?: boolean;
 		/** The formats the files are in, e.g. "FLAC". */
 		formats?: string | null;
+		/** The genres its files are tagged with. */
+		genres?: string[];
 		back?: Snippet;
 		onrequest: () => void;
 		ondelete: () => void;
@@ -163,6 +166,7 @@
 		onlater,
 		laterPending = false,
 		formats = null,
+		genres = [],
 		back,
 		onrequest,
 		ondelete,
@@ -441,6 +445,10 @@
 		{#if formats}
 			<span class="opacity-50" aria-hidden="true">•</span>
 			<span>{formats}</span>
+		{/if}
+		{#if genres.length > 0}
+			<span class="opacity-50" aria-hidden="true">•</span>
+			<GenreLinks {genres} />
 		{/if}
 		{#if onrate}
 			<span class="flex items-center">

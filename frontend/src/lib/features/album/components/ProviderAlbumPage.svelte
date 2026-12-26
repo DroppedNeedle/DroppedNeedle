@@ -21,6 +21,7 @@
 	import AddToPlaylistModal from '$lib/features/playlists/components/AddToPlaylistModal.svelte';
 	import TrackCopiesDialog from './TrackCopiesDialog.svelte';
 	import { ApiError } from '$lib/api/errors';
+	import { albumGenres } from '../state/albumGenres';
 	import { createAlbumPageState } from '../state/albumPageState.svelte';
 	import { createTrackPopularity } from '../state/trackPopularity.svelte';
 	import TrackPopularityLegend from '$lib/media/TrackPopularityLegend.svelte';
@@ -452,6 +453,7 @@
 			formats={albumState.libraryInLibrary
 				? (albumState.localMatch?.primary_format?.toUpperCase() ?? null)
 				: null}
+			genres={albumGenres(albumState.localMatch?.tracks ?? [])}
 			onrequest={albumState.handleRequest}
 			ondelete={albumState.handleDeleteClick}
 			onrefresh={albumState.refreshAll}

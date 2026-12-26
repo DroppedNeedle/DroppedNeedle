@@ -102,6 +102,7 @@ pub fn routes() -> Routes<LibraryDeps> {
         .user(routes!(resolve_tracks))
         .user(routes!(list_album_tracks))
         .user(routes!(list_album_copies))
+        .user(routes!(get_track))
         .user(routes!(list_track_copies))
         .user(routes!(list_artists))
         .user(routes!(artist_letters))

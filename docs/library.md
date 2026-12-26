@@ -225,6 +225,8 @@ While Local Files is on and not hidden, the cover and the track title in the pla
 
 In the player bar and on the deck, the artist and album names link to their pages. An album links when it has a MusicBrainz match, or when it is a local album on a track from your library.
 
+Beside the audio quality, both show the genre of a track from your library, a link to that genre's page. The player bar leaves it out on a phone. An album's page shows up to three genres beside its year and tracks, the one most of its tracks have first. A genre is the first one in the file's tags, so a file with no genre tag shows none.
+
 Repeat, right of Next in the player bar and beside Shuffle in the Listening Room, cycles through off, the queue and this track. "Repeat: queue" starts the queue again from the top after its last track and keeps every track it played; with Shuffle on, each time round is shuffled afresh, and Previous on the first track goes to the last. "Repeat: this track" plays the track again when it ends, while Next and Previous still move on. Skip by rating (below) still applies each time round, so playback stops when nothing in the queue passes. Repeat is off while a station plays, and it is kept per account in this browser. On a phone it is in the Listening Room.
 
 In the Listening Room, "Colour the record" tints the spinning vinyl from the playing album's cover instead of black. It is off at first and kept per account in this browser.
