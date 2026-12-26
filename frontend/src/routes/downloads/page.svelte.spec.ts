@@ -39,6 +39,8 @@ function file(id: number): HeldFile {
 
 const held: HeldEntry = {
 	id: 1,
+	user_id: 'curator-1',
+	user_name: 'Curator',
 	origin: 'upload',
 	state: 'held',
 	release_group_mbid: null,

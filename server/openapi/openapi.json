@@ -69787,6 +69787,20 @@
           "state": {
             "$ref": "#/components/schemas/EntryState",
             "description": "`held` while it waits, `placing` while an action runs on it."
+          },
+          "user_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The account that owns the held files; `None` for import-folder work."
+          },
+          "user_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The owner's display name as other users see it; `None` for\nimport-folder work."
           }
         }
       },

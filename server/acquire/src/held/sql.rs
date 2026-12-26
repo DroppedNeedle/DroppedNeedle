@@ -1,16 +1,25 @@
 //! The statements of the held list (`acquire_held_entries`,
 //! `acquire_held_files`).
 
+// `sql!` joins one token per part, so a part built by a definition macro
+// is written in parentheses.
+#![allow(unused_parens, clippy::double_parens)]
+
+use droppedneedle_auth::shown_name;
 use droppedneedle_kernel::db::statement::ListLen;
 
 droppedneedle_kernel::sql! {
     /// The entry states that still wait for a person: the one meaning of
     /// an open entry.
     pub fragment OPEN = "('held', 'placing')";
-    /// Every entry column, in the order `Entry::from_row` reads them.
+    /// Every entry column, in the order `Entry::from_row` reads them. The
+    /// owner's display name is read from `auth_users` for attribution only;
+    /// import-folder entries belong to no user and get NULL.
     pub(super) fragment ENTRY_ROW = "SELECT id, user_id, origin, group_key, release_group_mbid, \
              recording_mbid, drop_item_id, artist_name, album_title, state, created_at, \
-             expires_at, retry_at FROM acquire_held_entries";
+             expires_at, retry_at, \
+             (SELECT " + (shown_name!("u")) + " FROM auth_users u WHERE u.id = user_id) \
+             AS user_name FROM acquire_held_entries";
     /// Every file column, in the order `HeldFile::from_row` reads them.
     pub(super) fragment FILE_ROW = "SELECT id, entry_id, root, path, original_name, release_mbid, \
              release_track_mbid, recording_mbid, disc_number, track_number, track_title, \

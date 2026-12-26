@@ -39,6 +39,8 @@ function file(id: number): HeldFile {
 
 const leftover: HeldEntry = {
 	id: 8,
+	user_id: null,
+	user_name: null,
 	origin: 'import_folder',
 	state: 'held',
 	release_group_mbid: null,
@@ -103,6 +105,8 @@ describe('held file evidence copy', () => {
 	function heldEntry(overrides: Partial<HeldFile>): HeldEntry {
 		return {
 			id: 12,
+			user_id: 'admin-1',
+			user_name: 'Admin',
 			origin: 'download',
 			state: 'held',
 			release_group_mbid: 'rg-1',
@@ -223,6 +227,8 @@ describe('held file audio format and quality specs', () => {
 	function entryWithFiles(files: HeldFile[]): HeldEntry {
 		return {
 			id: 21,
+			user_id: 'admin-1',
+			user_name: 'Admin',
 			origin: 'download',
 			state: 'held',
 			release_group_mbid: 'rg-21',
@@ -323,5 +329,59 @@ describe('held file audio format and quality specs', () => {
 		await expect
 			.element(page.getByText('2 files · Mixed formats · Download', { exact: false }))
 			.toBeVisible();
+	});
+});
+
+describe('the owner label on a held entry', () => {
+	const other: HeldEntry = {
+		...leftover,
+		id: 9,
+		origin: 'download',
+		user_id: 'user-2',
+		user_name: 'Bob'
+	};
+
+	it('names the owner to an admin viewing another user entry', async () => {
+		await renderWithQuery(HeldEntryCard, { entry: other });
+
+		await expect.element(page.getByText('For Bob', { exact: false })).toBeVisible();
+	});
+
+	it('uses the privacy fallback when another user has not chosen a display name', async () => {
+		await renderWithQuery(HeldEntryCard, {
+			entry: { ...other, user_id: 'user-3', user_name: 'No display name' }
+		});
+
+		await expect.element(page.getByText('For No display name', { exact: false })).toBeVisible();
+		await expect.element(page.getByText('For Cid', { exact: false })).not.toBeInTheDocument();
+	});
+
+	it('adds no owner label to the admins own entry or an import-folder entry', async () => {
+		await renderWithQuery(HeldEntryCard, {
+			entry: { ...other, user_id: 'admin-1', user_name: 'Admin' }
+		});
+		await expect.element(page.getByText('For Admin', { exact: false })).not.toBeInTheDocument();
+
+		await renderWithQuery(HeldEntryCard, { entry: leftover });
+		const subtitle = page.getByText('2 files · FLAC · Import folder', { exact: false });
+		await expect.element(subtitle).toBeVisible();
+		expect(subtitle.element().textContent ?? '').not.toContain('For ');
+	});
+
+	it('adds no owner label for a non-admin', async () => {
+		authStore.setUser(
+			toAuthUser({
+				id: 'user-2',
+				display_name: 'Bob',
+				role: 'user',
+				email: null,
+				avatar_url: null,
+				username: 'bob',
+				username_display: 'Bob'
+			})
+		);
+		await renderWithQuery(HeldEntryCard, { entry: other });
+
+		await expect.element(page.getByText('For Bob', { exact: false })).not.toBeInTheDocument();
 	});
 });
