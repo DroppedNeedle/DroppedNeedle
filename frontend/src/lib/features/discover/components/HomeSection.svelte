@@ -223,6 +223,7 @@
 							albumName={item.title}
 							artistName={item.artist_name || 'Unknown'}
 							coverUrl={item.cover_url || null}
+							artistId={item.artist_id ?? undefined}
 							size="sm"
 							playShown
 						/>
