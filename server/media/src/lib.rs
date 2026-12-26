@@ -263,7 +263,7 @@ impl MediaSetup {
             library,
             PluginStreams {
                 host: plugins.clone(),
-                no_redirect: http_factory.direct_no_redirect().clone(),
+                no_redirect: http_factory.public_direct_no_redirect().clone(),
                 spool_dir: app_config.temp_dir.clone(),
             },
             reader,

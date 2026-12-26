@@ -56,7 +56,13 @@ pub fn spans(client: reqwest::Client, url: reqwest::Url, first: reqwest::Respons
     ranged::spans(
         first,
         |response| proxy_chunks(response).boxed(),
-        Box::new(move |range| Box::pin(async move { open_url(&client, url, Some(&range)).await })),
+        Box::new(move |range| {
+            Box::pin(async move {
+                open_url(&client, url, Some(&range))
+                    .await
+                    .map_err(|error| error.to_string())
+            })
+        }),
     )
 }
 

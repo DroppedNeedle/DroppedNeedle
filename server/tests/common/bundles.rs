@@ -1023,6 +1023,11 @@ impl StreamFolder {
         &self.music
     }
 
+    /// The underlying test platform (database, settings, clock, HTTP factory).
+    pub fn platform(&self) -> &Platform {
+        &self.platform
+    }
+
     /// Write `name` with `bytes` into the folder and index it as track
     /// `name`, its format read from the extension.
     pub fn put(&self, name: &str, bytes: &[u8]) {
@@ -1094,7 +1099,7 @@ impl StreamFolder {
                     &self.platform,
                     super::library::library_core(&self.platform, queue),
                 ),
-                no_redirect: self.platform.http.direct_no_redirect().clone(),
+                no_redirect: self.platform.http.public_direct_no_redirect().clone(),
                 spool_dir: self.platform.config.temp_dir.clone(),
             },
             remote,

@@ -48,7 +48,7 @@ async fn open<E: StreamEngine>(
         .open_stream(request(AudioSource::Local), head_only)
         .await
     {
-        Err(StreamFault::NotFound) => {
+        Err(StreamFault::NotFound) if caller.allow_plugin_fallback => {
             engine
                 .open_stream(request(AudioSource::Plugin), head_only)
                 .await
@@ -75,12 +75,14 @@ fn audio_body(body: Result<FramedBody, StreamError>) -> AudioBody {
     }
 }
 
-/// Who an audio read is for: the lease principal, and whether the
-/// playback rule limits what they may play.
+/// Who an audio read is for: the lease principal, whether the playback rule
+/// limits what they may play, and whether local misses may fall back to
+/// `streaming_source` plugins.
 #[derive(Debug, Clone)]
 struct Caller {
     user_id: String,
     restricted: bool,
+    allow_plugin_fallback: bool,
 }
 
 /// Subsonic and Jellyfin audio over the gateway, scoped to one lease
@@ -109,6 +111,7 @@ impl<E> GatewayAudio<E> {
             caller: Caller {
                 user_id: user_id.to_owned(),
                 restricted,
+                allow_plugin_fallback: true,
             },
         }
     }
@@ -117,14 +120,16 @@ impl<E> GatewayAudio<E> {
 impl<E: StreamEngine + 'static> GatewayAudio<E> {
     /// Wrap the engine. Leases run under `compat` until a route scopes the
     /// adapter to its authenticated caller; unscoped, it serves a share
-    /// link's songs, which only an admin or a trusted person shares, so the
-    /// playback rule does not apply.
+    /// link's local library songs only (never falling back to plugins), which
+    /// only an admin or a trusted person shares, so the playback rule does not
+    /// apply.
     pub fn new(engine: Arc<E>) -> Self {
         Self {
             engine,
             caller: Caller {
                 user_id: "compat".to_owned(),
                 restricted: false,
+                allow_plugin_fallback: false,
             },
         }
     }

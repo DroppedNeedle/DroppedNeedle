@@ -9,7 +9,8 @@
 //! follows only a hop that stays on the first URL's host, for services
 //! that take a key in a header, and the
 //! [`direct_no_redirect`](HttpClientFactory::direct_no_redirect) one also
-//! skips any proxy and has no total timeout, for plugin audio streams.
+//! skips any proxy and has no total timeout, for local loopback/LAN health
+//! checks.
 //! The [`lan_probe`](HttpClientFactory::lan_probe) one reaches only
 //! private and loopback addresses, for the setup guide's look at the
 //! services on the user's own network; the
@@ -262,9 +263,10 @@ impl HttpClientFactory {
         &self.remote_audio
     }
 
-    /// Redirects off and no proxy: the connection goes straight to the
-    /// address the client resolved, so a caller checking the connected
-    /// peer (plugin stream URLs) sees the real server, not a proxy.
+    /// Redirects off, no proxy, and no total timeout: for local loopback/LAN
+    /// health checks (`health_check.rs`) that connect directly to this server's
+    /// bind address. External public streams must use
+    /// [`public_direct_no_redirect`](Self::public_direct_no_redirect) instead.
     pub fn direct_no_redirect(&self) -> &Client {
         &self.direct
     }
@@ -289,7 +291,7 @@ impl HttpClientFactory {
     }
 
     /// As [`public_no_redirect`](Self::public_no_redirect), with no total
-    /// request timeout for long-lived public streams.
+    /// request timeout for long-lived public streams such as plugin audio URLs.
     pub fn public_direct_no_redirect(&self) -> &Client {
         &self.public_direct_no_redirect
     }

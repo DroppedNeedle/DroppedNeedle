@@ -927,3 +927,488 @@ async fn direct_play_etag_if_match_if_range_and_open_fd_survival() {
         "pinned OpenFile fd must survive concurrent unlink+replace"
     );
 }
+
+fn stream_app_as<E: StreamEngine + Send + Sync + 'static>(
+    engine: E,
+    user_id: &str,
+    restricted: bool,
+) -> Router {
+    let state = StreamState {
+        engine: Arc::new(engine),
+    };
+    let library = if restricted {
+        droppedneedle_auth::users::models::LibrarySetting::from_stored(
+            droppedneedle_auth::users::models::LibraryMode::Own,
+            true,
+        )
+    } else {
+        droppedneedle_auth::users::models::LibrarySetting::WHOLE
+    };
+    let principal =
+        test_principal(user_id, Role::User, "sess-1", SessionKind::Standard).with_library(library);
+    assert_eq!(principal.restricted(), restricted);
+    with_test_principal(stream_routes(state), principal)
+}
+
+#[tokio::test]
+async fn plugin_file_streams_enforce_may_play_scope_precedence_and_pinned_fd() {
+    use crate::common::plugin_fakes::FakeLauncher;
+    use crate::common::probe::Probe as _;
+    use droppedneedle_kernel::jobs::queue::JobQueue;
+    use droppedneedle_library::scan::coordinator::SharedResolver;
+    use droppedneedle_library::scan::models::EffectivePolicy;
+    use droppedneedle_library::scan::roots::{LibraryRoot, RootRegistry};
+    use droppedneedle_media::stream::gateway::PluginStreams;
+    use droppedneedle_media::stream::local_files::LibraryFiles;
+    use droppedneedle_plugins::host::PluginHost;
+    use droppedneedle_plugins::protocol::methods;
+
+    let root = StreamFolder::new("plugin-may-play").await;
+    let music = root.path().to_path_buf();
+    let nested = music.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+
+    // Admin-symlinked root alias pointing to the real music root.
+    let alias_scratch = ScratchDir::new("plugin-may-play-alias");
+    let alias_music = alias_scratch.join("music-link");
+    std::os::unix::fs::symlink(&music, &alias_music).unwrap();
+
+    let unapproved_bytes = b"UNAPPROVED-FLAC-BYTES";
+    let approved_bytes = b"APPROVED-FLAC-BYTES-0123456789";
+    let jam_bytes = b"JAM-FLAC-BYTES";
+    let playlist_bytes = b"PLAYLIST-FLAC-BYTES";
+    let nfd_bytes = b"NFD-NFC-OVERLAP-BYTES";
+    root.put("unapproved.flac", unapproved_bytes);
+    root.put("unapproved.wma", b"WMA-SECRET");
+    root.put("approved.flac", approved_bytes);
+    root.put("jam.flac", jam_bytes);
+    root.put("playlist.flac", playlist_bytes);
+    root.put("excluded.flac", b"EXCLUDED");
+    root.put("missing.flac", b"MISSING");
+    std::fs::write(music.join("unindexed.flac"), b"UNINDEXED").unwrap();
+
+    // NFD filename on disk under nested root, indexed as NFC under root-inner.
+    let nfd_name = "Cafe\u{0301}.flac";
+    let nfc_name = "Caf\u{00e9}.flac";
+    std::fs::write(nested.join(nfd_name), nfd_bytes).unwrap();
+
+    let platform = root.platform();
+    let now_ms = platform.clock.now_ms();
+    // Seed users, albums, holdings (Arm 1), live Jam (Arm 2), and readable playlist (Arm 3).
+    platform.db.exec(
+        "INSERT INTO auth_users (id, display_name, role, library_mode, created_at) \
+         VALUES ('user-1', 'User One', 'user', 'own', 0), \
+                ('owner-unrestricted', 'Owner', 'user', 'whole', 0)",
+        [],
+    );
+    for album_id in [
+        "album-approved",
+        "album-jam",
+        "album-playlist",
+        "album-overlap",
+    ] {
+        platform.db.exec(
+            "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+             album_artist_id, grouping_source, created_at, updated_at) \
+             VALUES (?1, 'root-stream', ?1, ?1, ?1, 'artist-stream', 'manual', 0, 0)",
+            rusqlite::params![album_id],
+        );
+    }
+    for (track_id, album_id, availability) in [
+        ("approved.flac", "album-approved", "indexed"),
+        ("jam.flac", "album-jam", "indexed"),
+        ("playlist.flac", "album-playlist", "indexed"),
+        ("excluded.flac", "album-approved", "excluded"),
+        ("missing.flac", "album-approved", "missing"),
+    ] {
+        platform.db.exec(
+            "UPDATE local_tracks SET local_album_id = ?2, availability = ?3 WHERE id = ?1",
+            rusqlite::params![track_id, album_id, availability],
+        );
+    }
+    platform.db.exec(
+        "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+         path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+         artist_name, artist_name_folded, album_title, album_title_folded, \
+         file_format, availability, ingest_source, imported_at, membership_source) \
+         VALUES ('overlap-nfd', 'album-overlap', 'root-inner', ?1, ?2, 'overlap-nfd', 0, 0, 's', \
+         'Cafe', 'cafe', 'Artist', 'artist', 'Overlap', 'overlap', 'flac', 'indexed', 'scan', 0, 'manual')",
+        rusqlite::params![
+            nested.join(nfd_name).to_string_lossy().into_owned(),
+            nfc_name
+        ],
+    );
+    // Arm 1: user-1 owns album-approved and album-overlap.
+    platform.db.exec(
+        "INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+         VALUES ('user-1', 'album-approved', 'added', 0), \
+                ('user-1', 'album-overlap', 'added', 0)",
+        [],
+    );
+    // Arm 2: user-1 is joined to a live Jam with jam.flac queued.
+    platform.db.exec(
+        "INSERT INTO catalog_jams (id, host_user_id, name, songs_wait, playing_json, revision, created_at, expires_at) \
+         VALUES ('jam-1', 'owner-unrestricted', 'Live Jam', 0, '{}', 1, 0, ?1)",
+        rusqlite::params![now_ms + 3_600_000],
+    );
+    platform.db.exec(
+        "INSERT INTO catalog_jam_people (jam_id, user_id, state) \
+         VALUES ('jam-1', 'user-1', 'joined')",
+        [],
+    );
+    platform.db.exec(
+        "INSERT INTO catalog_jam_songs (jam_id, track_id, place, played) \
+         VALUES ('jam-1', 'jam.flac', 1, 0)",
+        [],
+    );
+    // Arm 3: public playlist owned by unrestricted user containing playlist.flac.
+    platform.db.exec(
+        "INSERT INTO catalog_playlists (id, name, created_at, updated_at, user_id, is_public) \
+         VALUES ('pl-1', 'Public Mix', 0, 0, 'owner-unrestricted', 1)",
+        [],
+    );
+    platform.db.exec(
+        "INSERT INTO catalog_playlist_tracks (id, playlist_id, position, track_name, artist_name, \
+         album_name, source_type, created_at, library_file_id) \
+         VALUES ('plt-1', 'pl-1', 0, 'Playlist Song', 'Artist', 'Album', 'local', 0, 'playlist.flac')",
+        [],
+    );
+
+    let downloads = ScratchDir::new("plugin-may-play-dl");
+    let dl_file = downloads.join("staged.flac");
+    std::fs::write(&dl_file, b"STAGED-DOWNLOAD").unwrap();
+
+    let plugins_dir = ScratchDir::new("plugin-may-play-plugins");
+    let plugin_folder = plugins_dir.join("p1");
+    std::fs::create_dir_all(&plugin_folder).unwrap();
+    std::fs::write(plugin_folder.join("own.flac"), b"PLUGIN-OWN-FILE").unwrap();
+    std::fs::write(
+        plugin_folder.join("plugin.toml"),
+        "[plugin]\n\
+         name = \"p1\"\n\
+         api_version = 2\n\
+         entrypoint = \"plugin:P1\"\n\
+         capabilities = [\"streaming_source\"]\n\
+         [[settings]]\n\
+         key = \"downloads_dir\"\n\
+         label = \"Downloads\"\n",
+    )
+    .unwrap();
+
+    let launcher = Arc::new(FakeLauncher::new());
+    let queue = JobQueue::new(platform.db.clone(), platform.clock.clone());
+    let host = PluginHost::new(
+        plugins_dir.to_path_buf(),
+        Arc::clone(&platform.settings),
+        launcher.clone(),
+        droppedneedle_plugins::wiring::tick_store(platform),
+        crate::common::library::library_core(platform, queue),
+    );
+    host.load_all();
+    let data_dir = host.data_dir("p1");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let data_file = data_dir.join("cached.flac");
+    std::fs::write(&data_file, b"PLUGIN-DATA-FILE").unwrap();
+    host.update_settings(
+        "p1",
+        true,
+        HashMap::from([(
+            "downloads_dir".to_owned(),
+            downloads.to_string_lossy().into_owned(),
+        )]),
+    )
+    .unwrap();
+
+    let roots = SharedResolver::new(RootRegistry::new(
+        vec![
+            LibraryRoot::new(
+                "root-stream",
+                alias_music.clone(),
+                EffectivePolicy::Automatic,
+            ),
+            LibraryRoot::new("root-inner", nested.clone(), EffectivePolicy::Automatic),
+        ],
+        true,
+        "rev-overlap",
+    ));
+    let transcoder = FakeTranscoder::succeeding(vec![b"TRANSCODED-MP3".to_vec()]);
+    let transcode_calls = Arc::clone(&transcoder.calls);
+    let make_gateway = || {
+        Gateway::new(
+            LibraryFiles::new(platform.db.clone(), platform.clock.clone(), roots.clone()),
+            PluginStreams {
+                host: Arc::clone(&host),
+                no_redirect: platform.http.public_direct_no_redirect().clone(),
+                spool_dir: platform.config.temp_dir.clone(),
+            },
+            FakeRemote::default(),
+            transcoder.clone(),
+            platform.settings.live(),
+            true,
+        )
+    };
+    let gw = make_gateway();
+    let restricted_app = stream_app_as(make_gateway(), "user-1", true);
+
+    let set_answer = |path: &std::path::Path| {
+        launcher.runtime("p1").answer(
+            methods::RESOLVE_STREAM,
+            Ok(serde_json::json!({ "path": path.to_string_lossy() })),
+        );
+    };
+    let restricted_open = |key: &str| StreamOpen {
+        restricted: true,
+        ..open(AudioSource::Plugin, key)
+    };
+
+    // 1) Restricted user + unapproved library file: Refused (wire 404, no HEAD/Range/416/400 leak).
+    set_answer(&music.join("unapproved.flac"));
+    assert_eq!(
+        gw.open_stream(restricted_open("rec-1"), false)
+            .await
+            .unwrap_err(),
+        StreamFault::Refused
+    );
+    assert_eq!(
+        gw.open_stream(restricted_open("rec-1"), true)
+            .await
+            .unwrap_err(),
+        StreamFault::Refused
+    );
+    for (method, hdrs) in [
+        ("GET", &[][..]),
+        ("HEAD", &[][..]),
+        ("GET", &[("range", "bytes=0-1")][..]),
+        ("GET", &[("range", "bytes=9999-")][..]),
+    ] {
+        let (status, _, _) =
+            call_raw(restricted_app.clone(), method, "/stream/plugin/rec-1", hdrs).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {hdrs:?}");
+    }
+    set_answer(&music.join("unapproved.wma"));
+    let (status, _, _) =
+        call_raw(restricted_app.clone(), "GET", "/stream/plugin/rec-wma", &[]).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "unapproved .wma must 404 before format validation (no 400 leak)"
+    );
+
+    // 2) Restricted user + approved library files (Arm 1 own album, Arm 2 live Jam, Arm 3 playlist).
+    set_answer(&music.join("approved.flac"));
+    let (status, _, body) =
+        call_raw(restricted_app.clone(), "GET", "/stream/plugin/rec-ok", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, approved_bytes);
+    let (status, headers, body) =
+        call_raw(restricted_app.clone(), "HEAD", "/stream/plugin/rec-ok", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.is_empty());
+    assert!(stream_header(&headers, "etag").is_some());
+    let (status, _, slice) = call_raw(
+        restricted_app.clone(),
+        "GET",
+        "/stream/plugin/rec-ok",
+        &[("range", "bytes=2-5")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(slice, &approved_bytes[2..6]);
+    let (status, _, mp3) = call_raw(
+        restricted_app.clone(),
+        "GET",
+        "/stream/plugin/rec-ok?format=mp3",
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(mp3, b"TRANSCODED-MP3");
+    assert_eq!(transcode_calls.lock().unwrap().len(), 1);
+
+    set_answer(&music.join("jam.flac"));
+    let media = gw
+        .open_stream(restricted_open("rec-jam"), false)
+        .await
+        .unwrap();
+    assert_eq!(file_bytes(media).await, jam_bytes);
+
+    set_answer(&music.join("playlist.flac"));
+    let media = gw
+        .open_stream(restricted_open("rec-pl"), false)
+        .await
+        .unwrap();
+    assert_eq!(file_bytes(media).await, playlist_bytes);
+
+    // 3) Unindexed, excluded, and missing library files fail closed for restricted callers.
+    for file_name in ["unindexed.flac", "excluded.flac", "missing.flac"] {
+        set_answer(&music.join(file_name));
+        assert_eq!(
+            gw.open_stream(restricted_open("rec-closed"), false)
+                .await
+                .unwrap_err(),
+            StreamFault::Refused,
+            "{file_name} must fail closed"
+        );
+    }
+
+    // 4) downloads_dir: refused for restricted user, allowed for unrestricted user.
+    set_answer(&dl_file);
+    assert_eq!(
+        gw.open_stream(restricted_open("rec-dl"), false)
+            .await
+            .unwrap_err(),
+        StreamFault::Refused
+    );
+    let media = gw
+        .open_stream(open(AudioSource::Plugin, "rec-dl"), false)
+        .await
+        .unwrap();
+    assert_eq!(file_bytes(media).await, b"STAGED-DOWNLOAD");
+
+    // 5) plugin_dir (relative path) and data_dir: allowed for restricted users.
+    launcher.runtime("p1").answer(
+        methods::RESOLVE_STREAM,
+        Ok(serde_json::json!({ "path": "own.flac" })),
+    );
+    let media = gw
+        .open_stream(restricted_open("rec-own"), false)
+        .await
+        .unwrap();
+    assert_eq!(file_bytes(media).await, b"PLUGIN-OWN-FILE");
+
+    set_answer(&data_file);
+    let media = gw
+        .open_stream(restricted_open("rec-data"), false)
+        .await
+        .unwrap();
+    assert_eq!(file_bytes(media).await, b"PLUGIN-DATA-FILE");
+
+    // 6) Overlapping library roots + admin-symlinked root + NFD/NFC normalization.
+    set_answer(&alias_music.join("nested").join(nfd_name));
+    let media = gw
+        .open_stream(restricted_open("rec-nfd"), false)
+        .await
+        .unwrap();
+    assert_eq!(file_bytes(media).await, nfd_bytes);
+
+    // 7) Unrestricted user streaming unapproved library file succeeds.
+    set_answer(&music.join("unapproved.flac"));
+    let media = gw
+        .open_stream(open(AudioSource::Plugin, "rec-unrestricted"), false)
+        .await
+        .unwrap();
+    assert_eq!(file_bytes(media).await, unapproved_bytes);
+
+    // 8) Pinned fd survival: replacing the file after open_stream still serves original bytes.
+    set_answer(&data_file);
+    let media = gw
+        .open_stream(restricted_open("rec-pin"), false)
+        .await
+        .unwrap();
+    std::fs::remove_file(&data_file).unwrap();
+    std::fs::write(&data_file, b"SWAPPED-AFTER-OPEN").unwrap();
+    assert_eq!(file_bytes(media).await, b"PLUGIN-DATA-FILE");
+
+    // 9) Remote plugin URL to loopback is refused with 0 TCP hits on both GET and HEAD.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hits_bg = Arc::clone(&hits);
+    let server = tokio::spawn(async move {
+        while let Ok((_sock, _)) = listener.accept().await {
+            hits_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    for bad_url in [
+        format!("http://{addr}/a.flac"),
+        format!("http://localhost:{}/a.flac", addr.port()),
+    ] {
+        launcher.runtime("p1").answer(
+            methods::RESOLVE_STREAM,
+            Ok(serde_json::json!({ "url": bad_url })),
+        );
+        for head_only in [false, true] {
+            let err = gw
+                .open_stream(open(AudioSource::Plugin, "rec-ssrf"), head_only)
+                .await
+                .unwrap_err();
+            assert_eq!(err, StreamFault::NotFound);
+        }
+    }
+    server.abort();
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    // 10) Gateway::stream_plugin on PluginStream::Remote with a public-looking
+    // hostname that resolves to 127.0.0.1 (simulated DNS rebind) fails closed
+    // at `remote_addr()` on HEAD and NEVER retries GET.
+    struct FixedAddr(std::net::SocketAddr);
+    impl reqwest::dns::Resolve for FixedAddr {
+        fn resolve(&self, _name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+            let addr = self.0;
+            Box::pin(async move { Ok(Box::new(std::iter::once(addr)) as reqwest::dns::Addrs) })
+        }
+    }
+
+    let rebind_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let rebind_addr = rebind_listener.local_addr().unwrap();
+    let seen_methods = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen_methods_bg = Arc::clone(&seen_methods);
+    let rebind_server = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        while let Ok((mut sock, _)) = rebind_listener.accept().await {
+            let seen_methods_bg = Arc::clone(&seen_methods_bg);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 1024];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let first = String::from_utf8_lossy(&buf[..n])
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned();
+                seen_methods_bg.lock().unwrap().push(first);
+                let _ = sock
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: audio/flac\r\nContent-Length: 4\r\n\r\n",
+                    )
+                    .await;
+            });
+        }
+    });
+    let rebind_client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .dns_resolver(Arc::new(FixedAddr(rebind_addr)))
+        .build()
+        .unwrap();
+    let rebind_gw = Gateway::new(
+        LibraryFiles::new(platform.db.clone(), platform.clock.clone(), roots.clone()),
+        PluginStreams {
+            host: Arc::clone(&host),
+            no_redirect: rebind_client,
+            spool_dir: platform.config.temp_dir.clone(),
+        },
+        FakeRemote::default(),
+        transcoder.clone(),
+        platform.settings.live(),
+        true,
+    );
+    launcher.runtime("p1").answer(
+        methods::RESOLVE_STREAM,
+        Ok(serde_json::json!({
+            "url": format!("http://cdn.example.test:{}/a.flac", rebind_addr.port())
+        })),
+    );
+    let err = rebind_gw
+        .open_stream(open(AudioSource::Plugin, "rec-rebind-head"), true)
+        .await
+        .unwrap_err();
+    rebind_server.abort();
+    assert_eq!(err, StreamFault::NotFound);
+    let recorded = seen_methods.lock().unwrap().clone();
+    assert_eq!(
+        recorded.len(),
+        1,
+        "plugin_url_head_or_get must stop after 1 HEAD refusal with 0 GET retries; got {recorded:?}"
+    );
+    assert!(recorded[0].starts_with("HEAD /a.flac "));
+}

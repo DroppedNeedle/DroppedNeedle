@@ -42,7 +42,9 @@ use super::plugin_url;
 use droppedneedle_kernel::beneath::RootLinks;
 use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::sections::ConnectApps;
-use droppedneedle_plugins::capabilities::stream::{open_url, proxy_chunks};
+use droppedneedle_plugins::capabilities::stream::{
+    OpenUrlError, PluginFileScope, PluginStream, open_url, open_url_with_method, proxy_chunks,
+};
 use futures_util::StreamExt as _;
 
 use super::engine::{
@@ -98,8 +100,10 @@ pub trait RemoteReader: Send + Sync {
 pub struct PluginStreams {
     /// The host whose `streaming_source` plugins answer.
     pub host: Arc<droppedneedle_plugins::host::PluginHost>,
-    /// Proxies plugin URLs. It must not follow redirects on its own,
-    /// because every hop is re-checked.
+    /// Proxies plugin URLs. Must be built by
+    /// `HttpClientFactory::public_direct_no_redirect()` (redirects off, no
+    /// proxy, public-only DNS, no total request timeout) because every hop is
+    /// validated and tracks stream longer than 30 seconds.
     pub no_redirect: reqwest::Client,
     /// Holds the temp files plugin transcodes read.
     pub spool_dir: PathBuf,
@@ -510,8 +514,6 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
         head_only: bool,
         lease: OwnedDirectLease,
     ) -> Result<StreamMedia, StreamFault> {
-        use droppedneedle_plugins::capabilities::stream::PluginStream;
-
         let PluginStreams {
             host,
             no_redirect: client,
@@ -523,16 +525,61 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
             .await
             .ok_or(StreamFault::NotFound)?;
         match resolved {
-            PluginStream::File { path, .. } => {
-                // The plugin layer resolved the path to its real spelling,
-                // inside a folder the plugin may serve from.
-                let root = path.parent().ok_or(StreamFault::NotFound)?.to_path_buf();
-                let file = LocatedFile {
+            PluginStream::File {
+                root,
+                path,
+                scope,
+                file,
+                metadata,
+                duration_seconds,
+                ..
+            } => {
+                // Gate restricted callers BEFORE read_plan, head_only, or
+                // framing so unapproved files never leak `.wma` 400s, HEAD
+                // headers, or 416 byte lengths.
+                let track = match (scope, request.restricted) {
+                    (PluginFileScope::Library, true) => {
+                        let Some(catalog) = self
+                            .library
+                            .track_by_path_for_restricted(&request.user_id, &path)
+                            .await
+                            .map_err(|error| StreamFault::Internal {
+                                cause: error.to_string(),
+                            })?
+                        else {
+                            drop(file);
+                            return Err(StreamFault::Refused);
+                        };
+                        Some(TrackInfo {
+                            file_format: catalog.file_format,
+                            bitrate_kbps: catalog.bitrate_kbps,
+                            duration_seconds: catalog.duration_seconds.unwrap_or(0.0),
+                        })
+                    }
+                    (PluginFileScope::Downloads, true) => {
+                        drop(file);
+                        return Err(StreamFault::Refused);
+                    }
+                    _ => {
+                        let extension = path
+                            .extension()
+                            .and_then(|ext| ext.to_str())
+                            .unwrap_or_default();
+                        content_type_for_extension(extension).map(|ct| TrackInfo {
+                            file_format: format_for_content_type(ct),
+                            bitrate_kbps: None,
+                            duration_seconds: duration_seconds
+                                .filter(|secs| secs.is_finite() && *secs > 0.0)
+                                .unwrap_or(0.0),
+                        })
+                    }
+                };
+                let located = LocatedFile {
                     root,
                     path,
-                    links: RootLinks::Follow,
+                    links: RootLinks::Refuse,
                 };
-                let read = self.read_plan(file, None, None, request)?;
+                let read = self.read_plan(located, Some((file, metadata)), track, request)?;
                 self.stream_read(read, request, head_only, lease).await
             }
             PluginStream::Remote {
@@ -555,54 +602,23 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
                         )
                         .await;
                 }
-                let response = plugin_url_response(client, &plugin, url.clone(), None).await?;
-                let upstream_type = response
-                    .headers()
-                    .get(reqwest::header::CONTENT_TYPE)
-                    .and_then(|value| value.to_str().ok())
-                    .filter(|value| value.starts_with("audio/") || *value == "application/ogg")
-                    .map(str::to_owned);
-                let content_type = upstream_type
-                    .or_else(|| (!content_type.is_empty()).then_some(content_type))
-                    .unwrap_or_else(|| "application/octet-stream".to_owned());
-                let length = response.content_length();
-                match length {
-                    // A sized answer is served like a local file: ranged,
-                    // so players can seek.
-                    Some(total) if plugin_url::within_cap(total) => Ok(StreamMedia {
-                        content_type,
-                        total_len: total,
-                        transcoded: false,
-                        estimated_len: None,
-                        etag: None,
-                        body: if head_only {
-                            MediaBody::Empty
-                        } else {
-                            MediaBody::Spans(plugin_url::spans(client.clone(), url, response))
-                        },
-                        lease: Some(lease),
-                    }),
-                    Some(total) => Err(StreamFault::Upstream {
-                        source: AudioSource::Plugin,
-                        cause: format!(
-                            "plugin {plugin} stream URL is over the size cap ({total} bytes)"
-                        ),
-                    }),
-                    // No size: served like a landing, whole and unranged.
-                    None => Ok(StreamMedia {
-                        content_type,
-                        total_len: 0,
-                        transcoded: true,
-                        estimated_len: None,
-                        etag: None,
-                        body: if head_only {
-                            MediaBody::Empty
-                        } else {
-                            MediaBody::Chunks(proxy_chunks(response).boxed())
-                        },
-                        lease: Some(lease),
-                    }),
-                }
+                let (response, length) = if head_only {
+                    plugin_url_head_or_get(client, &plugin, url.clone()).await?
+                } else {
+                    let response = plugin_url_response(client, &plugin, url.clone(), None).await?;
+                    let length = response.content_length();
+                    (response, length)
+                };
+                build_remote_stream_media(
+                    client,
+                    &plugin,
+                    url,
+                    &content_type,
+                    response,
+                    length,
+                    head_only,
+                    lease,
+                )
             }
         }
     }
@@ -694,8 +710,8 @@ async fn plugin_url_response(
     url: reqwest::Url,
     range: Option<&str>,
 ) -> Result<reqwest::Response, StreamFault> {
-    let response = open_url(client, url, range).await.map_err(|reason| {
-        tracing::warn!(%plugin, %reason, "plugin stream URL refused");
+    let response = open_url(client, url, range).await.map_err(|error| {
+        tracing::warn!(%plugin, reason = %error, "plugin stream URL refused");
         StreamFault::NotFound
     })?;
     if !response.status().is_success() {
@@ -708,6 +724,162 @@ async fn plugin_url_response(
         });
     }
     Ok(response)
+}
+
+/// Probe a plugin URL with `HEAD` for `head_only` requests, falling back to
+/// `GET` only when the upstream refuses `HEAD` (`403`/`405`/`501`, including
+/// SigV4 `GET`-presigned URLs) or omits `Content-Length` on a `2xx` `HEAD`.
+/// Never falls back on an SSRF/policy refusal or transport failure.
+async fn plugin_url_head_or_get(
+    client: &reqwest::Client,
+    plugin: &str,
+    url: reqwest::Url,
+) -> Result<(reqwest::Response, Option<u64>), StreamFault> {
+    plugin_url_head_or_get_with(plugin, url, |method, target| async move {
+        open_url_with_method(client, method, target, None).await
+    })
+    .await
+}
+
+async fn plugin_url_head_or_get_with<F, Fut>(
+    plugin: &str,
+    url: reqwest::Url,
+    open: F,
+) -> Result<(reqwest::Response, Option<u64>), StreamFault>
+where
+    F: Fn(reqwest::Method, reqwest::Url) -> Fut,
+    Fut: Future<Output = Result<reqwest::Response, OpenUrlError>>,
+{
+    let fallback_get = |target: reqwest::Url| async {
+        let get_resp = open(reqwest::Method::GET, target).await.map_err(|error| {
+            tracing::warn!(%plugin, reason = %error, "plugin stream URL refused");
+            StreamFault::NotFound
+        })?;
+        if !get_resp.status().is_success() {
+            return Err(StreamFault::Upstream {
+                source: AudioSource::Plugin,
+                cause: format!(
+                    "plugin {plugin} stream URL failed with {}",
+                    get_resp.status()
+                ),
+            });
+        }
+        let len = get_resp.content_length();
+        Ok((get_resp, len))
+    };
+
+    match open(reqwest::Method::HEAD, url.clone()).await {
+        Ok(response) if response.status().is_success() => {
+            if let Some(len) = header_content_length(&response) {
+                Ok((response, Some(len)))
+            } else {
+                fallback_get(url).await
+            }
+        }
+        Ok(response) if matches!(response.status().as_u16(), 403 | 405 | 501) => {
+            fallback_get(url).await
+        }
+        Ok(response) => Err(StreamFault::Upstream {
+            source: AudioSource::Plugin,
+            cause: format!(
+                "plugin {plugin} stream URL failed with {}",
+                response.status()
+            ),
+        }),
+        Err(OpenUrlError::Refused(reason)) | Err(OpenUrlError::Transport(reason)) => {
+            tracing::warn!(%plugin, %reason, "plugin stream URL refused");
+            Err(StreamFault::NotFound)
+        }
+    }
+}
+
+/// Frame an upstream plugin URL response into [`StreamMedia`], enforcing the
+/// audio MIME allowlist and size cap.
+#[allow(clippy::too_many_arguments)]
+fn build_remote_stream_media(
+    client: &reqwest::Client,
+    plugin: &str,
+    url: reqwest::Url,
+    plugin_content_type: &str,
+    response: reqwest::Response,
+    length: Option<u64>,
+    head_only: bool,
+    lease: OwnedDirectLease,
+) -> Result<StreamMedia, StreamFault> {
+    let upstream_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(allowed_audio_content_type);
+    let content_type = upstream_type
+        .or_else(|| allowed_audio_content_type(plugin_content_type))
+        .unwrap_or_else(|| "application/octet-stream".to_owned());
+    match length {
+        // A sized answer is served like a local file: ranged,
+        // so players can seek.
+        Some(total) if plugin_url::within_cap(total) => Ok(StreamMedia {
+            content_type,
+            total_len: total,
+            transcoded: false,
+            estimated_len: None,
+            etag: None,
+            body: if head_only {
+                MediaBody::Empty
+            } else {
+                MediaBody::Spans(plugin_url::spans(client.clone(), url, response))
+            },
+            lease: Some(lease),
+        }),
+        Some(total) => Err(StreamFault::Upstream {
+            source: AudioSource::Plugin,
+            cause: format!("plugin {plugin} stream URL is over the size cap ({total} bytes)"),
+        }),
+        // No size: served like a landing, whole and unranged.
+        None => Ok(StreamMedia {
+            content_type,
+            total_len: 0,
+            transcoded: true,
+            estimated_len: None,
+            etag: None,
+            body: if head_only {
+                MediaBody::Empty
+            } else {
+                MediaBody::Chunks(proxy_chunks(response).boxed())
+            },
+            lease: Some(lease),
+        }),
+    }
+}
+
+/// Parse the `Content-Length` header directly, needed on `HEAD` responses
+/// where hyper reports an empty body (`size_hint().exact() == Some(0)`).
+fn header_content_length(response: &reqwest::Response) -> Option<u64> {
+    response
+        .headers()
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+}
+
+/// Normalize and allowlist a media type for plugin URL responses: keep only
+/// `audio/<subtype>` (without XML/HTML/SVG or `+` structured suffixes) or
+/// `application/ogg` (stripping `;params`), so neither upstream nor a plugin
+/// hint can relay script-executing types like `text/html` or `audio/svg+xml`.
+fn allowed_audio_content_type(raw: &str) -> Option<String> {
+    let media = raw.split(';').next()?.trim().to_ascii_lowercase();
+    if media == "application/ogg" {
+        return Some(media);
+    }
+    let subtype = media.strip_prefix("audio/")?;
+    if matches!(subtype, "xml" | "html" | "svg") {
+        return None;
+    }
+    let valid_subtype = !subtype.is_empty()
+        && subtype.len() <= 64
+        && subtype
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'));
+    valid_subtype.then_some(media)
 }
 
 /// The size estimate a client asked for, when the plan yields one.
@@ -805,5 +977,181 @@ mod tests {
             )),
             StreamFault::Internal { .. }
         ));
+    }
+
+    #[test]
+    fn allowed_audio_content_type_normalizes_and_rejects_non_audio() {
+        assert_eq!(
+            allowed_audio_content_type("audio/mpeg; charset=utf-8").as_deref(),
+            Some("audio/mpeg")
+        );
+        assert_eq!(
+            allowed_audio_content_type("AUDIO/X-FLAC").as_deref(),
+            Some("audio/x-flac")
+        );
+        assert_eq!(
+            allowed_audio_content_type("application/ogg; codecs=opus").as_deref(),
+            Some("application/ogg")
+        );
+        for blocked in [
+            "text/html",
+            "image/svg+xml",
+            "audio/svg+xml",
+            "audio/xhtml+xml",
+            "audio/foo+xml",
+            "audio/xml",
+            "audio/html",
+            "audio/svg",
+            "application/javascript",
+            "audio/",
+            "audio/mpeg\r\nX-Test: 1",
+            "",
+        ] {
+            assert!(
+                allowed_audio_content_type(blocked).is_none(),
+                "must reject {blocked:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn plugin_url_head_or_get_and_content_type_coercion() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen_bg = Arc::clone(&seen);
+        let server = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let seen_bg = Arc::clone(&seen_bg);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or_default().to_owned();
+                    let parts: Vec<&str> = first_line.split_whitespace().collect();
+                    let method = parts.first().copied().unwrap_or("");
+                    let path = parts.get(1).copied().unwrap_or("/");
+                    seen_bg.lock().unwrap().push(format!("{method} {path}"));
+                    let reply = match (method, path) {
+                        ("HEAD", "/ok") => {
+                            "HTTP/1.1 200 OK\r\nContent-Type: audio/flac\r\nContent-Length: 42\r\n\r\n"
+                        }
+                        ("HEAD", "/403") => "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n",
+                        ("GET", "/403") => {
+                            "HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: 4\r\n\r\nDATA"
+                        }
+                        ("HEAD", "/405") => {
+                            "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n"
+                        }
+                        ("GET", "/405") => {
+                            "HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: 4\r\n\r\nDATA"
+                        }
+                        ("HEAD", "/501") => {
+                            "HTTP/1.1 501 Not Implemented\r\nContent-Length: 0\r\n\r\n"
+                        }
+                        ("GET", "/501") => {
+                            "HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: 4\r\n\r\nDATA"
+                        }
+                        ("HEAD", "/no-cl") => "HTTP/1.1 200 OK\r\nContent-Type: audio/flac\r\n\r\n",
+                        ("GET", "/no-cl") => {
+                            "HTTP/1.1 200 OK\r\nContent-Type: audio/flac\r\nContent-Length: 4\r\n\r\nDATA"
+                        }
+                        ("HEAD", "/404") => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+                        ("GET", "/html") => {
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 4\r\n\r\n<h1>"
+                        }
+                        _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+                    };
+                    let _ = sock.write_all(reply.as_bytes()).await;
+                });
+            }
+        });
+
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .build()
+            .unwrap();
+        let open_local_http = |method: reqwest::Method, target: reqwest::Url| {
+            let client = client.clone();
+            async move {
+                let req = client.request(method, target);
+                req.send()
+                    .await
+                    .map_err(|e| OpenUrlError::Transport(e.to_string()))
+            }
+        };
+        let url_for = |path: &str| reqwest::Url::parse(&format!("http://{addr}{path}")).unwrap();
+
+        // HEAD 200 + Content-Length: succeeds in one HEAD, zero GETs.
+        seen.lock().unwrap().clear();
+        let (_, len) = plugin_url_head_or_get_with("p1", url_for("/ok"), open_local_http)
+            .await
+            .unwrap();
+        assert_eq!(len, Some(42));
+        assert_eq!(seen.lock().unwrap().as_slice(), ["HEAD /ok"]);
+
+        // HEAD 403 / 405 / 501 and HEAD 200 missing Content-Length fall back to GET.
+        for path in ["/403", "/405", "/501", "/no-cl"] {
+            seen.lock().unwrap().clear();
+            let (_, len) = plugin_url_head_or_get_with("p1", url_for(path), open_local_http)
+                .await
+                .unwrap();
+            assert_eq!(len, Some(4), "{path}");
+            assert_eq!(
+                seen.lock().unwrap().as_slice(),
+                [format!("HEAD {path}"), format!("GET {path}")],
+                "{path}"
+            );
+        }
+
+        // HEAD 404 returns Upstream without retrying GET.
+        seen.lock().unwrap().clear();
+        let err = plugin_url_head_or_get_with("p1", url_for("/404"), open_local_http)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StreamFault::Upstream { .. }));
+        assert_eq!(seen.lock().unwrap().as_slice(), ["HEAD /404"]);
+
+        // Policy refusal on HEAD never retries GET.
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_ref = Arc::clone(&calls);
+        let err = plugin_url_head_or_get_with("p1", url_for("/ok"), move |method, _url| {
+            let calls_ref = Arc::clone(&calls_ref);
+            async move {
+                assert_eq!(method, reqwest::Method::HEAD);
+                calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Err(OpenUrlError::Refused("blocked".to_owned()))
+            }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err, StreamFault::NotFound);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // End-to-end text/html upstream + audio/svg+xml plugin hint coerces to application/octet-stream.
+        let html_resp = open_local_http(reqwest::Method::GET, url_for("/html"))
+            .await
+            .unwrap();
+        let len = html_resp.content_length();
+        let gate = Arc::new(DirectGate::new());
+        let lease = gate.acquire_owned("u1").await.unwrap();
+        let media = build_remote_stream_media(
+            &client,
+            "p1",
+            url_for("/html"),
+            "audio/svg+xml",
+            html_resp,
+            len,
+            true,
+            lease,
+        )
+        .unwrap();
+        assert_eq!(media.content_type, "application/octet-stream");
+        assert_eq!(media.total_len, 4);
+
+        server.abort();
     }
 }

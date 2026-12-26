@@ -80,9 +80,9 @@ pub struct LocatedFile {
     /// The file, below `root`.
     pub path: PathBuf,
     /// Whether `root` itself may be reached through a link. Library reads
-    /// and plugin file streams follow it (a library folder as configured
-    /// may be a link); held playback refuses it, its root being a real path
-    /// it already resolved.
+    /// follow it (a library folder as configured may be a link); plugin file
+    /// streams and held playback refuse it, their roots being canonical paths
+    /// they already resolved.
     pub links: RootLinks,
 }
 
@@ -164,6 +164,34 @@ impl FileCatalog {
         self.db
             .read("stream-track-restricted", move |conn| {
                 Ok(track_for_restricted_on(conn, &user_id, &track_id, now)?)
+            })
+            .await
+    }
+
+    /// Look up one indexed track across candidate `(root_id, relative_path)`
+    /// pairs and enforce the playback rule for restricted person `user_id` at
+    /// `now` (ms) in a single pooled read. Unindexed, excluded, missing, or
+    /// unknown paths return `Ok(None)`.
+    pub async fn track_by_path_for_restricted(
+        &self,
+        user_id: &str,
+        candidates: Vec<(String, String)>,
+        now: i64,
+    ) -> Result<Option<CatalogFile>, DbError> {
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+        let user_id = user_id.to_owned();
+        self.db
+            .read("stream-plugin-track-restricted", move |conn| {
+                // Share one WAL snapshot across the path lookup and playback
+                // rule check so both observe the same catalog state.
+                Ok(track_by_path_for_restricted_on(
+                    conn,
+                    &user_id,
+                    &candidates,
+                    now,
+                )?)
             })
             .await
     }
@@ -345,6 +373,64 @@ fn may_play_resolved_on(
         .query_row(rusqlite::params![user_id, track_id, album_id], |_| Ok(()))
         .optional()?
         .is_some())
+}
+
+fn track_by_path_for_restricted_on(
+    conn: &rusqlite::Connection,
+    user_id: &str,
+    candidates: &[(String, String)],
+    now: i64,
+) -> rusqlite::Result<Option<CatalogFile>> {
+    let mut stmt = conn.prepare_cached(sql::TRACK_FILE_BY_PATH.text())?;
+    for (root_id, relative_path) in candidates {
+        let found = stmt
+            .query_row(rusqlite::params![root_id, relative_path], |row| {
+                Ok((CatalogFile::from_row(row)?, row.get::<_, String>(10)?))
+            })
+            .optional()?;
+        if let Some((file, album_id)) = found {
+            return if may_play_resolved_on(conn, user_id, &file.track_id, &album_id, true, now)? {
+                Ok(Some(file))
+            } else {
+                Ok(None)
+            };
+        }
+    }
+    Ok(None)
+}
+
+fn path_candidates(registry: &RootRegistry, canonical_path: &Path) -> Vec<(String, String)> {
+    let mut matched: Vec<(usize, String, PathBuf)> = registry
+        .roots()
+        .iter()
+        .filter_map(|root| {
+            let canonical_root = root.path.canonicalize().ok()?;
+            let below = canonical_path.strip_prefix(&canonical_root).ok()?;
+            if below.as_os_str().is_empty() {
+                return None;
+            }
+            Some((
+                canonical_root.components().count(),
+                root.id.clone(),
+                canonical_root,
+            ))
+        })
+        .collect();
+    matched.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+    let mut candidates = Vec::new();
+    for (_, root_id, canonical_root) in matched {
+        let nfc = droppedneedle_library::scan::inventory_key(canonical_path, &canonical_root);
+        if !nfc.is_empty() {
+            candidates.push((root_id.clone(), nfc.clone()));
+        }
+        if let Ok(below) = canonical_path.strip_prefix(&canonical_root) {
+            let raw = droppedneedle_library::scan::text_safe_posix(below);
+            if !raw.is_empty() && raw != nfc {
+                candidates.push((root_id, raw));
+            }
+        }
+    }
+    candidates
 }
 
 fn track_for_restricted_on(
@@ -639,6 +725,28 @@ impl LibraryFiles {
     ) -> Result<RestrictedTrack, DbError> {
         self.catalog
             .track_for_restricted(user_id, track_id, self.clock.now_ms())
+            .await
+    }
+
+    /// Look up one canonical file path inside the live library roots and
+    /// enforce the playback rule for restricted person `user_id`. Returns
+    /// `Ok(None)` when the file is unindexed, excluded, missing, outside all
+    /// configured roots, or refused by `MAY_PLAY`.
+    pub async fn track_by_path_for_restricted(
+        &self,
+        user_id: &str,
+        canonical_path: &Path,
+    ) -> Result<Option<CatalogFile>, DbError> {
+        let registry = self.registry();
+        let canonical_path = canonical_path.to_path_buf();
+        let candidates =
+            tokio::task::spawn_blocking(move || path_candidates(&registry, &canonical_path))
+                .await
+                .map_err(|_| DbError::ReadPanicked {
+                    operation: "stream-plugin-track-restricted".to_owned(),
+                })?;
+        self.catalog
+            .track_by_path_for_restricted(user_id, candidates, self.clock.now_ms())
             .await
     }
 

@@ -50,6 +50,13 @@ droppedneedle_kernel::sql! {
     pub(super) TRACK_FILE_BY_ID = "SELECT id, root_id, relative_path, file_path, title, \
          disc_number, track_number, file_format, bit_rate, duration_seconds, \
          local_album_id, availability FROM local_tracks WHERE id = ?1";
+    /// One indexed track's file columns plus `local_album_id` by `(root_id,
+    /// relative_path)` (`sqlite_autoindex_local_tracks_2`), so a restricted
+    /// plugin file stream resolves and gates in one indexed seek.
+    pub(super) TRACK_FILE_BY_PATH = "SELECT id, root_id, relative_path, file_path, title, \
+         disc_number, track_number, file_format, bit_rate, duration_seconds, \
+         local_album_id FROM local_tracks \
+         WHERE root_id = ?1 AND relative_path = ?2 AND availability = 'indexed'";
     /// The streamable target file of a continued track id `?1`, with its
     /// `local_album_id`.
     pub(super) TRACK_ALIAS_FILE = "SELECT t.id, t.root_id, t.relative_path, t.file_path, \

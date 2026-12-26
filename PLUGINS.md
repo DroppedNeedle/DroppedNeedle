@@ -442,19 +442,32 @@ Your own library always wins: plugins are only asked when the library does
 not have the track. They are asked in name order and the first answer wins.
 Before anything is served, DroppedNeedle checks the answer:
 
-- A `path` (relative paths are inside the plugin folder) must resolve, after
-  symlinks, to a file inside the plugin folder, its data folder, the folder
-  in the plugin's `downloads_dir` setting if it has one, or a library
-  folder. It is then served like a library file, with seeking and
-  transcoding.
-- A `url` must be `http` or `https`, with no user name or password in it, and
-  the host must resolve to public internet addresses only: no `localhost`,
-  private networks, link-local, or IPv6 addresses outside global unicast (IPv4
-  hidden inside IPv6 is checked as IPv4). The server connects directly,
-  without any proxy, checks the address it actually connected to, and follows
-  up to three redirects, each checked again. The server must answer within 10
-  seconds and keep sending at least every 30 seconds; a stream stops at 500
-  MiB. The audio is passed through as-is, without seeking or transcoding.
+- A `path` (relative paths must stay inside the plugin folder) must point to a
+  regular file inside a library folder, the folder in the plugin's
+  `downloads_dir` setting if it has one, the plugin folder, or its data folder
+  (`ctx.data_dir`). Configured root folders themselves may be symlinks, but
+  symlinks below any root are refused, and `.recycle` and
+  `.droppedneedle-management-*` paths under library folders are always refused.
+  Roots are classified in strict precedence order: library > `downloads_dir` >
+  plugin/data folder (an offline or unreadable library root fails closed). For
+  restricted users, files inside a library folder require catalog playback
+  access (`MAY_PLAY`, so unindexed, excluded, missing, or unapproved library
+  files are refused) and files inside `downloads_dir` are refused, while files
+  inside the plugin folder or `ctx.data_dir` remain playable. Checked files are
+  opened once without following symlinks and served like a library file, with
+  seeking and transcoding.
+- A `url` must be `http` or `https` with no user name or password, must not
+  target `localhost`, private networks, link-local, metadata, non-public IP
+  literals, or official MetaBrainz hosts, and is resolved through a public-only
+  DNS resolver at connect time (IPv4 embedded inside IPv6 is checked as IPv4).
+  The server connects directly without any proxy or cookies, verifies the
+  connected peer address on every hop, and follows at most three redirects
+  (`301`, `302`, `303`, `307`, `308`), blocking `https` to `http` downgrades
+  and re-checking every target. Connect and headers share a 10 second budget
+  across all hops, body chunks must arrive within 30 seconds each, streams stop
+  at 500 MiB, and response media types are allowlisted to `audio/*` or
+  `application/ogg` (anything else falls back to `application/octet-stream`).
+  Sized streams support range seeking, and transcoding applies when requested.
 
 Plugin streams are reachable through Subsonic and Jellyfin clients (when the
 library misses) and at `/api/v3/stream/plugin/<recording mbid>`.

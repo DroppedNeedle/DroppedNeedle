@@ -381,6 +381,25 @@ async fn a_share_link_plays_only_its_songs_until_it_closes() {
     rig.set_connect_apps(serde_json::json!({"shares_enabled": true}))
         .await;
 
+    // A shared local file removed from disk returns empty 404 (no plugin is
+    // enabled here; the non-vacuous no-plugin-fallback proof lives in
+    // `compat_adapters::unscoped_share_audio_never_falls_back_to_plugin`).
+    let (_, raw_song_id) =
+        droppedneedle_compat::subsonic::ids::decode(&song_id).expect("subsonic song id");
+    let song_path: String = rig
+        .app
+        .db()
+        .query_row(
+            "SELECT file_path FROM local_tracks WHERE id = ?1",
+            [raw_song_id],
+            |row| row.get::<_, String>(0),
+        )
+        .expect("song path reads");
+    std::fs::remove_file(&song_path).expect("remove shared file on disk");
+    let (status, _, body) = open(&rig, &song_at(0), &[]).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(body.is_empty(), "missing shared file returns empty 404");
+
     // Deleted: closed for good, and a later share never takes its id, so
     // the old link never opens someone else's songs.
     let newest = album["shares"]["share"][0]["id"]

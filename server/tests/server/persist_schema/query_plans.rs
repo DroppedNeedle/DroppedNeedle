@@ -718,3 +718,65 @@ fn scan_lookups_reach_albums_and_moves_by_key() {
         wrong.join("\n")
     );
 }
+
+/// `TRACK_FILE_BY_PATH` must seek `local_tracks` via its unique
+/// `(root_id, relative_path)` index (`sqlite_autoindex_local_tracks_2`) both
+/// before `ANALYZE` (no `sqlite_stat1`) and after `sqlite_stat1` carries
+/// 100k-scale statistics.
+#[test]
+fn track_file_by_path_uses_unique_index_with_and_without_stat1() {
+    let dir = crate::common::ScratchDir::new("track-by-path-plan");
+    let path = dir.join("app.db");
+    crate::common::migrated_db(&path);
+    let app = rusqlite::Connection::open(&path).expect("template copy opens");
+    let sql_text = droppedneedle_media::test_support::statement_files()
+        .into_iter()
+        .flat_map(|file| file.declared)
+        .find_map(|declared| match declared {
+            Declared::Statement(one)
+                if one.name() == "droppedneedle_media::stream::sql::TRACK_FILE_BY_PATH" =>
+            {
+                Some(one.text().to_owned())
+            }
+            _ => None,
+        })
+        .expect("TRACK_FILE_BY_PATH is registered");
+
+    let assert_unique_seek = |phase: &str| {
+        let mut stmt = app
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql_text}"))
+            .expect("statement prepares");
+        let details: Vec<String> = stmt
+            .query_map(["root-1", "Artist/Album/01.flac"], |row| {
+                row.get::<_, String>(3)
+            })
+            .expect("plan queries")
+            .collect::<Result<_, _>>()
+            .expect("plan rows read");
+        assert!(
+            details.iter().any(|detail| {
+                detail.contains("SEARCH local_tracks USING INDEX sqlite_autoindex_local_tracks_2")
+                    && detail.contains("root_id=? AND relative_path=?")
+            }),
+            "{phase}: expected unique index seek, got {details:?}"
+        );
+        assert!(
+            details.iter().all(|detail| !detail.starts_with("SCAN ")),
+            "{phase}: unexpected table scan: {details:?}"
+        );
+    };
+
+    assert_unique_seek("without sqlite_stat1");
+
+    app.execute_batch(
+        "ANALYZE; \
+         DELETE FROM sqlite_stat1 WHERE tbl = 'local_tracks'; \
+         INSERT INTO sqlite_stat1 VALUES \
+         ('local_tracks', 'sqlite_autoindex_local_tracks_2', '100000 50000 1'), \
+         ('local_tracks', 'idx_local_tracks_availability', '100000 95000 50000 1'); \
+         ANALYZE sqlite_schema;",
+    )
+    .expect("stat1 loads");
+
+    assert_unique_seek("with 100k sqlite_stat1");
+}

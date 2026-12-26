@@ -268,3 +268,162 @@ async fn real_gateway_streams_the_asked_span_from_the_file() {
         (95..100u8).collect::<Vec<_>>()
     );
 }
+
+#[tokio::test]
+async fn unscoped_share_audio_never_falls_back_to_plugin() {
+    let engine = StubEngine::new();
+    let unscoped = adapter(&engine);
+    let err = serve(
+        &unscoped,
+        "missing.mp3",
+        &StreamParams::original(),
+        None,
+        false,
+        None,
+    )
+    .await
+    .expect_err("missing local track fails");
+    assert!(matches!(err, ServeError::Subsonic(e) if e.code == 70));
+    let jf = unscoped
+        .play_jellyfin("missing.mp3", &StreamParams::original(), None, false)
+        .await;
+    assert_eq!(jf.status, 404);
+    let tried: Vec<AudioSource> = engine.recorded().into_iter().map(|r| r.source).collect();
+    assert_eq!(
+        tried,
+        vec![AudioSource::Local, AudioSource::Local],
+        "unscoped share audio must never fall back to AudioSource::Plugin"
+    );
+}
+
+#[tokio::test]
+async fn restricted_compat_plugin_fallback_enforces_may_play() {
+    use crate::common::ScratchDir;
+    use crate::common::plugin_fakes::FakeLauncher;
+    use crate::common::probe::Probe as _;
+    use droppedneedle_kernel::jobs::queue::JobQueue;
+    use droppedneedle_library::scan::coordinator::SharedResolver;
+    use droppedneedle_library::scan::models::EffectivePolicy;
+    use droppedneedle_library::scan::roots::{LibraryRoot, RootRegistry};
+    use droppedneedle_media::stream::gateway::{Gateway, PluginStreams};
+    use droppedneedle_media::stream::leases::TranscodeGate;
+    use droppedneedle_media::stream::local_files::LibraryFiles;
+    use droppedneedle_media::stream::transcode::{FfmpegTranscoder, ProcessSpawner};
+    use droppedneedle_plugins::host::PluginHost;
+    use droppedneedle_plugins::protocol::methods;
+
+    let root = crate::common::bundles::StreamFolder::new("compat-plugin-may-play").await;
+    root.put("secret.flac", b"UNAPPROVED-LIBRARY-TRACK");
+    let platform = root.platform();
+    let plugins_dir = ScratchDir::new("compat-plugin-dir");
+    let plugin_folder = plugins_dir.join("p1");
+    std::fs::create_dir_all(&plugin_folder).unwrap();
+    std::fs::write(
+        plugin_folder.join("plugin.toml"),
+        "[plugin]\n\
+         name = \"p1\"\n\
+         api_version = 2\n\
+         entrypoint = \"plugin:P1\"\n\
+         capabilities = [\"streaming_source\"]\n",
+    )
+    .unwrap();
+
+    let launcher = Arc::new(FakeLauncher::new());
+    let queue = JobQueue::new(platform.db.clone(), platform.clock.clone());
+    let host = PluginHost::new(
+        plugins_dir.to_path_buf(),
+        Arc::clone(&platform.settings),
+        launcher.clone(),
+        droppedneedle_plugins::wiring::tick_store(platform),
+        crate::common::library::library_core(platform, queue),
+    );
+    host.load_all();
+    host.update_settings("p1", true, HashMap::new()).unwrap();
+    launcher.runtime("p1").answer(
+        methods::RESOLVE_STREAM,
+        Ok(serde_json::json!({
+            "path": root.path().join("secret.flac").to_string_lossy()
+        })),
+    );
+
+    let roots = SharedResolver::new(RootRegistry::new(
+        vec![LibraryRoot::new(
+            "root-stream",
+            root.path().to_path_buf(),
+            EffectivePolicy::Automatic,
+        )],
+        true,
+        "rev-compat-plugin",
+    ));
+    let gateway = Arc::new(Gateway::new(
+        LibraryFiles::new(platform.db.clone(), platform.clock.clone(), roots),
+        PluginStreams {
+            host: Arc::clone(&host),
+            no_redirect: platform.http.public_direct_no_redirect().clone(),
+            spool_dir: platform.config.temp_dir.clone(),
+        },
+        NoRemote,
+        FfmpegTranscoder::new(
+            ProcessSpawner::with_path("ffmpeg".into()),
+            Arc::new(TranscodeGate::new()),
+        ),
+        platform.settings.live(),
+        false,
+    ));
+    let restricted = GatewayAudio::new(Arc::clone(&gateway)).for_caller("u-restricted", true);
+
+    // Request a non-local id so compat falls through from Local (NotFound) to Plugin.
+    let sub = serve(
+        &restricted,
+        "mbid-recording-1",
+        &StreamParams::original(),
+        None,
+        false,
+        None,
+    )
+    .await
+    .expect_err("unapproved library file via plugin must be refused on Subsonic");
+    assert!(matches!(sub, ServeError::Subsonic(e) if e.code == 70));
+
+    let jf = restricted
+        .play_jellyfin("mbid-recording-1", &StreamParams::original(), None, false)
+        .await;
+    assert_eq!(
+        jf.status, 404,
+        "unapproved library file via plugin must return 404 on Jellyfin"
+    );
+
+    // Once the album is added for u-restricted, both Subsonic and Jellyfin serve it.
+    platform.db.exec(
+        "INSERT INTO auth_users (id, display_name, role, library_mode, created_at) \
+         VALUES ('u-restricted', 'Restricted User', 'user', 'own', 0)",
+        [],
+    );
+    platform.db.exec(
+        "INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+         VALUES ('u-restricted', 'album-stream', 'added', 0)",
+        [],
+    );
+    let sub_ok = serve(
+        &restricted,
+        "mbid-recording-1",
+        &StreamParams::original(),
+        None,
+        false,
+        None,
+    )
+    .await
+    .expect("approved library file via plugin succeeds on Subsonic");
+    assert_eq!(
+        sub_ok.body.collect().await.unwrap(),
+        b"UNAPPROVED-LIBRARY-TRACK"
+    );
+    let jf_ok = restricted
+        .play_jellyfin("mbid-recording-1", &StreamParams::original(), None, false)
+        .await;
+    assert_eq!(jf_ok.status, 200);
+    assert_eq!(
+        jf_ok.body.collect().await.unwrap(),
+        b"UNAPPROVED-LIBRARY-TRACK"
+    );
+}
