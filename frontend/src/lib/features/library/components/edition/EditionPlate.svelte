@@ -34,7 +34,7 @@
 	import {
 		editionFactsLine,
 		editionName,
-		failureSentence,
+		failureRefusal,
 		moreCopies,
 		plateCopy,
 		type PlateCopy
@@ -207,9 +207,8 @@
 				type: 'success'
 			});
 		} catch (error) {
-			toastStore.show({
-				message: failureSentence(error, "The mark couldn't be saved."),
-				type: 'error'
+			toastStore.fromError(error, "The mark couldn't be saved.", {
+				message: failureRefusal(error)
 			});
 		}
 	}

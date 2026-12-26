@@ -23,6 +23,7 @@ import {
 import { invalidateQueriesWithPersister } from '$lib/queries/QueryClient';
 import { everyScope, key, userScope } from '$lib/queries/keys';
 import { LISTENING_EFFECTS } from '$lib/queries/listeningEffects';
+import { toastStore } from '$lib/stores/toast';
 import { ArtistQueryKeyFactory } from '$lib/features/artist/queries/ArtistQueryKeyFactory';
 import {
 	AlbumMatchKeyFactory,
@@ -1171,7 +1172,41 @@ export type AppMutationOptions<TData, TError, TVariables, TOnMutateResult> = Cre
 	 * that changes nothing cached says so with an empty list.
 	 */
 	effects: (data: TData, variables: TVariables, onMutateResult: TOnMutateResult) => Effect[];
+	/**
+	 * Default error toast fallback passed to `toastStore.fromError` when the
+	 * mutation fails and no custom `onError` handler is provided.
+	 */
+	errorFallback?: string | ((variables: TVariables) => string);
 };
+
+/** Resolves `AppMutationOptions` into `CreateMutationOptions` with effects and `errorFallback`. */
+export function buildAppMutationOptions<TData, TError, TVariables, TOnMutateResult>(
+	options: AppMutationOptions<TData, TError, TVariables, TOnMutateResult>,
+	client?: QueryClient
+): CreateMutationOptions<TData, TError, TVariables, TOnMutateResult> {
+	const { effects, errorFallback, onSuccess, onError, ...rest } = options;
+	return {
+		...rest,
+		onSuccess: async (data, variables, onMutateResult, context) => {
+			await onSuccess?.(data, variables, onMutateResult, context);
+			// A refresh that fails leaves the change itself done.
+			await applyEffectsIn(client, effects(data, variables, onMutateResult)).catch(
+				(error: unknown) => console.error('Refreshing after a change failed', error)
+			);
+		},
+		...(onError
+			? { onError }
+			: errorFallback
+				? {
+						onError: (error: TError, variables: TVariables) => {
+							const fallback =
+								typeof errorFallback === 'function' ? errorFallback(variables) : errorFallback;
+							toastStore.fromError(error, fallback);
+						}
+					}
+				: {})
+	};
+}
 
 /**
  * A mutation that declares what it changes. On success it runs `onSuccess`,
@@ -1187,19 +1222,7 @@ export function createAppMutation<
 	client?: QueryClient
 ) {
 	return createMutation<TData, TError, TVariables, TOnMutateResult>(
-		() => {
-			const { effects, onSuccess, ...rest } = options();
-			return {
-				...rest,
-				onSuccess: async (data, variables, onMutateResult, context) => {
-					await onSuccess?.(data, variables, onMutateResult, context);
-					// A refresh that fails leaves the change itself done.
-					await applyEffectsIn(client, effects(data, variables, onMutateResult)).catch(
-						(error: unknown) => console.error('Refreshing after a change failed', error)
-					);
-				}
-			};
-		},
+		() => buildAppMutationOptions(options(), client),
 		client ? () => client : undefined
 	);
 }

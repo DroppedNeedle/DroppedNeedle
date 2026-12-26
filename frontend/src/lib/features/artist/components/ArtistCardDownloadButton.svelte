@@ -35,8 +35,8 @@
 			discographyDownloadStore.show(artistName, artistMbid, allReleases, {
 				warming: data.warming
 			});
-		} catch {
-			toastStore.show({ message: 'Failed to load releases', type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, 'Failed to load releases');
 		} finally {
 			loading = false;
 		}

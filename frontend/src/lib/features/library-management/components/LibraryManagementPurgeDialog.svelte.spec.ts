@@ -1,6 +1,7 @@
 import { page } from 'vitest/browser';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fakeApi } from '$lib/test/api';
+import { apiError, fakeApi } from '$lib/test/api';
+import { ApiError } from '$lib/api/errors';
 import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
 
@@ -55,5 +56,26 @@ describe('LibraryManagementPurgeDialog', () => {
 			impact_token: 'impact-token',
 			typed_confirmation: 'CONFIRM'
 		});
+	});
+
+	it('passes the caught ApiError and fallback sentence to onerror when impact check fails', async () => {
+		fakeApi({
+			'POST /api/v3/library/management/baselines/purge-impact': apiError(
+				500,
+				'INTERNAL_ERROR',
+				'Internal server error',
+				{ error_id: '4f1c2a9e-7d3b-4c1a-9e2f-0123456789ab' }
+			)
+		});
+		const onerror = vi.fn();
+
+		await renderWithQuery(LibraryManagementPurgeDialog, { onerror });
+		await page.getByRole('button', { name: 'Purge backups...' }).click();
+
+		await expect.poll(() => onerror.mock.calls.length).toBe(1);
+		const [caught, fallback] = onerror.mock.calls[0]!;
+		expect(caught).toBeInstanceOf(ApiError);
+		expect((caught as ApiError).errorRef).toBe('4f1c2a9e-7d3b-4c1a-9e2f-0123456789ab');
+		expect(fallback).toBe('Could not inspect original backups.');
 	});
 });

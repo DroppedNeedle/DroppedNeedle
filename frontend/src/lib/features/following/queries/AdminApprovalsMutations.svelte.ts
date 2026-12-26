@@ -13,10 +13,6 @@ interface ApprovalActionVars {
 // The approvals prefix holds the pending count and the batches too.
 const approvals = () => [autoDownloadApprovalsChanged(authStore.user?.id)];
 
-function errorMessage(err: unknown, fallback: string): string {
-	return err instanceof Error && err.message ? err.message : fallback;
-}
-
 export const createApproveAutoDownloadMutation = () =>
 	createAppMutation(() => ({
 		mutationFn: (vars: ApprovalActionVars) =>
@@ -32,8 +28,7 @@ export const createApproveAutoDownloadMutation = () =>
 			});
 		},
 		effects: approvals,
-		onError: (err) =>
-			toastStore.show({ message: errorMessage(err, 'Approve failed'), type: 'error' })
+		errorFallback: 'Approve failed'
 	}));
 
 export const createRejectAutoDownloadMutation = () =>
@@ -48,8 +43,7 @@ export const createRejectAutoDownloadMutation = () =>
 			toastStore.show({ message: `Auto-download rejected for ${vars.artistName}`, type: 'info' });
 		},
 		effects: approvals,
-		onError: (err) =>
-			toastStore.show({ message: errorMessage(err, 'Reject failed'), type: 'error' })
+		errorFallback: 'Reject failed'
 	}));
 
 export const createRevokeAutoDownloadMutation = () =>
@@ -68,8 +62,7 @@ export const createRevokeAutoDownloadMutation = () =>
 			);
 		},
 		effects: approvals,
-		onError: (err) =>
-			toastStore.show({ message: errorMessage(err, 'Revoke failed'), type: 'error' })
+		errorFallback: 'Revoke failed'
 	}));
 
 // Bulk "Lidarr Import" approval batches. Invalidating the adminApprovals
@@ -95,8 +88,7 @@ export const createApproveAutoDownloadBatchMutation = () =>
 			});
 		},
 		effects: approvals,
-		onError: (err) =>
-			toastStore.show({ message: errorMessage(err, 'Approve failed'), type: 'error' })
+		errorFallback: 'Approve failed'
 	}));
 
 export const createRejectAutoDownloadBatchMutation = () =>
@@ -114,6 +106,5 @@ export const createRejectAutoDownloadBatchMutation = () =>
 			});
 		},
 		effects: approvals,
-		onError: (err) =>
-			toastStore.show({ message: errorMessage(err, 'Reject failed'), type: 'error' })
+		errorFallback: 'Reject failed'
 	}));

@@ -98,14 +98,7 @@
 			const fallback = reimport
 				? `"${title}" could not be re-imported`
 				: `"${title}" could not be imported`;
-			toastStore.show({
-				message:
-					providerUnavailableMessage(error) ??
-					(error instanceof ApiError && (error.status === 400 || error.status === 409)
-						? error.message
-						: fallback),
-				type: 'error'
-			});
+			toastStore.fromError(error, fallback);
 		} finally {
 			importing = null;
 		}
@@ -120,6 +113,7 @@
 		importAllProgress = { done: 0, total: unimported.length };
 		let imported = 0;
 		let failed = 0;
+		let lastError: unknown = null;
 		let stopMessage: string | null = null;
 
 		try {
@@ -129,6 +123,7 @@
 					imported++;
 				} catch (error) {
 					failed++;
+					lastError = error;
 					if (
 						error instanceof ApiError &&
 						(error.status === 400 || error.status === 409 || error.status === 503)
@@ -154,10 +149,7 @@
 				type: 'success'
 			});
 		} else if (imported === 0) {
-			toastStore.show({
-				message: stopMessage ?? 'ListenBrainz playlists could not be imported',
-				type: 'error'
-			});
+			toastStore.fromError(lastError, 'ListenBrainz playlists could not be imported');
 		} else {
 			toastStore.show({
 				message: stopMessage

@@ -53,11 +53,12 @@
 				});
 			}
 		} catch (error) {
-			const message =
-				error instanceof ApiError && error.code === 'MEDIA_ACCOUNT_RELINK_REQUIRED'
-					? 'Reconnect this account before importing the playlist.'
-					: "Couldn't import this playlist.";
-			toastStore.show({ message, type: 'error' });
+			toastStore.fromError(error, "Couldn't import this playlist.", {
+				message:
+					error instanceof ApiError && error.code === 'MEDIA_ACCOUNT_RELINK_REQUIRED'
+						? 'Reconnect this account before importing the playlist.'
+						: undefined
+			});
 		}
 	}
 </script>

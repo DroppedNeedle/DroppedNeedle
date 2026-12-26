@@ -68,6 +68,7 @@
 		editionExtraDetails,
 		editionFactsLine,
 		editionName,
+		failureRefusal,
 		failureSentence,
 		fitLine,
 		fitsNoFile,
@@ -263,7 +264,7 @@
 	const leaveUnmanaged = createLeaveAlbumUnmanagedMutation();
 	const matchFile = createMatchEditionFileMutation();
 	const unmatchFile = createUnmatchEditionFileMutation();
-	const setGroupingLock = createSetAlbumGroupingLockMutation();
+	const setGroupingLock = createSetAlbumGroupingLockMutation({ silent: true });
 
 	const PENALTY_LABELS: Record<string, string> = {
 		album: 'Album title differs',
@@ -328,7 +329,9 @@
 			});
 		} catch (error) {
 			actionError = failureSentence(error, "Couldn't update track grouping lock.");
-			toastStore.show({ message: actionError, type: 'error' });
+			toastStore.fromError(error, "Couldn't update track grouping lock.", {
+				message: failureRefusal(error)
+			});
 			void albumQuery.refetch();
 		}
 	}

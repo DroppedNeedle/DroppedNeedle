@@ -4,8 +4,9 @@ import { createQuery } from '@tanstack/svelte-query';
 import type { Getter } from 'runed';
 
 import { api } from '$lib/api/client';
+import { SessionExpiredError } from '$lib/api/errors';
 import { authStore } from '$lib/stores/authStore.svelte';
-import { toastStore } from '$lib/stores/toast';
+import { safeErrorMessage, toastStore } from '$lib/stores/toast';
 import type { components } from '$lib/api/v3/openapi';
 
 import { DownloadQueryKeyFactory } from './DownloadQueryKeyFactory';
@@ -45,10 +46,6 @@ export const getHeldEntriesQuery = (
 				{ signal }
 			)
 	}));
-
-function errorMessage(err: unknown, fallback: string): string {
-	return err instanceof Error && err.message ? err.message : fallback;
-}
 
 function plural(n: number, word: string): string {
 	return `${n} ${word}${n === 1 ? '' : 's'}`;
@@ -108,7 +105,7 @@ function heldMutation<I extends HeldFilesInput>(
 			return afterAction(result.imported > 0, [input.releaseGroupMbid, match]);
 		},
 		onError: (err: unknown, input: I) => {
-			toastStore.show({ message: errorMessage(err, failure), type: 'error' });
+			toastStore.fromError(err, failure);
 			void applyEffects(...afterAction(false, [input.releaseGroupMbid]));
 		}
 	}));
@@ -187,8 +184,7 @@ export const createRecheckAllHeldMutation = () =>
 				data.results.some((r) => r.status === 'imported'),
 				[]
 			),
-		onError: (err: unknown) =>
-			toastStore.show({ message: errorMessage(err, 'Could not re-check'), type: 'error' })
+		errorFallback: 'Could not re-check'
 	}));
 
 export interface HeldBulkInput {
@@ -207,6 +203,7 @@ export interface HeldBulkRun {
 	 * been handled on the server; the ones after it were not tried.
 	 */
 	stopped: string | null;
+	stoppedError?: unknown;
 }
 
 // Entries one call takes. An import places whole albums, so a call of 5 stays
@@ -228,7 +225,12 @@ export const createBulkHeldMutation = () =>
 					});
 					results.push(...answer.results);
 				} catch (err) {
-					return { results, stopped: errorMessage(err, 'Could not finish') };
+					if (err instanceof SessionExpiredError) throw err;
+					return {
+						results,
+						stopped: safeErrorMessage(err, 'Could not finish'),
+						stoppedError: err
+					};
 				}
 				input.onProgress?.(results.length);
 			}
@@ -239,11 +241,15 @@ export const createBulkHeldMutation = () =>
 			const failed = run.results.length - done;
 			const verb = input.action === 'import' ? 'Imported' : 'Discarded';
 			const summary = failed > 0 ? `${verb} ${done}, ${failed} not handled` : `${verb} ${done}`;
-			toastStore.show(
-				run.stopped
-					? { message: `${summary}. Stopped: ${run.stopped}`, type: 'error' }
-					: { message: summary, type: failed > 0 ? 'info' : 'success' }
-			);
+			if (run.stopped !== null) {
+				toastStore.fromError(
+					run.stoppedError,
+					'Could not finish',
+					run.results.length > 0 ? { message: `${summary}. Stopped: ${run.stopped}` } : undefined
+				);
+			} else {
+				toastStore.show({ message: summary, type: failed > 0 ? 'info' : 'success' });
+			}
 		},
 		effects: (run: HeldBulkRun, input: HeldBulkInput) => {
 			const failed = run.results.filter((r) => r.status === 'failed').map((r) => r.entry_id);
@@ -258,7 +264,7 @@ export const createBulkHeldMutation = () =>
 			);
 		},
 		onError: (err: unknown) => {
-			toastStore.show({ message: errorMessage(err, 'Could not finish'), type: 'error' });
+			toastStore.fromError(err, 'Could not finish');
 			void applyEffects(...afterAction(true, []));
 		}
 	}));

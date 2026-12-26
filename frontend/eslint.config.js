@@ -425,6 +425,32 @@ const LOCAL_STORAGE_SVELTE_ALLOWLIST = [
 	'src/lib/features/playlists/components/PlaylistExportModal.svelte'
 ];
 
+// Error toasts in catch blocks, .catch() / .then(..., onRejected) callbacks,
+// and mutation onError handlers must go through toastStore.fromError(error, fallback)
+// (or createAppMutation({ errorFallback })) so 5xx errorRef codes, safe 5xx and
+// provider outage notices, and SessionExpiredError suppression are never dropped.
+const ERROR_TOAST_MESSAGE =
+	'Use toastStore.fromError(error, fallback) or createAppMutation({ errorFallback }) instead of toastStore.show/notify with type "error" in catch or onError handlers.';
+const ERROR_TOAST_SHOW_DIRECT =
+	"CallExpression[callee.object.name='toastStore'][callee.property.name='show'] > ObjectExpression.arguments:first-child > Property[key.name='type'] Literal[value='error']";
+const ERROR_TOAST_SHOW_COND =
+	"CallExpression[callee.object.name='toastStore'][callee.property.name='show'] > ConditionalExpression.arguments:first-child > ObjectExpression > Property[key.name='type'] Literal[value='error']";
+const ERROR_TOAST_NOTIFY_DIRECT =
+	"CallExpression[callee.object.name='toastStore'][callee.property.name='notify'] > Literal.arguments:nth-child(2)[value='error']";
+const ERROR_TOAST_NOTIFY_EXPR =
+	"CallExpression[callee.object.name='toastStore'][callee.property.name='notify'] > .arguments:nth-child(2) Literal[value='error']";
+const errorToastRules = [
+	'CatchClause',
+	"Property[key.name='onError']",
+	"CallExpression[callee.property.name='catch'] > .arguments:first-child",
+	"CallExpression[callee.property.name='then'] > .arguments:nth-child(2)"
+].flatMap((scope) => [
+	{ selector: `${scope} ${ERROR_TOAST_SHOW_DIRECT}`, message: ERROR_TOAST_MESSAGE },
+	{ selector: `${scope} ${ERROR_TOAST_SHOW_COND}`, message: ERROR_TOAST_MESSAGE },
+	{ selector: `${scope} ${ERROR_TOAST_NOTIFY_DIRECT}`, message: ERROR_TOAST_MESSAGE },
+	{ selector: `${scope} ${ERROR_TOAST_NOTIFY_EXPR}`, message: ERROR_TOAST_MESSAGE }
+]);
+
 // Shared production syntax rules applied across non-spec src/**/*.{ts,js,svelte}.
 const srcBaseSyntax = [
 	...queryClientRules,
@@ -433,7 +459,8 @@ const srcBaseSyntax = [
 	...retiredRules,
 	...linkRules,
 	...notifyOnChangePropsRules,
-	...borderAccentRules
+	...borderAccentRules,
+	...errorToastRules
 ];
 
 // Compose a flat-config no-restricted-syntax list without dropping shared rules.

@@ -1,6 +1,6 @@
 import { v3 } from '$lib/api/v3/endpoint';
 import { api } from '$lib/api/client';
-import { ApiError, errorMessage, isAlreadyInLibrary } from '$lib/api/errors';
+import { ApiError, isAlreadyInLibrary } from '$lib/api/errors';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
 import type { RequestKind } from './types';
@@ -75,10 +75,7 @@ export const createCancelRequestMutation = () =>
 		},
 		onError: (err) => {
 			refreshIfGone(err);
-			toastStore.show({
-				message: errorMessage(err, 'Could not cancel that request'),
-				type: 'error'
-			});
+			toastStore.fromError(err, 'Could not cancel that request');
 		}
 	}));
 
@@ -102,14 +99,11 @@ export const createRetryRequestMutation = () =>
 		},
 		onError: (err) => {
 			refreshIfGone(err);
-			toastStore.show(
-				isAlreadyInLibrary(err)
-					? { message: err.message, type: 'info' }
-					: {
-							message: errorMessage(err, 'Could not retry that request'),
-							type: 'error'
-						}
-			);
+			if (isAlreadyInLibrary(err)) {
+				toastStore.show({ message: err.message, type: 'info' });
+				return;
+			}
+			toastStore.fromError(err, 'Could not retry that request');
 		}
 	}));
 
@@ -129,15 +123,13 @@ export const createFromAlbumMutation = () =>
 			if (!sameUser(context.userId)) return;
 			toastStore.show({ message: data.message || 'Getting it from the album', type: 'success' });
 		},
-		onError: (err) =>
-			toastStore.show(
-				isAlreadyInLibrary(err)
-					? { message: err.message, type: 'info' }
-					: {
-							message: errorMessage(err, 'Could not get it from the album'),
-							type: 'error'
-						}
-			)
+		onError: (err) => {
+			if (isAlreadyInLibrary(err)) {
+				toastStore.show({ message: err.message, type: 'info' });
+				return;
+			}
+			toastStore.fromError(err, 'Could not get it from the album');
+		}
 	}));
 
 export const createApproveRequestMutation = () =>
@@ -158,11 +150,7 @@ export const createApproveRequestMutation = () =>
 			if (!sameUser(context.userId)) return;
 			toastStore.show({ message: data.message || 'Request approved', type: 'success' });
 		},
-		onError: (err) =>
-			toastStore.show({
-				message: errorMessage(err, 'Could not approve that request'),
-				type: 'error'
-			})
+		errorFallback: 'Could not approve that request'
 	}));
 
 export const createRejectRequestMutation = () =>
@@ -183,11 +171,7 @@ export const createRejectRequestMutation = () =>
 			if (!sameUser(context.userId)) return;
 			toastStore.show({ message: data.message || 'Request rejected', type: 'info' });
 		},
-		onError: (err) =>
-			toastStore.show({
-				message: errorMessage(err, 'Could not reject that request'),
-				type: 'error'
-			})
+		errorFallback: 'Could not reject that request'
 	}));
 
 /**
@@ -216,11 +200,7 @@ export const createDecideApprovalBatchMutation = () =>
 				type: data.approved > 0 ? 'success' : 'info'
 			});
 		},
-		onError: (err) =>
-			toastStore.show({
-				message: errorMessage(err, 'Could not decide those requests'),
-				type: 'error'
-			})
+		errorFallback: 'Could not decide those requests'
 	}));
 
 /**
@@ -246,11 +226,7 @@ export const createDecideLibraryAddsMutation = () =>
 				type: data.approved > 0 ? 'success' : 'info'
 			});
 		},
-		onError: (err) =>
-			toastStore.show({
-				message: errorMessage(err, 'Could not decide those asks'),
-				type: 'error'
-			})
+		errorFallback: 'Could not decide those asks'
 	}));
 
 export const createBatchCancelRequestsMutation = () =>
@@ -274,11 +250,7 @@ export const createBatchCancelRequestsMutation = () =>
 				type: 'info'
 			});
 		},
-		onError: (err) =>
-			toastStore.show({
-				message: errorMessage(err, 'Could not cancel those requests'),
-				type: 'error'
-			})
+		errorFallback: 'Could not cancel those requests'
 	}));
 
 export const createClearHistoryMutation = () =>
@@ -302,8 +274,7 @@ export const createClearHistoryMutation = () =>
 					: { message: "That request can't be removed from history", type: 'error' }
 			);
 		},
-		onError: (err) =>
-			toastStore.show({ message: errorMessage(err, 'Could not remove that item'), type: 'error' })
+		errorFallback: 'Could not remove that item'
 	}));
 
 interface PlaylistSyncDecisionVars {
@@ -329,8 +300,7 @@ const syncDecision = (verb: SyncVerb) => ({
 		);
 	},
 	effects: () => [playlistSyncApprovalsChanged(), pendingApprovalsChanged(authStore.user?.id)],
-	onError: (err: unknown) =>
-		toastStore.show({ message: errorMessage(err, "Couldn't save that decision"), type: 'error' })
+	errorFallback: "Couldn't save that decision"
 });
 
 export const createApprovePlaylistSyncMutation = () =>

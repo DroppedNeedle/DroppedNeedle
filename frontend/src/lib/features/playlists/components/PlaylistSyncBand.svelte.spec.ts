@@ -1,13 +1,10 @@
 import { page } from 'vitest/browser';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiError, fakeApi, type FakeRequest, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toAuthUser } from '$lib/features/auth/queries/types';
-
-const toast = vi.hoisted(() => vi.fn());
-vi.mock('$lib/stores/toast', () => ({ toastStore: { show: toast } }));
-
+import { toastStore } from '$lib/stores/toast';
 import PlaylistSyncBand from './PlaylistSyncBand.svelte';
 import { SYNC_FAILURES } from './syncStates';
 
@@ -28,9 +25,12 @@ const OFF: Sync = {
 
 const ON: Sync = { ...OFF, enabled: true, progress: 'starting' };
 
+let toast: ReturnType<typeof vi.spyOn>;
+
 beforeEach(() => {
 	localStorage.clear();
-	toast.mockClear();
+	toastStore.hide();
+	toast = vi.spyOn(toastStore, 'show');
 	authStore.setUser(
 		toAuthUser({
 			id: 'owner-1',
@@ -42,6 +42,11 @@ beforeEach(() => {
 			username_display: 'Owner'
 		})
 	);
+});
+
+afterEach(() => {
+	toast.mockRestore();
+	toastStore.hide();
 });
 
 describe('the sync band', () => {

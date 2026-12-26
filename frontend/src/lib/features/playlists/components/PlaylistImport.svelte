@@ -70,11 +70,7 @@
 			});
 			reportOpen = true;
 		} catch (error) {
-			toastStore.show({
-				message:
-					error instanceof Error && error.message ? error.message : "Couldn't import that playlist",
-				type: 'error'
-			});
+			toastStore.fromError(error, "Couldn't import that playlist");
 		} finally {
 			importing = false;
 		}

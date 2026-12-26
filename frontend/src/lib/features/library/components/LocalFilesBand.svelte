@@ -28,8 +28,7 @@
 			withPlayedFrom(buildDiscoveryQueueFromLocal(tracks), { kind: 'library' }),
 		playQueue: playerStore.playQueue,
 		appendQueue: playerStore.appendQueueSilent,
-		reshuffle: playerStore.regenerateShuffleOrder,
-		toast: (message, type) => toastStore.notify(message, type)
+		reshuffle: playerStore.regenerateShuffleOrder
 	});
 
 	let busy = $state<'' | 'play' | 'shuffle' | 'surprise'>('');
@@ -64,8 +63,8 @@
 				0,
 				false
 			);
-		} catch {
-			toastStore.notify("Couldn't pick a track", 'error');
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't pick a track");
 		} finally {
 			busy = '';
 		}

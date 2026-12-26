@@ -341,9 +341,8 @@
 			toastStore.show({ message: 'Recovery code created', type: 'success' });
 		} catch (cause: unknown) {
 			if (recoveryUser?.id !== requestedUserId) return;
-			const message = cause instanceof Error ? cause.message : 'Could not create recovery code';
-			recoveryError = message;
-			toastStore.show({ message, type: 'error' });
+			recoveryError = cause instanceof Error ? cause.message : 'Could not create recovery code';
+			toastStore.fromError(cause, 'Could not create recovery code');
 		}
 	}
 
@@ -353,8 +352,8 @@
 			await navigator.clipboard.writeText(recoveryCode);
 			recoveryCopied = true;
 			setTimeout(() => (recoveryCopied = false), 2000);
-		} catch {
-			toastStore.show({ message: 'Could not copy recovery code', type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, 'Could not copy recovery code');
 		}
 	}
 

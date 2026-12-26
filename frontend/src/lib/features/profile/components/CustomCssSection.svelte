@@ -26,6 +26,7 @@
 	} from '$lib/features/profile/queries/cssThemes.svelte';
 	import {
 		customCssProblems,
+		customCssRefusal,
 		customCssSaveError,
 		customCssStore,
 		MAX_CUSTOM_CSS
@@ -136,7 +137,7 @@
 		try {
 			await saveText.mutateAsync({ custom_css: { text } });
 		} catch (error) {
-			toastStore.show({ message: customCssSaveError(error), type: 'error' });
+			toastStore.fromError(error, 'Saving failed.', { message: customCssRefusal(error) });
 		}
 	}
 
@@ -200,7 +201,7 @@
 			customCssStore.preview(null);
 			revision++;
 		} catch (error) {
-			toastStore.show({ message: customCssSaveError(error), type: 'error' });
+			toastStore.fromError(error, 'Saving failed.', { message: customCssRefusal(error) });
 		}
 	}
 
@@ -217,7 +218,7 @@
 			{
 				onError: (error) => {
 					enabledShown = !on;
-					toastStore.show({ message: customCssSaveError(error), type: 'error' });
+					toastStore.fromError(error, 'Saving failed.', { message: customCssRefusal(error) });
 				}
 			}
 		);

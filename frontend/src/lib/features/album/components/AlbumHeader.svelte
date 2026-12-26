@@ -205,10 +205,7 @@
 			await rescan.mutateAsync(localAlbumId || releaseGroupMbid);
 			toastStore.show({ message: 'Rescan started.', type: 'success' });
 		} catch (e) {
-			toastStore.show({
-				message: e instanceof Error ? e.message : 'Rescan failed',
-				type: 'error'
-			});
+			toastStore.fromError(e, 'Rescan failed');
 		}
 	}
 
@@ -220,10 +217,7 @@
 			});
 			toastStore.show(albumCoverRefreshToast(result));
 		} catch (e) {
-			toastStore.show({
-				message: e instanceof Error ? e.message : 'Cover refresh failed.',
-				type: 'error'
-			});
+			toastStore.fromError(e, 'Cover refresh failed.');
 		}
 	}
 
@@ -247,10 +241,7 @@
 				toastStore.show({ message: 'Already at or above the cutoff.', type: 'info' });
 			}
 		} catch (e) {
-			toastStore.show({
-				message: e instanceof Error ? e.message : 'Upgrade failed',
-				type: 'error'
-			});
+			toastStore.fromError(e, 'Upgrade failed');
 		}
 	}
 

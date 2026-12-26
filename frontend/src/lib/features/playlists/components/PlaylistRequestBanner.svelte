@@ -94,11 +94,7 @@
 			});
 			toastStore.show({ message: pressMessage(result), type: 'success' });
 		} catch (error) {
-			toastStore.show({
-				message:
-					error instanceof Error && error.message ? error.message : "Couldn't ask for those albums",
-				type: 'error'
-			});
+			toastStore.fromError(error, "Couldn't ask for those albums");
 		}
 	}
 
@@ -110,11 +106,7 @@
 			});
 			toastStore.show({ message: trackPressMessage(result), type: 'success' });
 		} catch (error) {
-			toastStore.show({
-				message:
-					error instanceof Error && error.message ? error.message : "Couldn't ask for those songs",
-				type: 'error'
-			});
+			toastStore.fromError(error, "Couldn't ask for those songs");
 		}
 	}
 </script>

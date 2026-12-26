@@ -452,8 +452,8 @@
 			const created = await savePlaylist.mutateAsync({ name, tracks: playable });
 			toastStore.show({ message: `Saved "${created.name}"`, type: 'success' });
 			void goto(withBasePath(`/playlists/${created.id}`));
-		} catch {
-			toastStore.show({ message: "Couldn't save this journey as a playlist", type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't save this journey as a playlist");
 		}
 	}
 

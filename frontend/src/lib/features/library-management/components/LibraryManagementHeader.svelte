@@ -231,10 +231,7 @@
 				});
 			}
 		} catch (error) {
-			toastStore.show({
-				message: error instanceof Error ? error.message : 'Could not update running job',
-				type: 'error'
-			});
+			toastStore.fromError(error, 'Could not update running job');
 		}
 	}
 
@@ -293,10 +290,7 @@
 				keepOpen = true;
 				return;
 			}
-			toastStore.show({
-				message: error instanceof Error ? error.message : 'Could not close this write',
-				type: 'error'
-			});
+			toastStore.fromError(error, 'Could not close this write');
 		}
 	}
 
@@ -528,5 +522,5 @@
 <LibraryManagementPurgeDialog
 	bind:this={purgeDialog}
 	hideTrigger
-	onerror={(message) => toastStore.show({ message, type: 'error' })}
+	onerror={(error, fallback) => toastStore.fromError(error, fallback)}
 />

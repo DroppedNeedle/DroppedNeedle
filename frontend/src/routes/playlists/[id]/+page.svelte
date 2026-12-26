@@ -216,8 +216,8 @@
 			await deleteMutation.mutateAsync(playlist.id);
 			toastStore.show({ message: 'Playlist deleted', type: 'success' });
 			await goto(withBasePath('/playlists'));
-		} catch {
-			toastStore.show({ message: "Couldn't delete the playlist", type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't delete the playlist");
 		} finally {
 			deleting = false;
 		}

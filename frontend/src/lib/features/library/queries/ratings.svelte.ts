@@ -217,12 +217,12 @@ export function createSetRatingMutation() {
 			}
 			return { userId, previous: applied };
 		},
-		onError: (_error, _vars, context) => {
+		onError: (error, _vars, context) => {
 			if (!context || !isSameUser(context)) return;
 			for (const [key, data] of context.previous) {
 				void setQueryDataWithPersister<RatingLookup>(key, data);
 			}
-			toastStore.show({ message: "Couldn't save the rating.", type: 'error' });
+			toastStore.fromError(error, "Couldn't save the rating.");
 		},
 		// The item was merged: move the page to its current ids.
 		effects: (answer, vars, context) =>

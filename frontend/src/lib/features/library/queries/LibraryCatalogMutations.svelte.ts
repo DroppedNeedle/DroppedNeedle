@@ -41,11 +41,7 @@ export function createReenableAlbumManagementMutation() {
 			toastStore.show({ message: 'File organization re-enabled', type: 'success' });
 		},
 		effects: () => [catalogChanged(authStore.user?.id)],
-		onError: (error) =>
-			toastStore.show({
-				message: error instanceof Error ? error.message : 'Could not re-enable file organization',
-				type: 'error'
-			})
+		errorFallback: 'Could not re-enable file organization'
 	}));
 }
 
@@ -81,9 +77,6 @@ function applyUrl(kind: MembershipKind, albumId: string) {
 	}
 }
 
-const errorMessage = (error: unknown, fallback: string) =>
-	error instanceof Error && error.message ? error.message : fallback;
-
 // Album organization: the preview runs the change and rolls it back, so it
 // shows exactly what applying does; the token it returns applies only that.
 export function createPreviewAlbumMembershipMutation(kind: MembershipKind) {
@@ -113,11 +106,7 @@ export function createApplyAlbumMembershipMutation(kind: MembershipKind) {
 			toastStore.show({ message: 'Album organization updated', type: 'success' });
 		},
 		effects: () => [catalogChanged(authStore.user?.id)],
-		onError: (error) =>
-			toastStore.show({
-				message: errorMessage(error, 'Album organization changed; preview it again'),
-				type: 'error'
-			})
+		errorFallback: 'Album organization changed; preview it again'
 	}));
 }
 
@@ -126,11 +115,7 @@ export function createPreviewArtistMergeMutation() {
 		effects: () => [],
 		mutationFn: (input: ArtistMergePreviewInput): Promise<ArtistMergePreviewResponse> =>
 			api.v3.POST(v3('/api/v3/library/artists/merge-preview'), input),
-		onError: (error) =>
-			toastStore.show({
-				message: errorMessage(error, 'Could not preview this artist merge'),
-				type: 'error'
-			})
+		errorFallback: 'Could not preview this artist merge'
 	}));
 }
 
@@ -150,15 +135,11 @@ export function createApplyArtistMergeMutation() {
 			toastStore.show({ message: 'Artists merged', type: 'success' });
 		},
 		effects: () => [catalogChanged(authStore.user?.id)],
-		onError: (error) =>
-			toastStore.show({
-				message: errorMessage(error, 'The artists changed; preview the merge again'),
-				type: 'error'
-			})
+		errorFallback: 'The artists changed; preview the merge again'
 	}));
 }
 
-export function createSetAlbumGroupingLockMutation() {
+export function createSetAlbumGroupingLockMutation(options?: { silent?: boolean }) {
 	return createAppMutation(() => ({
 		mutationFn: (input: { albumId: string; locked: boolean; expectedAlbumRevision: number }) =>
 			api.v3.PUT(
@@ -171,10 +152,6 @@ export function createSetAlbumGroupingLockMutation() {
 				}
 			),
 		effects: () => [catalogChanged(authStore.user?.id)],
-		onError: (error) =>
-			toastStore.show({
-				message: errorMessage(error, 'Could not update the track grouping lock'),
-				type: 'error'
-			})
+		...(options?.silent ? {} : { errorFallback: 'Could not update the track grouping lock' })
 	}));
 }

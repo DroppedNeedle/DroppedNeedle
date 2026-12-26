@@ -1,13 +1,13 @@
 import { v3 } from '$lib/api/v3/endpoint';
 import { api } from '$lib/api/client';
-import { errorMessage, isAlreadyInLibrary } from '$lib/api/errors';
+import { isAlreadyInLibrary } from '$lib/api/errors';
 import type { components } from '$lib/api/v3/openapi';
 import type { IntakeResponse, TrackIntakeResponse } from '$lib/features/requests/queries/types';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { readIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 import { queryClient } from '$lib/queries/QueryClient';
 import { libraryStore } from '$lib/stores/library';
-import { toastStore } from '$lib/stores/toast';
+import { safeErrorMessage, toastStore } from '$lib/stores/toast';
 // Request-surface copy lives beside the other acquisition label mappings.
 import {
 	WAITING_FOR_SOURCE_COPY,
@@ -95,7 +95,7 @@ export function createRequestAlbumMutation() {
 						: {})
 				});
 			} catch (err) {
-				toastStore.show({ message: errorMessage(err, 'Request failed'), type: 'error' });
+				toastStore.fromError(err, 'Request failed');
 				throw err;
 			}
 			// Session switched while the POST was in flight: touch nothing cached and
@@ -214,13 +214,13 @@ export function createRequestBatchMutation() {
 					if (!initiatingUserId || authStore.user?.id !== initiatingUserId) {
 						return { success: false, requested, skipped, overflow, submittedIds };
 					}
-					const detail =
-						err instanceof Error && err.message ? err.message : 'Network error occurred';
-					const message =
-						requested > 0 || skipped > 0
-							? `${batchRequestCopy(requested, skipped, overflow, added)}. Stopped early: ${detail}`
-							: detail;
-					toastStore.show({ message, type: 'error' });
+					const detail = safeErrorMessage(err, 'Network error occurred');
+					if (requested > 0 || skipped > 0) {
+						const message = `${batchRequestCopy(requested, skipped, overflow, added)}. Stopped early: ${detail}`;
+						toastStore.fromError(err, 'Network error occurred', { message });
+					} else {
+						toastStore.fromError(err, 'Network error occurred');
+					}
 					return { success: false, requested, skipped, overflow, submittedIds, error: detail };
 				}
 			}
@@ -288,12 +288,13 @@ export function createRequestTrackMutation() {
 				type: 'success'
 			});
 		},
-		onError: (err: unknown) =>
-			toastStore.show(
-				isAlreadyInLibrary(err)
-					? { message: err.message, type: 'info' }
-					: { message: errorMessage(err, 'Track request failed'), type: 'error' }
-			)
+		onError: (err: unknown) => {
+			if (isAlreadyInLibrary(err)) {
+				toastStore.show({ message: err.message, type: 'info' });
+				return;
+			}
+			toastStore.fromError(err, 'Track request failed');
+		}
 	}));
 }
 
@@ -305,8 +306,7 @@ export function createCancelDownloadMutation() {
 		onSuccess: () => {
 			toastStore.show({ message: 'Download cancelled', type: 'info' });
 		},
-		onError: (err: unknown) =>
-			toastStore.show({ message: errorMessage(err, 'Failed to cancel download'), type: 'error' })
+		errorFallback: 'Failed to cancel download'
 	}));
 }
 
@@ -330,10 +330,7 @@ export function createTryNextSourceMutation() {
 		},
 		onError: (err: unknown) => {
 			void applyEffects(...tasks());
-			toastStore.show({
-				message: errorMessage(err, 'Could not switch sources'),
-				type: 'error'
-			});
+			toastStore.fromError(err, 'Could not switch sources');
 		}
 	}));
 }
@@ -348,8 +345,7 @@ export function createStopAutoRetryMutation() {
 		onSuccess: () => {
 			toastStore.show({ message: 'Stopped retrying', type: 'info' });
 		},
-		onError: (err: unknown) =>
-			toastStore.show({ message: errorMessage(err, 'Failed to stop retrying'), type: 'error' })
+		errorFallback: 'Failed to stop retrying'
 	}));
 }
 
@@ -406,8 +402,7 @@ export function createRetryDownloadMutation() {
 				: 'Download retry initiated';
 			toastStore.show({ message, type: 'info' });
 		},
-		onError: (err: unknown) =>
-			toastStore.show({ message: errorMessage(err, 'Failed to retry download'), type: 'error' })
+		errorFallback: 'Failed to retry download'
 	}));
 }
 
@@ -440,16 +435,10 @@ export function createClearFinishedMutation() {
 						: 'Nothing to clear';
 			toastStore.show({ message, type: 'info' });
 		},
-		onError: (err: unknown, releaseGroupMbid: string | void) =>
-			toastStore.show({
-				message: errorMessage(
-					err,
-					typeof releaseGroupMbid === 'string'
-						? 'Failed to dismiss notice'
-						: 'Failed to clear downloads'
-				),
-				type: 'error'
-			})
+		errorFallback: (releaseGroupMbid: string | void) =>
+			typeof releaseGroupMbid === 'string'
+				? 'Failed to dismiss notice'
+				: 'Failed to clear downloads'
 	}));
 }
 
@@ -466,8 +455,7 @@ export function createStopAllRetriesMutation() {
 				type: 'info'
 			});
 		},
-		onError: (err: unknown) =>
-			toastStore.show({ message: errorMessage(err, 'Failed to stop retries'), type: 'error' })
+		errorFallback: 'Failed to stop retries'
 	}));
 }
 
@@ -482,8 +470,7 @@ export function createRetryAllFailedMutation() {
 				type: 'info'
 			});
 		},
-		onError: (err: unknown) =>
-			toastStore.show({ message: errorMessage(err, 'Failed to retry downloads'), type: 'error' })
+		errorFallback: 'Failed to retry downloads'
 	}));
 }
 
@@ -523,7 +510,6 @@ export function createReimportDownloadMutation() {
 				? [albumStatusChanged(authStore.user?.id, input.release_group_mbid)]
 				: [])
 		],
-		onError: (err: unknown) =>
-			toastStore.show({ message: errorMessage(err, 'Failed to reimport download'), type: 'error' })
+		errorFallback: 'Failed to reimport download'
 	}));
 }

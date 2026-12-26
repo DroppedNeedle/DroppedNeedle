@@ -178,8 +178,8 @@
 		try {
 			await navigator.clipboard.writeText(exportResult.content);
 			toastStore.show({ message: 'Copied to clipboard', type: 'success' });
-		} catch {
-			toastStore.show({ message: 'Could not copy to clipboard', type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, 'Could not copy to clipboard');
 		}
 	}
 

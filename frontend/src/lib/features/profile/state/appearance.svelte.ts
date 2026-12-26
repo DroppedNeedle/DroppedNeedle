@@ -203,9 +203,9 @@ async function sendWaiting(): Promise<void> {
 		try {
 			await save.send(save.update);
 			stored = true;
-		} catch {
+		} catch (error) {
 			const message = saveFailureMessage(save.update);
-			if (message) toastStore.show({ message, type: 'error' });
+			if (message) toastStore.fromError(error, message);
 		}
 		if (save.update.track_popularity_flames !== undefined) {
 			flamesFailedFor = stored ? null : (save.userId ?? null);

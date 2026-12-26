@@ -8,6 +8,7 @@ import {
 	canRetry,
 	collapseRetryChains,
 	derivedDownloadStatus,
+	isSettled,
 	isWanted,
 	retryDisplay,
 	retryLadderState,
@@ -239,5 +240,75 @@ describe('collapseRetryChains', () => {
 		]);
 		expect(collapsed).toHaveLength(1);
 		expect(collapsed[0].id).toBe('new');
+	});
+});
+
+describe('isSettled', () => {
+	const settledReason = (
+		code:
+			| 'cancelled'
+			| 'already_in_library'
+			| 'already_downloading'
+			| 'no_better_copy'
+			| 'already_owned'
+	) => ({
+		code,
+		kind: 'settled' as const,
+		text: 'note',
+		action: 'action'
+	});
+
+	it('returns false for user-cancelled tasks even though Reason::Cancelled has kind settled', () => {
+		expect(
+			isSettled(
+				task({ status: 'cancelled', outcome_code: null, reason: settledReason('cancelled') })
+			)
+		).toBe(false);
+		expect(
+			isSettled(
+				task({ status: 'cancelled', outcome_code: 'stalled', reason: settledReason('cancelled') })
+			)
+		).toBe(false);
+		expect(
+			isSettled(
+				task({
+					status: 'cancelled',
+					outcome_code: 'cancelled',
+					reason: settledReason('cancelled')
+				})
+			)
+		).toBe(false);
+		expect(
+			isSettled(
+				task({
+					status: 'cancelled',
+					outcome_code: 'cancelled',
+					reason: settledReason('no_better_copy')
+				})
+			)
+		).toBe(false);
+	});
+
+	it('returns true only for cancelled tasks settled by the app', () => {
+		for (const code of [
+			'already_in_library',
+			'already_downloading',
+			'no_better_copy',
+			'already_owned'
+		] as const) {
+			expect(
+				isSettled(task({ status: 'cancelled', outcome_code: code, reason: settledReason(code) })),
+				code
+			).toBe(true);
+		}
+		expect(
+			isSettled(
+				task({
+					status: 'failed',
+					outcome_code: 'already_in_library',
+					reason: settledReason('already_in_library')
+				})
+			)
+		).toBe(false);
 	});
 });

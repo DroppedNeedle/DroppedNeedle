@@ -27,8 +27,8 @@
 		busy = true;
 		try {
 			await executePlayerPlay(ref, shuffle);
-		} catch {
-			toastStore.show({ message: `Couldn't play ${item?.title ?? 'this'}.`, type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, `Couldn't play ${item?.title ?? 'this'}.`);
 		} finally {
 			busy = false;
 		}

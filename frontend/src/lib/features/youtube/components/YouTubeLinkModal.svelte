@@ -141,11 +141,7 @@
 			open = false;
 			onclose();
 		} catch (e) {
-			toastStore.show({
-				message: e instanceof Error ? e.message : "Couldn't save the link",
-				type: 'error',
-				duration: TOAST_DURATION
-			});
+			toastStore.fromError(e, "Couldn't save the link", { duration: TOAST_DURATION });
 		} finally {
 			saving = false;
 		}

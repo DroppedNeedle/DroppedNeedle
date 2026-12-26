@@ -51,7 +51,7 @@
 	import ReviewItem from './review/ReviewItem.svelte';
 	import ReviewSharedRelease from './review/ReviewSharedRelease.svelte';
 	import { REVIEW_VIEWS, ReviewFilters } from './review/reviewFilters.svelte';
-	import { failureSentence } from './edition/editionCopy';
+	import { failureRefusal } from './edition/editionCopy';
 
 	const PAGE = 25;
 	const focusReviewId = page.url.searchParams.get('review');
@@ -141,7 +141,7 @@
 	}
 
 	function failure(error: unknown, fallback: string): void {
-		toastStore.show({ message: failureSentence(error, fallback), type: 'error' });
+		toastStore.fromError(error, fallback, { message: failureRefusal(error) });
 	}
 
 	// After acting on a review, focus moves on to the next one.

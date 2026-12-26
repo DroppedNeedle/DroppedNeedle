@@ -340,10 +340,10 @@ export async function launchRadio(
 	let plan: RadioPlanResponse;
 	try {
 		plan = await fetchPlan(request, launch.signal);
-	} catch {
+	} catch (error) {
 		if (!radioSession.isCurrent(launch.generation)) return false;
 		radioSession.end();
-		toastStore.notify("Couldn't tune this station", 'error');
+		toastStore.fromError(error, "Couldn't tune this station");
 		return false;
 	}
 	if (!radioSession.isCurrent(launch.generation)) return false;

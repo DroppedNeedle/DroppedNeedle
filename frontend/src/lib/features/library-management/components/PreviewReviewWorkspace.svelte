@@ -169,10 +169,7 @@
 				expectedRevision: current.operation_row_revision
 			});
 		} catch (error) {
-			toastStore.show({
-				message: error instanceof Error ? error.message : 'Could not update the review build.',
-				type: 'error'
-			});
+			toastStore.fromError(error, 'Could not update the review build.');
 		}
 	}
 
@@ -411,10 +408,7 @@
 			}
 			ondiscard?.();
 		} catch (error) {
-			toastStore.show({
-				message: error instanceof Error ? error.message : 'Could not close this preview.',
-				type: 'error'
-			});
+			toastStore.fromError(error, 'Could not close this preview.');
 		}
 	}
 
@@ -423,10 +417,7 @@
 		try {
 			await onrefresh();
 		} catch (error) {
-			toastStore.show({
-				message: error instanceof Error ? error.message : 'Could not refresh this preview.',
-				type: 'error'
-			});
+			toastStore.fromError(error, 'Could not refresh this preview.');
 		}
 	}
 
@@ -448,11 +439,7 @@
 			await Promise.all([previewQuery.refetch(), albumsQuery.refetch()]);
 			toastStore.show({ message: `Updated plan for ${album.title}`, type: 'success' });
 		} catch (error) {
-			toastStore.show({
-				message:
-					error instanceof Error ? error.message : `Could not update plan for ${album.title}.`,
-				type: 'error'
-			});
+			toastStore.fromError(error, `Could not update plan for ${album.title}.`);
 		} finally {
 			replanningAlbumId = null;
 		}

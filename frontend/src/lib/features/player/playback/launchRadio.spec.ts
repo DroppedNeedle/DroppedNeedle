@@ -19,7 +19,7 @@ const { playerMock, toastMock } = vi.hoisted(() => ({
 		removeFromQueue: vi.fn(),
 		pause: vi.fn()
 	},
-	toastMock: { notify: vi.fn() }
+	toastMock: { notify: vi.fn(), fromError: vi.fn() }
 }));
 
 vi.mock('$lib/features/player/state/player.svelte', () => ({ playerStore: playerMock }));

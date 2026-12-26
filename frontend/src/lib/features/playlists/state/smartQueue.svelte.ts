@@ -44,9 +44,9 @@ export function createSmartQueue() {
 				}
 				next = page.next_cursor;
 			}
-		} catch {
+		} catch (error) {
 			if (!ac.signal.aborted) {
-				toastStore.show({ message: "Couldn't load the rest of the songs.", type: 'error' });
+				toastStore.fromError(error, "Couldn't load the rest of the songs.");
 			}
 		} finally {
 			if (controller === ac) controller = null;
@@ -64,9 +64,9 @@ export function createSmartQueue() {
 			try {
 				const page = await fetchSmartTracks(id, null, BATCH, ac.signal);
 				first = { tracks: page.items, next: page.next_cursor };
-			} catch {
+			} catch (error) {
 				if (!ac.signal.aborted) {
-					toastStore.show({ message: "Couldn't start playback", type: 'error' });
+					toastStore.fromError(error, "Couldn't start playback");
 				}
 				return;
 			} finally {

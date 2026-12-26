@@ -23,7 +23,6 @@
 	import { queueMenuItems, songNamed } from '$lib/features/player/state/queueMenu';
 	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 	import { soundTrackMenuItems } from '$lib/features/sound/state/soundMenu';
-	import { toastStore } from '$lib/stores/toast';
 	import NowPlayingIndicator from '$lib/features/player/components/NowPlayingIndicator.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import ContextMenu from '$lib/ui/ContextMenu.svelte';
@@ -470,8 +469,7 @@
 		buildQueue: fromLibrary,
 		playQueue: playerStore.playQueue,
 		appendQueue: playerStore.appendQueueSilent,
-		reshuffle: playerStore.regenerateShuffleOrder,
-		toast: (message, type) => toastStore.show({ message, type })
+		reshuffle: playerStore.regenerateShuffleOrder
 	});
 	$effect(() => () => queue.abort());
 

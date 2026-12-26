@@ -45,8 +45,8 @@ export const createStopWatchMutation = () =>
 				type: 'info'
 			});
 		},
-		onError: (_err, { albumTitle }) => {
-			toastStore.show({ message: `Couldn't stop watching ${albumTitle}.`, type: 'error' });
+		onError: (err, { albumTitle }) => {
+			toastStore.fromError(err, `Couldn't stop watching ${albumTitle}.`);
 			void applyEffects(...wanted());
 		},
 		effects: wanted
@@ -64,8 +64,8 @@ export const createResumeWatchMutation = () =>
 				type: 'success'
 			});
 		},
-		onError: (_err, { albumTitle }) => {
-			toastStore.show({ message: `Couldn't resume watching ${albumTitle}.`, type: 'error' });
+		onError: (err, { albumTitle }) => {
+			toastStore.fromError(err, `Couldn't resume watching ${albumTitle}.`);
 			void applyEffects(...wanted());
 		},
 		effects: wanted

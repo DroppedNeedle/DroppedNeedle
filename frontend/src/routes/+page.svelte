@@ -255,8 +255,8 @@
 			const session = new module.HomeArrangeSession(start);
 			setParam(target === 'house' ? 'house' : '1');
 			arrange = { module, session };
-		} catch {
-			toastStore.show({ message: "Couldn't open arranging. Try again.", type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't open arranging. Try again.");
 			setParam(null);
 		} finally {
 			opening = false;

@@ -86,8 +86,8 @@
 			savedFlash = true;
 			if (savedFlashTimer) clearTimeout(savedFlashTimer);
 			savedFlashTimer = setTimeout(() => (savedFlash = false), 1500);
-		} catch {
-			toastStore.show({ message: "Couldn't save your section settings", type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't save your section settings");
 			// revert to server truth
 			loadedFor = '';
 			await prefsQuery.refetch();

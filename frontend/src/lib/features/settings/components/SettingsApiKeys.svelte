@@ -154,8 +154,8 @@
 			await writeText.call(navigator.clipboard, revealed.token);
 			copied = true;
 			toastStore.notify('API key copied', 'success');
-		} catch {
-			toastStore.notify('Could not copy key. Select and copy it manually.', 'error');
+		} catch (error) {
+			toastStore.fromError(error, 'Could not copy key. Select and copy it manually.');
 		}
 	}
 

@@ -205,10 +205,7 @@
 				);
 			}
 		} catch (error) {
-			toastStore.show({
-				message: error instanceof Error ? error.message : 'Could not undo tag changes.',
-				type: 'error'
-			});
+			toastStore.fromError(error, 'Could not undo tag changes.');
 		}
 	}
 
@@ -227,10 +224,7 @@
 			mixedUndoOpen = false;
 			mixedUndoTarget = null;
 		} catch (error) {
-			toastStore.show({
-				message: error instanceof Error ? error.message : 'Could not undo tag changes.',
-				type: 'error'
-			});
+			toastStore.fromError(error, 'Could not undo tag changes.');
 		}
 	}
 

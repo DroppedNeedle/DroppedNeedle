@@ -1,5 +1,6 @@
 import type { QueueItem } from '$lib/features/player/playback/types';
 import type { TrackView } from '$lib/features/library/queries/types';
+import { toastStore } from '$lib/stores/toast';
 import type { LibraryV3TracksParams } from './LibraryQueryKeyFactory';
 import {
 	fetchLibraryTracks,
@@ -23,7 +24,6 @@ export interface LibraryTrackQueueHooks {
 	): void;
 	appendQueue(items: QueueItem[]): void;
 	reshuffle(): void;
-	toast(message: string, type: 'info' | 'error'): void;
 }
 
 /** How a start went: playing, nothing to play, or the first page failed (already said). */
@@ -70,11 +70,11 @@ export function createLibraryTrackQueue(hooks: LibraryTrackQueueHooks) {
 				loaded += page.items.length;
 				next = page.next ?? null;
 			}
-		} catch {
+		} catch (error) {
 			if (!ac.signal.aborted) {
-				hooks.toast(
-					`Couldn't load the rest of the tracks. ${loaded} of ${total} are ready.`,
-					'error'
+				toastStore.fromError(
+					error,
+					`Couldn't load the rest of the tracks. ${loaded} of ${total} are ready.`
 				);
 			}
 		} finally {
@@ -103,10 +103,10 @@ export function createLibraryTrackQueue(hooks: LibraryTrackQueueHooks) {
 				(offset > 0
 					? await fetchLibraryTracksAt(params, offset, ac.signal)
 					: await fetchLibraryTracks(params, null, ac.signal));
-		} catch {
+		} catch (error) {
 			release(ac);
 			if (ac.signal.aborted) return 'empty';
-			hooks.toast("Couldn't start playback", 'error');
+			toastStore.fromError(error, "Couldn't start playback");
 			return 'failed';
 		}
 		const queue = hooks.buildQueue(page.items);

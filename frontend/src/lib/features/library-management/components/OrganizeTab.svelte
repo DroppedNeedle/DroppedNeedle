@@ -725,10 +725,7 @@
 			clearTryFive();
 			void overviewQuery.refetch();
 		} catch (error) {
-			toastStore.show({
-				message: error instanceof Error ? error.message : 'Could not undo clean albums.',
-				type: 'error'
-			});
+			toastStore.fromError(error, 'Could not undo clean albums.');
 		}
 	}
 

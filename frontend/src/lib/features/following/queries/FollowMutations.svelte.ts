@@ -20,10 +20,6 @@ import {
 	followedArtistsChanged
 } from '$lib/queries/effects';
 
-function errorMessage(err: unknown, fallback: string): string {
-	return err instanceof Error && err.message ? err.message : fallback;
-}
-
 const NOT_FOLLOWING: FollowStatus = {
 	followed: false,
 	auto_download: false,
@@ -89,13 +85,10 @@ export const createSetFollowMutation = (getMbid: () => string, getName: () => st
 				void setQueryDataWithPersister<FollowStatus>(ctx.key, ctx.prev);
 			}
 			void applyEffects(followedArtistsChanged(ctx.userId));
-			toastStore.show({
-				message: errorMessage(
-					err,
-					followed ? "Couldn't follow this artist" : "Couldn't unfollow this artist"
-				),
-				type: 'error'
-			});
+			toastStore.fromError(
+				err,
+				followed ? "Couldn't follow this artist" : "Couldn't unfollow this artist"
+			);
 		},
 		onSuccess: (data, _followed, ctx) => {
 			if (!ctx || !isSameUser(ctx) || !ctx.key) return;
@@ -136,9 +129,9 @@ export const createReplaceEventCitiesMutation = () =>
 		},
 		// the city set changes what the concerts list and badge count contain
 		effects: (_data, _vars, ctx) => (isSameUser(ctx) ? [concertsChanged(ctx.userId)] : []),
-		onError: (_err, _vars, ctx) => {
+		onError: (err, _vars, ctx) => {
 			if (!isSameUser(ctx)) return;
-			toastStore.show({ message: "Couldn't save your cities.", type: 'error' });
+			toastStore.fromError(err, "Couldn't save your cities.");
 		}
 	}));
 

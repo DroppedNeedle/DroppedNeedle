@@ -1,6 +1,5 @@
 import { v3 } from '$lib/api/v3/endpoint';
 import { api } from '$lib/api/client';
-import { ApiError } from '$lib/api/errors';
 import { toastStore } from '$lib/stores/toast';
 import type {
 	OperationResponse,
@@ -16,11 +15,6 @@ import {
 
 const work = () => [anyLibraryActivityChanged(), libraryOperationsChanged()];
 
-function serverErrorMessage(error: unknown, fallback: string): string {
-	if (error instanceof ApiError && error.message) return error.message;
-	return fallback;
-}
-
 export function createRequestLibraryRunMutation() {
 	return createAppMutation(() => ({
 		mutationFn: (input: {
@@ -32,11 +26,7 @@ export function createRequestLibraryRunMutation() {
 		onSuccess: () => {
 			toastStore.show({ message: 'Library work queued', type: 'success' });
 		},
-		onError: (error) =>
-			toastStore.show({
-				message: serverErrorMessage(error, 'Could not queue library work'),
-				type: 'error'
-			})
+		errorFallback: 'Could not queue library work'
 	}));
 }
 
@@ -55,7 +45,7 @@ export function createControlLibraryRunMutation(action: 'pause' | 'resume' | 'st
 			return api.v3.POST(url, { expected_revision: input.expectedRevision });
 		},
 		effects: work,
-		onError: () => toastStore.show({ message: `Could not ${action} the scan`, type: 'error' })
+		errorFallback: `Could not ${action} the scan`
 	}));
 }
 
@@ -77,6 +67,6 @@ export function createControlLibraryOperationMutation(action: 'pause' | 'resume'
 				expected_row_revision: input.expectedRevision
 			}),
 		effects: work,
-		onError: () => toastStore.show({ message: `Could not ${action} this job`, type: 'error' })
+		errorFallback: `Could not ${action} this job`
 	}));
 }

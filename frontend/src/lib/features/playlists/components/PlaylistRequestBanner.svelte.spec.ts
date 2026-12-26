@@ -1,13 +1,10 @@
 import { page } from 'vitest/browser';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeApi, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toAuthUser } from '$lib/features/auth/queries/types';
-
-const toast = vi.hoisted(() => vi.fn());
-vi.mock('$lib/stores/toast', () => ({ toastStore: { show: toast } }));
-
+import { toastStore } from '$lib/stores/toast';
 import PlaylistRequestBanner from './PlaylistRequestBanner.svelte';
 
 type State = RouteData<'GET /api/v3/playlists/{playlist_id}/request-state'>;
@@ -22,9 +19,12 @@ const STATE: State = {
 	entries: []
 };
 
+let toast: ReturnType<typeof vi.spyOn>;
+
 beforeEach(() => {
 	localStorage.clear();
-	toast.mockClear();
+	toastStore.hide();
+	toast = vi.spyOn(toastStore, 'show');
 	authStore.setUser(
 		toAuthUser({
 			id: 'owner-1',
@@ -36,6 +36,11 @@ beforeEach(() => {
 			username_display: 'Owner'
 		})
 	);
+});
+
+afterEach(() => {
+	toast.mockRestore();
+	toastStore.hide();
 });
 
 describe('the request banner', () => {

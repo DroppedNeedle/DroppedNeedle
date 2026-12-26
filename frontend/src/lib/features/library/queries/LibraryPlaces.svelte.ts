@@ -2,7 +2,6 @@ import { createQuery } from '@tanstack/svelte-query';
 import type { Getter } from 'runed';
 import { v3 } from '$lib/api/v3/endpoint';
 import { api } from '$lib/api/client';
-import { errorMessage } from '$lib/api/errors';
 import type { components } from '$lib/api/v3/openapi';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
@@ -44,8 +43,7 @@ export const createAddToLibraryMutation = () =>
 	createAppMutation(() => ({
 		mutationFn: (albumIds: string[]) => addAlbums(albumIds),
 		onSuccess: (data) => toastStore.show(placeToast(data.albums.map((album) => album.place))),
-		onError: (err) =>
-			toastStore.show({ message: errorMessage(err, "Couldn't add that."), type: 'error' }),
+		errorFallback: "Couldn't add that.",
 		// What a partly held album lacks is requested.
 		effects: () => [libraryPlacesChanged(authStore.user?.id), requestsChanged(authStore.user?.id)]
 	}));
@@ -59,11 +57,7 @@ export const createAddMyLibraryFromViewMutation = () =>
 				exclude_ids: vars.excludeIds
 			}),
 		onSuccess: (data) => toastStore.show(bulkPlaceToast(data.added, data.waiting)),
-		onError: (err) =>
-			toastStore.show({
-				message: errorMessage(err, "Couldn't add those albums."),
-				type: 'error'
-			}),
+		errorFallback: "Couldn't add those albums.",
 		effects: () => [libraryPlacesChanged(authStore.user?.id)]
 	}));
 
@@ -89,16 +83,11 @@ export const createRemoveFromLibraryMutation = () =>
 								run: () =>
 									addAlbums(vars.albumIds).then(
 										() => applyEffects(libraryPlacesChanged(authStore.user?.id)),
-										(err: unknown) =>
-											toastStore.show({
-												message: errorMessage(err, "Couldn't undo that."),
-												type: 'error'
-											})
+										(err: unknown) => toastStore.fromError(err, "Couldn't undo that.")
 									)
 							}
 			}),
-		onError: (err) =>
-			toastStore.show({ message: errorMessage(err, "Couldn't remove that."), type: 'error' }),
+		errorFallback: "Couldn't remove that.",
 		effects: () => [libraryPlacesChanged(authStore.user?.id)]
 	}));
 
@@ -145,8 +134,7 @@ export const createAdminLibraryAddMutation = () =>
 						: `Added for ${vars.userIds.length} people.`,
 				type: 'success'
 			}),
-		onError: (err) =>
-			toastStore.show({ message: errorMessage(err, "Couldn't add that."), type: 'error' }),
+		errorFallback: "Couldn't add that.",
 		effects: (_data, vars) => [libraryAdminActed(authStore.user?.id, vars.userIds)]
 	}));
 
@@ -171,10 +159,6 @@ export const createAdminLibraryAddFromViewMutation = () =>
 							type: 'success'
 						}
 			),
-		onError: (err) =>
-			toastStore.show({
-				message: errorMessage(err, "Couldn't add those albums."),
-				type: 'error'
-			}),
+		errorFallback: "Couldn't add those albums.",
 		effects: (_data, vars) => [libraryAdminActed(authStore.user?.id, vars.userIds)]
 	}));

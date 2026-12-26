@@ -163,8 +163,8 @@
 				await moveFolder.mutateAsync({ id: item.id, parentId: target });
 			}
 			toastStore.show({ message: `Moved "${item.name}" to ${label}`, type: 'success' });
-		} catch (_e) {
-			toastStore.show({ message: `Couldn't move "${item.name}"`, type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, `Couldn't move "${item.name}"`);
 		}
 	}
 
@@ -257,8 +257,8 @@
 			newName = '';
 			showNewInput = false;
 			await goto(withBasePath(`/playlists/${created.id}`));
-		} catch (_e) {
-			toastStore.show({ message: "Couldn't create the playlist", type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't create the playlist");
 		}
 	}
 

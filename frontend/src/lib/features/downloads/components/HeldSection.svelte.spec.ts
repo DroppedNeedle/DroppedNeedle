@@ -1,8 +1,11 @@
 import { page } from 'vitest/browser';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { api } from '$lib/api/client';
+import { SessionExpiredError } from '$lib/api/errors';
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import { authStore } from '$lib/stores/authStore.svelte';
+import { toastStore } from '$lib/stores/toast';
 import { apiError, fakeApi } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import type { HeldEntry, HeldFile } from '$lib/features/downloads/queries/types';
@@ -273,5 +276,55 @@ describe('the held list in bulk', () => {
 		await expect
 			.element(mixedDialog.getByText('1 file needs its own button and stays held.'))
 			.toBeVisible();
+	});
+
+	it('scrubs 500 internal errors with ref and suppresses SessionExpiredError on bulk held calls', async () => {
+		const showSpy = vi.spyOn(toastStore, 'show');
+		try {
+			fakeApi({
+				'POST /api/v3/held/bulk': () =>
+					apiError(500, 'INTERNAL_ERROR', 'raw internal stack trace', {
+						error_id: 'err_held_500'
+					})
+			});
+			await renderWithQuery(HeldSection, {
+				entries: [entry(1, 'no_album_match'), entry(2, 'no_album_match')]
+			});
+
+			await page.getByRole('checkbox', { name: 'Select Album 1', exact: true }).click();
+			await page.getByRole('button', { name: 'Discard', exact: true }).click();
+			await page.getByRole('dialog').getByRole('button', { name: 'Discard', exact: true }).click();
+
+			await expect.element(page.getByText('Stopped early')).toBeVisible();
+			await expect
+				.element(page.getByText('Stopped: Could not finish. 1 entry may not have been handled.'))
+				.toBeVisible();
+			expect(showSpy).toHaveBeenCalledWith(
+				expect.objectContaining({
+					message: 'Could not finish (ref err_held_500)',
+					type: 'error'
+				})
+			);
+			expect(showSpy.mock.calls[0]?.[0]?.message).not.toContain('raw internal stack trace');
+
+			showSpy.mockClear();
+			const postSpy = vi.spyOn(api.v3, 'POST').mockRejectedValueOnce(new SessionExpiredError());
+			try {
+				await page.getByRole('button', { name: 'Dismiss' }).click();
+				await page.getByRole('button', { name: 'Discard', exact: true }).click();
+				await page
+					.getByRole('dialog')
+					.getByRole('button', { name: 'Discard', exact: true })
+					.click();
+
+				await expect.poll(() => postSpy.mock.calls.length).toBe(1);
+				await expect.element(page.getByText('Stopped early')).not.toBeInTheDocument();
+				expect(showSpy).not.toHaveBeenCalled();
+			} finally {
+				postSpy.mockRestore();
+			}
+		} finally {
+			showSpy.mockRestore();
+		}
 	});
 });

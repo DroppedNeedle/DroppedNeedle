@@ -14,7 +14,7 @@
 	} from '$lib/features/playlists/queries/PlaylistV3Mutations.svelte';
 	import { getPlaylistRequestStateQuery } from '$lib/features/playlists/queries/PlaylistV3Queries.svelte';
 	import { ENTRY_CHIPS, pressMessage, trackPressMessage } from './requestStates';
-	import { refusalText } from './syncStates';
+	import { refusalMessage } from './syncStates';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import { createUuid } from '$lib/utils/uuid';
 	import { toPageTrack } from '$lib/features/playlists/queries/playlistV3Adapter';
@@ -96,10 +96,7 @@
 	);
 
 	function requestFailed(error: unknown, fallback: string) {
-		toastStore.show({
-			message: error instanceof Error && error.message ? error.message : fallback,
-			type: 'error'
-		});
+		toastStore.fromError(error, fallback);
 	}
 
 	async function requestAlbum(track: PlaylistTrack) {
@@ -123,9 +120,8 @@
 				type: 'success'
 			});
 		} catch (error) {
-			toastStore.show({
-				message: refusalText(error, "Couldn't move that song back"),
-				type: 'error'
+			toastStore.fromError(error, "Couldn't move that song back", {
+				message: refusalMessage(error)
 			});
 		}
 	}
@@ -245,11 +241,11 @@
 			toastStore.show({ message: `Removed ${count} track${count === 1 ? '' : 's'}`, type: 'info' });
 			liveMessage = `${count} track${count === 1 ? '' : 's'} removed from playlist`;
 			ontrackchange();
-		} catch {
+		} catch (error) {
 			playlist.tracks = prevTracks;
 			playlist.track_count = prevCount;
 			playlist.total_duration = prevDuration;
-			toastStore.show({ message: "Couldn't remove those tracks", type: 'error' });
+			toastStore.fromError(error, "Couldn't remove those tracks");
 		} finally {
 			bulkRemoving = false;
 		}
@@ -282,11 +278,11 @@
 			toastStore.show({ message: `Removed "${track.track_name}"`, type: 'info' });
 			liveMessage = `${track.track_name} removed from playlist`;
 			ontrackchange();
-		} catch {
+		} catch (error) {
 			playlist.tracks = prevTracks;
 			playlist.track_count = prevTracks.length;
 			playlist.total_duration = prevDuration;
-			toastStore.show({ message: "Couldn't remove that track", type: 'error' });
+			toastStore.fromError(error, "Couldn't remove that track");
 		} finally {
 			removingTrackIds.delete(track.id);
 		}
@@ -335,11 +331,11 @@
 				);
 			}
 			onsourcechange?.();
-		} catch {
+		} catch (error) {
 			track.source_type = prevSource;
 			track.track_source_id = prevSourceId;
 			track.format = prevFormat;
-			toastStore.show({ message: "Couldn't switch the source", type: 'error' });
+			toastStore.fromError(error, "Couldn't switch the source");
 		}
 	}
 
@@ -387,9 +383,9 @@
 				newPosition: toIndex
 			});
 			liveMessage = `Track moved to position ${toIndex + 1}`;
-		} catch {
+		} catch (error) {
 			playlist.tracks = prevTracks;
-			toastStore.show({ message: "Couldn't reorder that track", type: 'error' });
+			toastStore.fromError(error, "Couldn't reorder that track");
 		}
 	}
 
@@ -456,9 +452,9 @@
 					trackId,
 					newPosition: position
 				});
-			} catch {
+			} catch (error) {
 				if (savedTracks) playlist.tracks = savedTracks;
-				toastStore.show({ message: "Couldn't reorder that track", type: 'error' });
+				toastStore.fromError(error, "Couldn't reorder that track");
 			}
 		}, 400);
 	}

@@ -151,8 +151,8 @@
 				...meta(album),
 				coverUrl: getCoverUrl(album.image_url ?? null, albumKey(album))
 			});
-		} catch {
-			toastStore.show({ message: 'Playback failed', type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, 'Playback failed');
 		} finally {
 			playingId = null;
 		}
@@ -168,8 +168,8 @@
 				toastStore.show({ message: 'No tracks found for this album', type: 'info' });
 			}
 			return items;
-		} catch {
-			toastStore.show({ message: 'Failed to load album tracks', type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, 'Failed to load album tracks');
 			return [];
 		} finally {
 			menuLoadingId = null;

@@ -291,10 +291,10 @@
 			const last = res.steps.at(-1);
 			if (first) pinA = { albumId: first.album_id, trackId: first.track_id };
 			if (last) pinB = { albumId: last.album_id, trackId: last.track_id };
-		} catch {
+		} catch (error) {
 			if (gen !== routeGeneration || reqView !== view) return;
 			plottedJourney = null;
-			toastStore.show({ message: "Couldn't plot a journey between those points", type: 'error' });
+			toastStore.fromError(error, "Couldn't plot a journey between those points");
 		}
 	}
 
@@ -410,8 +410,8 @@
 				return;
 			}
 			playerStore.playQueue(playable.map(soundTrackToQueueItem), 0, false);
-		} catch {
-			toastStore.show({ message: "Couldn't play that album", type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't play that album");
 		}
 	}
 
@@ -430,8 +430,8 @@
 				return;
 			}
 			playerStore.playQueue(playable.map(soundTrackToQueueItem), 0, false);
-		} catch {
-			toastStore.show({ message: "Couldn't gather tracks for this lasso", type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't gather tracks for this lasso");
 		}
 	}
 
@@ -453,8 +453,8 @@
 			const created = await savePlaylistMutation.mutateAsync({ name: label, tracks: playable });
 			toastStore.show({ message: `Saved "${created.name}"`, type: 'success' });
 			void goto(withBasePath(`/playlists/${created.id}`));
-		} catch {
-			toastStore.show({ message: "Couldn't save playlist from this lasso", type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't save playlist from this lasso");
 		}
 	}
 

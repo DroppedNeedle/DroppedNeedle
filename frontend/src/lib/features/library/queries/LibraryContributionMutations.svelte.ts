@@ -9,6 +9,7 @@ import {
 import { goto } from '$app/navigation';
 import { withBasePath } from '$lib/utils/basePath';
 import { api } from '$lib/api/client';
+import { ApiError } from '$lib/api/errors';
 import type { components } from '$lib/api/v3/openapi';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
@@ -28,10 +29,12 @@ const saveContribution = (record: components['schemas']['ContributionRecord']): 
 const contributions = () => [contributionsChanged(authStore.user?.id)];
 
 // The server says what went wrong and what to do about it
-// (`details.action`); show both after the short summary.
-const failureMessage = (summary: string, error: unknown): string => {
-	if (!(error instanceof Error) || !error.message) return summary;
-	const details = (error as { details?: unknown }).details;
+// (`details.action`); show both after the short summary on 4xx refusals.
+const failureDetail = (summary: string, error: unknown): string | undefined => {
+	if (!(error instanceof ApiError) || error.status < 400 || error.status >= 500 || !error.message) {
+		return undefined;
+	}
+	const details = error.details;
 	const action =
 		details && typeof details === 'object' && 'action' in details
 			? String((details as { action: unknown }).action)
@@ -45,7 +48,7 @@ const refreshAfterMutationError = async (
 	error: unknown
 ): Promise<void> => {
 	await applyEffects(contributionChanged(authStore.user?.id, contributionId));
-	toastStore.show({ message: failureMessage(message, error), type: 'error' });
+	toastStore.fromError(error, message, { message: failureDetail(message, error) });
 };
 
 export const createLibraryContributionMutation = () =>
@@ -59,9 +62,8 @@ export const createLibraryContributionMutation = () =>
 			await goto(withBasePath(`/library/contributions/${contribution.id}`));
 		},
 		onError: (error) =>
-			toastStore.show({
-				message: failureMessage("Couldn't start the contribution", error),
-				type: 'error'
+			toastStore.fromError(error, "Couldn't start the contribution", {
+				message: failureDetail("Couldn't start the contribution", error)
 			})
 	}));
 
@@ -136,7 +138,9 @@ export const createSearchDiscogsReleasesMutation = () =>
 				}
 			),
 		onError: (error) =>
-			toastStore.show({ message: failureMessage("Couldn't search Discogs", error), type: 'error' })
+			toastStore.fromError(error, "Couldn't search Discogs", {
+				message: failureDetail("Couldn't search Discogs", error)
+			})
 	}));
 
 export const createSelectDiscogsReleaseMutation = () =>

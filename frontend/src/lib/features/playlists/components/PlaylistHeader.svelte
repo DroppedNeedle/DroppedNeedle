@@ -181,8 +181,8 @@
 				})
 			);
 			toastStore.show({ message: 'Playlist renamed.', type: 'success' });
-		} catch {
-			toastStore.show({ message: "Couldn't rename that playlist.", type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't rename that playlist.");
 		} finally {
 			savingName = false;
 		}
@@ -228,8 +228,8 @@
 				})
 			);
 			toastStore.show({ message: 'Cover updated.', type: 'success' });
-		} catch {
-			toastStore.show({ message: "Couldn't upload that cover image.", type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't upload that cover image.");
 		} finally {
 			if (coverPreview) {
 				URL.revokeObjectURL(coverPreview);
@@ -245,8 +245,8 @@
 			await removeCoverMutation.mutateAsync(playlist.id);
 			onplaylistupdate(buildUpdatedPlaylist({ custom_cover_url: null }));
 			toastStore.show({ message: 'Cover removed.', type: 'success' });
-		} catch {
-			toastStore.show({ message: "Couldn't remove that cover image.", type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't remove that cover image.");
 		}
 	}
 

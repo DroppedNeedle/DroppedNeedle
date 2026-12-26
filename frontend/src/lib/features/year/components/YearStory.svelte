@@ -108,7 +108,7 @@
 		const detail = needleDropSongs.data;
 		if (!detail) {
 			if (needleDropSongs.isError) {
-				toastStore.show({ message: 'Could not load this playlist right now', type: 'error' });
+				toastStore.fromError(needleDropSongs.error, 'Could not load this playlist right now');
 			}
 			return;
 		}
@@ -429,7 +429,7 @@
 		stopped = true;
 		navigator.share({ files: [file] }).catch((error: unknown) => {
 			if (error instanceof DOMException && error.name === 'AbortError') return;
-			toastStore.notify('The image could not be shared.', 'error');
+			toastStore.fromError(error, 'The image could not be shared.');
 		});
 	}
 </script>

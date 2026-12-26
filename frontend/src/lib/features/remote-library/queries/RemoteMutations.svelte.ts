@@ -11,10 +11,6 @@ import {
 	remoteSourceChanged
 } from '$lib/queries/effects';
 
-function errorMessage(err: unknown, fallback: string): string {
-	return err instanceof Error && err.message ? err.message : fallback;
-}
-
 function sameUser(contextUserId: string | null | undefined): boolean {
 	return !!contextUserId && authStore.user?.id === contextUserId;
 }
@@ -39,9 +35,5 @@ export const createSaveRemoteFoldersMutation = () =>
 						anyLibraryChanged()
 					]
 				: [],
-		onError: (err) =>
-			toastStore.show({
-				message: errorMessage(err, 'Could not save the folder scope'),
-				type: 'error'
-			})
+		errorFallback: 'Could not save the folder scope'
 	}));

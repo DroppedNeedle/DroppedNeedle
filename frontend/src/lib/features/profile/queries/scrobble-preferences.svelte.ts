@@ -166,10 +166,6 @@ const approvals = () => [
 	pendingApprovalsChanged(authStore.user?.id)
 ];
 
-function approvalErrorMessage(err: unknown, fallback: string): string {
-	return err instanceof Error && err.message ? err.message : fallback;
-}
-
 export const createApprovePersonalMixMutation = () =>
 	createAppMutation(() => ({
 		mutationFn: (vars: PersonalMixApprovalVars) =>
@@ -185,8 +181,7 @@ export const createApprovePersonalMixMutation = () =>
 			});
 		},
 		effects: approvals,
-		onError: (err) =>
-			toastStore.show({ message: approvalErrorMessage(err, 'Approve failed'), type: 'error' })
+		errorFallback: 'Approve failed'
 	}));
 
 export const createRejectPersonalMixMutation = () =>
@@ -204,8 +199,7 @@ export const createRejectPersonalMixMutation = () =>
 			});
 		},
 		effects: approvals,
-		onError: (err) =>
-			toastStore.show({ message: approvalErrorMessage(err, 'Reject failed'), type: 'error' })
+		errorFallback: 'Reject failed'
 	}));
 
 export const createRevokePersonalMixMutation = () =>
@@ -227,6 +221,5 @@ export const createRevokePersonalMixMutation = () =>
 			);
 		},
 		effects: approvals,
-		onError: (err) =>
-			toastStore.show({ message: approvalErrorMessage(err, 'Revoke failed'), type: 'error' })
+		errorFallback: 'Revoke failed'
 	}));

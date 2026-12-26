@@ -36,10 +36,6 @@ export interface RevokeSessionVars {
 	label: string;
 }
 
-function revokeErrorMessage(err: unknown): string {
-	return err instanceof Error && err.message ? err.message : 'Could not revoke that session';
-}
-
 export const createRevokeSessionMutation = () =>
 	createAppMutation(() => ({
 		mutationFn: (vars: RevokeSessionVars) =>
@@ -52,7 +48,7 @@ export const createRevokeSessionMutation = () =>
 		onSuccess: (_data, vars) => {
 			toastStore.show({ message: `Signed out ${vars.label}`, type: 'success' });
 		},
-		onError: (err) => toastStore.show({ message: revokeErrorMessage(err), type: 'error' })
+		errorFallback: 'Could not revoke that session'
 	}));
 
 /**

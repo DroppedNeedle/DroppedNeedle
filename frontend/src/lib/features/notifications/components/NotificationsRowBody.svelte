@@ -164,10 +164,7 @@
 				type: 'success'
 			});
 		} catch (error) {
-			toastStore.show({
-				message: fieldMessage(error, "Couldn't re-enable this destination."),
-				type: 'error'
-			});
+			toastStore.fromError(error, "Couldn't re-enable this destination.");
 		} finally {
 			reEnabling = null;
 		}
@@ -178,10 +175,7 @@
 		try {
 			await patchEvents.mutateAsync({ ...data.events, [key]: next });
 		} catch (error) {
-			toastStore.show({
-				message: fieldMessage(error, "Couldn't update event preference."),
-				type: 'error'
-			});
+			toastStore.fromError(error, "Couldn't update event preference.");
 		} finally {
 			const { [key]: _removed, ...rest } = shownEvents;
 			shownEvents = rest;

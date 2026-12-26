@@ -15,7 +15,7 @@ import { createAppMutation, cssThemesChanged, myAppearanceChanged } from '$lib/q
 import { AppearanceQueryKeyFactory } from '$lib/queries/featureKeys';
 import { queryClient } from '$lib/queries/QueryClient';
 import { authStore } from '$lib/stores/authStore.svelte';
-import { customCssSaveError } from '$lib/stores/customCss.svelte';
+import { customCssRefusal } from '$lib/stores/customCss.svelte';
 import { keepAnswer } from './appearance.svelte';
 
 type Schemas = components['schemas'];
@@ -204,50 +204,56 @@ export const createForkSharedCssThemeMutation = () =>
 		effects: (_answer, _fork, context) => [cssThemesChanged(context?.userId)]
 	}));
 
+/** Domain-specific refusal wording for CSS theme error codes, or undefined. */
+export function cssThemeRefusal(error: unknown): string | undefined {
+	if (!(error instanceof ApiError)) return undefined;
+	if (error.code === 'CSS_THEME_NAME_INVALID') {
+		return 'Use 1 to 64 visible characters with no control characters.';
+	}
+	if (error.code === 'CSS_THEME_NAME_TAKEN') {
+		return 'You already have a theme with that name.';
+	}
+	if (error.code === 'CSS_THEME_LIMIT_REACHED') {
+		return 'You already have 50 CSS themes. Delete one first.';
+	}
+	if (error.code === 'CSS_THEME_EMPTY') {
+		return 'Your CSS is empty, so there is nothing to save as a theme.';
+	}
+	if (error.code === 'CSS_THEME_NOT_FOUND') {
+		return 'That theme is not there any more.';
+	}
+	if (error.code === 'CSS_THEME_DISABLED') {
+		return 'An admin has disabled that theme, so it cannot be shared again.';
+	}
+	if (error.code === 'CSS_THEME_PACKAGE_INVALID') {
+		const field =
+			error.details && typeof error.details === 'object'
+				? (error.details as { field?: unknown }).field
+				: undefined;
+		if (field === 'schema_version') {
+			return 'That CSS theme package uses a schema version this server does not understand.';
+		}
+		if (field === 'content_hash') {
+			return "That CSS theme package's content hash does not match its CSS.";
+		}
+		if (field === 'id') {
+			return 'That CSS theme package has no source theme id.';
+		}
+		if (field === 'revision') {
+			return 'That CSS theme package has an invalid revision.';
+		}
+		return 'That CSS theme package is not valid.';
+	}
+	if (error.code.startsWith('CUSTOM_CSS_')) {
+		return customCssRefusal(error);
+	}
+	return undefined;
+}
+
 /** A theme refusal worded for the screen, in a name field, dialog, or toast. */
 export function cssThemeError(error: unknown): string {
-	if (error instanceof ApiError) {
-		if (error.code === 'CSS_THEME_NAME_INVALID') {
-			return 'Use 1 to 64 visible characters with no control characters.';
-		}
-		if (error.code === 'CSS_THEME_NAME_TAKEN') {
-			return 'You already have a theme with that name.';
-		}
-		if (error.code === 'CSS_THEME_LIMIT_REACHED') {
-			return 'You already have 50 CSS themes. Delete one first.';
-		}
-		if (error.code === 'CSS_THEME_EMPTY') {
-			return 'Your CSS is empty, so there is nothing to save as a theme.';
-		}
-		if (error.code === 'CSS_THEME_NOT_FOUND') {
-			return 'That theme is not there any more.';
-		}
-		if (error.code === 'CSS_THEME_DISABLED') {
-			return 'An admin has disabled that theme, so it cannot be shared again.';
-		}
-		if (error.code === 'CSS_THEME_PACKAGE_INVALID') {
-			const field =
-				error.details && typeof error.details === 'object'
-					? (error.details as { field?: unknown }).field
-					: undefined;
-			if (field === 'schema_version') {
-				return 'That CSS theme package uses a schema version this server does not understand.';
-			}
-			if (field === 'content_hash') {
-				return "That CSS theme package's content hash does not match its CSS.";
-			}
-			if (field === 'id') {
-				return 'That CSS theme package has no source theme id.';
-			}
-			if (field === 'revision') {
-				return 'That CSS theme package has an invalid revision.';
-			}
-			return 'That CSS theme package is not valid.';
-		}
-		if (error.code.startsWith('CUSTOM_CSS_')) {
-			return customCssSaveError(error);
-		}
-		return error.message || 'Could not save the CSS theme. Try again.';
-	}
+	const specific = cssThemeRefusal(error);
+	if (specific) return specific;
+	if (error instanceof ApiError && error.message) return error.message;
 	return 'Could not save the CSS theme. Try again.';
 }

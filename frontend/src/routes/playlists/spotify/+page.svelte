@@ -70,10 +70,7 @@
 			toastStore.show({ message: 'Liked Songs is importing in the background', type: 'success' });
 			await goto(withBasePath(`/playlists/${result.playlist_id}`));
 		} catch (error) {
-			toastStore.show({
-				message: providerUnavailableMessage(error) ?? "Couldn't import Liked Songs",
-				type: 'error'
-			});
+			toastStore.fromError(error, "Couldn't import Liked Songs");
 		} finally {
 			importing = null;
 		}
@@ -92,10 +89,7 @@
 				type: 'success'
 			});
 		} catch (error) {
-			toastStore.show({
-				message: providerUnavailableMessage(error) ?? "Couldn't import saved albums",
-				type: 'error'
-			});
+			toastStore.fromError(error, "Couldn't import saved albums");
 		} finally {
 			importing = null;
 		}
@@ -114,10 +108,7 @@
 				type: 'success'
 			});
 		} catch (error) {
-			toastStore.show({
-				message: providerUnavailableMessage(error) ?? "Couldn't import followed artists",
-				type: 'error'
-			});
+			toastStore.fromError(error, "Couldn't import followed artists");
 		} finally {
 			importing = null;
 		}
@@ -127,11 +118,7 @@
 		try {
 			await reconnectMutation.mutateAsync();
 		} catch (err) {
-			const message =
-				err instanceof ApiError && err.code === 'INVALID_INPUT' && err.message
-					? err.message
-					: "Couldn't start Spotify sign-in";
-			toastStore.show({ message, type: 'error' });
+			toastStore.fromError(err, "Couldn't start Spotify sign-in");
 		}
 	}
 
@@ -150,10 +137,7 @@
 			});
 			await goto(withBasePath(`/playlists/${result.playlist_id}`));
 		} catch (error) {
-			toastStore.show({
-				message: providerUnavailableMessage(error) ?? `Failed to import "${playlist.name}"`,
-				type: 'error'
-			});
+			toastStore.fromError(error, `Failed to import "${playlist.name}"`);
 		} finally {
 			importing = null;
 		}

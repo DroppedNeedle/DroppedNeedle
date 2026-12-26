@@ -1,8 +1,9 @@
 import { page } from 'vitest/browser';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiError, fakeApi } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import { queryClient } from '$lib/queries/QueryClient';
+import { toastStore } from '$lib/stores/toast';
 
 const auth = vi.hoisted(() => ({
 	user: { id: 'u1', providers: [] as string[] },
@@ -14,14 +15,19 @@ vi.mock('$lib/stores/authStore.svelte', () => ({
 	authStore: auth
 }));
 
-const toast = vi.hoisted(() => ({ show: vi.fn() }));
-vi.mock('$lib/stores/toast', () => ({ toastStore: toast }));
-
 import RatingSharingSwitch from './RatingSharingSwitch.svelte';
 import { fetchRatingSharingConflicts } from '../queries/ratingSharing.svelte';
 
+let toastShow: ReturnType<typeof vi.spyOn>;
+
+beforeEach(() => {
+	toastStore.hide();
+	toastShow = vi.spyOn(toastStore, 'show');
+});
+
 afterEach(() => {
-	toast.show.mockClear();
+	toastShow.mockRestore();
+	toastStore.hide();
 	auth.user = { id: 'u1', providers: [] };
 });
 
@@ -103,7 +109,7 @@ describe('the rating sharing switch on Profile', () => {
 
 		await toggle().click();
 		await expect
-			.poll(() => toast.show.mock.calls[0]?.[0])
+			.poll(() => toastShow.mock.calls[0]?.[0])
 			.toEqual({ message: "Couldn't change rating sharing", type: 'error' });
 		await expect.element(toggle()).not.toBeChecked();
 	});

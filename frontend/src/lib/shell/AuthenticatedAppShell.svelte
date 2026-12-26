@@ -232,10 +232,10 @@
 			.then((component) => {
 				if (!cancelled) PlaylistModal = component;
 			})
-			.catch(() => {
+			.catch((error: unknown) => {
 				if (cancelled) return;
 				resetPlaylistModal();
-				toastStore.notify('Could not load the playlist dialog. Try again.', 'error');
+				toastStore.fromError(error, 'Could not load the playlist dialog. Try again.');
 			});
 		return () => {
 			cancelled = true;
@@ -249,10 +249,10 @@
 			.then((component) => {
 				if (!cancelled) DiscographyModal = component;
 			})
-			.catch(() => {
+			.catch((error: unknown) => {
 				if (cancelled) return;
 				discographyDownloadStore.close();
-				toastStore.notify('Could not load the discography dialog. Try again.', 'error');
+				toastStore.fromError(error, 'Could not load the discography dialog. Try again.');
 			});
 		return () => {
 			cancelled = true;
@@ -266,10 +266,10 @@
 			.then((component) => {
 				if (!cancelled) JamDrawer = component;
 			})
-			.catch(() => {
+			.catch((error: unknown) => {
 				if (cancelled) return;
 				jamDrawer.open = false;
-				toastStore.notify('Could not load the Jam. Try again.', 'error');
+				toastStore.fromError(error, 'Could not load the Jam. Try again.');
 			});
 		return () => {
 			cancelled = true;
@@ -283,10 +283,10 @@
 			.then((component) => {
 				if (!cancelled) SearchDialog = component;
 			})
-			.catch(() => {
+			.catch((error: unknown) => {
 				if (cancelled) return;
 				searchOpen = false;
-				toastStore.notify('Could not load search. Try again.', 'error');
+				toastStore.fromError(error, 'Could not load search. Try again.');
 			});
 		return () => {
 			cancelled = true;
@@ -300,10 +300,10 @@
 			.then((component) => {
 				if (!cancelled) MoreNavSheet = component;
 			})
-			.catch(() => {
+			.catch((error: unknown) => {
 				if (cancelled) return;
 				moreOpen = false;
-				toastStore.notify('Could not load the navigation menu. Try again.', 'error');
+				toastStore.fromError(error, 'Could not load the navigation menu. Try again.');
 			});
 		return () => {
 			cancelled = true;
@@ -321,9 +321,9 @@
 			.then((component) => {
 				if (!cancelled) Player = component;
 			})
-			.catch(() => {
+			.catch((error: unknown) => {
 				if (cancelled) return;
-				toastStore.notify('Could not load the player bar. Try again.', 'error');
+				toastStore.fromError(error, 'Could not load the player bar. Try again.');
 			});
 		return () => {
 			cancelled = true;
@@ -347,9 +347,9 @@
 			.then((component) => {
 				if (!cancelled) PreviewWidget = component;
 			})
-			.catch(() => {
+			.catch((error: unknown) => {
 				if (cancelled) return;
-				toastStore.notify('Could not load the preview player. Try again.', 'error');
+				toastStore.fromError(error, 'Could not load the preview player. Try again.');
 			});
 		return () => {
 			cancelled = true;

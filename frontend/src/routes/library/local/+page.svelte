@@ -222,8 +222,8 @@
 			if (!items.length) return;
 			playerStore.playQueue(items, 0, shuffle);
 			if (album.year) eraDecade = Math.floor(album.year / 10) * 10;
-		} catch {
-			toastStore.notify("Couldn't load that album", 'error');
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't load that album");
 		}
 	}
 
@@ -252,8 +252,8 @@
 	async function albumToQueue(album: SpinAlbum): Promise<QueueItem[]> {
 		try {
 			return await albumQueueItems(album);
-		} catch {
-			toastStore.notify("Couldn't queue that album", 'error');
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't queue that album");
 			return [];
 		}
 	}

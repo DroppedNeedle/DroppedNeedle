@@ -51,7 +51,7 @@ import type {
 } from './types';
 
 const showActionError = (fallback: string) => (error: Error) => {
-	toastStore.show({ message: error.message || fallback, type: 'error' });
+	toastStore.fromError(error, fallback);
 };
 
 const showQueued = (message: string) => () => {

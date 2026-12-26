@@ -190,10 +190,7 @@
 			}
 		} catch (e) {
 			if (controller.signal.aborted) return;
-			toastStore.show({
-				message: e instanceof Error ? e.message : 'Failed to load album tracks',
-				type: 'error'
-			});
+			toastStore.fromError(e, 'Failed to load album tracks');
 			expandedTracks = [];
 		} finally {
 			if (!controller.signal.aborted) {

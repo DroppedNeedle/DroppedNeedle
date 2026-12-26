@@ -33,9 +33,16 @@ export function hasActiveTask(tasks: DownloadTask[]): boolean {
 }
 
 // Stopped by the app because nothing was left to do (no better copy, already
-// downloading, already in the library): finished, not a failure.
+// downloading, already in the library): finished, not a failure. User-cancelled
+// tasks carry `Reason::Cancelled` (which also has kind `settled`) and stay
+// "Cancelled" rather than "Done".
 export function isSettled(task: DownloadTask): boolean {
-	return task.status === 'cancelled' && task.reason?.kind === 'settled';
+	return (
+		task.status === 'cancelled' &&
+		task.reason?.kind === 'settled' &&
+		task.reason.code !== 'cancelled' &&
+		task.outcome_code !== 'cancelled'
+	);
 }
 
 function liveTwinKey(task: DownloadTask): string | null {

@@ -765,11 +765,11 @@ export function createAlbumPageState(
 						// The list refreshes; removing again reads the new revision.
 						removeFileTarget = null;
 						removeFileError = null;
-						toastStore.show({ message: error.message, type: 'error' });
+						toastStore.fromError(error, "Couldn't remove this file");
 						return;
 					}
 					removeFileError = "Couldn't remove this file";
-					toastStore.show({ message: "Couldn't remove this file", type: 'error' });
+					toastStore.fromError(error, "Couldn't remove this file");
 				}
 			}
 		);

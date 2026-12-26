@@ -40,9 +40,9 @@ const REFUSALS: Record<string, string> = {
 	ENTRY_CHANGED: 'This song changed since, so it stays as it is.'
 };
 
-/** What to tell a person whose sync change or kept album was refused. */
-export function refusalText(error: unknown, fallback: string): string {
-	return (error instanceof ApiError && REFUSALS[error.code]) || fallback;
+/** Fixed refusal sentence when a sync change or kept album fails with a known code. */
+export function refusalMessage(error: unknown): string | undefined {
+	return error instanceof ApiError ? REFUSALS[error.code] : undefined;
 }
 
 /** The hour and minute a pass finished, in the viewer's time. */

@@ -37,8 +37,8 @@
 		try {
 			await remove.mutateAsync(share.id);
 			toastStore.show({ message: 'Link deleted', type: 'success' });
-		} catch {
-			toastStore.show({ message: "Couldn't delete the link", type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't delete the link");
 		}
 		pendingDelete = null;
 	}

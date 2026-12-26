@@ -278,10 +278,7 @@
 			});
 			toastStore.show(albumCoverRefreshToast(result));
 		} catch (e) {
-			toastStore.show({
-				message: e instanceof Error ? e.message : 'Cover refresh failed.',
-				type: 'error'
-			});
+			toastStore.fromError(e, 'Cover refresh failed.');
 		}
 	}
 

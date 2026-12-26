@@ -94,8 +94,8 @@
 			onsaved(nowPublic);
 			open = false;
 			toastStore.show({ message: 'Sharing updated', type: 'success' });
-		} catch {
-			toastStore.show({ message: "Couldn't update sharing", type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't update sharing");
 		}
 	}
 </script>

@@ -49,8 +49,8 @@
 		try {
 			await adminRevoke.mutateAsync({ id: target.id, userId: target.user_id });
 			toastStore.show({ message: `Revoked "${target.name}"`, type: 'success' });
-		} catch {
-			toastStore.show({ message: 'Could not revoke app-password', type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, 'Could not revoke app-password');
 		} finally {
 			pendingRevoke = null;
 		}

@@ -30,10 +30,6 @@ type ActionResponse = components['schemas']['DownloadActionResponse'];
 // Safety net for a missed `search_job_updated` event while the search runs.
 const SEARCHING_POLL_MS = 60_000;
 
-function errorMessage(err: unknown, fallback: string): string {
-	return err instanceof Error && err.message ? err.message : fallback;
-}
-
 const getSearchJobQueryOptions = (jobId: string) =>
 	queryOptions({
 		staleTime: STALE_LIVE,
@@ -58,8 +54,7 @@ export function createStartAlbumSearchMutation() {
 				toastStore.show({ message: 'This album is already in your library.', type: 'info' });
 			}
 		},
-		onError: (err: unknown) =>
-			toastStore.show({ message: errorMessage(err, "Couldn't start the search."), type: 'error' })
+		errorFallback: "Couldn't start the search."
 	}));
 }
 
@@ -87,10 +82,7 @@ export function createPickSearchCandidateMutation() {
 		onError: (err: unknown) => {
 			// The page asks first; it opens that question when the server asks.
 			if (policyBreak(err)) return;
-			toastStore.show({
-				message: errorMessage(err, "Couldn't start that download."),
-				type: 'error'
-			});
+			toastStore.fromError(err, "Couldn't start that download.");
 		}
 	}));
 }
@@ -111,11 +103,7 @@ export function createDismissSearchMutation() {
 			searchJobChanged(authStore.user?.id, jobId),
 			wantedChanged(authStore.user?.id)
 		],
-		onError: (err: unknown) =>
-			toastStore.show({
-				message: errorMessage(err, "Couldn't move that to the watchlist."),
-				type: 'error'
-			})
+		errorFallback: "Couldn't move that to the watchlist."
 	}));
 }
 
@@ -126,7 +114,6 @@ export function createCancelSearchMutation() {
 		effects: (_data: ActionResponse, jobId: string) => [
 			searchJobChanged(authStore.user?.id, jobId)
 		],
-		onError: (err: unknown) =>
-			toastStore.show({ message: errorMessage(err, "Couldn't close the search."), type: 'error' })
+		errorFallback: "Couldn't close the search."
 	}));
 }

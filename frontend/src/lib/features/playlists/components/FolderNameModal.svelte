@@ -53,8 +53,8 @@
 			if (folder) await update.mutateAsync({ id: folder.id, name: trimmed });
 			else await create.mutateAsync({ name: trimmed, parentId });
 			open = false;
-		} catch (_e) {
-			toastStore.show({ message: "Couldn't save the folder", type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't save the folder");
 		}
 	}
 </script>

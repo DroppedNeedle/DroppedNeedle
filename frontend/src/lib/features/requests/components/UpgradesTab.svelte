@@ -57,10 +57,7 @@
 				toastStore.show({ message: 'Already at or above the cutoff', type: 'info' });
 			}
 		} catch (e) {
-			toastStore.show({
-				message: e instanceof Error ? e.message : "Couldn't start that upgrade",
-				type: 'error'
-			});
+			toastStore.fromError(e, "Couldn't start that upgrade");
 		}
 	}
 </script>

@@ -144,8 +144,8 @@
 				message: next ? `Listening clock set to ${next}` : 'Listening clock set to server default',
 				type: 'success'
 			});
-		} catch {
-			toastStore.show({ message: "Couldn't save your timezone", type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't save your timezone");
 		}
 	}
 

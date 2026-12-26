@@ -118,18 +118,25 @@ function problemsIn(details: unknown): CssProblem[] {
 	return Array.isArray(problems) ? (problems as CssProblem[]) : [];
 }
 
+/** Domain-specific refusal wording for custom CSS error codes, or undefined. */
+export function customCssRefusal(error: unknown, limit: CssLimit = 'user'): string | undefined {
+	if (!(error instanceof ApiError)) return undefined;
+	if (error.code === 'CUSTOM_CSS_REFUSED') {
+		return describeCssProblems(problemsIn(error.details), limit) ?? 'This CSS is refused.';
+	}
+	if (error.code === 'CUSTOM_CSS_TOO_LONG') {
+		return `Longer than ${rules.limits[limit].toLocaleString()} characters.`;
+	}
+	if (error.code === 'CUSTOM_CSS_TURNED_OFF') return 'Custom CSS is turned off on this server.';
+	return undefined;
+}
+
 /** What a refused save of custom CSS answers, worded for the screen. */
 export function customCssSaveError(error: unknown, limit: CssLimit = 'user'): string {
-	if (error instanceof ApiError) {
-		if (error.code === 'CUSTOM_CSS_REFUSED') {
-			return describeCssProblems(problemsIn(error.details), limit) ?? 'This CSS is refused.';
-		}
-		if (error.code === 'CUSTOM_CSS_TOO_LONG') {
-			return `Longer than ${rules.limits[limit].toLocaleString()} characters.`;
-		}
-		if (error.code === 'CUSTOM_CSS_TURNED_OFF') return 'Custom CSS is turned off on this server.';
-	}
-	return error instanceof Error && error.message ? error.message : 'Saving failed.';
+	return (
+		customCssRefusal(error, limit) ??
+		(error instanceof Error && error.message ? error.message : 'Saving failed.')
+	);
 }
 
 function hatchIn(address: string | undefined): boolean {

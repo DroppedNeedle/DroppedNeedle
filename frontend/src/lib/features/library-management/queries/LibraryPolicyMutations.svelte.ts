@@ -1,6 +1,5 @@
 import { v3 } from '$lib/api/v3/endpoint';
 import { api } from '$lib/api/client';
-import { ApiError } from '$lib/api/errors';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
 import type {
@@ -22,11 +21,6 @@ const policies = () => [
 	libraryOperationsChanged(),
 	anyLibraryActivityChanged()
 ];
-
-function serverErrorMessage(error: unknown, fallback: string): string {
-	if (error instanceof ApiError && error.message) return error.message;
-	return fallback;
-}
 
 export function createPreviewLibraryPolicyImpactMutation() {
 	return createAppMutation(() => ({
@@ -56,11 +50,7 @@ export function createRestoreLibraryRootsMutation() {
 		onSuccess: () => {
 			toastStore.show({ message: 'Folders restored', type: 'success' });
 		},
-		onError: (error) =>
-			toastStore.show({
-				message: serverErrorMessage(error, 'Could not restore those folders'),
-				type: 'error'
-			})
+		errorFallback: 'Could not restore those folders'
 	}));
 }
 
@@ -89,10 +79,6 @@ export function createDropRemovedRootTracksMutation() {
 				type: 'success'
 			});
 		},
-		onError: (error) =>
-			toastStore.show({
-				message: serverErrorMessage(error, 'Could not drop tracks for that removed folder'),
-				type: 'error'
-			})
+		errorFallback: 'Could not drop tracks for that removed folder'
 	}));
 }

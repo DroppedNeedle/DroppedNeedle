@@ -1,9 +1,13 @@
+import { get } from 'svelte/store';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('$lib/queries/QueryClient', () => ({ invalidateQueriesWithPersister: vi.fn() }));
 
+import { ApiError, SessionExpiredError } from '$lib/api/errors';
+import { toastStore } from '$lib/stores/toast';
 import {
 	applyEffectsIn,
+	buildAppMutationOptions,
 	EFFECTS,
 	favoritesChanged,
 	playbackRecorded,
@@ -886,5 +890,66 @@ describe('effects', () => {
 				0
 			])
 		).toBe(false);
+	});
+});
+
+describe('buildAppMutationOptions errorFallback', () => {
+	const ctx = {} as Parameters<
+		NonNullable<ReturnType<typeof buildAppMutationOptions>['onError']>
+	>[3];
+
+	it('wires string and per-variable errorFallback through toastStore.fromError', () => {
+		toastStore.hide();
+		const built = buildAppMutationOptions({
+			mutationFn: async () => undefined,
+			effects: () => [],
+			errorFallback: "Couldn't save that."
+		});
+		const error = new ApiError(500, 'Internal server error', 'INTERNAL_ERROR', {
+			error_id: '4f1c2a9e-7d3b-4c1a-9e2f-0123456789ab'
+		});
+		built.onError?.(error, undefined, undefined, ctx);
+		expect(get(toastStore)).toMatchObject({
+			type: 'error',
+			message: "Couldn't save that.",
+			ref: '4f1c2a9e'
+		});
+
+		toastStore.hide();
+		built.onError?.(new SessionExpiredError(), undefined, undefined, ctx);
+		expect(get(toastStore)).toBeNull();
+
+		const dynamic = buildAppMutationOptions<void, Error, { title: string }, unknown>({
+			mutationFn: async () => undefined,
+			effects: () => [],
+			errorFallback: (vars) => `Couldn't stop watching ${vars.title}.`
+		});
+		dynamic.onError?.(new Error('network'), { title: 'Kid A' }, undefined, ctx);
+		expect(get(toastStore)).toMatchObject({
+			type: 'error',
+			message: "Couldn't stop watching Kid A."
+		});
+		toastStore.hide();
+	});
+
+	it('lets a custom onError override errorFallback and omits onError when neither is given', () => {
+		toastStore.hide();
+		const custom = vi.fn();
+		const withCustom = buildAppMutationOptions({
+			mutationFn: async () => undefined,
+			effects: () => [],
+			errorFallback: 'Should not run',
+			onError: custom
+		});
+		const err = new Error('boom');
+		withCustom.onError?.(err, undefined, undefined, ctx);
+		expect(custom).toHaveBeenCalledWith(err, undefined, undefined, ctx);
+		expect(get(toastStore)).toBeNull();
+
+		const plain = buildAppMutationOptions({
+			mutationFn: async () => undefined,
+			effects: () => []
+		});
+		expect(plain.onError).toBeUndefined();
 	});
 });

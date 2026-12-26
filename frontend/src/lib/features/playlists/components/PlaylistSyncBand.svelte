@@ -14,7 +14,7 @@
 	import Card from '$lib/ui/Card.svelte';
 	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
-	import { refusalText, syncLine } from './syncStates';
+	import { refusalMessage, syncLine } from './syncStates';
 
 	interface Props {
 		playlistId: string;
@@ -45,7 +45,9 @@
 		try {
 			await setSync.mutateAsync({ playlistId, enabled, wholeAlbums });
 		} catch (error) {
-			toastStore.show({ message: refusalText(error, "Couldn't change the sync"), type: 'error' });
+			toastStore.fromError(error, "Couldn't change the sync", {
+				message: refusalMessage(error)
+			});
 		}
 	}
 </script>

@@ -46,12 +46,12 @@ export function createSetFavoriteMutation() {
 				}
 				return { userId, previous };
 			},
-			onError: (_error, _vars, context) => {
+			onError: (error, _vars, context) => {
 				if (!context || !isSameUser(context)) return;
 				for (const [key, data] of context.previous) {
 					void setQueryDataWithPersister(key, data, undefined, client);
 				}
-				toastStore.show({ message: "Couldn't save the favourite.", type: 'error' });
+				toastStore.fromError(error, "Couldn't save the favourite.");
 			},
 			// The item was merged: move the page to its current ids.
 			effects: (answer, vars, context) => {

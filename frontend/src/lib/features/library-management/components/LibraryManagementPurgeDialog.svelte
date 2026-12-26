@@ -17,8 +17,8 @@
 	import { createUuid } from '$lib/utils/uuid';
 
 	interface Props {
-		/** Shows why the impact check failed, beside the tab's other errors. */
-		onerror: (message: string) => void;
+		/** Reports an impact-check failure with the caught error and plain fallback copy. */
+		onerror: (error: unknown, fallback: string) => void;
 		/** Omit the inline trigger card when opened via the exported `open()` method. */
 		hideTrigger?: boolean;
 	}
@@ -39,7 +39,7 @@
 			await purgeImpact.mutateAsync();
 			purgeOpen = true;
 		} catch (error) {
-			onerror(error instanceof Error ? error.message : 'Could not inspect original backups.');
+			onerror(error, 'Could not inspect original backups.');
 		}
 	}
 

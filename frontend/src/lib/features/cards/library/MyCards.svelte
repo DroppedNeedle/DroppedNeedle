@@ -10,7 +10,6 @@
 	no code: anyone may make, place and edit their own.
 -->
 <script lang="ts">
-	import { ApiError } from '$lib/api/errors';
 	import { toastStore } from '$lib/stores/toast';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
@@ -124,13 +123,7 @@
 				action: { label: 'Copy to clipboard', run: () => copyFile(card) }
 			});
 		} catch (error) {
-			toastStore.show({
-				message:
-					error instanceof ApiError && error.status < 500
-						? error.message
-						: "Couldn't export the card. Try again.",
-				type: 'error'
-			});
+			toastStore.fromError(error, "Couldn't export the card. Try again.");
 		}
 	}
 

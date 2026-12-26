@@ -17,8 +17,8 @@
 	async function save(enabled: boolean) {
 		try {
 			await setRotation.mutateAsync(enabled);
-		} catch {
-			toastStore.show({ message: "Couldn't change lists on rotation", type: 'error' });
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't change lists on rotation");
 		}
 	}
 </script>

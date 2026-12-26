@@ -4,6 +4,7 @@
 	app-password's secret is shown once, in a dialog; closing it forgets it.
 -->
 <script lang="ts">
+	import { ApiError } from '$lib/api/errors';
 	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import { Copy, Plus, Trash2, TriangleAlert } from 'lucide-svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
@@ -61,11 +62,11 @@
 			revealedName = result.name;
 			newName = '';
 		} catch (err) {
-			const status = (err as { status?: number })?.status;
-			toastStore.show({
+			toastStore.fromError(err, 'Could not create app-password', {
 				message:
-					status === 409 ? 'Limit reached - revoke one first' : 'Could not create app-password',
-				type: 'error'
+					err instanceof ApiError && err.status === 409
+						? 'Limit reached - revoke one first'
+						: undefined
 			});
 		}
 	}
@@ -76,8 +77,8 @@
 		try {
 			await revoke.mutateAsync(target.id);
 			toastStore.show({ message: `Revoked "${target.name}"`, type: 'success' });
-		} catch {
-			toastStore.show({ message: 'Could not revoke app-password', type: 'error' });
+		} catch (err) {
+			toastStore.fromError(err, 'Could not revoke app-password');
 		}
 	}
 
@@ -85,8 +86,8 @@
 		try {
 			await navigator.clipboard.writeText(text);
 			toastStore.show({ message: 'Copied', type: 'success' });
-		} catch {
-			toastStore.show({ message: 'Could not copy', type: 'error' });
+		} catch (err) {
+			toastStore.fromError(err, 'Could not copy');
 		}
 	}
 

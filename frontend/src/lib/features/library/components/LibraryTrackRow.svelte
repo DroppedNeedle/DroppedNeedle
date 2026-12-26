@@ -42,11 +42,8 @@
 				copied = false;
 				copyTimer = null;
 			}, 1800);
-		} catch {
-			toastStore.show({
-				message: "Couldn't copy path to clipboard.",
-				type: 'error'
-			});
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't copy path to clipboard.");
 		}
 	}
 </script>

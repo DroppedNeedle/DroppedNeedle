@@ -2,7 +2,6 @@
 // a playlist, made here and listed in Profile.
 import { createQuery } from '@tanstack/svelte-query';
 import { api } from '$lib/api/client';
-import { ApiError } from '$lib/api/errors';
 import { v3 } from '$lib/api/v3/endpoint';
 import type { components } from '$lib/api/v3/openapi';
 import { authStore } from '$lib/stores/authStore.svelte';
@@ -71,8 +70,8 @@ export async function copyLink(url: string, options?: { silent?: boolean }): Pro
 			toastStore.show({ message: 'Link copied', type: 'success' });
 		}
 		return true;
-	} catch {
-		toastStore.show({ message: "Couldn't copy the link", type: 'error' });
+	} catch (error) {
+		toastStore.fromError(error, "Couldn't copy the link");
 		return false;
 	}
 }
@@ -126,11 +125,7 @@ export function createShareLink() {
 				const made = await make.mutateAsync({ kind, id });
 				ready = { url: shareUrl(made), title: shareTitle(made), expiresAt: made.expires_at };
 			} catch (error) {
-				const refused = error instanceof ApiError && error.status < 500;
-				toastStore.show({
-					message: refused ? error.message : "Couldn't make a share link",
-					type: 'error'
-				});
+				toastStore.fromError(error, "Couldn't make a share link");
 			}
 		}
 	};

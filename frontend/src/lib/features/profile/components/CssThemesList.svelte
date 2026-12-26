@@ -26,6 +26,7 @@
 		createImportCssThemeMutation,
 		createUpdateCssThemeMutation,
 		cssThemeError,
+		cssThemeRefusal,
 		fetchMyCssTheme,
 		type CssThemePackage,
 		type CssThemeSummary,
@@ -147,12 +148,9 @@
 		try {
 			await run();
 		} catch (error) {
-			toastStore.show({
-				message:
-					error instanceof Error && error.message
-						? error.message
-						: 'Could not apply the CSS theme. Try again.',
-				type: 'error'
+			const cause = error instanceof Error && error.cause ? error.cause : error;
+			toastStore.fromError(cause, 'Could not apply the CSS theme. Try again.', {
+				message: cssThemeRefusal(cause)
 			});
 		}
 	}
@@ -175,7 +173,9 @@
 				type: 'success'
 			});
 		} catch (error) {
-			toastStore.show({ message: cssThemeError(error), type: 'error' });
+			toastStore.fromError(error, 'Could not save the CSS theme. Try again.', {
+				message: cssThemeRefusal(error)
+			});
 		}
 	}
 
@@ -213,7 +213,9 @@
 			);
 			toastStore.show({ message: `Exported "${detail.name}".`, type: 'success' });
 		} catch (error) {
-			toastStore.show({ message: cssThemeError(error), type: 'error' });
+			toastStore.fromError(error, 'Could not export the CSS theme. Try again.', {
+				message: cssThemeRefusal(error)
+			});
 		} finally {
 			exportingId = null;
 		}
@@ -234,9 +236,8 @@
 		try {
 			parsed = parseCssThemePackage(await file.text());
 		} catch (error) {
-			toastStore.show({
-				message: error instanceof Error ? error.message : 'That file is not a CSS theme package.',
-				type: 'error'
+			toastStore.fromError(error, 'That file is not a CSS theme package.', {
+				message: error instanceof Error && error.message ? error.message : undefined
 			});
 			return;
 		}

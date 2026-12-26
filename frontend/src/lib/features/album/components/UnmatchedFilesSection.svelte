@@ -2,7 +2,6 @@
 	import { Pause, Play, Trash2, TriangleAlert, X } from 'lucide-svelte';
 
 	import { streamUrlFor } from '$lib/features/player/playback/streamUrl';
-	import { isStaleRevision } from '$lib/api/errors';
 	import { createRemoveLibraryTrackMutation } from '$lib/features/library/queries/LibraryMutations.svelte';
 	import { formatCountdown } from '$lib/features/downloads/queries/downloadStatus';
 	import { toastStore } from '$lib/stores/toast';
@@ -39,11 +38,7 @@
 				onSuccess: () => {
 					toastStore.show({ message: 'File removed', type: 'success' });
 				},
-				onError: (error) =>
-					toastStore.show({
-						message: isStaleRevision(error) ? error.message : "Couldn't remove this file",
-						type: 'error'
-					})
+				onError: (error) => toastStore.fromError(error, "Couldn't remove this file")
 			}
 		);
 	}

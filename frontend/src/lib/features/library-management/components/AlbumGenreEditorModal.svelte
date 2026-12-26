@@ -470,10 +470,7 @@
 				);
 			}
 		} catch (error) {
-			toastStore.show({
-				message: error instanceof Error ? error.message : 'Could not undo genre changes.',
-				type: 'error'
-			});
+			toastStore.fromError(error, 'Could not undo genre changes.');
 		}
 	}
 
@@ -492,10 +489,7 @@
 			mixedUndoOpen = false;
 			mixedUndoTarget = null;
 		} catch (error) {
-			toastStore.show({
-				message: error instanceof Error ? error.message : 'Could not undo genre changes.',
-				type: 'error'
-			});
+			toastStore.fromError(error, 'Could not undo genre changes.');
 		}
 	}
 

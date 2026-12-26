@@ -3,7 +3,6 @@ import { v3 } from '$lib/api/v3/endpoint';
 import { api } from '$lib/api/client';
 import type { components } from '$lib/api/v3/openapi';
 import { authStore } from '$lib/stores/authStore.svelte';
-import { toastStore } from '$lib/stores/toast';
 import { setQueryDataWithPersister } from '$lib/queries/QueryClient';
 import { createAppMutation, yearReviewListensChanged } from '$lib/queries/effects';
 import {
@@ -73,9 +72,7 @@ export const createSetYearListensMutation = () => {
 					client
 				);
 			},
-			onError: () => {
-				toastStore.notify('Could not update your ListenBrainz setting.', 'error');
-			}
+			errorFallback: 'Could not update your ListenBrainz setting.'
 		}),
 		client
 	);

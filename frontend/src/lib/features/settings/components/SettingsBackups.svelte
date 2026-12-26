@@ -83,10 +83,7 @@
 				type: 'success'
 			});
 		} catch (error) {
-			toastStore.show({
-				message: error instanceof Error && error.message ? error.message : 'Backup failed',
-				type: 'error'
-			});
+			toastStore.fromError(error, 'Backup failed');
 		}
 	}
 

@@ -130,11 +130,8 @@
 			await navigator.clipboard.writeText(shareResult.share_code);
 			shareCopied = true;
 			toastStore.show({ message: 'Rule set code copied', type: 'success' });
-		} catch {
-			toastStore.show({
-				message: 'Could not copy automatically. Select the code below instead.',
-				type: 'error'
-			});
+		} catch (error) {
+			toastStore.fromError(error, 'Could not copy automatically. Select the code below instead.');
 		}
 	}
 
