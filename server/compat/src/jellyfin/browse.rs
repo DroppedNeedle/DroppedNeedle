@@ -48,7 +48,14 @@ async fn library_view(
     let library_id = state.ids.to_jf("library", LIBRARY_INTERNAL_ID);
     let (_, album_artists) = state
         .library
-        .artist_page(view, ArtistScope::Album, None, 0, 0)
+        .artist_page(
+            view,
+            ArtistScope::Album,
+            None,
+            false,
+            ItemSort::Catalog,
+            (0, 0),
+        )
         .await?;
     Ok(builders::music_view(
         &library_id,
@@ -350,9 +357,7 @@ pub(super) async fn browse(
         counted,
     };
 
-    if params::wants_favorites(&q) {
-        return favorites_browse(&state, &view, &types, played, paging).await;
-    }
+    let favorites = params::wants_favorites(&q);
 
     // Only artists sit directly in the library view, as in Jellyfin.
     if parent_kind.as_deref() == Some("library")
@@ -363,36 +368,72 @@ pub(super) async fn browse(
     }
 
     if parent_kind.as_deref() == Some("album") {
-        let filter = TrackFilter {
+        let mut filter = TrackFilter {
             album: Some(parent_internal),
+            search: search.clone(),
             played,
+            favorites,
             ..TrackFilter::default()
+        };
+        if !album_artist_ids.is_empty() {
+            let decoded = decode_artists(&state, &album_artist_ids).await?;
+            if decoded.is_empty() {
+                return Ok(nothing(start));
+            }
+            filter.album_artists = decoded;
+        }
+        if !artist_ids.is_empty() {
+            let decoded = decode_artists(&state, &artist_ids).await?;
+            if decoded.is_empty() {
+                return Ok(nothing(start));
+            }
+            filter.artists = decoded;
+        }
+        let sort = if favorites {
+            sort_or(sort_key, sort_desc, ItemSort::Favorited)
+        } else {
+            ItemSort::Disc
         };
         let (tracks, total) = state
             .library
-            .track_page(
-                &view,
-                &filter,
-                ItemSort::Disc,
-                start,
-                capped(limit),
-                counted,
-            )
+            .track_page(&view, &filter, sort, start, capped(limit), counted)
             .await?;
         return Ok(result(build_tracks(&mut b, &tracks), total, start));
     }
 
-    match primary_type(&types) {
+    let kind = if favorites && types.is_empty() {
+        "Audio"
+    } else {
+        primary_type(&types)
+    };
+
+    match kind {
         "MusicArtist" => {
             let size = capped(limit);
+            let default_sort = if favorites {
+                ItemSort::Favorited
+            } else {
+                ItemSort::Catalog
+            };
+            let sort = sort_or(sort_key, sort_desc, default_sort);
             let (artists, total) = state
                 .library
-                .artist_page(&view, ArtistScope::All, search.as_deref(), start, size)
+                .artist_page(
+                    &view,
+                    ArtistScope::All,
+                    search.as_deref(),
+                    favorites,
+                    sort,
+                    (start, size),
+                )
                 .await?;
             let built = build_artists(&mut b, &artists);
             Ok(result(built, counted.then_some(total), start))
         }
         "MusicGenre" => {
+            if favorites {
+                return Ok(nothing(start));
+            }
             let genres = state.library.genres(&view).await?;
             let (genres, total) = page(&genres, start, limit);
             let mut built = Vec::with_capacity(genres.len());
@@ -402,6 +443,9 @@ pub(super) async fn browse(
             Ok(result(built, counted.then_some(total), start))
         }
         "Playlist" => {
+            if favorites {
+                return Ok(nothing(start));
+            }
             let views = state.library.playlists(&view).await?;
             let (views, total) = page(&views, start, limit);
             let mut built = Vec::with_capacity(views.len());
@@ -418,6 +462,7 @@ pub(super) async fn browse(
                 &album_artist_ids,
                 &artist_ids,
                 played,
+                favorites,
                 sort_key,
                 sort_desc,
                 paging,
@@ -433,6 +478,7 @@ pub(super) async fn browse(
                 &artist_ids,
                 &contributing_ids,
                 played,
+                favorites,
                 sort_key,
                 sort_desc,
                 paging,
@@ -440,66 +486,6 @@ pub(super) async fn browse(
             .await
         }
     }
-}
-
-/// Favorite listing for browse: one batch read per
-/// kind, DTOs for the page only. `played` narrows favourite tracks and
-/// albums to the ones that are or are not played for the caller.
-pub(super) async fn favorites_browse(
-    state: &JellyfinState,
-    view: &LibraryView,
-    types: &[String],
-    played: Option<bool>,
-    paging: Paging,
-) -> Result<Response, ApiError> {
-    let Paging {
-        start,
-        limit,
-        counted,
-    } = paging;
-    let mut b = builder(state);
-    let kind = match primary_type(types) {
-        "MusicArtist" => "artist",
-        "MusicAlbum" => "album",
-        _ => "track",
-    };
-    let user_id = view.user_id();
-    let ids = state.library.favorites(user_id, kind).await?;
-    Ok(match kind {
-        "track" => {
-            let mut tracks = state.library.tracks_by_ids(user_id, view, &ids).await?;
-            if let Some(played) = played {
-                tracks.retain(|track| track.played == played);
-            }
-            let (tracks, total) = page(&tracks, start, limit);
-            result(
-                build_tracks(&mut b, &tracks),
-                counted.then_some(total),
-                start,
-            )
-        }
-        "album" => {
-            let mut albums = state.library.albums_by_ids(user_id, view, &ids).await?;
-            if let Some(played) = played {
-                albums.retain(|album| album.played == played);
-            }
-            let (albums, total) = page(&albums, start, limit);
-            result(
-                build_albums(&mut b, &albums),
-                counted.then_some(total),
-                start,
-            )
-        }
-        _ => {
-            let artists = state.library.artists_by_ids(user_id, view, &ids).await?;
-            let (artists, total) = page(&artists, start, limit);
-            result(
-                build_artists(&mut b, &artists),
-                counted.then_some(total),
-                start,
-            )
-        }
-    })
 }
 
 /// Track browse arm.
@@ -511,6 +497,7 @@ pub(super) async fn audio_browse(
     album_artist_ids: &[String],
     artist_ids: &[String],
     played: Option<bool>,
+    favorites: bool,
     sort_key: Option<SortKey>,
     sort_desc: bool,
     paging: Paging,
@@ -521,35 +508,37 @@ pub(super) async fn audio_browse(
         counted,
     } = paging;
     let mut b = builder(state);
-    let sort = sort_or(sort_key, sort_desc, ItemSort::Catalog);
-    let (mut filter, size) = if !album_artist_ids.is_empty() {
-        let album_artists = decode_artists(state, album_artist_ids).await?;
-        if album_artists.is_empty() {
-            return Ok(nothing(start));
-        }
-        let filter = TrackFilter {
-            album_artists,
-            ..TrackFilter::default()
-        };
-        (filter, capped(limit))
-    } else if !artist_ids.is_empty() {
-        let artists = decode_artists(state, artist_ids).await?;
-        if artists.is_empty() {
-            return Ok(nothing(start));
-        }
-        let filter = TrackFilter {
-            artists,
-            ..TrackFilter::default()
-        };
-        (filter, capped(limit))
+    let default_sort = if favorites {
+        ItemSort::Favorited
     } else {
-        let filter = TrackFilter {
-            search: search.map(str::to_owned),
-            ..TrackFilter::default()
-        };
-        (filter, unscoped(limit))
+        ItemSort::Catalog
     };
-    filter.played = played;
+    let sort = sort_or(sort_key, sort_desc, default_sort);
+    let mut filter = TrackFilter {
+        search: search.map(str::to_owned),
+        played,
+        favorites,
+        ..TrackFilter::default()
+    };
+    let size = if !album_artist_ids.is_empty() || !artist_ids.is_empty() {
+        if !album_artist_ids.is_empty() {
+            let album_artists = decode_artists(state, album_artist_ids).await?;
+            if album_artists.is_empty() {
+                return Ok(nothing(start));
+            }
+            filter.album_artists = album_artists;
+        }
+        if !artist_ids.is_empty() {
+            let artists = decode_artists(state, artist_ids).await?;
+            if artists.is_empty() {
+                return Ok(nothing(start));
+            }
+            filter.artists = artists;
+        }
+        capped(limit)
+    } else {
+        unscoped(limit)
+    };
     let (tracks, total) = state
         .library
         .track_page(view, &filter, sort, start, size, counted)
@@ -567,6 +556,7 @@ pub(super) async fn album_browse(
     artist_ids: &[String],
     contributing_ids: &[String],
     played: Option<bool>,
+    favorites: bool,
     sort_key: Option<SortKey>,
     sort_desc: bool,
     paging: Paging,
@@ -577,6 +567,11 @@ pub(super) async fn album_browse(
         counted,
     } = paging;
     let mut b = builder(state);
+    let default_sort = if favorites {
+        ItemSort::Favorited
+    } else {
+        ItemSort::Catalog
+    };
     let (filter, sort, size) = if !contributing_ids.is_empty() {
         let appears_on = decode_artists(state, contributing_ids).await?;
         if appears_on.is_empty() {
@@ -585,9 +580,14 @@ pub(super) async fn album_browse(
         }
         let filter = AlbumFilter {
             appears_on,
+            search: search.map(str::to_owned),
             ..AlbumFilter::default()
         };
-        let newest = ItemSort::By(SortKey::Recent, true);
+        let newest = if favorites {
+            ItemSort::Favorited
+        } else {
+            ItemSort::By(SortKey::Recent, true)
+        };
         (filter, sort_or(sort_key, sort_desc, newest), capped(limit))
     } else if !album_artist_ids.is_empty() || !artist_ids.is_empty() {
         let ids = album_artist_ids
@@ -601,11 +601,12 @@ pub(super) async fn album_browse(
         }
         let filter = AlbumFilter {
             artists,
+            search: search.map(str::to_owned),
             ..AlbumFilter::default()
         };
         (
             filter,
-            sort_or(sort_key, sort_desc, ItemSort::Catalog),
+            sort_or(sort_key, sort_desc, default_sort),
             capped(limit),
         )
     } else {
@@ -615,11 +616,15 @@ pub(super) async fn album_browse(
         };
         (
             filter,
-            sort_or(sort_key, sort_desc, ItemSort::Catalog),
+            sort_or(sort_key, sort_desc, default_sort),
             unscoped(limit),
         )
     };
-    let filter = AlbumFilter { played, ..filter };
+    let filter = AlbumFilter {
+        played,
+        favorites,
+        ..filter
+    };
     let (albums, total) = state
         .library
         .album_page(view, &filter, sort, start, size, counted)
@@ -689,14 +694,23 @@ pub(super) async fn artists_scoped(
     let start = params::qint(&q, "StartIndex", 0).max(0) as usize;
     let limit = params::qint(&q, "Limit", 100).max(0) as usize;
     let size = capped(limit);
+    let favorites = params::wants_favorites(&q);
+    let (sort_key, sort_desc) = params::browse_sort(&q);
+    let default_sort = if favorites {
+        ItemSort::Favorited
+    } else {
+        ItemSort::Catalog
+    };
+    let sort = sort_or(sort_key, sort_desc, default_sort);
     let (artists, total) = state
         .library
         .artist_page(
             &authed.principal.view(),
             scope,
             q.get("SearchTerm"),
-            start,
-            size,
+            favorites,
+            sort,
+            (start, size),
         )
         .await?;
     let mut b = builder(&state);

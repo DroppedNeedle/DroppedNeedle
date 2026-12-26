@@ -1624,19 +1624,31 @@ async fn stop_reports_record_how_each_playback_ended() {
         .as_str()
         .expect("song id")
         .to_owned();
-    let stop = |ignore: bool| {
+    let stop = |position_ms: i64, ignore: bool| {
         format!(
-            "reportPlayback?mediaId={airbag}&mediaType=song&positionMs=0&state=stopped\
+            "reportPlayback?mediaId={airbag}&mediaType=song&positionMs={position_ms}&state=stopped\
              &ignoreScrobble={ignore}"
         )
     };
-    ask(stop(true)).await;
+    // Subsonic scrobble never writes a playback event; reportPlayback always
+    // records how the playback ended, counting a play only when !ignoreScrobble
+    // and the native threshold is reached.
     ask(format!("scrobble?id={airbag}&submission=true")).await;
-    assert_eq!(playback_events(&rig).len(), 5, "neither records an event");
-    ask(stop(false)).await;
+    assert_eq!(playback_events(&rig).len(), 5, "scrobble records no event");
+    ask(stop(0, true)).await;
     assert_eq!(
         playback_events(&rig)[5],
-        event("Airbag", "subsonic", 0, "stopped", true)
+        event("Airbag", "subsonic", 0, "stopped", false)
+    );
+    ask(stop(0, false)).await;
+    assert_eq!(
+        playback_events(&rig)[6],
+        event("Airbag", "subsonic", 0, "stopped", false)
+    );
+    ask(stop(170_000, false)).await;
+    assert_eq!(
+        playback_events(&rig)[7],
+        event("Airbag", "subsonic", 170_000, "finished", true)
     );
     rig.stop().await;
 }
@@ -2789,4 +2801,537 @@ async fn multi_album_artist_ownership_and_credits_in_jellyfin() {
     }
 
     rig.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn started_bounded_start_time_and_favorites_filters_and_hls_head() {
+    let rig = CompatApp::transcoding("jf-favorites-hls-head").await;
+    let auth = finamp(&rig.secret);
+    let user = rig.user_id.clone();
+
+    let airbag = track_id(&rig, &auth, "Airbag").await;
+    let one = track_id(&rig, &auth, "One").await;
+    let ok_computer = album_id(&rig, &auth, "OK Computer").await;
+    let radiohead = artist_id(&rig, &auth, "Radiohead").await;
+
+    // 1. HEAD on Jellyfin HLS segment main.ts must answer 200 without spawning ffmpeg.
+    let hls_head = send(
+        &rig,
+        "HEAD",
+        &format!("/jellyfin/Audio/{airbag}/main.ts?AudioCodec=mp3&MaxStreamingBitrate=128000"),
+        Some(&auth),
+        None,
+    )
+    .await;
+    assert_eq!(
+        hls_head.status,
+        StatusCode::OK,
+        "HEAD on Jellyfin HLS main.ts must succeed: {:?}",
+        hls_head.headers
+    );
+    assert!(hls_head.body.is_empty());
+    assert_eq!(hls_head.header("accept-ranges"), "none");
+    assert!(
+        hls_head.headers.get("content-length").is_none(),
+        "HLS transcode HEAD must omit Content-Length: {:?}",
+        hls_head.headers
+    );
+    assert!(
+        rig.ffmpeg_runs("airbag").is_empty(),
+        "HEAD on main.ts must not spawn ffmpeg"
+    );
+
+    // 2. Favorite Airbag, One, OK Computer, and Radiohead, then test combined filters.
+    for id in [&airbag, &one, &ok_computer, &radiohead] {
+        let starred = send(
+            &rig,
+            "POST",
+            &format!("/jellyfin/Users/{user}/FavoriteItems/{id}"),
+            Some(&auth),
+            None,
+        )
+        .await;
+        assert_eq!(starred.status, StatusCode::OK, "star {id}");
+    }
+
+    let names = |body: &Value| -> Vec<String> {
+        body["Items"]
+            .as_array()
+            .expect("Items")
+            .iter()
+            .map(|i| i["Name"].as_str().expect("Name").to_owned())
+            .collect()
+    };
+
+    let by_artist = json(
+        &rig,
+        &format!("/jellyfin/Items?IncludeItemTypes=Audio&IsFavorite=true&ArtistIds={radiohead}"),
+        &auth,
+    )
+    .await;
+    assert_eq!(by_artist["TotalRecordCount"], 1, "{by_artist}");
+    assert_eq!(names(&by_artist), vec!["Airbag"]);
+
+    let by_search = json(
+        &rig,
+        "/jellyfin/Items?IncludeItemTypes=Audio&IsFavorite=true&SearchTerm=One",
+        &auth,
+    )
+    .await;
+    assert_eq!(by_search["TotalRecordCount"], 1, "{by_search}");
+    assert_eq!(names(&by_search), vec!["One"]);
+
+    let by_parent = json(
+        &rig,
+        &format!("/jellyfin/Items?IncludeItemTypes=Audio&IsFavorite=true&ParentId={ok_computer}"),
+        &auth,
+    )
+    .await;
+    assert_eq!(by_parent["TotalRecordCount"], 1, "{by_parent}");
+    assert_eq!(names(&by_parent), vec!["Airbag"]);
+
+    let sorted_asc = json(
+        &rig,
+        "/jellyfin/Items?IncludeItemTypes=Audio&IsFavorite=true&SortBy=SortName&SortOrder=Ascending",
+        &auth,
+    )
+    .await;
+    assert_eq!(names(&sorted_asc), vec!["Airbag", "One"]);
+
+    let sorted_desc = json(
+        &rig,
+        "/jellyfin/Items?IncludeItemTypes=Audio&IsFavorite=true&SortBy=SortName&SortOrder=Descending",
+        &auth,
+    )
+    .await;
+    assert_eq!(names(&sorted_desc), vec!["One", "Airbag"]);
+
+    let fav_artists_items = json(
+        &rig,
+        "/jellyfin/Items?IncludeItemTypes=MusicArtist&IsFavorite=true",
+        &auth,
+    )
+    .await;
+    assert_eq!(
+        fav_artists_items["TotalRecordCount"], 1,
+        "{fav_artists_items}"
+    );
+    assert_eq!(names(&fav_artists_items), vec!["Radiohead"]);
+
+    let fav_artists = json(&rig, "/jellyfin/Artists?IsFavorite=true", &auth).await;
+    assert_eq!(fav_artists["TotalRecordCount"], 1, "{fav_artists}");
+    assert_eq!(names(&fav_artists), vec!["Radiohead"]);
+
+    let fav_album_artists = json(
+        &rig,
+        "/jellyfin/Artists/AlbumArtists?IsFavorite=true",
+        &auth,
+    )
+    .await;
+    assert_eq!(
+        fav_album_artists["TotalRecordCount"], 1,
+        "{fav_album_artists}"
+    );
+    assert_eq!(names(&fav_album_artists), vec!["Radiohead"]);
+
+    let fav_genres = json(
+        &rig,
+        "/jellyfin/Items?IncludeItemTypes=MusicGenre&IsFavorite=true",
+        &auth,
+    )
+    .await;
+    assert_eq!(fav_genres["TotalRecordCount"], 0, "{fav_genres}");
+
+    // Favorite MusicAlbum + ArtistIds / SearchTerm filters.
+    let fav_albums = json(
+        &rig,
+        "/jellyfin/Items?IncludeItemTypes=MusicAlbum&IsFavorite=true",
+        &auth,
+    )
+    .await;
+    assert_eq!(fav_albums["TotalRecordCount"], 1, "{fav_albums}");
+    assert_eq!(names(&fav_albums), vec!["OK Computer"]);
+
+    let fav_albums_by_artist = json(
+        &rig,
+        &format!(
+            "/jellyfin/Items?IncludeItemTypes=MusicAlbum&IsFavorite=true&ArtistIds={radiohead}"
+        ),
+        &auth,
+    )
+    .await;
+    assert_eq!(
+        fav_albums_by_artist["TotalRecordCount"], 1,
+        "{fav_albums_by_artist}"
+    );
+    assert_eq!(names(&fav_albums_by_artist), vec!["OK Computer"]);
+
+    let fav_albums_search = json(
+        &rig,
+        "/jellyfin/Items?IncludeItemTypes=MusicAlbum&IsFavorite=true&SearchTerm=Computer",
+        &auth,
+    )
+    .await;
+    assert_eq!(
+        fav_albums_search["TotalRecordCount"], 1,
+        "{fav_albums_search}"
+    );
+    assert_eq!(names(&fav_albums_search), vec!["OK Computer"]);
+
+    let fav_albums_miss = json(
+        &rig,
+        "/jellyfin/Items?IncludeItemTypes=MusicAlbum&IsFavorite=true&SearchTerm=NoMatch",
+        &auth,
+    )
+    .await;
+    assert_eq!(fav_albums_miss["TotalRecordCount"], 0, "{fav_albums_miss}");
+
+    // Combined Filters=IsFavorite,IsPlayed and Filters=IsFavorite,IsUnplayed on tracks and albums.
+    let marked_airbag = send(
+        &rig,
+        "POST",
+        &format!("/jellyfin/Users/{user}/PlayedItems/{airbag}"),
+        Some(&auth),
+        None,
+    )
+    .await;
+    assert_eq!(marked_airbag.status, StatusCode::OK);
+
+    let fav_played = json(
+        &rig,
+        "/jellyfin/Items?IncludeItemTypes=Audio&Filters=IsFavorite,IsPlayed",
+        &auth,
+    )
+    .await;
+    assert_eq!(fav_played["TotalRecordCount"], 1, "{fav_played}");
+    assert_eq!(names(&fav_played), vec!["Airbag"]);
+
+    let fav_unplayed = json(
+        &rig,
+        "/jellyfin/Items?IncludeItemTypes=Audio&Filters=IsFavorite,IsUnplayed",
+        &auth,
+    )
+    .await;
+    assert_eq!(fav_unplayed["TotalRecordCount"], 1, "{fav_unplayed}");
+    assert_eq!(names(&fav_unplayed), vec!["One"]);
+
+    let marked_album = send(
+        &rig,
+        "POST",
+        &format!("/jellyfin/Users/{user}/PlayedItems/{ok_computer}"),
+        Some(&auth),
+        None,
+    )
+    .await;
+    assert_eq!(marked_album.status, StatusCode::OK);
+
+    let fav_albums_played = json(
+        &rig,
+        "/jellyfin/Items?IncludeItemTypes=MusicAlbum&Filters=IsFavorite,IsPlayed",
+        &auth,
+    )
+    .await;
+    assert_eq!(
+        fav_albums_played["TotalRecordCount"], 1,
+        "{fav_albums_played}"
+    );
+    assert_eq!(names(&fav_albums_played), vec!["OK Computer"]);
+
+    let fav_albums_unplayed = json(
+        &rig,
+        "/jellyfin/Items?IncludeItemTypes=MusicAlbum&Filters=IsFavorite,IsUnplayed",
+        &auth,
+    )
+    .await;
+    assert_eq!(
+        fav_albums_unplayed["TotalRecordCount"], 0,
+        "{fav_albums_unplayed}"
+    );
+
+    // 3. Direct Jellyfin stream carries private, no-cache and honors If-None-Match -> 304.
+    let stream_uri = format!("/jellyfin/Audio/{airbag}/stream?static=true");
+    let first = get(&rig, &stream_uri, Some(&auth)).await;
+    assert_eq!(first.status, StatusCode::OK);
+    assert_eq!(first.header("cache-control"), "private, no-cache");
+    let etag = first.header("etag").to_owned();
+    assert!(!etag.is_empty(), "direct stream must carry ETag");
+    let revalidated = raw(
+        &rig,
+        "GET",
+        &stream_uri,
+        vec![("if-none-match", etag.as_str())],
+        Some(&auth),
+        None,
+    )
+    .await;
+    assert_eq!(revalidated.status, StatusCode::NOT_MODIFIED);
+    assert!(revalidated.body.is_empty());
+    assert!(revalidated.headers.get("content-length").is_none());
+
+    rig.stop().await;
+
+    // 4. Jellyfin playing_stopped attributes plays to /Sessions/Playing start time
+    //    (not stop time) and pops started entries on Failed=true and <90% stops.
+    {
+        use std::net::SocketAddr;
+        use std::sync::Arc;
+
+        use axum::body::Body;
+        use axum::extract::ConnectInfo;
+        use droppedneedle_auth::users::roles::Role;
+        use droppedneedle_compat::CompatSetup;
+        use droppedneedle_compat::setup::CompatDeps;
+        use droppedneedle_kernel::db::{DbConfig, open_runtime};
+        use droppedneedle_kernel::runtime_config::sections::ConnectApps;
+        use droppedneedle_kernel::test_support::ManualClock;
+        use tower::ServiceExt as _;
+
+        use crate::common::probe::Probe as _;
+
+        const SECRET: &str = "start-time-secret";
+        let dir = crate::common::ScratchDir::new("jf-start-time");
+        let db_path = dir.join("app.db");
+        crate::common::migrated_db(&db_path);
+        let clock = Arc::new(ManualClock::at(1_700_000_000_000));
+        let runtime = open_runtime(&DbConfig::new(&db_path, clock.clone()))
+            .await
+            .expect("runtime opens");
+        let platform = crate::common::TestPlatform::on(runtime.db(), &dir)
+            .clock(clock.clone())
+            .build()
+            .await;
+        let auth_rig = crate::common::auth::AuthRig::on(&platform);
+        let u = auth_rig.seed_user("alice", Role::User).await;
+        auth_rig.seed_app_password(&u.id, SECRET).await;
+        runtime.exec(
+            "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) \
+             VALUES ('artist-s', 'Radiohead', 'radiohead', 'group', 0, 0)",
+            [],
+        );
+        runtime.exec(
+            "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+             album_artist_id, grouping_source, created_at, updated_at) \
+             VALUES ('album-s', 'root-s', 'group-s', 'OK Computer', 'ok computer', \
+             'artist-s', 'manual', 0, 0)",
+            [],
+        );
+        runtime.exec(
+            "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+             path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+             artist_name, artist_name_folded, album_title, album_title_folded, duration_seconds, \
+             file_format, availability, ingest_source, imported_at, membership_source) \
+             VALUES ('track-s', 'album-s', 'root-s', '/tmp/airbag.flac', 'airbag.flac', 'h1', \
+             1000, 0, 's', 'Airbag', 'airbag', 'Radiohead', 'radiohead', 'OK Computer', \
+             'ok computer', 180.0, 'flac', 'indexed', 'scan', 0, 'manual')",
+            [],
+        );
+        let (library, _) = crate::common::library::library_at(&platform);
+        let playback = crate::common::playback_store(&platform);
+        let collections = crate::common::bundles::collections_at(&platform);
+        let catalog_setup = crate::common::bundles::catalog_setup_at(
+            &platform,
+            auth_rig.deps.clone(),
+            crate::common::catalog_inputs(&platform),
+            &library,
+            collections.wired(),
+            None,
+            playback.clone(),
+        );
+        let acquire = crate::common::bundles::acquire_at(
+            &platform,
+            auth_rig.deps.clone(),
+            &library,
+            &collections.stores,
+        );
+        let media = crate::common::bundles::media_at(
+            &platform,
+            auth_rig.deps.clone(),
+            &library,
+            &catalog_setup,
+            &acquire,
+            playback,
+        );
+        platform
+            .settings
+            .save_blocking(ConnectApps {
+                jellyfin_enabled: true,
+                ..ConnectApps::default()
+            })
+            .expect("connect apps save");
+        let deps = CompatDeps::over_reads(
+            &platform,
+            auth_rig.deps.clone(),
+            media.playback.clone(),
+            media.stream.engine.clone(),
+            library.scans.clone(),
+            &catalog_setup,
+            library.sound.clone(),
+        );
+        let compat = CompatSetup::build(deps);
+        compat
+            .jellyfin_ids()
+            .fill()
+            .pass()
+            .await
+            .expect("jellyfin ids fill");
+        let router = compat.router();
+        let jf_auth = finamp(SECRET);
+
+        let call_jf = |method: &'static str, uri: &'static str, body: Option<Value>| {
+            let router = router.clone();
+            let jf_auth = jf_auth.clone();
+            async move {
+                let mut builder = axum::http::Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header("authorization", jf_auth);
+                let req_body = match body {
+                    Some(payload) => {
+                        builder = builder.header("content-type", "application/json");
+                        Body::from(payload.to_string())
+                    }
+                    None => Body::empty(),
+                };
+                let mut req = builder.body(req_body).expect("request builds");
+                req.extensions_mut()
+                    .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40_000))));
+                let resp = router.oneshot(req).await.expect("response");
+                let status = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+                    .await
+                    .expect("body reads");
+                (status, bytes)
+            }
+        };
+
+        let (status, items_bytes) =
+            call_jf("GET", "/jellyfin/Items?IncludeItemTypes=Audio", None).await;
+        assert_eq!(status, StatusCode::OK);
+        let items: Value = serde_json::from_slice(&items_bytes).expect("items json");
+        let jf_track_id = items["Items"][0]["Id"]
+            .as_str()
+            .expect("track id")
+            .to_owned();
+
+        let played_at_rows = || -> Vec<i64> {
+            let conn = rusqlite::Connection::open(&db_path).expect("db opens");
+            let mut stmt = conn
+                .prepare("SELECT played_at FROM library_play_history ORDER BY rowid ASC")
+                .expect("prepare");
+            stmt.query_map([], |row| row.get::<_, i64>(0))
+                .expect("query")
+                .collect::<Result<Vec<_>, _>>()
+                .expect("rows")
+        };
+
+        // 4a. Start at T=1_700_000_000, stop 175s later at >90%: played_at must be start time.
+        let (s, _) = call_jf(
+            "POST",
+            "/jellyfin/Sessions/Playing",
+            Some(json!({"ItemId": jf_track_id, "PlaySessionId": "ps-start"})),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        clock.advance(175_000);
+        let (s, _) = call_jf(
+            "POST",
+            "/jellyfin/Sessions/Playing/Stopped",
+            Some(json!({
+                "ItemId": jf_track_id,
+                "PlaySessionId": "ps-start",
+                "PositionTicks": 1_750_000_000_i64,
+                "RunTimeTicks": 1_800_000_000_i64,
+            })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        assert_eq!(
+            played_at_rows(),
+            vec![1_700_000_000_000],
+            "completed stop must attribute played_at to /Sessions/Playing start time"
+        );
+
+        // 4b. Failed=true stop pops started entry so a later stop does not inherit stale start time.
+        clock.set(1_700_000_500_000);
+        let (s, _) = call_jf(
+            "POST",
+            "/jellyfin/Sessions/Playing",
+            Some(json!({"ItemId": jf_track_id, "PlaySessionId": "ps-fail"})),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        clock.advance(50_000);
+        let (s, _) = call_jf(
+            "POST",
+            "/jellyfin/Sessions/Playing/Stopped",
+            Some(json!({
+                "ItemId": jf_track_id,
+                "PlaySessionId": "ps-fail",
+                "Failed": true,
+            })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        assert_eq!(played_at_rows().len(), 1, "failed stop must not scrobble");
+        clock.set(1_700_004_500_000);
+        let (s, _) = call_jf(
+            "POST",
+            "/jellyfin/Sessions/Playing/Stopped",
+            Some(json!({
+                "ItemId": jf_track_id,
+                "PlaySessionId": "ps-fail",
+                "PositionTicks": 1_750_000_000_i64,
+                "RunTimeTicks": 1_800_000_000_i64,
+            })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        assert_eq!(
+            played_at_rows(),
+            vec![1_700_000_000_000, 1_700_004_500_000],
+            "Failed=true stop must have popped ps-fail so later stop uses current time"
+        );
+
+        // 4c. <90% stop pops started entry so a later stop does not inherit stale start time.
+        clock.set(1_700_009_000_000);
+        let (s, _) = call_jf(
+            "POST",
+            "/jellyfin/Sessions/Playing",
+            Some(json!({"ItemId": jf_track_id, "PlaySessionId": "ps-short"})),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        clock.advance(30_000);
+        let (s, _) = call_jf(
+            "POST",
+            "/jellyfin/Sessions/Playing/Stopped",
+            Some(json!({
+                "ItemId": jf_track_id,
+                "PlaySessionId": "ps-short",
+                "PositionTicks": 300_000_000_i64,
+                "RunTimeTicks": 1_800_000_000_i64,
+            })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        assert_eq!(played_at_rows().len(), 2, "<90% stop must not scrobble");
+        clock.set(1_700_009_200_000);
+        let (s, _) = call_jf(
+            "POST",
+            "/jellyfin/Sessions/Playing/Stopped",
+            Some(json!({
+                "ItemId": jf_track_id,
+                "PlaySessionId": "ps-short",
+                "PositionTicks": 1_750_000_000_i64,
+                "RunTimeTicks": 1_800_000_000_i64,
+            })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        assert_eq!(
+            played_at_rows(),
+            vec![1_700_000_000_000, 1_700_004_500_000, 1_700_009_200_000],
+            "<90% stop must have popped ps-short so later stop uses current time"
+        );
+    }
 }

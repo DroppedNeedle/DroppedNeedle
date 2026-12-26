@@ -26,6 +26,7 @@ pub mod lookups;
 pub mod models;
 mod play_totals;
 pub mod player;
+pub mod player_favorites;
 pub mod rules;
 pub mod services;
 pub(crate) mod sql;

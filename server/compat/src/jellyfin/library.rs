@@ -15,7 +15,6 @@
 use std::collections::HashMap;
 
 use super::ids::{IdKind, IdsError, JellyfinIds};
-use crate::jellyfin::params::SortKey;
 use crate::jellyfin::views::{
     AlbumFilter, AlbumView, ArtistScope, ArtistView, CoverBytes, GenreView, ItemSort, ItemView,
     LyricsView, PlaylistDetail, PlaylistEntry, PlaylistView, ReadFailed, TrackFilter, TrackView,
@@ -26,9 +25,7 @@ use crate::subsonic::views::song_path;
 use droppedneedle_catalog::collections::service::Visible;
 use droppedneedle_catalog::collections::smart_playlists::app::AppSmartPlaylist;
 use droppedneedle_catalog::collections::store::play_marks::MarkScope;
-use droppedneedle_catalog::local::player::{
-    AlbumOrder, AlbumQuery, OrderKey, PlayerAlbum, PlayerTrack, TrackOrder, TrackQuery,
-};
+use droppedneedle_catalog::local::player::{AlbumQuery, PlayerAlbum, PlayerTrack, TrackQuery};
 use droppedneedle_catalog::local::store::LocalCatalog;
 use droppedneedle_catalog::local::stores::{ArtistRecord, ArtistScope as CatalogScope};
 use droppedneedle_catalog::local::view::LibraryView;
@@ -411,46 +408,6 @@ impl JellyfinLibrary {
     }
 }
 
-/// The catalog order for a Jellyfin page order.
-fn order_key(key: SortKey) -> Option<OrderKey> {
-    match key {
-        SortKey::Recent => Some(OrderKey::Added),
-        SortKey::Title => Some(OrderKey::Title),
-        SortKey::Year | SortKey::PremiereDate => Some(OrderKey::Year),
-        SortKey::DatePlayed => Some(OrderKey::LastPlayed),
-        SortKey::PlayCount => Some(OrderKey::PlayCount),
-        SortKey::Random => None,
-    }
-}
-
-/// Random sorts page through one shuffle per caller (`seed` is drawn at
-/// start index 0), so `StartIndex` paging never repeats or skips an item.
-fn track_order(sort: ItemSort, seed: impl FnOnce() -> u32) -> TrackOrder {
-    match sort {
-        ItemSort::Catalog => TrackOrder::Title,
-        ItemSort::Disc => TrackOrder::Disc,
-        ItemSort::By(key, descending) => match order_key(key) {
-            Some(key) => TrackOrder::By(key, descending),
-            None => TrackOrder::Shuffle(seed()),
-        },
-    }
-}
-
-fn album_order(sort: ItemSort, seed: impl FnOnce() -> u32) -> AlbumOrder {
-    match sort {
-        ItemSort::Catalog | ItemSort::Disc => AlbumOrder::Title,
-        ItemSort::By(key, descending) => match order_key(key) {
-            Some(key) => AlbumOrder::By(key, descending),
-            None => AlbumOrder::Shuffle(seed()),
-        },
-    }
-}
-
-/// The caller, when the order reads their play history.
-fn history_user(sort: ItemSort, user_id: &str) -> Option<String> {
-    matches!(sort, ItemSort::By(key, _) if key.is_history()).then(|| user_id.to_owned())
-}
-
 fn to_u64(value: usize) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
 }
@@ -497,13 +454,12 @@ impl JellyfinLibrary {
             listener: filter
                 .played
                 .map(|_| user_id.to_owned())
-                .or_else(|| history_user(sort, user_id)),
+                .or_else(|| sort.history_user(user_id)),
             played: filter.played,
+            favorites_of: filter.favorites.then(|| user_id.to_owned()),
             ..TrackQuery::default()
         };
-        let order = track_order(sort, || {
-            self.library.track_shuffle(user_id, &query, to_u64(start))
-        });
+        let order = sort.track_order(|| self.library.track_shuffle(user_id, &query, to_u64(start)));
         let (limit, offset) = (to_u64(limit), to_u64(start));
         let (tracks, total) = if counted {
             let (tracks, total) = self
@@ -581,13 +537,12 @@ impl JellyfinLibrary {
             listener: filter
                 .played
                 .map(|_| user_id.to_owned())
-                .or_else(|| history_user(sort, user_id)),
+                .or_else(|| sort.history_user(user_id)),
             played: filter.played,
+            favorites_of: filter.favorites.then(|| user_id.to_owned()),
             ..AlbumQuery::default()
         };
-        let order = album_order(sort, || {
-            self.library.album_shuffle(user_id, &query, to_u64(start))
-        });
+        let order = sort.album_order(|| self.library.album_shuffle(user_id, &query, to_u64(start)));
         let (limit, offset) = (to_u64(limit), to_u64(start));
         let (albums, total) = if counted {
             let (albums, total) = self
@@ -633,24 +588,46 @@ impl JellyfinLibrary {
             .pop())
     }
 
-    /// One page of the artists the caller's library keeps in name order,
-    /// optionally name-filtered.
+    /// One page of artists the caller's library keeps, optionally restricted to
+    /// favorites, name-filtered, and ordered.
     pub async fn artist_page(
         &self,
         view: &LibraryView,
         scope: ArtistScope,
         search: Option<&str>,
-        start: usize,
-        limit: usize,
+        favorites: bool,
+        sort: ItemSort,
+        page: (usize, usize),
     ) -> Result<(Vec<ArtistView>, usize), ReadFailed> {
+        let (start, limit) = page;
         let scope = match scope {
             ArtistScope::All => CatalogScope::WithMusic,
             ArtistScope::Album => CatalogScope::AlbumArtists,
         };
-        let (artists, total) = self
-            .library
-            .artist_page(view, scope, search, to_u64(limit), to_u64(start))
-            .await?;
+        let (artists, total) = if favorites {
+            let query = droppedneedle_catalog::local::player_favorites::FavoriteArtistQuery {
+                scope,
+                search,
+                order: sort.favorite_artist_order(|| {
+                    self.library.artist_shuffle(
+                        view.user_id(),
+                        &format!("{scope:?}:{search:?}"),
+                        to_u64(start),
+                    )
+                }),
+            };
+            let (rows, total) = self
+                .library
+                .catalog
+                .favorite_player_artists(view, query, to_u64(limit), to_u64(start), true)
+                .await
+                .map_err(CompatError::from)?;
+            (rows, total.unwrap_or(0))
+        } else {
+            self.library
+                .artist_page(view, scope, search, to_u64(limit), to_u64(start))
+                .await?
+        };
         let views = artists.into_iter().map(artist_view).collect();
         Ok((
             self.overlay_artists(view.user_id(), views).await?,
@@ -893,17 +870,6 @@ impl JellyfinLibrary {
             .library
             .move_entry(user_id, playlist_id, entry_id, index)
             .await?)
-    }
-
-    /// Favorited internal ids of one kind for one caller.
-    pub async fn favorites(&self, user_id: &str, kind: &str) -> Result<Vec<String>, ReadFailed> {
-        Ok(self
-            .library
-            .favorite_ids(user_id, kind)
-            .await?
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect())
     }
 
     pub async fn set_favorite(

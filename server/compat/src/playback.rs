@@ -16,7 +16,7 @@
 //! report: unknown files resolve to nothing and service errors map to the
 //! caller's store error (code 0 on Subsonic).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use crate::subsonic::records::NowPlayingRow;
@@ -39,6 +39,13 @@ use droppedneedle_media::playback::rules::{
 /// The longest a Subsonic report holds presence for: past it a listener
 /// that never said `stopped` is gone.
 pub const MAX_PRESENCE_HOLD_SECS: i64 = 2 * 60 * 60;
+
+/// How long an unclosed Jellyfin playback start timestamp is kept before it
+/// expires and stops being attributed to a later stop report.
+pub const STARTED_TTL_SECS: i64 = 6 * 3_600;
+
+/// Maximum number of active Jellyfin start timestamps held in memory.
+pub const STARTED_MAX_ENTRIES: usize = 2_048;
 
 /// Which protocol a report came in on. They report differently, so presence
 /// and the scrobble services' now-playing follow each one's rhythm.
@@ -91,7 +98,7 @@ struct Forwarded {
 #[derive(Clone)]
 pub struct CompatPlayback {
     deps: PlaybackDeps,
-    started: Arc<Mutex<HashSet<(String, String)>>>,
+    started: Arc<Mutex<HashMap<(String, String), i64>>>,
     /// Per user, the last track a Subsonic report forwarded as now playing.
     forwarded: Arc<Mutex<HashMap<String, Forwarded>>>,
 }
@@ -101,7 +108,7 @@ impl CompatPlayback {
     pub fn new(deps: PlaybackDeps) -> Self {
         Self {
             deps,
-            started: Arc::new(Mutex::new(HashSet::new())),
+            started: Arc::new(Mutex::new(HashMap::new())),
             forwarded: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -266,6 +273,15 @@ impl CompatPlayback {
                 saved: false,
             };
         };
+        self.record_play_for_track(&track, user_id, played_at)
+    }
+
+    fn record_play_for_track(
+        &self,
+        track: &TrackInfo,
+        user_id: &str,
+        played_at: Option<f64>,
+    ) -> RecordedPlay {
         let now = self.deps.clock.now_unix();
         let timestamp = played_at.map(|at| at as i64).unwrap_or(now);
         let answer = submit_track_scrobble(
@@ -273,14 +289,14 @@ impl CompatPlayback {
             user_id,
             &track.track_id,
             &ScrobbleSubmitRequest {
-                track_name: track.title,
-                artist_name: track.artist_name,
+                track_name: track.title.clone(),
+                artist_name: track.artist_name.clone(),
                 timestamp,
                 sent_at_ms: None,
-                album_name: Some(track.album_title).filter(|name| !name.is_empty()),
+                album_name: (!track.album_title.is_empty()).then(|| track.album_title.clone()),
                 duration_ms: Some(track.duration_ms).filter(|duration| *duration > 0),
-                mbid: track.recording_mbid,
-                release_group_mbid: track.rg_mbid,
+                mbid: track.recording_mbid.clone(),
+                release_group_mbid: track.rg_mbid.clone(),
                 source: Some("local".to_owned()),
                 track_id: None,
             },
@@ -293,8 +309,9 @@ impl CompatPlayback {
 
     /// Subsonic playback report: starting sets presence without a position,
     /// playing and paused set it with the reported position, stopped drops
-    /// it and, unless ignored, scrobbles and records how the playback
-    /// ended.
+    /// it, scrobbles only when `!ignore_scrobble` and the reported position
+    /// meets the native play threshold, and always records how the playback
+    /// ended for a known track.
     pub fn report_playback(
         &self,
         file_id: &str,
@@ -309,18 +326,27 @@ impl CompatPlayback {
             if let Ok(mut forwarded) = self.forwarded.lock() {
                 forwarded.remove(user_id);
             }
-            if ignore_scrobble {
+            let Some(track) = self.deps.store.get_track(file_id) else {
                 return true;
-            }
-            let played = self.record_play(file_id, user_id, None);
-            self.playback_ended(
-                file_id,
+            };
+            let duration_ms = Some(track.duration_ms).filter(|duration| *duration > 0);
+            let reached = should_scrobble_native(Some(position_ms), duration_ms);
+            let played = if !ignore_scrobble && reached {
+                self.record_play_for_track(&track, user_id, None)
+            } else {
+                RecordedPlay {
+                    taken: true,
+                    saved: false,
+                }
+            };
+            self.playback_ended_for_track(
+                track,
                 user_id,
                 AppStop {
                     client: PlayClient::Subsonic,
                     position_ms: Some(position_ms),
                     failed: false,
-                    reached_end: None,
+                    reached_end: Some(reached),
                     counted: played.saved,
                 },
             );
@@ -348,6 +374,10 @@ impl CompatPlayback {
         let Some(track) = self.deps.store.get_track(file_id) else {
             return;
         };
+        self.playback_ended_for_track(track, user_id, stop);
+    }
+
+    fn playback_ended_for_track(&self, track: TrackInfo, user_id: &str, stop: AppStop) {
         let duration_ms = Some(track.duration_ms).filter(|duration| *duration > 0);
         let reached_end = stop
             .reached_end
@@ -415,19 +445,97 @@ impl CompatPlayback {
     }
 
     /// Note that the caller started the play keyed `key` (a Jellyfin
-    /// session or item id).
+    /// session or item id), recording the earliest start timestamp within
+    /// [`STARTED_TTL_SECS`] while bounding the map to [`STARTED_MAX_ENTRIES`].
     pub fn mark_started(&self, user_id: &str, key: &str) {
+        let now = self.deps.clock.now_unix();
         if let Ok(mut started) = self.started.lock() {
-            started.insert((user_id.to_owned(), key.to_owned()));
+            mark_started_at(&mut started, user_id, key, now);
         }
     }
 
-    /// Forget the play keyed `key`; `Some` when it was started.
-    pub fn pop_started(&self, user_id: &str, key: &str) -> Option<String> {
-        self.started.lock().ok().and_then(|mut started| {
-            started
-                .remove(&(user_id.to_owned(), key.to_owned()))
-                .then(|| "started".to_owned())
-        })
+    /// Forget the play keyed `key`, returning its start unix timestamp when
+    /// it was recorded and has not exceeded [`STARTED_TTL_SECS`].
+    pub fn pop_started(&self, user_id: &str, key: &str) -> Option<i64> {
+        let now = self.deps.clock.now_unix();
+        self.started
+            .lock()
+            .ok()
+            .and_then(|mut started| pop_started_at(&mut started, user_id, key, now))
+    }
+}
+
+fn mark_started_at(
+    started: &mut HashMap<(String, String), i64>,
+    user_id: &str,
+    key: &str,
+    now: i64,
+) {
+    started.retain(|_, at| now.saturating_sub(*at) <= STARTED_TTL_SECS);
+    let entry_key = (user_id.to_owned(), key.to_owned());
+    if !started.contains_key(&entry_key) {
+        while started.len() >= STARTED_MAX_ENTRIES {
+            let Some(oldest) = started
+                .iter()
+                .min_by_key(|(_, ts)| **ts)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            started.remove(&oldest);
+        }
+        started.insert(entry_key, now);
+    }
+}
+
+fn pop_started_at(
+    started: &mut HashMap<(String, String), i64>,
+    user_id: &str,
+    key: &str,
+    now: i64,
+) -> Option<i64> {
+    let at = started.remove(&(user_id.to_owned(), key.to_owned()))?;
+    (now.saturating_sub(at) <= STARTED_TTL_SECS).then_some(at)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn started_preserves_earliest_timestamp_expires_by_ttl_and_caps_entries() {
+        let mut started = HashMap::new();
+        mark_started_at(&mut started, "u1", "ps-1", 1_000);
+        mark_started_at(&mut started, "u1", "ps-1", 1_050);
+        assert_eq!(
+            pop_started_at(&mut started, "u1", "ps-1", 1_060),
+            Some(1_000)
+        );
+        assert_eq!(pop_started_at(&mut started, "u1", "ps-1", 1_060), None);
+
+        // TTL expiry discards stale start timestamps.
+        mark_started_at(&mut started, "u1", "ps-old", 1_050);
+        assert_eq!(
+            pop_started_at(&mut started, "u1", "ps-old", 1_050 + STARTED_TTL_SECS + 1),
+            None
+        );
+
+        // Map stays bounded to STARTED_MAX_ENTRIES, evicting oldest entries.
+        let base = 100_000;
+        for i in 0..(STARTED_MAX_ENTRIES + 50) {
+            mark_started_at(&mut started, "u1", &format!("k-{i}"), base + i as i64);
+        }
+        assert_eq!(started.len(), STARTED_MAX_ENTRIES);
+        let after = base + (STARTED_MAX_ENTRIES + 50) as i64;
+        assert_eq!(pop_started_at(&mut started, "u1", "k-0", after), None);
+        assert_eq!(
+            pop_started_at(
+                &mut started,
+                "u1",
+                &format!("k-{}", STARTED_MAX_ENTRIES + 49),
+                after,
+            ),
+            Some(base + (STARTED_MAX_ENTRIES + 49) as i64)
+        );
     }
 }

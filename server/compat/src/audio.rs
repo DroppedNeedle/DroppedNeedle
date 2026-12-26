@@ -34,6 +34,7 @@ async fn open<E: StreamEngine>(
     caller: &Caller,
     file_id: &str,
     params: &StreamParams,
+    range_hint: Option<String>,
     head_only: bool,
 ) -> Result<StreamMedia, StreamFault> {
     let request = |source| StreamOpen {
@@ -43,6 +44,7 @@ async fn open<E: StreamEngine>(
         restricted: caller.restricted,
         params: params.clone(),
         head_checks_slots: false,
+        range_hint: range_hint.clone(),
     };
     match engine
         .open_stream(request(AudioSource::Local), head_only)
@@ -167,6 +169,7 @@ impl<E: StreamEngine + 'static> GatewayAudio<E> {
         &self,
         file_id: &str,
         params: &StreamParams,
+        range_hint: Option<String>,
         head_only: bool,
     ) -> Result<Option<PlayedAudio>, BackendError> {
         let media = match open(
@@ -174,6 +177,7 @@ impl<E: StreamEngine + 'static> GatewayAudio<E> {
             &self.caller,
             file_id,
             params,
+            range_hint,
             head_only,
         )
         .await
@@ -184,14 +188,10 @@ impl<E: StreamEngine + 'static> GatewayAudio<E> {
         };
         if media.transcoded {
             let content_type = media.content_type.clone();
-            let estimated_len = media
-                .estimated_len
-                .filter(|_| params.estimate_content_length);
             let body = frame(media, StreamConditions::default(), head_only, false)
                 .map(|framed| framed.body);
             return Ok(Some(PlayedAudio::Transcoded(TranscodedAudio {
                 content_type,
-                estimated_len,
                 body: audio_body(body),
             })));
         }
@@ -277,6 +277,7 @@ impl<E: StreamEngine + 'static> GatewayAudio<E> {
             StreamConditions {
                 range,
                 if_match: None,
+                if_none_match: None,
                 if_range: None,
             },
             head_only,
@@ -284,8 +285,8 @@ impl<E: StreamEngine + 'static> GatewayAudio<E> {
         .await
     }
 
-    /// [`Self::play_jellyfin`] with `Range`, `If-Match`, and `If-Range`
-    /// conditional framing headers.
+    /// [`Self::play_jellyfin`] with `Range`, `If-Match`, `If-None-Match`, and
+    /// `If-Range` conditional framing headers.
     pub async fn play_jellyfin_conditional(
         &self,
         file_id: &str,
@@ -293,11 +294,16 @@ impl<E: StreamEngine + 'static> GatewayAudio<E> {
         conditions: StreamConditions<'_>,
         head_only: bool,
     ) -> ByteOutcome {
+        let range_hint = droppedneedle_media::stream::ranged::sanitize_range_hint(
+            conditions.range,
+            conditions.if_range,
+        );
         let media = match open(
             self.engine.as_ref(),
             &self.caller,
             file_id,
             params,
+            range_hint,
             head_only,
         )
         .await

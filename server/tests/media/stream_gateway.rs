@@ -547,12 +547,11 @@ fn transcode_engine() -> Arc<FakeEngine> {
     )])
 }
 
-/// A transcode ignores a range, is never cached, and carries a length only
-/// when the client asks for the estimate. Where none was asked, the "25" is
-/// the router's automatic stamp for the buffered fake body (production
-/// transcode streams have unknown size and stay lengthless).
+/// A transcode ignores a range, is never cached, and never carries a
+/// Content-Length header even when `estimate_content_length=true` is passed
+/// (RFC 9110 Section 8.6).
 #[tokio::test]
-async fn transcode_answers_lengthless_unless_asked() {
+async fn transcode_answers_lengthless_even_with_estimate() {
     let (status, headers, body) = get(
         app(transcode_engine(), true),
         "/stream/local/song",
@@ -574,47 +573,34 @@ async fn transcode_answers_lengthless_unless_asked() {
     );
     assert_eq!(header(&headers, "content-encoding"), None, "ranged GET");
     assert_eq!(header(&headers, "content-range"), None, "ranged GET");
-    assert_eq!(
-        header(&headers, "content-length"),
-        Some("25".to_owned()),
-        "ranged GET"
-    );
+    assert_eq!(header(&headers, "content-length"), None, "ranged GET");
 
-    let (status, headers, _) = get(
+    let (status, headers, body) = get(
         app(transcode_engine(), true),
         "/stream/local/song?estimate_content_length=true",
         &[],
     )
     .await;
     assert_eq!(status, StatusCode::OK, "estimate asked");
-    assert_eq!(
-        header(&headers, "content-length"),
-        Some("48000".to_owned()),
-        "estimate asked"
-    );
+    assert_eq!(body, b"fake-transcoded-mp3-bytes", "estimate asked");
+    assert_eq!(header(&headers, "content-length"), None, "estimate asked");
 
-    let (status, headers, _) = get(app(transcode_engine(), true), "/stream/local/song", &[]).await;
+    let (status, headers, body) =
+        get(app(transcode_engine(), true), "/stream/local/song", &[]).await;
     assert_eq!(status, StatusCode::OK, "plain GET");
-    assert_eq!(
-        header(&headers, "content-length"),
-        Some("25".to_owned()),
-        "plain GET"
-    );
+    assert_eq!(body, b"fake-transcoded-mp3-bytes", "plain GET");
+    assert_eq!(header(&headers, "content-length"), None, "plain GET");
 
     let (status, headers, body) = call(
         app(transcode_engine(), true),
         Method::HEAD,
-        "/stream/local/song",
+        "/stream/local/song?estimate_content_length=true",
         &[],
     )
     .await;
     assert_eq!(status, StatusCode::OK, "HEAD");
     assert!(body.is_empty(), "HEAD");
-    assert_eq!(
-        header(&headers, "content-length"),
-        Some("25".to_owned()),
-        "HEAD"
-    );
+    assert_eq!(header(&headers, "content-length"), None, "HEAD");
     assert_eq!(
         header(&headers, "accept-ranges"),
         Some("none".to_owned()),
@@ -858,4 +844,326 @@ async fn db_busy_returns_503_and_fs_fault_not_404() {
             "case {label}: 503 must carry Retry-After: 1"
         );
     }
+}
+
+#[tokio::test]
+async fn remote_and_plugin_ranged_seek_issues_single_get_and_head_probe() {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    use axum::http::header;
+    use axum::response::IntoResponse as _;
+    use axum::routing::any;
+    use droppedneedle_kernel::runtime_config::Secret;
+    use droppedneedle_kernel::runtime_config::secret_sections::JellyfinConnection;
+    use droppedneedle_media::remotes::reader::RemotesRemoteReader;
+    use droppedneedle_media::stream::leases::TranscodeGate;
+    use droppedneedle_media::stream::transcode::{FfmpegTranscoder, ProcessSpawner};
+
+    use crate::common::bundles::{StreamFolder, remotes_resolver};
+
+    type SeenRequests = Arc<Mutex<Vec<(String, Option<String>)>>>;
+
+    const MODE_NORMAL: u8 = 0;
+    const MODE_REJECT_HEAD_405: u8 = 1;
+    const MODE_HEAD_ZERO_CL: u8 = 2;
+    const MODE_IGNORE_RANGE_200: u8 = 3;
+    const MODE_BLOCK_ALIGNED_206: u8 = 4;
+
+    let payload: Vec<u8> = (0..100u8).collect();
+    let seen: SeenRequests = Arc::new(Mutex::new(Vec::new()));
+    let mode = Arc::new(AtomicU8::new(MODE_NORMAL));
+
+    let seen_h = Arc::clone(&seen);
+    let mode_h = Arc::clone(&mode);
+    let bytes_h = payload.clone();
+    let upstream = Router::new().route(
+        "/Audio/{id}/stream",
+        any(move |method: Method, headers: HeaderMap| {
+            let seen_h = Arc::clone(&seen_h);
+            let mode_h = Arc::clone(&mode_h);
+            let bytes_h = bytes_h.clone();
+            async move {
+                let range = headers
+                    .get(header::RANGE)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                seen_h
+                    .lock()
+                    .expect("seen lock")
+                    .push((method.as_str().to_owned(), range.clone()));
+                let cur_mode = mode_h.load(Ordering::SeqCst);
+                if method == Method::HEAD {
+                    if cur_mode == MODE_REJECT_HEAD_405 {
+                        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+                    }
+                    let cl = if cur_mode == MODE_HEAD_ZERO_CL {
+                        "0".to_owned()
+                    } else {
+                        bytes_h.len().to_string()
+                    };
+                    return (
+                        StatusCode::OK,
+                        [
+                            (header::CONTENT_TYPE, "audio/mpeg".to_owned()),
+                            (header::CONTENT_LENGTH, cl),
+                        ],
+                        Body::empty(),
+                    )
+                        .into_response();
+                }
+                if cur_mode == MODE_IGNORE_RANGE_200 {
+                    return (
+                        StatusCode::OK,
+                        [
+                            (header::CONTENT_TYPE, "audio/mpeg".to_owned()),
+                            (header::CONTENT_LENGTH, bytes_h.len().to_string()),
+                        ],
+                        Body::from(bytes_h),
+                    )
+                        .into_response();
+                }
+                if cur_mode == MODE_BLOCK_ALIGNED_206 && range.is_some() {
+                    let slice = bytes_h[0..=63].to_vec();
+                    return (
+                        StatusCode::PARTIAL_CONTENT,
+                        [
+                            (header::CONTENT_TYPE, "audio/mpeg".to_owned()),
+                            (
+                                header::CONTENT_RANGE,
+                                format!("bytes 0-63/{}", bytes_h.len()),
+                            ),
+                            (header::CONTENT_LENGTH, slice.len().to_string()),
+                        ],
+                        Body::from(slice),
+                    )
+                        .into_response();
+                }
+                if let Some(raw) = range {
+                    let spec = raw.trim().strip_prefix("bytes=").unwrap_or("");
+                    let mut parts = spec.split('-');
+                    let start: usize = parts
+                        .next()
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(usize::MAX);
+                    let end: usize = parts
+                        .next()
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(bytes_h.len().saturating_sub(1))
+                        .min(bytes_h.len().saturating_sub(1));
+                    if start >= bytes_h.len() || start > end {
+                        return (
+                            StatusCode::RANGE_NOT_SATISFIABLE,
+                            [(header::CONTENT_RANGE, format!("bytes */{}", bytes_h.len()))],
+                            Body::empty(),
+                        )
+                            .into_response();
+                    }
+                    let slice = bytes_h[start..=end].to_vec();
+                    return (
+                        StatusCode::PARTIAL_CONTENT,
+                        [
+                            (header::CONTENT_TYPE, "audio/mpeg".to_owned()),
+                            (
+                                header::CONTENT_RANGE,
+                                format!("bytes {start}-{end}/{}", bytes_h.len()),
+                            ),
+                            (header::CONTENT_LENGTH, slice.len().to_string()),
+                        ],
+                        Body::from(slice),
+                    )
+                        .into_response();
+                }
+                (
+                    StatusCode::OK,
+                    [
+                        (header::CONTENT_TYPE, "audio/mpeg".to_owned()),
+                        (header::CONTENT_LENGTH, bytes_h.len().to_string()),
+                    ],
+                    Body::from(bytes_h),
+                )
+                    .into_response()
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, upstream).await;
+    });
+
+    let folder = StreamFolder::new("remote-single-get").await;
+    folder
+        .platform()
+        .settings
+        .save_secret(JellyfinConnection {
+            jellyfin_url: format!("http://{addr}"),
+            api_key: Secret::new("test-key"),
+            user_id: "remote-u1".to_owned(),
+            enabled: true,
+            ..JellyfinConnection::default()
+        })
+        .await
+        .expect("jellyfin config saves");
+
+    let resolver = Arc::new(remotes_resolver(folder.platform()));
+    let remote = RemotesRemoteReader::with_resolver(reqwest::Client::new(), resolver);
+    let gateway = Arc::new(folder.gateway(
+        remote,
+        FfmpegTranscoder::new(
+            ProcessSpawner::with_path(PathBuf::from("/nonexistent/ffmpeg")),
+            Arc::new(TranscodeGate::new()),
+        ),
+        false,
+    ));
+    let router = with_test_principal(
+        stream_routes(StreamState { engine: gateway }),
+        test_principal("user-1", Role::Admin, "sess-1", SessionKind::Standard),
+    );
+
+    // 1. Mid-file ranged seek must issue ONLY ONE ranged GET to upstream.
+    seen.lock().unwrap().clear();
+    let (status, headers, body) = get(
+        router.clone(),
+        "/stream/jellyfin/track-1",
+        &[("range", "bytes=20-39")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(body, payload[20..40]);
+    assert_eq!(
+        header(&headers, "content-range").as_deref(),
+        Some("bytes 20-39/100")
+    );
+    assert_eq!(
+        seen.lock().unwrap().clone(),
+        vec![("GET".to_owned(), Some("bytes=20-39".to_owned()))],
+        "ranged seek must issue a single ranged GET upstream"
+    );
+
+    // 2. HEAD probe uses HEAD only when upstream supplies Content-Length.
+    seen.lock().unwrap().clear();
+    let (status, headers, body) = call(
+        router.clone(),
+        Method::HEAD,
+        "/stream/jellyfin/track-1",
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.is_empty());
+    assert_eq!(header(&headers, "content-length").as_deref(), Some("100"));
+    assert_eq!(
+        seen.lock().unwrap().clone(),
+        vec![("HEAD".to_owned(), None)],
+        "HEAD with Content-Length must not fall back to GET"
+    );
+
+    // 3. Out-of-range seek must answer 416 with Content-Range: bytes */100 in a single GET.
+    seen.lock().unwrap().clear();
+    let (status, headers, _) = get(
+        router.clone(),
+        "/stream/jellyfin/track-1",
+        &[("range", "bytes=500-600")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(
+        header(&headers, "content-range").as_deref(),
+        Some("bytes */100")
+    );
+    assert_eq!(
+        seen.lock().unwrap().clone(),
+        vec![("GET".to_owned(), Some("bytes=500-600".to_owned()))],
+        "416 must not issue a second full GET"
+    );
+
+    // 4. HEAD fallback when upstream returns 405 must probe with GET Range: bytes=0-0.
+    mode.store(MODE_REJECT_HEAD_405, Ordering::SeqCst);
+    seen.lock().unwrap().clear();
+    let (status, headers, body) = call(
+        router.clone(),
+        Method::HEAD,
+        "/stream/jellyfin/track-1",
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.is_empty());
+    assert_eq!(header(&headers, "content-length").as_deref(), Some("100"));
+    assert_eq!(
+        seen.lock().unwrap().clone(),
+        vec![
+            ("HEAD".to_owned(), None),
+            ("GET".to_owned(), Some("bytes=0-0".to_owned())),
+        ],
+        "405 HEAD fallback must send Range: bytes=0-0"
+    );
+
+    // 5. HEAD 200 Content-Length: 0 falls back to GET Range: bytes=0-0 to learn true length.
+    mode.store(MODE_HEAD_ZERO_CL, Ordering::SeqCst);
+    seen.lock().unwrap().clear();
+    let (status, headers, body) = call(
+        router.clone(),
+        Method::HEAD,
+        "/stream/jellyfin/track-1",
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.is_empty());
+    assert_eq!(header(&headers, "content-length").as_deref(), Some("100"));
+    assert_eq!(
+        seen.lock().unwrap().clone(),
+        vec![
+            ("HEAD".to_owned(), None),
+            ("GET".to_owned(), Some("bytes=0-0".to_owned())),
+        ],
+        "HEAD 200 CL:0 must fall back to GET Range: bytes=0-0"
+    );
+
+    // 6. Upstream ignoring Range (200 OK full body) still serves exact slice in 1 GET.
+    mode.store(MODE_IGNORE_RANGE_200, Ordering::SeqCst);
+    seen.lock().unwrap().clear();
+    let (status, headers, body) = get(
+        router.clone(),
+        "/stream/jellyfin/track-1",
+        &[("range", "bytes=20-39")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(body, payload[20..40]);
+    assert_eq!(
+        header(&headers, "content-range").as_deref(),
+        Some("bytes 20-39/100")
+    );
+    assert_eq!(
+        seen.lock().unwrap().clone(),
+        vec![("GET".to_owned(), Some("bytes=20-39".to_owned()))],
+        "200 OK Range-ignored fallback must slice in-stream in 1 GET"
+    );
+
+    // 7. Block-aligned wider 206 (bytes 0-63/100 for bytes=20-39) trims cleanly in 1 GET.
+    mode.store(MODE_BLOCK_ALIGNED_206, Ordering::SeqCst);
+    seen.lock().unwrap().clear();
+    let (status, headers, body) = get(
+        router,
+        "/stream/jellyfin/track-1",
+        &[("range", "bytes=20-39")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(body, payload[20..40]);
+    assert_eq!(
+        header(&headers, "content-range").as_deref(),
+        Some("bytes 20-39/100")
+    );
+    assert_eq!(
+        seen.lock().unwrap().clone(),
+        vec![("GET".to_owned(), Some("bytes=20-39".to_owned()))],
+        "wider block-aligned 206 must trim cleanly in 1 GET"
+    );
+
+    server.abort();
 }

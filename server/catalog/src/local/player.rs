@@ -199,6 +199,9 @@ pub struct TrackQuery {
     /// Only tracks that are played for the listener (`true`) or not
     /// (`false`), as [`PlayedValues`] says.
     pub played: Option<bool>,
+    /// When set, restrict to tracks favorited by this user id and drive the
+    /// query from `catalog_user_favorites`.
+    pub favorites_of: Option<String>,
 }
 
 /// A sort key the player protocols can ask for in either direction.
@@ -237,6 +240,8 @@ pub enum TrackOrder {
     /// walk the tracks in key order, and pages already read stay put while
     /// a scan appends tracks.
     Natural,
+    /// Most recently favorited first (for `favorites_of` queries).
+    Favorited,
     /// One key, ascending or (`true`) descending; ids break ties in the
     /// same direction.
     By(OrderKey, bool),
@@ -266,6 +271,9 @@ pub struct AlbumQuery {
     /// Only albums that are played for the listener (`true`) or not
     /// (`false`), as [`PlayedValues`] says.
     pub played: Option<bool>,
+    /// When set, restrict to albums favorited by this user id and drive the
+    /// query from `catalog_user_favorites`.
+    pub favorites_of: Option<String>,
 }
 
 /// Album orders.
@@ -285,6 +293,8 @@ pub enum AlbumOrder {
     Shuffle(u32),
     /// Insertion order (rowid).
     Natural,
+    /// Most recently favorited first (for `favorites_of` queries).
+    Favorited,
     /// One key, ascending or (`true`) descending; ids break ties in the
     /// same direction.
     By(OrderKey, bool),
@@ -708,6 +718,7 @@ impl TrackOrder {
             Self::Random => catalog(TrackSequence::Random),
             Self::Shuffle(seed) => Paging::Catalog(TrackSequence::Shuffle, Some(seed)),
             Self::Natural => catalog(TrackSequence::Natural),
+            Self::Favorited => catalog(TrackSequence::Newest),
             Self::By(OrderKey::Added, false) => catalog(TrackSequence::AddedUp),
             Self::By(OrderKey::Added, true) => catalog(TrackSequence::AddedDown),
             Self::By(OrderKey::Title, true) => catalog(TrackSequence::TitleDown),
@@ -734,6 +745,7 @@ impl AlbumOrder {
             Self::YearDesc => catalog(AlbumSequence::YearDescending),
             Self::Shuffle(seed) => Paging::Catalog(AlbumSequence::Shuffle, Some(seed)),
             Self::Natural => catalog(AlbumSequence::Natural),
+            Self::Favorited => catalog(AlbumSequence::Newest),
             Self::By(OrderKey::Added, false) => catalog(AlbumSequence::AddedUp),
             Self::By(OrderKey::Added, true) => catalog(AlbumSequence::AddedDown),
             Self::By(OrderKey::Title, true) => catalog(AlbumSequence::TitleDown),
@@ -1199,7 +1211,10 @@ impl LocalCatalog {
     }
 
     /// The rich rows for `ids` of a page already read, in `ids` order.
-    async fn hydrate_tracks(&self, ids: &[String]) -> Result<Vec<PlayerTrack>, StoreError> {
+    pub(super) async fn hydrate_tracks(
+        &self,
+        ids: &[String],
+    ) -> Result<Vec<PlayerTrack>, StoreError> {
         let mut by_id = self.tracks_in(&LibraryView::everything(), ids).await?;
         Ok(ids.iter().filter_map(|id| by_id.remove(id)).collect())
     }
@@ -1213,6 +1228,12 @@ impl LocalCatalog {
         limit: u64,
         offset: u64,
     ) -> Result<(Vec<PlayerTrack>, u64), StoreError> {
+        if let Some(fav_user) = query.favorites_of.as_deref() {
+            let (tracks, total) = self
+                .favorite_player_tracks(view, fav_user, query, order, limit, offset, true)
+                .await?;
+            return Ok((tracks, total.unwrap_or(0)));
+        }
         let played = self.played_tracks(query).await?;
         let played = played.as_deref();
         let Some((ids, seen)) = self
@@ -1236,6 +1257,12 @@ impl LocalCatalog {
         limit: u64,
         offset: u64,
     ) -> Result<Vec<PlayerTrack>, StoreError> {
+        if let Some(fav_user) = query.favorites_of.as_deref() {
+            let (tracks, _) = self
+                .favorite_player_tracks(view, fav_user, query, order, limit, offset, false)
+                .await?;
+            return Ok(tracks);
+        }
         let played = self.played_tracks(query).await?;
         match self
             .track_ids(view, query, played.as_deref(), order, limit, offset)
@@ -1577,7 +1604,7 @@ impl LocalCatalog {
         Ok(self.albums_in(view, ids).await?.into_values().collect())
     }
 
-    async fn albums_in(
+    pub(super) async fn albums_in(
         &self,
         view: &LibraryView,
         ids: &[String],
@@ -1735,6 +1762,12 @@ impl LocalCatalog {
         limit: u64,
         offset: u64,
     ) -> Result<(Vec<PlayerAlbum>, u64), StoreError> {
+        if let Some(fav_user) = query.favorites_of.as_deref() {
+            let (albums, total) = self
+                .favorite_player_albums(view, fav_user, query, order, limit, offset, true)
+                .await?;
+            return Ok((albums, total.unwrap_or(0)));
+        }
         let played = self.played_albums(query).await?;
         let json = played.as_ref().map(|(json, _)| json.as_str());
         let (albums, seen) = self
@@ -1794,6 +1827,12 @@ impl LocalCatalog {
         limit: u64,
         offset: u64,
     ) -> Result<Vec<PlayerAlbum>, StoreError> {
+        if let Some(fav_user) = query.favorites_of.as_deref() {
+            let (albums, _) = self
+                .favorite_player_albums(view, fav_user, query, order, limit, offset, false)
+                .await?;
+            return Ok(albums);
+        }
         let played = self.played_albums(query).await?;
         let json = played.as_ref().map(|(json, _)| json.as_str());
         Ok(self
@@ -2304,6 +2343,11 @@ impl ShuffleSeeds {
     /// The seed for a random album list at `offset`.
     pub fn albums(&self, caller: &str, query: &AlbumQuery, offset: u64) -> u32 {
         self.seed(caller, "album", &format!("{query:?}"), offset)
+    }
+
+    /// The seed for a random artist list at `offset`.
+    pub fn artists(&self, caller: &str, filter: &str, offset: u64) -> u32 {
+        self.seed(caller, "artist", filter, offset)
     }
 
     fn seed(&self, caller: &str, kind: &'static str, filter: &str, offset: u64) -> u32 {

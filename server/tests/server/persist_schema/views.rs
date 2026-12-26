@@ -830,7 +830,13 @@ fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
                     | "VIEW_FAVORITE_TRACK_PAGE"
                     | "VIEW_FAVORITE_TRACK_COUNT"
                     | "VIEW_FAVORITE_ARTIST_PAGE"
-                    | "VIEW_FAVORITE_ARTIST_TOTALS",
+                    | "VIEW_FAVORITE_ARTIST_TOTALS"
+                    | "PLAYER_FAVORITE_TRACK_PAGE"
+                    | "PLAYER_FAVORITE_TRACK_COUNT"
+                    | "PLAYER_FAVORITE_ALBUM_PAGE"
+                    | "PLAYER_FAVORITE_ALBUM_COUNT"
+                    | "PLAYER_FAVORITE_ARTIST_PAGE"
+                    | "PLAYER_FAVORITE_ARTIST_COUNT",
                 ) if nth == 0
                     || name.ends_with("::VIEW_FAVORITE_COUNTS")
                     || name.ends_with("::VIEW_FAVORITE_COUNTS_SMALL") =>

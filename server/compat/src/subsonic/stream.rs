@@ -10,7 +10,8 @@ use axum::http::HeaderMap;
 use droppedneedle_media::stream::engine::StreamEngine;
 pub use droppedneedle_media::stream::engine::StreamParams;
 use droppedneedle_media::stream::framing::{
-    DirectSpan, StreamConditions, if_match_satisfied, if_range_matches,
+    DIRECT_CACHE_CONTROL, DirectSpan, StreamConditions, if_match_satisfied, if_none_match_matches,
+    if_range_matches,
 };
 
 use super::error::{GENERIC, NOT_AUTHORIZED, ServerFault, SubsonicError};
@@ -221,8 +222,6 @@ impl OpenedAudio {
 pub struct TranscodedAudio {
     /// Content type of the output.
     pub content_type: String,
-    /// Estimated length, when the request asked for one.
-    pub estimated_len: Option<u64>,
     /// The output as ffmpeg produces it; empty for HEAD.
     pub body: AudioBody,
 }
@@ -306,6 +305,11 @@ impl std::error::Error for BackendError {}
 pub enum ServeError {
     /// Protocol error (70, 0, ...).
     Subsonic(SubsonicError),
+    /// `If-None-Match` matched the current direct representation (304).
+    NotModified {
+        /// Current strong entity-tag to echo on the 304 response.
+        etag: Option<String>,
+    },
     /// `If-Match` precondition failed (412).
     PreconditionFailed,
     /// Unsatisfiable range over a file of this size.
@@ -362,6 +366,7 @@ pub async fn serve<E: StreamEngine + 'static>(
         StreamConditions {
             range: range_header,
             if_match: None,
+            if_none_match: None,
             if_range: None,
         },
         head_only,
@@ -370,7 +375,8 @@ pub async fn serve<E: StreamEngine + 'static>(
     .await
 }
 
-/// [`serve`] with `Range`, `If-Match`, and `If-Range` conditional headers.
+/// [`serve`] with `Range`, `If-Match`, `If-None-Match`, and `If-Range`
+/// conditional headers.
 pub async fn serve_conditional<E: StreamEngine + 'static>(
     backend: &GatewayAudio<E>,
     file_id: &str,
@@ -379,8 +385,12 @@ pub async fn serve_conditional<E: StreamEngine + 'static>(
     head_only: bool,
     content_disposition: Option<String>,
 ) -> Result<ServedAudio, ServeError> {
+    let range_hint = droppedneedle_media::stream::ranged::sanitize_range_hint(
+        conditions.range,
+        conditions.if_range,
+    );
     let played = backend
-        .play_subsonic(file_id, params, head_only)
+        .play_subsonic(file_id, params, range_hint, head_only)
         .await?
         .ok_or_else(|| SubsonicError::code_only(super::error::NOT_FOUND))?;
     let mut headers = Vec::new();
@@ -392,9 +402,6 @@ pub async fn serve_conditional<E: StreamEngine + 'static>(
             }
             headers.push(("Accept-Ranges".to_owned(), "none".to_owned()));
             headers.push(("Cache-Control".to_owned(), "no-store".to_owned()));
-            if let Some(len) = transcoded.estimated_len {
-                headers.push(("Content-Length".to_owned(), len.to_string()));
-            }
             return Ok(ServedAudio {
                 status: 200,
                 content_type: transcoded.content_type,
@@ -405,6 +412,16 @@ pub async fn serve_conditional<E: StreamEngine + 'static>(
     };
     if !if_match_satisfied(conditions.if_match.as_deref(), opened.facts.etag.as_deref()) {
         return Err(ServeError::PreconditionFailed);
+    }
+    if conditions.range.is_none()
+        && if_none_match_matches(
+            conditions.if_none_match.as_deref(),
+            opened.facts.etag.as_deref(),
+        )
+    {
+        return Err(ServeError::NotModified {
+            etag: opened.facts.etag,
+        });
     }
     let effective_range = if if_range_matches(conditions.if_range, opened.facts.etag.as_deref()) {
         conditions.range
@@ -419,6 +436,7 @@ pub async fn serve_conditional<E: StreamEngine + 'static>(
     headers.extend(framing.iter().filter_map(|(name, value)| {
         Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned()))
     }));
+    headers.push(("Cache-Control".to_owned(), DIRECT_CACHE_CONTROL.to_owned()));
     if let Some(etag) = &opened.facts.etag {
         headers.push(("etag".to_owned(), etag.clone()));
     }
@@ -426,7 +444,6 @@ pub async fn serve_conditional<E: StreamEngine + 'static>(
         headers.push(("Content-Disposition".to_owned(), disposition));
     }
     let body = if head_only {
-        headers.push(("Content-Type".to_owned(), content_type.clone()));
         AudioBody::empty()
     } else {
         opened.read(span.start, span.len)

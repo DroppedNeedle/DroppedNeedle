@@ -194,8 +194,8 @@ async fn adapters_map_faults_once_and_frame_by_the_plan_run() {
         .await;
     assert_eq!(engine.recorded()[before].params, opus(false));
 
-    // A transcode landing is served whole and never honours a range; the
-    // estimate rides only when asked for, and never on Jellyfin.
+    // A transcode landing is served whole as a live stream, never honours a
+    // range, and never emits an estimated Content-Length on either protocol.
     let landed = audio
         .play_jellyfin("landed.mp3", &opus(true), Some("bytes=0-1"), false)
         .await;
@@ -205,17 +205,20 @@ async fn adapters_map_faults_once_and_frame_by_the_plan_run() {
         Some("none")
     );
     assert!(header(&landed.headers, "Content-Length").is_none());
-    assert_eq!(landed.body, AudioBody::Bytes(b"TRANSCODED".to_vec()));
-    for (estimate, length) in [(true, Some("4000")), (false, None)] {
+    assert!(matches!(landed.body, AudioBody::Live(_)));
+    assert_eq!(landed.body.collect().await.unwrap(), b"TRANSCODED");
+    for estimate in [true, false] {
         let served = serve(&audio, "landed.mp3", &opus(estimate), None, false, None)
             .await
             .expect("transcodes");
         assert_eq!(served.content_type, "audio/ogg");
-        assert_eq!(header(&served.headers, "Content-Length").as_deref(), length);
+        assert!(header(&served.headers, "Content-Length").is_none());
         assert_eq!(
             header(&served.headers, "Cache-Control").as_deref(),
             Some("no-store")
         );
+        assert!(matches!(served.body, AudioBody::Live(_)));
+        assert_eq!(served.body.collect().await.unwrap(), b"TRANSCODED");
     }
 
     // A transcode request the engine served direct is framed as direct.
@@ -461,4 +464,188 @@ async fn restricted_compat_plugin_fallback_enforces_may_play() {
         jf_ok.body.collect().await.unwrap(),
         b"UNAPPROVED-LIBRARY-TRACK"
     );
+}
+
+#[test]
+fn transcode_decision_matches_aac_alac_vorbis_direct() {
+    use droppedneedle_compat::jellyfin::builders::media_source;
+    use droppedneedle_compat::jellyfin::views::TrackView;
+    use droppedneedle_compat::subsonic::advanced::{Policy, negotiate};
+    use droppedneedle_compat::subsonic::media::client_info::{
+        CodecLimitation, CodecProfile, DirectPlayProfile, TranscodingProfile,
+    };
+    use droppedneedle_compat::subsonic::records::ClientInfo;
+    use droppedneedle_compat::subsonic::views::ViewTrack;
+
+    let policy = Policy {
+        transcoding_enabled: true,
+        ffmpeg_available: true,
+        max_bitrate_kbps: 320,
+    };
+    let mp3_tx = TranscodingProfile {
+        container: "mp3".to_owned(),
+        audio_codec: "mp3".to_owned(),
+        protocol: "http".to_owned(),
+        max_audio_channels: None,
+    };
+    let make_track = |fmt: &str, bit_depth: Option<i64>, bitrate: Option<i64>| ViewTrack {
+        file_id: "f1".to_owned(),
+        title: "Track".to_owned(),
+        file_format: Some(fmt.to_owned()),
+        bit_depth,
+        bitrate,
+        duration_seconds: 180.0,
+        channels: Some(2),
+        ..ViewTrack::default()
+    };
+    let make_client = |containers: &[&str], codecs: &[&str], max_bps: Option<i64>| ClientInfo {
+        name: "Test".to_owned(),
+        platform: "Test".to_owned(),
+        max_audio_bitrate: max_bps,
+        max_transcoding_audio_bitrate: None,
+        direct_play_profiles: vec![DirectPlayProfile {
+            containers: containers.iter().map(|s| (*s).to_owned()).collect(),
+            audio_codecs: codecs.iter().map(|s| (*s).to_owned()).collect(),
+            protocols: vec!["http".to_owned()],
+            max_audio_channels: None,
+        }],
+        transcoding_profiles: vec![mp3_tx.clone()],
+        codec_profiles: Vec::new(),
+    };
+
+    // AAC in m4a: direct-plays for m4a/aac, transcodes for m4a/alac.
+    let aac = make_track("m4a", None, Some(256));
+    let dec = negotiate(&aac, &make_client(&["m4a", "mp4"], &["aac"], None), policy);
+    assert!(
+        dec.answer.can_direct_play,
+        "AAC m4a must direct-play: {:?}",
+        dec.answer
+    );
+    let src = dec.answer.source_stream.as_ref().expect("source_stream");
+    assert_eq!((src.container.as_str(), src.codec.as_str()), ("m4a", "aac"));
+    let mismatch = negotiate(&aac, &make_client(&["m4a"], &["alac"], None), policy);
+    assert!(!mismatch.answer.can_direct_play && mismatch.answer.can_transcode);
+
+    // ALAC in m4a: direct-plays for m4a/alac, transcodes for m4a/aac.
+    let alac = make_track("m4a", Some(16), Some(900));
+    let dec = negotiate(&alac, &make_client(&["m4a"], &["alac"], None), policy);
+    assert!(
+        dec.answer.can_direct_play,
+        "ALAC m4a must direct-play: {:?}",
+        dec.answer
+    );
+    let src = dec.answer.source_stream.as_ref().expect("source_stream");
+    assert_eq!(
+        (src.container.as_str(), src.codec.as_str()),
+        ("m4a", "alac")
+    );
+    let mismatch = negotiate(&alac, &make_client(&["m4a", "mp4"], &["aac"], None), policy);
+    assert!(!mismatch.answer.can_direct_play && mismatch.answer.can_transcode);
+
+    // Vorbis in ogg: direct-plays for ogg/vorbis, transcodes for ogg/opus.
+    let vorbis = make_track("ogg", None, Some(192));
+    let dec = negotiate(&vorbis, &make_client(&["ogg"], &["vorbis"], None), policy);
+    assert!(
+        dec.answer.can_direct_play,
+        "Vorbis ogg must direct-play: {:?}",
+        dec.answer
+    );
+    let src = dec.answer.source_stream.as_ref().expect("source_stream");
+    assert_eq!(
+        (src.container.as_str(), src.codec.as_str()),
+        ("ogg", "vorbis")
+    );
+    let mismatch = negotiate(&vorbis, &make_client(&["ogg"], &["opus"], None), policy);
+    assert!(!mismatch.answer.can_direct_play && mismatch.answer.can_transcode);
+
+    // Opus in .opus: direct-plays for container=ogg, codec=opus.
+    let opus = make_track("opus", None, Some(128));
+    let dec = negotiate(&opus, &make_client(&["ogg"], &["opus"], None), policy);
+    assert!(
+        dec.answer.can_direct_play,
+        "Opus must direct-play for ogg/opus: {:?}",
+        dec.answer
+    );
+    let src = dec.answer.source_stream.as_ref().expect("source_stream");
+    assert_eq!(
+        (src.container.as_str(), src.codec.as_str()),
+        ("opus", "opus")
+    );
+
+    // CodecProfile named "aac" applies to AAC-in-m4a and rejects 256kbps when <= 192000.
+    let mut limited = make_client(&["m4a"], &["aac"], None);
+    limited.codec_profiles.push(CodecProfile {
+        profile_type: "AudioCodec".to_owned(),
+        name: "aac".to_owned(),
+        limitations: vec![CodecLimitation {
+            name: "audioBitrate".to_owned(),
+            comparison: "LessThanEqual".to_owned(),
+            values: vec!["192000".to_owned()],
+            required: true,
+        }],
+    });
+    let dec = negotiate(&aac, &limited, policy);
+    assert!(
+        !dec.answer.can_direct_play && dec.answer.can_transcode,
+        "aac codecProfile bitrate cap must apply to AAC-in-m4a: {:?}",
+        dec.answer
+    );
+
+    // Unknown source bitrate with explicit maxAudioBitrate cap must transcode,
+    // and corrupt tiny durations / i64::MAX ceilings must never overflow or wrap.
+    let unknown = make_track("flac", Some(16), None);
+    let dec = negotiate(
+        &unknown,
+        &make_client(&["flac"], &["flac"], Some(128_000)),
+        policy,
+    );
+    assert!(
+        !dec.answer.can_direct_play && dec.answer.can_transcode,
+        "unknown bitrate under maxAudioBitrate=128000 must transcode: {:?}",
+        dec.answer
+    );
+    let mut corrupt = make_track("flac", Some(16), None);
+    corrupt.file_size_bytes = 2_400_000;
+    corrupt.duration_seconds = 1e-300;
+    let dec_cap = negotiate(
+        &corrupt,
+        &make_client(&["flac"], &["flac"], Some(128_000)),
+        policy,
+    );
+    assert!(
+        !dec_cap.answer.can_direct_play && dec_cap.answer.can_transcode,
+        "corrupt duration under maxAudioBitrate=128000 must fall back to transcode: {:?}",
+        dec_cap.answer
+    );
+    let dec_max = negotiate(
+        &corrupt,
+        &make_client(&["flac"], &["flac"], Some(i64::MAX)),
+        policy,
+    );
+    assert!(
+        dec_max.answer.can_direct_play,
+        "i64::MAX ceiling must saturate as uncapped sentinel without overflowing: {:?}",
+        dec_max.answer
+    );
+
+    // Jellyfin media_source reports container vs codec accurately for ogg/vorbis, m4a/aac, m4a/alac.
+    for (fmt, bit_depth, want_codec) in [
+        ("ogg", None, "vorbis"),
+        ("m4a", None, "aac"),
+        ("m4a", Some(16), "alac"),
+    ] {
+        let tv = TrackView {
+            file_id: "f1".to_owned(),
+            title: "T".to_owned(),
+            file_format: Some(fmt.to_owned()),
+            bit_depth,
+            ..TrackView::default()
+        };
+        let ms = media_source(&tv, "item-1", true);
+        assert_eq!(
+            ms.media_streams[0].codec.as_deref(),
+            Some(want_codec),
+            "Jellyfin media_stream codec for {fmt}/{bit_depth:?}"
+        );
+    }
 }

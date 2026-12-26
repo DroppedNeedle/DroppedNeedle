@@ -57,7 +57,7 @@ use axum::{
     body::Body,
     extract::{FromRef, Path, State},
     http::HeaderMap,
-    response::{IntoResponse, Response},
+    response::Response,
 };
 use droppedneedle_auth::{Principal, User};
 use droppedneedle_kernel::error::ApiError;
@@ -264,6 +264,8 @@ async fn serve<E: StreamEngine>(
     let source = AudioSource::parse(source_raw).ok_or(StreamError::InvalidInput {
         message: "Unknown stream source".to_owned(),
     })?;
+    let conditions = StreamConditions::from_headers(headers);
+    let range_hint = super::ranged::sanitize_range_hint(conditions.range, conditions.if_range);
     let media = state
         .engine
         .open_stream(
@@ -279,6 +281,7 @@ async fn serve<E: StreamEngine>(
                     start_seconds: query.start_seconds,
                 },
                 head_checks_slots: true,
+                range_hint,
             },
             head_only,
         )
@@ -288,20 +291,28 @@ async fn serve<E: StreamEngine>(
         return Err(StreamError::Unconverted);
     }
 
-    let framed = frame(
-        media,
-        StreamConditions::from_headers(headers),
-        head_only,
-        query.estimate_content_length,
-    )?;
+    let framed = frame(media, conditions, head_only, query.estimate_content_length)?;
+    let has_content_length = framed
+        .headers
+        .contains_key(axum::http::header::CONTENT_LENGTH);
     let body = match framed.body {
-        FramedBody::Empty => Body::empty(),
+        FramedBody::Empty if has_content_length => Body::empty(),
+        FramedBody::Empty => unsized_empty_body(),
         FramedBody::Bytes(bytes) => Body::from(bytes),
         FramedBody::Stream(chunks) => Body::from_stream(chunks),
     };
-    let mut response = (framed.status, body).into_response();
+    let mut response = Response::new(body);
+    *response.status_mut() = framed.status;
     response.headers_mut().extend(framed.headers);
     Ok(response)
+}
+
+/// Empty body with no exact size hint so axum does not stamp `Content-Length: 0`
+/// on `HEAD` transcodes or `304 Not Modified` responses.
+fn unsized_empty_body() -> Body {
+    Body::from_stream(futures_util::stream::empty::<
+        Result<axum::body::Bytes, std::convert::Infallible>,
+    >())
 }
 
 /// True when the request named a format and the gateway landed direct on

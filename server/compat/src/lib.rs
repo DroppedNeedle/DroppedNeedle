@@ -61,6 +61,7 @@
 //! through it.
 
 pub mod audio;
+pub mod audio_format;
 pub mod body;
 pub mod http;
 pub mod jam_guests;

@@ -2969,8 +2969,8 @@ async fn transcoding_streams() {
     );
     assert_eq!(rig.ffmpeg_runs("one").len(), 1);
 
-    // Only transcodes carry the estimated length: the bitrate over the
-    // track's duration.
+    // Live transcodes accept estimateContentLength=true on the wire but omit
+    // Content-Length (RFC 9110 Section 8.6).
     let estimate = [
         ("id", airbag.as_str()),
         ("format", "mp3"),
@@ -2979,19 +2979,9 @@ async fn transcoding_streams() {
     ];
     let stream = client.get("stream", &estimate).await;
     assert_eq!(stream.text(), "ffmpeg stand-in: mp3 128k\n");
-    let length: u64 = stream
-        .header("content-length")
-        .expect("an estimated length")
-        .parse()
-        .expect("a number");
-    let seconds = named(&ids.songs, "title", "Airbag")["duration"]
-        .as_u64()
-        .expect("duration");
-    let per_second = 128 * 1000 / 8;
-    assert!(
-        (per_second * seconds.saturating_sub(1)..=per_second * (seconds + 1)).contains(&length),
-        "{length} for {seconds}s"
-    );
+    assert_eq!(stream.header("content-length"), None);
+    assert_eq!(stream.header("accept-ranges"), Some("none"));
+    assert_eq!(stream.header("cache-control"), Some("no-store"));
 
     // Signed parameters for a transcode stream it, until transcoding is
     // turned off.
@@ -3116,6 +3106,71 @@ async fn transcoding_streams() {
         (StatusCode::OK, "audio/mpeg")
     );
     assert_eq!(mp3_stream.text(), "ffmpeg stand-in: mp3 192k\n");
+
+    // Asking for the track's own format/codec direct-plays when uncapped,
+    // still honors maxBitRate (unlike format=raw), and rejects mismatches or
+    // unsupported formats with Subsonic error code 10.
+    let airbag_runs_before = rig.ffmpeg_runs("airbag").len();
+    let flac_direct = client
+        .get("stream", &[("id", airbag.as_str()), ("format", "flac")])
+        .await;
+    assert_eq!(
+        (flac_direct.status, flac_direct.content_type()),
+        (StatusCode::OK, "audio/flac")
+    );
+    assert_eq!(flac_direct.body, rig.file("airbag"));
+    assert_eq!(
+        rig.ffmpeg_runs("airbag").len(),
+        airbag_runs_before,
+        "format=flac on FLAC track must direct-play without spawning ffmpeg"
+    );
+
+    let flac_capped = client
+        .get(
+            "stream",
+            &[
+                ("id", airbag.as_str()),
+                ("format", "flac"),
+                ("maxBitRate", "128"),
+            ],
+        )
+        .await;
+    assert_eq!(
+        (flac_capped.status, flac_capped.content_type()),
+        (StatusCode::OK, "audio/mpeg")
+    );
+    assert_eq!(
+        flac_capped.text(),
+        "ffmpeg stand-in: mp3 128k\n",
+        "format=flac with maxBitRate=128 must transcode instead of acting like raw"
+    );
+
+    let teardrop = ids.song("Teardrop");
+    let aac_direct = client
+        .get("stream", &[("id", teardrop.as_str()), ("format", "aac")])
+        .await;
+    assert_eq!(
+        (aac_direct.status, aac_direct.content_type()),
+        (StatusCode::OK, "audio/mp4")
+    );
+    assert_eq!(aac_direct.body, rig.file("teardrop"));
+
+    let mismatch = client
+        .get("stream", &[("id", one.as_str()), ("format", "flac")])
+        .await
+        .text();
+    assert!(
+        mismatch.contains("status=\"failed\"") && mismatch.contains("code=\"10\""),
+        "mismatched format=flac on MP3 must return Subsonic code 10: {mismatch}"
+    );
+    let unsupported = client
+        .get("stream", &[("id", airbag.as_str()), ("format", "wma")])
+        .await
+        .text();
+    assert!(
+        unsupported.contains("status=\"failed\"") && unsupported.contains("code=\"10\""),
+        "unsupported format=wma must return Subsonic code 10: {unsupported}"
+    );
 
     rig.set_connect_apps(json!({"transcoding_enabled": false}))
         .await;

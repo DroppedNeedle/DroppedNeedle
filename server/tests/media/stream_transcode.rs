@@ -169,6 +169,7 @@ fn track(bitrate_kbps: Option<i64>, file_format: &str) -> TrackInfo {
         file_format: file_format.to_owned(),
         bitrate_kbps,
         duration_seconds: 200.0,
+        file_size_bytes: None,
     }
 }
 
@@ -362,9 +363,18 @@ fn decide_picks_direct_or_transcode() {
             Transcode(None, None, Some(30.0)),
         ),
         (
-            "a seek on a direct play",
+            "a seek on a direct play transcodes when enabled",
             Ask {
                 start: 30.0,
+                ..Ask::of(192, "mp3", None, Some(0))
+            },
+            Transcode(mp3, Some(192), Some(30.0)),
+        ),
+        (
+            "a seek on a direct play stays direct when transcoding is off",
+            Ask {
+                start: 30.0,
+                enabled: false,
                 ..Ask::of(192, "mp3", None, Some(0))
             },
             Direct,
@@ -636,6 +646,7 @@ async fn a_dropped_transcode_stops_ffmpeg_and_frees_both_slots() {
                     ..StreamParams::default()
                 },
                 head_checks_slots: false,
+                range_hint: None,
             },
             false,
         )
@@ -907,4 +918,358 @@ async fn nonzero_ffmpeg_exit_and_wait_timeout_fail_stream_not_eof() {
         "unexpected panic error: {panic_err}"
     );
     assert_eq!(gate.active(), 0);
+}
+
+#[tokio::test]
+async fn live_transcode_omits_estimated_content_length() {
+    use axum::body::Body;
+    use axum::http::{Method, Request, StatusCode};
+    use droppedneedle_auth::users::roles::{Role, SessionKind};
+    use droppedneedle_media::stream::routes::StreamState;
+    use droppedneedle_media::test_support::stream_routes;
+    use tower::ServiceExt as _;
+
+    use crate::common::auth::{test_principal, with_test_principal};
+    use crate::common::bundles::StreamFolder;
+    use crate::common::probe::Probe as _;
+
+    let folder = StreamFolder::new("live-transcode-no-cl").await;
+    folder.put("song.flac", b"FLAC-SOURCE-BYTES");
+    folder.platform().db.exec(
+        "UPDATE local_tracks SET duration_seconds = 200.0 WHERE relative_path = 'song.flac'",
+        [],
+    );
+    let probe = Probe::default();
+    let transcoder = FfmpegTranscoder::new(
+        FakeSpawner::scripted(vec![b"REAL-MP3-OUTPUT".to_vec()], probe.clone()),
+        Arc::new(TranscodeGate::new()),
+    );
+    let gateway = Arc::new(folder.gateway(NoRemote, transcoder, true));
+    let router = with_test_principal(
+        stream_routes(StreamState { engine: gateway }),
+        test_principal("user-1", Role::Admin, "sess-1", SessionKind::Standard),
+    );
+
+    let uri = "/stream/local/song.flac?format=mp3&max_bitrate=128&estimate_content_length=true";
+    let resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(uri)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(
+        resp.headers().get("content-length").is_none(),
+        "live transcode GET must omit Content-Length even with estimate_content_length=true: {:?}",
+        resp.headers()
+    );
+    assert_eq!(
+        resp.headers()
+            .get("accept-ranges")
+            .and_then(|v| v.to_str().ok()),
+        Some("none")
+    );
+    assert_eq!(
+        resp.headers()
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(body.as_ref(), b"REAL-MP3-OUTPUT");
+
+    let head_resp = router
+        .oneshot(
+            Request::builder()
+                .method(Method::HEAD)
+                .uri(uri)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(head_resp.status(), StatusCode::OK);
+    assert!(
+        head_resp.headers().get("content-length").is_none(),
+        "live transcode HEAD must omit Content-Length: {:?}",
+        head_resp.headers()
+    );
+    let head_body = axum::body::to_bytes(head_resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    assert!(head_body.is_empty());
+    assert_eq!(probe.argv().len(), 1, "HEAD must not spawn ffmpeg");
+}
+
+#[tokio::test]
+async fn unknown_bitrate_caps_and_start_seconds_and_304_private() {
+    use axum::body::Body;
+    use axum::http::{Method, Request, StatusCode};
+    use droppedneedle_auth::users::roles::{Role, SessionKind};
+    use droppedneedle_media::stream::routes::StreamState;
+    use droppedneedle_media::test_support::stream_routes;
+    use tower::ServiceExt as _;
+
+    use crate::common::auth::{test_principal, with_test_principal};
+    use crate::common::bundles::StreamFolder;
+
+    // Unknown source bitrate with explicit client cap must transcode, while
+    // Finamp's uncapped sentinel (999_999_999) stays direct.
+    let capped = decide(
+        &track(None, "flac"),
+        None,
+        Some(128),
+        false,
+        0.0,
+        &settings(),
+        true,
+    );
+    assert!(
+        capped.is_transcode(),
+        "unknown bitrate with max_bitrate_kbps=128 must transcode: {capped:?}"
+    );
+    assert_eq!(transcode_parts(&capped).1, 128);
+
+    let sentinel = decide(
+        &track(None, "flac"),
+        None,
+        Some(999_999_999),
+        false,
+        0.0,
+        &settings(),
+        true,
+    );
+    assert!(
+        !sentinel.is_transcode(),
+        "uncapped sentinel 999_999_999 must direct play: {sentinel:?}"
+    );
+
+    // effective_bitrate_kbps derives kbps from file_size_bytes/duration_seconds
+    // and safely returns None on zero, corrupt, or overflow-prone tiny durations.
+    use droppedneedle_media::stream::transcode::effective_bitrate_kbps;
+    assert_eq!(
+        effective_bitrate_kbps(None, Some(2_400_000), 200.0),
+        Some(96)
+    );
+    assert_eq!(effective_bitrate_kbps(None, Some(2_400_000), 0.0), None);
+    assert_eq!(effective_bitrate_kbps(None, Some(2_400_000), 1e-300), None);
+    assert_eq!(effective_bitrate_kbps(None, Some(2_400_000), 1e-20), None);
+
+    let sized_track = |duration_seconds: f64| TrackInfo {
+        file_format: "mp3".to_owned(),
+        bitrate_kbps: None,
+        duration_seconds,
+        file_size_bytes: Some(2_400_000),
+    };
+    let under_cap = decide(
+        &sized_track(200.0),
+        None,
+        Some(128),
+        false,
+        0.0,
+        &settings(),
+        true,
+    );
+    assert!(
+        !under_cap.is_transcode(),
+        "derived 96kbps under max_bitrate_kbps=128 must direct play: {under_cap:?}"
+    );
+    let over_cap = decide(
+        &sized_track(200.0),
+        None,
+        Some(64),
+        false,
+        0.0,
+        &settings(),
+        true,
+    );
+    assert!(
+        over_cap.is_transcode() && transcode_parts(&over_cap).1 == 64,
+        "derived 96kbps over max_bitrate_kbps=64 must transcode at 64k: {over_cap:?}"
+    );
+    for corrupt_dur in [0.0, 1e-300] {
+        let fallback = decide(
+            &sized_track(corrupt_dur),
+            None,
+            Some(128),
+            false,
+            0.0,
+            &settings(),
+            true,
+        );
+        assert!(
+            fallback.is_transcode() && transcode_parts(&fallback).1 == 128,
+            "corrupt duration {corrupt_dur} must fall back to transcode under cap: {fallback:?}"
+        );
+        let uncapped = decide(
+            &sized_track(corrupt_dur),
+            None,
+            Some(999_999_999),
+            false,
+            0.0,
+            &settings(),
+            true,
+        );
+        assert!(
+            !uncapped.is_transcode(),
+            "corrupt duration {corrupt_dur} under uncapped sentinel stays direct: {uncapped:?}"
+        );
+    }
+
+    // Explicit start_seconds > 0 transcodes when enabled + ffmpeg available,
+    // and falls back to Direct when disabled or ffmpeg is absent.
+    let seek = decide(
+        &track(Some(192), "mp3"),
+        None,
+        Some(0),
+        false,
+        30.0,
+        &settings(),
+        true,
+    );
+    assert!(
+        seek.is_transcode(),
+        "start_seconds=30.0 must transcode when enabled + ffmpeg available: {seek:?}"
+    );
+    assert!((transcode_parts(&seek).2 - 30.0).abs() < f64::EPSILON);
+
+    let disabled = decide(
+        &track(Some(192), "mp3"),
+        None,
+        Some(0),
+        false,
+        30.0,
+        &TranscodeSettings {
+            transcoding_enabled: false,
+            ..settings()
+        },
+        true,
+    );
+    assert!(
+        !disabled.is_transcode(),
+        "disabled transcoding falls back to direct"
+    );
+
+    let no_ffmpeg = decide(
+        &track(Some(192), "mp3"),
+        None,
+        Some(0),
+        false,
+        30.0,
+        &settings(),
+        false,
+    );
+    assert!(
+        !no_ffmpeg.is_transcode(),
+        "absent ffmpeg falls back to direct"
+    );
+
+    // Direct streams emit Cache-Control: private, no-cache and honor weak If-None-Match -> 304.
+    let folder = StreamFolder::new("direct-304-private").await;
+    folder.put("song.mp3", b"0123456789ABCDEF");
+    let gateway = Arc::new(folder.gateway(
+        NoRemote,
+        FfmpegTranscoder::new(
+            ProcessSpawner::with_path("/nonexistent/ffmpeg".into()),
+            Arc::new(TranscodeGate::new()),
+        ),
+        false,
+    ));
+    let router = with_test_principal(
+        stream_routes(StreamState { engine: gateway }),
+        test_principal("user-1", Role::Admin, "sess-1", SessionKind::Standard),
+    );
+
+    let first = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/stream/local/song.mp3")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    assert_eq!(
+        first
+            .headers()
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok()),
+        Some("private, no-cache"),
+        "direct stream must carry Cache-Control: private, no-cache"
+    );
+    let etag = first
+        .headers()
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .expect("strong etag")
+        .to_owned();
+
+    let not_modified = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/stream/local/song.mp3")
+                .header("if-none-match", format!("W/{etag}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        not_modified.status(),
+        StatusCode::NOT_MODIFIED,
+        "weak If-None-Match must answer 304"
+    );
+    assert!(
+        not_modified.headers().get("content-length").is_none(),
+        "304 must omit Content-Length"
+    );
+    assert_eq!(
+        not_modified
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok()),
+        Some(etag.as_str())
+    );
+    assert_eq!(
+        not_modified
+            .headers()
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok()),
+        Some("private, no-cache")
+    );
+    let body_304 = axum::body::to_bytes(not_modified.into_body(), 1024)
+        .await
+        .unwrap();
+    assert!(body_304.is_empty());
+
+    // Ranged requests ignore If-None-Match and still serve 206.
+    let ranged = router
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/stream/local/song.mp3")
+                .header("if-none-match", &etag)
+                .header("range", "bytes=0-3")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ranged.status(), StatusCode::PARTIAL_CONTENT);
+    let ranged_body = axum::body::to_bytes(ranged.into_body(), 1024)
+        .await
+        .unwrap();
+    assert_eq!(ranged_body.as_ref(), b"0123");
 }

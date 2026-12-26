@@ -404,17 +404,36 @@ pub(super) fn outcome_response(outcome: &ByteOutcome) -> Response {
             .into_response();
     }
     let mut builder = Response::builder().status(status);
-    let mut sized = outcome.body.is_empty();
+    let mut has_content_length = false;
     for (name, value) in &outcome.headers {
         if name.eq_ignore_ascii_case("content-length") {
-            sized = true;
+            has_content_length = true;
         }
         builder = builder.header(name.as_str(), value.as_str());
     }
+    let keep_empty_unsized = !has_content_length
+        && matches!(
+            status,
+            StatusCode::OK | StatusCode::NOT_MODIFIED | StatusCode::NO_CONTENT
+        );
     let body = match &outcome.body {
         // Streamed audio: file spans or the ffmpeg pipe, lease inside.
-        AudioBody::Live(live) => live.take().map_or_else(Body::empty, Body::from_stream),
-        AudioBody::Bytes(bytes) if sized => Body::from(bytes.clone()),
+        AudioBody::Live(live) => live.take().map_or_else(
+            || {
+                if keep_empty_unsized {
+                    crate::http::unsized_empty_body()
+                } else {
+                    Body::empty()
+                }
+            },
+            Body::from_stream,
+        ),
+        AudioBody::Bytes(bytes) if bytes.is_empty() && keep_empty_unsized => {
+            crate::http::unsized_empty_body()
+        }
+        AudioBody::Bytes(bytes) if has_content_length || bytes.is_empty() => {
+            Body::from(bytes.clone())
+        }
         AudioBody::Bytes(bytes) => {
             let bytes = bytes.clone();
             Body::from_stream(futures_util::stream::once(async move {

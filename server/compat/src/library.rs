@@ -595,6 +595,11 @@ impl CompatLibrary {
         self.shuffles.albums(caller, query, offset)
     }
 
+    /// The caller's shuffle seed for a random artist page at `offset`.
+    pub fn artist_shuffle(&self, caller: &str, filter: &str, offset: u64) -> u32 {
+        self.shuffles.artists(caller, filter, offset)
+    }
+
     /// One page of the album artists `view` keeps without the total: name
     /// order, or insertion order when `natural`.
     pub async fn album_artist_page(

@@ -130,6 +130,11 @@ pub struct StreamOpen {
     /// before the GET, often while their last stream is still closing, and
     /// that GET waits for the slot and plays.
     pub head_checks_slots: bool,
+    /// Sanitized single-range `Range` header (`bytes=...`) forwarded to remote
+    /// and plugin URL upstreams on direct plays so mid-file seeks complete in
+    /// one upstream GET. `None` when no range is present, `If-Range` is set,
+    /// or the header is malformed/multi-range.
+    pub range_hint: Option<String>,
 }
 
 /// Body chunks of a streamed response.

@@ -52,9 +52,15 @@ pub fn url_format(url: &reqwest::Url, content_type: &str) -> String {
 
 /// Span opener over a sized plugin URL; every range request re-checks
 /// each redirect hop, like the first open.
-pub fn spans(client: reqwest::Client, url: reqwest::Url, first: reqwest::Response) -> SpanOpener {
+pub fn spans(
+    client: reqwest::Client,
+    url: reqwest::Url,
+    first: reqwest::Response,
+    initial: ranged::InitialSpan,
+) -> SpanOpener {
     ranged::spans(
         first,
+        initial,
         |response| proxy_chunks(response).boxed(),
         Box::new(move |range| {
             Box::pin(async move {

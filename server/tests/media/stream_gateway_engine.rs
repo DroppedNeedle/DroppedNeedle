@@ -50,6 +50,7 @@ impl RemoteReader for FakeRemote {
         _source: AudioSource,
         key: &str,
         _user_id: &str,
+        _range_hint: Option<&str>,
         _head_only: bool,
     ) -> Result<StreamMedia, StreamFault> {
         let canned: Result<RemoteMedia, StreamFault> = async {
@@ -143,6 +144,7 @@ fn open(source: AudioSource, key: &str) -> StreamOpen {
         restricted: false,
         params: StreamParams::default(),
         head_checks_slots: false,
+        range_hint: None,
     }
 }
 
@@ -160,6 +162,7 @@ fn open_transcode(key: &str, format: &str) -> StreamOpen {
             start_seconds: 0.0,
         },
         head_checks_slots: false,
+        range_hint: None,
     }
 }
 
@@ -517,6 +520,7 @@ impl RemoteReader for CannedRemote {
         _source: AudioSource,
         _key: &str,
         _user_id: &str,
+        _range_hint: Option<&str>,
         _head_only: bool,
     ) -> Result<StreamMedia, StreamFault> {
         let canned: Result<RemoteMedia, StreamFault> = async { Ok(self.media.clone()) }.await;
@@ -567,6 +571,7 @@ impl RemoteReader for BlockingRemote {
         _source: AudioSource,
         _key: &str,
         _user_id: &str,
+        _range_hint: Option<&str>,
         _head_only: bool,
     ) -> Result<StreamMedia, StreamFault> {
         let canned: Result<RemoteMedia, StreamFault> = async {

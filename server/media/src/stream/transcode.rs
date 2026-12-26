@@ -80,7 +80,7 @@ pub fn default_bitrate_kbps(format: &str) -> i64 {
 /// [`MIN_BITRATE_KBPS`].
 pub fn out_bitrate_kbps(format: &str, client_cap_kbps: Option<i64>, server_max_kbps: i64) -> i64 {
     let wanted = match client_cap_kbps {
-        Some(cap) if cap > 0 => cap,
+        Some(cap) if cap > 0 && cap < UNCAPPED_SENTINEL_KBPS => cap,
         _ => default_bitrate_kbps(format),
     };
     wanted.min(server_max_kbps).max(MIN_BITRATE_KBPS)
@@ -89,9 +89,34 @@ pub fn out_bitrate_kbps(format: &str, client_cap_kbps: Option<i64>, server_max_k
 /// Lowest output bitrate, in kbps.
 pub const MIN_BITRATE_KBPS: i64 = 64;
 
-/// "No cap" sentinel for a 0 or unset client bitrate.
-/// Finamp sends 999999999 to mean uncapped, which lands under this the same way.
-pub const NO_CAP_BITRATE_KBPS: i64 = 1_000_000_000;
+/// Client bitrate ceilings at or above this threshold (100 Mbps) are treated as
+/// uncapped sentinels (e.g. Finamp's `999999999`).
+pub const UNCAPPED_SENTINEL_KBPS: i64 = 100_000;
+
+/// Effective source bitrate in kbps: the stored tag bitrate when positive, else
+/// derived from `file_size_bytes` and `duration_seconds` when both are positive
+/// and the estimate fits within `1..=(i64::MAX / 1000)` so downstream bps
+/// conversions never overflow or saturate.
+pub fn effective_bitrate_kbps(
+    bitrate_kbps: Option<i64>,
+    file_size_bytes: Option<u64>,
+    duration_seconds: f64,
+) -> Option<i64> {
+    if let Some(kbps) = bitrate_kbps.filter(|&k| k > 0) {
+        return Some(kbps);
+    }
+    let bytes = file_size_bytes.filter(|&n| n > 0)?;
+    if !duration_seconds.is_finite() || duration_seconds <= 0.0 {
+        return None;
+    }
+    let est = ((bytes as f64) * 8.0 / duration_seconds / 1000.0).round();
+    let max_kbps = i64::MAX / 1000;
+    if !est.is_finite() || !(1.0..=(max_kbps as f64)).contains(&est) {
+        return None;
+    }
+    let derived = est as i64;
+    (derived > 0 && derived <= max_kbps).then_some(derived)
+}
 
 /// Stream read size (64 KiB).
 pub const STREAM_CHUNK_SIZE: usize = 64 * 1024;
@@ -167,6 +192,9 @@ pub struct TrackInfo {
     pub bitrate_kbps: Option<i64>,
     /// Source duration in seconds.
     pub duration_seconds: f64,
+    /// Source file size in bytes, when known, used to derive bitrate when
+    /// `bitrate_kbps` is absent or zero.
+    pub file_size_bytes: Option<u64>,
 }
 
 /// The settings fields `decide()` reads. Minimal mirror of the `connect_apps`
@@ -287,15 +315,25 @@ pub fn decide(
     }
 
     let client_ceiling = match max_bitrate_kbps {
-        Some(capped) if capped > 0 => capped,
-        _ => NO_CAP_BITRATE_KBPS,
+        Some(capped) if capped > 0 && capped < UNCAPPED_SENTINEL_KBPS => Some(capped),
+        _ => None,
     };
     let source_format = track.file_format.to_lowercase();
     let requested = requested_format.unwrap_or("").to_lowercase();
     let codec_mismatch = !requested.is_empty() && requested != "raw" && requested != source_format;
-    let over_ceiling = client_ceiling < track.bitrate_kbps.unwrap_or(0);
+    let source_kbps = effective_bitrate_kbps(
+        track.bitrate_kbps,
+        track.file_size_bytes,
+        track.duration_seconds,
+    );
+    let over_ceiling = match (client_ceiling, source_kbps) {
+        (Some(cap), Some(src)) => cap < src,
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
+    let seek_requested = start_seconds.is_finite() && start_seconds > 0.0;
 
-    if !codec_mismatch && !over_ceiling {
+    if !codec_mismatch && !over_ceiling && !seek_requested {
         return StreamPlan::Direct {
             source_duration_seconds: duration,
         };
@@ -308,15 +346,15 @@ pub fn decide(
         "flac" => OutFormat::Flac,
         _ => settings.default_format,
     };
-    let bitrate = out_bitrate_kbps(
-        out_format.name(),
-        max_bitrate_kbps,
-        settings.max_bitrate_kbps,
-    );
+    let bitrate = out_bitrate_kbps(out_format.name(), client_ceiling, settings.max_bitrate_kbps);
     StreamPlan::Transcode {
         out_format,
         out_bitrate_kbps: bitrate,
-        start_seconds: start_seconds.max(0.0),
+        start_seconds: if start_seconds.is_finite() {
+            start_seconds.max(0.0)
+        } else {
+            0.0
+        },
         source_duration_seconds: duration,
     }
 }

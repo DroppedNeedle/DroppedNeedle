@@ -12,6 +12,7 @@ use super::models::{PlaybackInfoBody, PlaybackInfoResponse};
 use super::params::{self, CiParams};
 use super::router::*;
 use super::views::{ByteOutcome, Principal, TICKS_PER_SECOND};
+use crate::audio_format::format_spec;
 use crate::subsonic::stream::download_filename;
 use droppedneedle_media::stream::engine::StreamParams;
 use droppedneedle_media::stream::framing::StreamConditions;
@@ -110,7 +111,7 @@ pub(super) async fn audio(
         }
         "universal" => universal(&state, &headers, query.as_deref(), &item_id, false).await,
         HLS_PLAYLIST => hls_playlist(&state, query.as_deref(), &item_id).await,
-        HLS_SEGMENT => hls_segment(&state, query.as_deref(), &item_id).await,
+        HLS_SEGMENT => hls_segment(&state, query.as_deref(), &item_id, false).await,
         _ if is_stream_tail(&tail) => {
             audio_stream(&state, &headers, query.as_deref(), &item_id, false).await
         }
@@ -175,13 +176,15 @@ pub(super) async fn hls_playlist(
         .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR))
 }
 
-/// `GET /Audio/{id}/main.ts`: the playlist's segment, the whole track as
+/// `GET`/`HEAD /Audio/{id}/main.ts`: the playlist's segment, the whole track as
 /// AAC in MPEG-TS at the client's `audioBitRate` (bits per second), else
-/// the AAC default, capped by the server ceiling.
+/// the AAC default, capped by the server ceiling. `HEAD` answers the same
+/// headers without starting ffmpeg.
 pub(super) async fn hls_segment(
     state: &JellyfinState,
     query: Option<&str>,
     item_id: &str,
+    head: bool,
 ) -> Response {
     let settings = state.settings.jellyfin();
     if !settings.transcoding_enabled || !settings.ffmpeg_available {
@@ -197,14 +200,7 @@ pub(super) async fn hls_segment(
         max_bitrate_kbps: ceiling_kbps(params::qint(&q, "audioBitRate", 0)),
         ..StreamParams::default()
     };
-    play(
-        state,
-        &internal,
-        &params,
-        StreamConditions::default(),
-        false,
-    )
-    .await
+    play(state, &internal, &params, StreamConditions::default(), head).await
 }
 
 /// `GET /Items/{id}/File`: the original file with Range support. Finamp
@@ -381,11 +377,24 @@ fn head_outcome_response(outcome: &ByteOutcome) -> Response {
     }
     let status = StatusCode::from_u16(outcome.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let mut builder = Response::builder().status(status);
+    let mut has_content_length = false;
     for (name, value) in &outcome.headers {
+        if name.eq_ignore_ascii_case("content-length") {
+            has_content_length = true;
+        }
         builder = builder.header(name.as_str(), value.as_str());
     }
+    let body = if has_content_length
+        || !matches!(
+            status,
+            StatusCode::OK | StatusCode::NOT_MODIFIED | StatusCode::NO_CONTENT
+        ) {
+        Body::empty()
+    } else {
+        crate::http::unsized_empty_body()
+    };
     builder
-        .body(Body::empty())
+        .body(body)
         .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR))
 }
 
@@ -400,10 +409,11 @@ pub(super) async fn audio_head(
 ) -> Response {
     // Unknown tails 404 exactly like GET (no `universal`/`stream` probe
     // that answers 200 for a route GET would refuse). The playlist answers
-    // like GET with the body dropped; the HLS segment is a live transcode,
-    // so HEAD never starts one.
+    // like GET with the body dropped; the HLS segment answers HEAD headers
+    // without starting ffmpeg.
     let tail = tail.to_ascii_lowercase();
-    if tail != "universal" && tail != HLS_PLAYLIST && !is_stream_tail(&tail) {
+    if tail != "universal" && tail != HLS_PLAYLIST && tail != HLS_SEGMENT && !is_stream_tail(&tail)
+    {
         return error(StatusCode::NOT_FOUND);
     }
     let headers = request.headers().clone();
@@ -426,6 +436,9 @@ pub(super) async fn audio_head(
                 .insert(axum::http::header::CONTENT_LENGTH, value);
         }
         return response;
+    }
+    if tail == HLS_SEGMENT {
+        return hls_segment(&state, query.as_deref(), &item_id, true).await;
     }
     if tail == "universal" {
         universal(&state, &headers, query.as_deref(), &item_id, true).await
@@ -451,14 +464,19 @@ pub(super) async fn universal(
     };
     let q = CiParams::parse(query);
     let accepted = accepted_containers(q.get("Container"));
-    let track_format = match state.library.track("", &internal).await {
-        Ok(track) => track.and_then(|t| t.file_format),
+    let track = match state.library.track("", &internal).await {
+        Ok(track) => track,
         Err(failed) => return ApiError::from(failed).into_response(),
     };
-    let format = if track_format
-        .as_deref()
-        .is_some_and(|f| accepted.contains(&f.to_lowercase()))
-    {
+    let accepted_source = track
+        .as_ref()
+        .and_then(|t| format_spec(t.file_format.as_deref()?, t.bit_depth.map(i64::from)))
+        .is_some_and(|spec| {
+            accepted
+                .iter()
+                .any(|candidate| spec.matches_container(candidate))
+        });
+    let format = if accepted_source {
         None
     } else {
         map_codec(q.get("AudioCodec"))
@@ -564,6 +582,7 @@ pub(super) async fn playback_info(
             file_format: track.file_format.clone().unwrap_or_default(),
             bitrate_kbps: track.bitrate.map(i64::from),
             duration_seconds: track.duration_seconds.unwrap_or(0.0),
+            file_size_bytes: track.file_size_bytes,
         },
         None,
         ceiling,

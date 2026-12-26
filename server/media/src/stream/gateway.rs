@@ -52,9 +52,7 @@ use super::engine::{
     content_type_for_extension, format_for_content_type,
 };
 use super::leases::OwnedDirectLease;
-use super::transcode::{
-    StreamPlan, TrackInfo, TranscodeError, Transcoder, decide, estimate_size, out_media_type,
-};
+use super::transcode::{StreamPlan, TrackInfo, TranscodeError, Transcoder, decide, out_media_type};
 
 /// A canned remote object, for scripted readers: upstream bytes plus the
 /// upstream content type.
@@ -84,13 +82,15 @@ impl From<RemoteMedia> for StreamMedia {
 /// adapter (per-user connections + credential store); tests script it.
 pub trait RemoteReader: Send + Sync {
     /// Open one remote object for streaming, or fail with a routable
-    /// [`StreamFault`]; `head_only` needs only its metadata. A sized
-    /// answer should stream by range, so nothing holds the whole file.
+    /// [`StreamFault`]; `head_only` needs only its metadata. When `range_hint`
+    /// is set on a direct non-HEAD read, implementations should forward it on
+    /// the initial GET so seeks complete in one upstream request.
     fn open_stream(
         &self,
         source: AudioSource,
         key: &str,
         user_id: &str,
+        range_hint: Option<&str>,
         head_only: bool,
     ) -> impl Future<Output = Result<StreamMedia, StreamFault>> + Send;
 }
@@ -290,7 +290,7 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
                     content_type: out_media_type(&out_format).to_owned(),
                     total_len: 0,
                     transcoded: true,
-                    estimated_len: estimated_len(request, &plan),
+                    estimated_len: None,
                     etag: None,
                     body,
                     lease,
@@ -325,6 +325,7 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
             file_format: opened.catalog.file_format,
             bitrate_kbps: opened.catalog.bitrate_kbps,
             duration_seconds: opened.catalog.duration_seconds.unwrap_or(0.0),
+            file_size_bytes: Some(opened.metadata.len()),
         };
         self.read_plan(
             opened.located,
@@ -353,10 +354,12 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
             content_type_for_extension(&extension).ok_or_else(|| StreamFault::InvalidInput {
                 message: "Unsupported audio format".to_owned(),
             })?;
+        let file_size_bytes = opened.as_ref().map(|(_, meta)| meta.len());
         let track = track.unwrap_or_else(|| TrackInfo {
             file_format: format_for_content_type(content_type),
             bitrate_kbps: None,
             duration_seconds: 0.0,
+            file_size_bytes,
         });
         let plan = self.plan_for(&track, request)?;
         Ok(LocalRead {
@@ -400,15 +403,26 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
         head_only: bool,
         lease: OwnedDirectLease,
     ) -> Result<StreamMedia, StreamFault> {
-        let mut media = self
-            .remote
-            .open_stream(source, &request.key, &request.user_id, head_only)
-            .await?;
         let asked = request
             .params
             .format
             .as_deref()
             .is_some_and(|format| !format.is_empty() && !format.eq_ignore_ascii_case("raw"));
+        let range_hint = if asked {
+            None
+        } else {
+            request.range_hint.as_deref()
+        };
+        let mut media = self
+            .remote
+            .open_stream(
+                source,
+                &request.key,
+                &request.user_id,
+                range_hint,
+                head_only,
+            )
+            .await?;
         if !asked {
             media.lease = Some(lease);
             return Ok(media);
@@ -418,6 +432,7 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
             file_format: format.clone(),
             bitrate_kbps: None,
             duration_seconds: 0.0,
+            file_size_bytes: (media.total_len > 0).then_some(media.total_len),
         };
         let plan = self.plan_for(&track, request)?;
         let Some(out_format) = plan.out_format() else {
@@ -428,7 +443,7 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
             content_type: out_media_type(&out_format).to_owned(),
             total_len: 0,
             transcoded: true,
-            estimated_len: estimated_len(request, &plan),
+            estimated_len: None,
             etag: None,
             body: MediaBody::Empty,
             lease: None,
@@ -551,6 +566,7 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
                             file_format: catalog.file_format,
                             bitrate_kbps: catalog.bitrate_kbps,
                             duration_seconds: catalog.duration_seconds.unwrap_or(0.0),
+                            file_size_bytes: Some(metadata.len()),
                         })
                     }
                     (PluginFileScope::Downloads, true) => {
@@ -568,6 +584,7 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
                             duration_seconds: duration_seconds
                                 .filter(|secs| secs.is_finite() && *secs > 0.0)
                                 .unwrap_or(0.0),
+                            file_size_bytes: Some(metadata.len()),
                         })
                     }
                 };
@@ -590,6 +607,7 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
                     file_format: format.clone(),
                     bitrate_kbps: None,
                     duration_seconds: duration_seconds.unwrap_or(0.0),
+                    file_size_bytes: None,
                 };
                 let plan = self.plan_for(&track, request)?;
                 if plan.is_transcode() {
@@ -599,12 +617,18 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
                         )
                         .await;
                 }
-                let (response, length) = if head_only {
-                    plugin_url_head_or_get(client, &plugin, url.clone()).await?
+                let (response, length, initial) = if head_only {
+                    let (response, length) =
+                        plugin_url_head_or_get(client, &plugin, url.clone()).await?;
+                    (response, length, super::ranged::InitialSpan::empty())
                 } else {
-                    let response = plugin_url_response(client, &plugin, url.clone(), None).await?;
-                    let length = response.content_length();
-                    (response, length)
+                    plugin_url_open_ranged(
+                        client,
+                        &plugin,
+                        url.clone(),
+                        request.range_hint.as_deref(),
+                    )
+                    .await?
                 };
                 build_remote_stream_media(
                     client,
@@ -613,6 +637,7 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
                     &content_type,
                     response,
                     length,
+                    initial,
                     head_only,
                     lease,
                 )
@@ -642,7 +667,7 @@ impl<R: RemoteReader, T: Transcoder> Gateway<R, T> {
             content_type: out_media_type(&out_format).to_owned(),
             total_len: 0,
             transcoded: true,
-            estimated_len: estimated_len(request, &plan),
+            estimated_len: None,
             etag: None,
             body: MediaBody::Empty,
             lease: None,
@@ -741,17 +766,111 @@ async fn plugin_url_response(
     Ok(response)
 }
 
+/// Open a plugin URL for a direct GET, forwarding `range_hint` when present
+/// so mid-file seeks and `416` answers complete in one upstream request.
+async fn plugin_url_open_ranged(
+    client: &reqwest::Client,
+    plugin: &str,
+    url: reqwest::Url,
+    range_hint: Option<&str>,
+) -> Result<(reqwest::Response, Option<u64>, super::ranged::InitialSpan), StreamFault> {
+    plugin_url_open_ranged_with(plugin, url, range_hint, |target, range| async move {
+        open_url(client, target, range.as_deref()).await
+    })
+    .await
+}
+
+async fn plugin_url_open_ranged_with<F, Fut>(
+    plugin: &str,
+    url: reqwest::Url,
+    range_hint: Option<&str>,
+    open: F,
+) -> Result<(reqwest::Response, Option<u64>, super::ranged::InitialSpan), StreamFault>
+where
+    F: Fn(reqwest::Url, Option<String>) -> Fut,
+    Fut: Future<Output = Result<reqwest::Response, OpenUrlError>>,
+{
+    if let Some(hint) = range_hint {
+        let response = open(url.clone(), Some(hint.to_owned()))
+            .await
+            .map_err(|error| {
+                tracing::warn!(%plugin, reason = %error, "plugin stream URL refused");
+                StreamFault::NotFound
+            })?;
+        match response.status() {
+            reqwest::StatusCode::PARTIAL_CONTENT => {
+                let parsed = response
+                    .headers()
+                    .get(reqwest::header::CONTENT_RANGE)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(super::ranged::parse_content_range);
+                if let Some(super::ranged::ContentRange::Satisfied { start, end, total }) = parsed
+                    && total > 0
+                {
+                    return Ok((
+                        response,
+                        Some(total),
+                        super::ranged::InitialSpan::partial(start, end),
+                    ));
+                }
+            }
+            reqwest::StatusCode::OK => {
+                let length = super::ranged::header_content_length(&response);
+                let initial = length.map_or_else(super::ranged::InitialSpan::empty, |total| {
+                    super::ranged::InitialSpan::full(total, true)
+                });
+                return Ok((response, length, initial));
+            }
+            reqwest::StatusCode::RANGE_NOT_SATISFIABLE => {
+                let parsed = response
+                    .headers()
+                    .get(reqwest::header::CONTENT_RANGE)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(super::ranged::parse_content_range);
+                if let Some(super::ranged::ContentRange::Unsatisfied { total }) = parsed {
+                    return Ok((response, Some(total), super::ranged::InitialSpan::empty()));
+                }
+            }
+            status => {
+                return Err(StreamFault::Upstream {
+                    source: AudioSource::Plugin,
+                    cause: format!("plugin {plugin} stream URL failed with {status}"),
+                });
+            }
+        }
+    }
+    let response = open(url, None).await.map_err(|error| {
+        tracing::warn!(%plugin, reason = %error, "plugin stream URL refused");
+        StreamFault::NotFound
+    })?;
+    if !response.status().is_success() {
+        return Err(StreamFault::Upstream {
+            source: AudioSource::Plugin,
+            cause: format!(
+                "plugin {plugin} stream URL failed with {}",
+                response.status()
+            ),
+        });
+    }
+    let length = super::ranged::header_content_length(&response);
+    let initial = length.map_or_else(super::ranged::InitialSpan::empty, |total| {
+        super::ranged::InitialSpan::full(total, false)
+    });
+    Ok((response, length, initial))
+}
+
 /// Probe a plugin URL with `HEAD` for `head_only` requests, falling back to
-/// `GET` only when the upstream refuses `HEAD` (`403`/`405`/`501`, including
-/// SigV4 `GET`-presigned URLs) or omits `Content-Length` on a `2xx` `HEAD`.
-/// Never falls back on an SSRF/policy refusal or transport failure.
+/// `GET Range: bytes=0-0` only when the upstream refuses `HEAD`
+/// (`403`/`405`/`501`, including SigV4 `GET`-presigned URLs) or omits
+/// `Content-Length` on a `2xx` `HEAD`. Never falls back on an SSRF/policy
+/// refusal or transport failure.
 async fn plugin_url_head_or_get(
     client: &reqwest::Client,
     plugin: &str,
     url: reqwest::Url,
 ) -> Result<(reqwest::Response, Option<u64>), StreamFault> {
-    plugin_url_head_or_get_with(plugin, url, |method, target| async move {
-        open_url_with_method(client, method, target, None).await
+    plugin_url_head_or_get_with(plugin, url, |method, target, range| async move {
+        open_url_with_method(client, method, target, range).await
     })
     .await
 }
@@ -762,30 +881,52 @@ async fn plugin_url_head_or_get_with<F, Fut>(
     open: F,
 ) -> Result<(reqwest::Response, Option<u64>), StreamFault>
 where
-    F: Fn(reqwest::Method, reqwest::Url) -> Fut,
+    F: Fn(reqwest::Method, reqwest::Url, Option<&'static str>) -> Fut,
     Fut: Future<Output = Result<reqwest::Response, OpenUrlError>>,
 {
     let fallback_get = |target: reqwest::Url| async {
-        let get_resp = open(reqwest::Method::GET, target).await.map_err(|error| {
-            tracing::warn!(%plugin, reason = %error, "plugin stream URL refused");
-            StreamFault::NotFound
-        })?;
-        if !get_resp.status().is_success() {
-            return Err(StreamFault::Upstream {
-                source: AudioSource::Plugin,
-                cause: format!(
-                    "plugin {plugin} stream URL failed with {}",
-                    get_resp.status()
-                ),
-            });
-        }
-        let len = get_resp.content_length();
+        let get_resp = open(reqwest::Method::GET, target, Some("bytes=0-0"))
+            .await
+            .map_err(|error| {
+                tracing::warn!(%plugin, reason = %error, "plugin stream URL refused");
+                StreamFault::NotFound
+            })?;
+        let status = get_resp.status();
+        let len = match status {
+            reqwest::StatusCode::PARTIAL_CONTENT => get_resp
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(super::ranged::parse_content_range)
+                .and_then(|cr| match cr {
+                    super::ranged::ContentRange::Satisfied { total, .. } => Some(total),
+                    super::ranged::ContentRange::Unsatisfied { .. } => None,
+                }),
+            reqwest::StatusCode::RANGE_NOT_SATISFIABLE => get_resp
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(super::ranged::parse_content_range)
+                .map(|cr| match cr {
+                    super::ranged::ContentRange::Satisfied { total, .. }
+                    | super::ranged::ContentRange::Unsatisfied { total } => total,
+                }),
+            status if status.is_success() => super::ranged::header_content_length(&get_resp),
+            other => {
+                return Err(StreamFault::Upstream {
+                    source: AudioSource::Plugin,
+                    cause: format!("plugin {plugin} stream URL failed with {other}"),
+                });
+            }
+        };
         Ok((get_resp, len))
     };
 
-    match open(reqwest::Method::HEAD, url.clone()).await {
+    match open(reqwest::Method::HEAD, url.clone(), None).await {
         Ok(response) if response.status().is_success() => {
-            if let Some(len) = header_content_length(&response) {
+            if let Some(len) =
+                super::ranged::header_content_length(&response).filter(|&len| len > 0)
+            {
                 Ok((response, Some(len)))
             } else {
                 fallback_get(url).await
@@ -818,6 +959,7 @@ fn build_remote_stream_media(
     plugin_content_type: &str,
     response: reqwest::Response,
     length: Option<u64>,
+    initial: super::ranged::InitialSpan,
     head_only: bool,
     lease: OwnedDirectLease,
 ) -> Result<StreamMedia, StreamFault> {
@@ -831,20 +973,23 @@ fn build_remote_stream_media(
         .unwrap_or_else(|| "application/octet-stream".to_owned());
     match length {
         // A sized answer is served like a local file: ranged,
-        // so players can seek.
-        Some(total) if plugin_url::within_cap(total) => Ok(StreamMedia {
-            content_type,
-            total_len: total,
-            transcoded: false,
-            estimated_len: None,
-            etag: None,
-            body: if head_only {
-                MediaBody::Empty
-            } else {
-                MediaBody::Spans(plugin_url::spans(client.clone(), url, response))
-            },
-            lease: Some(lease),
-        }),
+        // so players can seek. An explicit 0-byte total stays direct with an
+        // empty body (200 Content-Length: 0 on HEAD, 416 bytes */0 on ranged GET).
+        Some(total) if total <= droppedneedle_plugins::capabilities::stream::PROXY_MAX_BYTES => {
+            Ok(StreamMedia {
+                content_type,
+                total_len: total,
+                transcoded: false,
+                estimated_len: None,
+                etag: None,
+                body: if head_only || total == 0 {
+                    MediaBody::Empty
+                } else {
+                    MediaBody::Spans(plugin_url::spans(client.clone(), url, response, initial))
+                },
+                lease: Some(lease),
+            })
+        }
         Some(total) => Err(StreamFault::Upstream {
             source: AudioSource::Plugin,
             cause: format!("plugin {plugin} stream URL is over the size cap ({total} bytes)"),
@@ -866,16 +1011,6 @@ fn build_remote_stream_media(
     }
 }
 
-/// Parse the `Content-Length` header directly, needed on `HEAD` responses
-/// where hyper reports an empty body (`size_hint().exact() == Some(0)`).
-fn header_content_length(response: &reqwest::Response) -> Option<u64> {
-    response
-        .headers()
-        .get(reqwest::header::CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse::<u64>().ok())
-}
-
 /// Normalize and allowlist a media type for plugin URL responses: keep only
 /// `audio/<subtype>` (without XML/HTML/SVG or `+` structured suffixes) or
 /// `application/ogg` (stripping `;params`), so neither upstream nor a plugin
@@ -895,16 +1030,6 @@ fn allowed_audio_content_type(raw: &str) -> Option<String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'));
     valid_subtype.then_some(media)
-}
-
-/// The size estimate a client asked for, when the plan yields one.
-fn estimated_len(request: &StreamOpen, plan: &StreamPlan) -> Option<u64> {
-    request
-        .params
-        .estimate_content_length
-        .then(|| estimate_size(plan))
-        .flatten()
-        .filter(|size| *size > 0)
 }
 
 /// Refusal for a library file that resolves outside every root.
@@ -1035,11 +1160,14 @@ mod tests {
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, Option<String>)>::new()));
         let seen_bg = Arc::clone(&seen);
+        let payload: Vec<u8> = (0..100u8).collect();
+        let payload_bg = payload.clone();
         let server = tokio::spawn(async move {
             while let Ok((mut sock, _)) = listener.accept().await {
                 let seen_bg = Arc::clone(&seen_bg);
+                let payload_bg = payload_bg.clone();
                 tokio::spawn(async move {
                     let mut buf = [0u8; 2048];
                     let n = sock.read(&mut buf).await.unwrap_or(0);
@@ -1048,38 +1176,53 @@ mod tests {
                     let parts: Vec<&str> = first_line.split_whitespace().collect();
                     let method = parts.first().copied().unwrap_or("");
                     let path = parts.get(1).copied().unwrap_or("/");
-                    seen_bg.lock().unwrap().push(format!("{method} {path}"));
-                    let reply = match (method, path) {
-                        ("HEAD", "/ok") => {
-                            "HTTP/1.1 200 OK\r\nContent-Type: audio/flac\r\nContent-Length: 42\r\n\r\n"
+                    let range_hdr = req.lines().skip(1).find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.trim()
+                            .eq_ignore_ascii_case("range")
+                            .then(|| v.trim().to_owned())
+                    });
+                    seen_bg
+                        .lock()
+                        .unwrap()
+                        .push((format!("{method} {path}"), range_hdr.clone()));
+                    let reply: Vec<u8> = match (method, path) {
+                        ("HEAD", "/ok") => b"HTTP/1.1 200 OK\r\nContent-Type: audio/flac\r\nContent-Length: 42\r\n\r\n".to_vec(),
+                        ("HEAD", "/403") => b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".to_vec(),
+                        ("GET", "/403") => b"HTTP/1.1 206 Partial Content\r\nContent-Type: audio/mpeg\r\nContent-Range: bytes 0-0/100\r\nContent-Length: 1\r\n\r\nX".to_vec(),
+                        ("HEAD", "/405") => b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n".to_vec(),
+                        ("GET", "/405") => b"HTTP/1.1 206 Partial Content\r\nContent-Type: audio/mpeg\r\nContent-Range: bytes 0-0/100\r\nContent-Length: 1\r\n\r\nX".to_vec(),
+                        ("HEAD", "/501") => b"HTTP/1.1 501 Not Implemented\r\nContent-Length: 0\r\n\r\n".to_vec(),
+                        ("GET", "/501") => b"HTTP/1.1 206 Partial Content\r\nContent-Type: audio/mpeg\r\nContent-Range: bytes 0-0/100\r\nContent-Length: 1\r\n\r\nX".to_vec(),
+                        ("HEAD", "/no-cl") => b"HTTP/1.1 200 OK\r\nContent-Type: audio/flac\r\n\r\n".to_vec(),
+                        ("GET", "/no-cl") => b"HTTP/1.1 206 Partial Content\r\nContent-Type: audio/flac\r\nContent-Range: bytes 0-0/100\r\nContent-Length: 1\r\n\r\nX".to_vec(),
+                        ("HEAD", "/zero-cl") => b"HTTP/1.1 200 OK\r\nContent-Type: audio/flac\r\nContent-Length: 0\r\n\r\n".to_vec(),
+                        ("GET", "/zero-cl") => b"HTTP/1.1 206 Partial Content\r\nContent-Type: audio/flac\r\nContent-Range: bytes 0-0/100\r\nContent-Length: 1\r\n\r\nX".to_vec(),
+                        ("HEAD", "/empty") => b"HTTP/1.1 200 OK\r\nContent-Type: audio/flac\r\nContent-Length: 0\r\n\r\n".to_vec(),
+                        ("GET", "/empty") => b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Type: audio/flac\r\nContent-Range: bytes */0\r\nContent-Length: 0\r\n\r\n".to_vec(),
+                        ("HEAD", "/404") => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec(),
+                        ("GET", "/ranged") => match range_hdr.as_deref() {
+                            Some("bytes=20-39") => {
+                                let mut out = b"HTTP/1.1 206 Partial Content\r\nContent-Type: audio/mpeg\r\nContent-Range: bytes 20-39/100\r\nContent-Length: 20\r\n\r\n".to_vec();
+                                out.extend_from_slice(&payload_bg[20..40]);
+                                out
+                            }
+                            Some("bytes=500-600") => b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Type: audio/mpeg\r\nContent-Range: bytes */100\r\nContent-Length: 0\r\n\r\n".to_vec(),
+                            _ => {
+                                let mut out = b"HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: 100\r\n\r\n".to_vec();
+                                out.extend_from_slice(&payload_bg);
+                                out
+                            }
+                        },
+                        ("GET", "/ignore-range") => {
+                            let mut out = b"HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: 100\r\n\r\n".to_vec();
+                            out.extend_from_slice(&payload_bg);
+                            out
                         }
-                        ("HEAD", "/403") => "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n",
-                        ("GET", "/403") => {
-                            "HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: 4\r\n\r\nDATA"
-                        }
-                        ("HEAD", "/405") => {
-                            "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n"
-                        }
-                        ("GET", "/405") => {
-                            "HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: 4\r\n\r\nDATA"
-                        }
-                        ("HEAD", "/501") => {
-                            "HTTP/1.1 501 Not Implemented\r\nContent-Length: 0\r\n\r\n"
-                        }
-                        ("GET", "/501") => {
-                            "HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: 4\r\n\r\nDATA"
-                        }
-                        ("HEAD", "/no-cl") => "HTTP/1.1 200 OK\r\nContent-Type: audio/flac\r\n\r\n",
-                        ("GET", "/no-cl") => {
-                            "HTTP/1.1 200 OK\r\nContent-Type: audio/flac\r\nContent-Length: 4\r\n\r\nDATA"
-                        }
-                        ("HEAD", "/404") => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
-                        ("GET", "/html") => {
-                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 4\r\n\r\n<h1>"
-                        }
-                        _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+                        ("GET", "/html") => b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 4\r\n\r\n<h1>".to_vec(),
+                        _ => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec(),
                     };
-                    let _ = sock.write_all(reply.as_bytes()).await;
+                    let _ = sock.write_all(&reply).await;
                 });
             }
         });
@@ -1089,10 +1232,26 @@ mod tests {
             .no_proxy()
             .build()
             .unwrap();
-        let open_local_http = |method: reqwest::Method, target: reqwest::Url| {
+        let open_local_http =
+            |method: reqwest::Method, target: reqwest::Url, range: Option<&'static str>| {
+                let client = client.clone();
+                async move {
+                    let mut req = client.request(method, target);
+                    if let Some(range) = range {
+                        req = req.header(reqwest::header::RANGE, range);
+                    }
+                    req.send()
+                        .await
+                        .map_err(|e| OpenUrlError::Transport(e.to_string()))
+                }
+            };
+        let open_local_get = |target: reqwest::Url, range: Option<String>| {
             let client = client.clone();
             async move {
-                let req = client.request(method, target);
+                let mut req = client.get(target);
+                if let Some(range) = range {
+                    req = req.header(reqwest::header::RANGE, range);
+                }
                 req.send()
                     .await
                     .map_err(|e| OpenUrlError::Transport(e.to_string()))
@@ -1106,21 +1265,274 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(len, Some(42));
-        assert_eq!(seen.lock().unwrap().as_slice(), ["HEAD /ok"]);
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [("HEAD /ok".to_owned(), None)]
+        );
 
-        // HEAD 403 / 405 / 501 and HEAD 200 missing Content-Length fall back to GET.
-        for path in ["/403", "/405", "/501", "/no-cl"] {
+        // HEAD 403 / 405 / 501, HEAD 200 missing Content-Length, and HEAD 200 Content-Length: 0
+        // all fall back to GET Range: bytes=0-0 and extract total from 206 Content-Range.
+        for path in ["/403", "/405", "/501", "/no-cl", "/zero-cl"] {
             seen.lock().unwrap().clear();
             let (_, len) = plugin_url_head_or_get_with("p1", url_for(path), open_local_http)
                 .await
                 .unwrap();
-            assert_eq!(len, Some(4), "{path}");
+            assert_eq!(len, Some(100), "{path}");
             assert_eq!(
                 seen.lock().unwrap().as_slice(),
-                [format!("HEAD {path}"), format!("GET {path}")],
+                [
+                    (format!("HEAD {path}"), None),
+                    (format!("GET {path}"), Some("bytes=0-0".to_owned())),
+                ],
                 "{path}"
             );
         }
+
+        // Truly 0-byte resource: HEAD 200 CL:0 -> GET Range: bytes=0-0 -> 416 bytes */0 -> total_len == 0
+        // frames as 200 Content-Length: 0 on HEAD and 416 bytes */0 on ranged GET (never 502).
+        seen.lock().unwrap().clear();
+        let (empty_resp, len) =
+            plugin_url_head_or_get_with("p1", url_for("/empty"), open_local_http)
+                .await
+                .unwrap();
+        assert_eq!(len, Some(0));
+        let gate = Arc::new(DirectGate::new());
+        let media = build_remote_stream_media(
+            &client,
+            "p1",
+            url_for("/empty"),
+            "audio/flac",
+            empty_resp,
+            len,
+            crate::stream::ranged::InitialSpan::empty(),
+            true,
+            gate.acquire_owned("u1").await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(media.total_len, 0);
+        let head_framed = crate::stream::framing::frame(
+            media,
+            crate::stream::framing::StreamConditions::default(),
+            true,
+            false,
+        )
+        .unwrap();
+        assert_eq!(head_framed.status, axum::http::StatusCode::OK);
+        assert_eq!(
+            head_framed
+                .headers
+                .get(axum::http::header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok()),
+            Some("0")
+        );
+        // Non-ranged GET on a truly 0-byte plugin URL also frames cleanly as 200 Content-Length: 0.
+        let (empty_get_resp, empty_get_len) =
+            plugin_url_head_or_get_with("p1", url_for("/empty"), open_local_http)
+                .await
+                .unwrap();
+        assert_eq!(empty_get_len, Some(0));
+        let empty_get_media = build_remote_stream_media(
+            &client,
+            "p1",
+            url_for("/empty"),
+            "audio/flac",
+            empty_get_resp,
+            empty_get_len,
+            crate::stream::ranged::InitialSpan::empty(),
+            false,
+            gate.acquire_owned("u1").await.unwrap(),
+        )
+        .unwrap();
+        let empty_get_framed = crate::stream::framing::frame(
+            empty_get_media,
+            crate::stream::framing::StreamConditions::default(),
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(empty_get_framed.status, axum::http::StatusCode::OK);
+        assert_eq!(
+            empty_get_framed
+                .headers
+                .get(axum::http::header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok()),
+            Some("0")
+        );
+        assert!(matches!(
+            empty_get_framed.body,
+            crate::stream::framing::FramedBody::Empty
+        ));
+        assert!(matches!(
+            crate::stream::framing::read_span(MediaBody::Empty, None, 0, 0).unwrap(),
+            crate::stream::framing::FramedBody::Empty
+        ));
+
+        // Plugin URL ranged GET: 206 mid-file seek, 416 bytes */100, 416 bytes */0, and 200 Range-ignored.
+        seen.lock().unwrap().clear();
+        let (r206, len206, span206) = plugin_url_open_ranged_with(
+            "p1",
+            url_for("/ranged"),
+            Some("bytes=20-39"),
+            open_local_get,
+        )
+        .await
+        .unwrap();
+        assert_eq!(len206, Some(100));
+        assert_eq!(span206, crate::stream::ranged::InitialSpan::partial(20, 39));
+        let media = build_remote_stream_media(
+            &client,
+            "p1",
+            url_for("/ranged"),
+            "audio/mpeg",
+            r206,
+            len206,
+            span206,
+            false,
+            gate.acquire_owned("u1").await.unwrap(),
+        )
+        .unwrap();
+        let framed = crate::stream::framing::frame(
+            media,
+            crate::stream::framing::StreamConditions {
+                range: Some("bytes=20-39"),
+                ..Default::default()
+            },
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(framed.status, axum::http::StatusCode::PARTIAL_CONTENT);
+        let crate::stream::framing::FramedBody::Stream(chunks) = framed.body else {
+            panic!("expected stream body");
+        };
+        let got: Vec<u8> = futures_util::TryStreamExt::try_concat(chunks)
+            .await
+            .unwrap();
+        assert_eq!(got, payload[20..40]);
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [("GET /ranged".to_owned(), Some("bytes=20-39".to_owned()))]
+        );
+
+        // 416 bytes */100 and 416 bytes */0 both frame as 416 without a second GET or bogus 502.
+        for (path, expected_cr, expected_len) in [
+            ("/ranged", "bytes */100", 100u64),
+            ("/empty", "bytes */0", 0u64),
+        ] {
+            seen.lock().unwrap().clear();
+            let (resp, len, span) = plugin_url_open_ranged_with(
+                "p1",
+                url_for(path),
+                Some("bytes=500-600"),
+                open_local_get,
+            )
+            .await
+            .unwrap();
+            assert_eq!(len, Some(expected_len), "{path}");
+            let media = build_remote_stream_media(
+                &client,
+                "p1",
+                url_for(path),
+                "audio/mpeg",
+                resp,
+                len,
+                span,
+                false,
+                gate.acquire_owned("u1").await.unwrap(),
+            )
+            .unwrap();
+            let err = crate::stream::framing::frame(
+                media,
+                crate::stream::framing::StreamConditions {
+                    range: Some("bytes=500-600"),
+                    ..Default::default()
+                },
+                false,
+                false,
+            )
+            .unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    crate::stream::error::StreamError::Unsatisfiable { total_len }
+                        if total_len == expected_len
+                ),
+                "{expected_cr}: got {err:?}"
+            );
+            assert_eq!(
+                seen.lock().unwrap().as_slice(),
+                [(format!("GET {path}"), Some("bytes=500-600".to_owned()))],
+                "{expected_cr}"
+            );
+        }
+
+        // Upstream ignoring Range (200 OK full body) still serves exact slice in 1 GET.
+        seen.lock().unwrap().clear();
+        let (r200, len200, span200) = plugin_url_open_ranged_with(
+            "p1",
+            url_for("/ignore-range"),
+            Some("bytes=20-39"),
+            open_local_get,
+        )
+        .await
+        .unwrap();
+        assert_eq!(len200, Some(100));
+        assert!(span200.upstream_ignored_range);
+        let media = build_remote_stream_media(
+            &client,
+            "p1",
+            url_for("/ignore-range"),
+            "audio/mpeg",
+            r200,
+            len200,
+            span200,
+            false,
+            gate.acquire_owned("u1").await.unwrap(),
+        )
+        .unwrap();
+        let framed = crate::stream::framing::frame(
+            media,
+            crate::stream::framing::StreamConditions {
+                range: Some("bytes=20-39"),
+                ..Default::default()
+            },
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(framed.status, axum::http::StatusCode::PARTIAL_CONTENT);
+        let crate::stream::framing::FramedBody::Stream(chunks) = framed.body else {
+            panic!("expected stream body");
+        };
+        let got: Vec<u8> = futures_util::TryStreamExt::try_concat(chunks)
+            .await
+            .unwrap();
+        assert_eq!(got, payload[20..40]);
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [(
+                "GET /ignore-range".to_owned(),
+                Some("bytes=20-39".to_owned())
+            )]
+        );
+
+        // Oversized plugin URL (> PROXY_MAX_BYTES) still fails with Upstream size-cap error.
+        let over_resp = open_local_http(reqwest::Method::HEAD, url_for("/ok"), None)
+            .await
+            .unwrap();
+        let over_err = build_remote_stream_media(
+            &client,
+            "p1",
+            url_for("/ok"),
+            "audio/flac",
+            over_resp,
+            Some(droppedneedle_plugins::capabilities::stream::PROXY_MAX_BYTES + 1),
+            crate::stream::ranged::InitialSpan::empty(),
+            true,
+            gate.acquire_owned("u1").await.unwrap(),
+        )
+        .unwrap_err();
+        assert!(matches!(over_err, StreamFault::Upstream { .. }));
 
         // HEAD 404 returns Upstream without retrying GET.
         seen.lock().unwrap().clear();
@@ -1128,15 +1540,19 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, StreamFault::Upstream { .. }));
-        assert_eq!(seen.lock().unwrap().as_slice(), ["HEAD /404"]);
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [("HEAD /404".to_owned(), None)]
+        );
 
         // Policy refusal on HEAD never retries GET.
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let calls_ref = Arc::clone(&calls);
-        let err = plugin_url_head_or_get_with("p1", url_for("/ok"), move |method, _url| {
+        let err = plugin_url_head_or_get_with("p1", url_for("/ok"), move |method, _url, range| {
             let calls_ref = Arc::clone(&calls_ref);
             async move {
                 assert_eq!(method, reqwest::Method::HEAD);
+                assert!(range.is_none());
                 calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Err(OpenUrlError::Refused("blocked".to_owned()))
             }
@@ -1147,11 +1563,10 @@ mod tests {
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 
         // End-to-end text/html upstream + audio/svg+xml plugin hint coerces to application/octet-stream.
-        let html_resp = open_local_http(reqwest::Method::GET, url_for("/html"))
+        let html_resp = open_local_http(reqwest::Method::GET, url_for("/html"), None)
             .await
             .unwrap();
-        let len = html_resp.content_length();
-        let gate = Arc::new(DirectGate::new());
+        let len = crate::stream::ranged::header_content_length(&html_resp);
         let lease = gate.acquire_owned("u1").await.unwrap();
         let media = build_remote_stream_media(
             &client,
@@ -1160,6 +1575,7 @@ mod tests {
             "audio/svg+xml",
             html_resp,
             len,
+            crate::stream::ranged::InitialSpan::empty(),
             true,
             lease,
         )

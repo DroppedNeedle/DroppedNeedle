@@ -304,6 +304,15 @@ pub(super) async fn playing_stopped(
     let Some(body) = body else {
         return Ok(no_content());
     };
+    let started_at = body
+        .play_session_id
+        .as_deref()
+        .and_then(|key| state.sessions.pop_started(&authed.principal.id, key))
+        .or_else(|| {
+            body.item_id
+                .as_deref()
+                .and_then(|key| state.sessions.pop_started(&authed.principal.id, key))
+        });
     let position_ms = body
         .position_ticks
         .map(|ticks| (ticks / (TICKS_PER_SECOND / 1000)).max(0));
@@ -351,15 +360,11 @@ pub(super) async fn playing_stopped(
     let reached_end = should_scrobble(body.position_ticks, runtime);
     let mut counted = false;
     if reached_end {
-        let key = body
-            .play_session_id
-            .as_deref()
-            .or(Some(item_id))
-            .unwrap_or("");
-        state.sessions.pop_started(&authed.principal.id, key);
-        let played = state
-            .sessions
-            .record_play(&file_id, &authed.principal.id, None);
+        let played = state.sessions.record_play(
+            &file_id,
+            &authed.principal.id,
+            started_at.map(|ts| ts as f64),
+        );
         if !played.taken {
             tracing::warn!("jellyfin scrobble was refused");
         }

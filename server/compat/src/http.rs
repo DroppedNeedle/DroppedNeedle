@@ -438,37 +438,63 @@ fn label_token(request: &Request) -> Option<String> {
     extract_token(&query.request(request.headers()))
 }
 
-/// Map a rendered Subsonic outcome onto a response. Non-empty bodies
-/// without a `Content-Length` stream unsized (transcodes: estimate off
-/// means no length on the wire); empty bodies stay sized.
+/// Empty body with no exact size hint so axum does not stamp `Content-Length: 0`
+/// on `HEAD` transcodes or `204`/`304` responses that intentionally omit it.
+pub(crate) fn unsized_empty_body() -> Body {
+    Body::from_stream(futures_util::stream::empty::<
+        Result<axum::body::Bytes, std::convert::Infallible>,
+    >())
+}
+
+/// Map a rendered Subsonic outcome onto a response. Buffered `HEAD` answers
+/// carry exact `Content-Length` unless the handler already set it or the status
+/// forbids a length (`204`/`304`); live streams carry no synthetic length.
 pub fn rendered_response(rendered: &Rendered, head_only: bool) -> Response {
     let status = StatusCode::from_u16(rendered.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let mut builder = Response::builder().status(status);
     let live = rendered.stream.as_ref().and_then(|stream| stream.take());
-    let mut sized = head_only || (rendered.body.is_empty() && live.is_none());
+    let no_length_status = matches!(status, StatusCode::NOT_MODIFIED | StatusCode::NO_CONTENT);
+    let mut has_content_length = false;
+    let mut has_content_type = false;
     for (name, value) in &rendered.headers {
         if name.eq_ignore_ascii_case("content-length") {
-            sized = true;
+            has_content_length = true;
+        }
+        if name.eq_ignore_ascii_case("content-type") {
+            has_content_type = true;
         }
         builder = builder.header(name.as_str(), value.as_str());
     }
-    if let Ok(content_type) = rendered.content_type.parse::<axum::http::HeaderValue>() {
+    if !has_content_type
+        && !no_length_status
+        && !rendered.content_type.is_empty()
+        && let Ok(content_type) = rendered.content_type.parse::<axum::http::HeaderValue>()
+    {
         builder = builder.header(axum::http::header::CONTENT_TYPE, content_type);
     }
     let body = if head_only {
-        if !sized {
+        if !has_content_length && !no_length_status && live.is_none() && !rendered.body.is_empty() {
             builder = builder.header(
                 axum::http::header::CONTENT_LENGTH,
                 rendered.body.len().to_string(),
             );
+            has_content_length = true;
         }
-        Body::empty()
+        if has_content_length {
+            Body::empty()
+        } else {
+            unsized_empty_body()
+        }
     } else if let Some(chunks) = live {
         // Streamed audio; a Content-Length header, when set, is exact.
         Body::from_stream(chunks)
-    } else if sized {
+    } else if no_length_status {
+        unsized_empty_body()
+    } else if has_content_length || rendered.body.is_empty() {
         Body::from(rendered.body.clone())
     } else {
+        // Unsized body keeps axum from stamping Content-Length on buffered
+        // responses whose handler did not emit one (Subsonic XML/JSON goldens).
         let bytes = rendered.body.clone();
         Body::from_stream(futures_util::stream::once(async move {
             Ok::<_, std::convert::Infallible>(bytes)
@@ -967,6 +993,7 @@ async fn subsonic_dispatch(
         method: method.clone(),
         range: conditions.range.map(str::to_owned),
         if_match: conditions.if_match.map(std::borrow::Cow::into_owned),
+        if_none_match: conditions.if_none_match.map(std::borrow::Cow::into_owned),
         if_range: conditions.if_range.map(str::to_owned),
         content_type: Some(content_type.to_owned()).filter(|mime| !mime.is_empty()),
         body,

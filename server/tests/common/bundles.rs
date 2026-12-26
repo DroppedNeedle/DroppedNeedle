@@ -493,6 +493,7 @@ impl droppedneedle_media::stream::gateway::RemoteReader for NoRemote {
         _source: droppedneedle_media::stream::engine::AudioSource,
         _key: &str,
         _user_id: &str,
+        _range_hint: Option<&str>,
         _head_only: bool,
     ) -> Result<
         droppedneedle_media::stream::engine::StreamMedia,

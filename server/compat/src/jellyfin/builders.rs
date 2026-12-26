@@ -11,6 +11,7 @@ use super::models::{
     UserItemDataDto,
 };
 use super::views::{AlbumView, ArtistView, GenreView, PlaylistView, TICKS_PER_SECOND, TrackView};
+use crate::audio_format::format_spec;
 use crate::jellyfin::library::CatalogIds;
 
 /// Internal id of the single music library.
@@ -664,13 +665,11 @@ pub fn media_source(
 
 /// Track → `MediaStream`.
 pub fn media_stream(track: &TrackView) -> MediaStream {
-    // An MP4 file holds AAC or ALAC, and the scan reads a bit depth only
-    // from ALAC.
-    let codec = match (track.file_format.as_deref(), track.bit_depth) {
-        (Some("m4a"), None) => Some("aac".to_owned()),
-        (Some("m4a"), Some(_)) => Some("alac".to_owned()),
-        _ => track.file_format.clone(),
-    };
+    let codec = track
+        .file_format
+        .as_deref()
+        .and_then(|fmt| format_spec(fmt, track.bit_depth.map(i64::from)))
+        .map(|spec| spec.codec.to_ascii_lowercase());
     let channels = track.channels.unwrap_or(2);
     let layout = match channels {
         1 => "Mono".to_owned(),

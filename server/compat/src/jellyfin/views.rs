@@ -352,6 +352,8 @@ pub struct TrackFilter {
     /// Only tracks that are played for the caller (`true`) or not
     /// (`false`).
     pub played: Option<bool>,
+    /// Only tracks favorited by the caller.
+    pub favorites: bool,
 }
 
 /// Album filters for one page; every set field narrows.
@@ -367,6 +369,8 @@ pub struct AlbumFilter {
     /// Only albums that are played for the caller (`true`) or not
     /// (`false`).
     pub played: Option<bool>,
+    /// Only albums favorited by the caller.
+    pub favorites: bool,
 }
 
 /// Page order. The play-history keys (`DatePlayed`, `PlayCount`) keep
@@ -378,8 +382,82 @@ pub enum ItemSort {
     Catalog,
     /// Disc then track number (one album's running order).
     Disc,
+    /// Most recently favorited first.
+    Favorited,
     /// One `SortBy` key, ascending or (`true`) descending.
     By(super::params::SortKey, bool),
+}
+
+impl ItemSort {
+    /// Map a Jellyfin item sort onto a catalog track order.
+    pub fn track_order(
+        self,
+        seed: impl FnOnce() -> u32,
+    ) -> droppedneedle_catalog::local::player::TrackOrder {
+        use droppedneedle_catalog::local::player::TrackOrder;
+        match self {
+            Self::Catalog => TrackOrder::Title,
+            Self::Disc => TrackOrder::Disc,
+            Self::Favorited => TrackOrder::Favorited,
+            Self::By(key, descending) => match order_key(key) {
+                Some(key) => TrackOrder::By(key, descending),
+                None => TrackOrder::Shuffle(seed()),
+            },
+        }
+    }
+
+    /// Map a Jellyfin item sort onto a catalog album order.
+    pub fn album_order(
+        self,
+        seed: impl FnOnce() -> u32,
+    ) -> droppedneedle_catalog::local::player::AlbumOrder {
+        use droppedneedle_catalog::local::player::AlbumOrder;
+        match self {
+            Self::Catalog | Self::Disc => AlbumOrder::Title,
+            Self::Favorited => AlbumOrder::Favorited,
+            Self::By(key, descending) => match order_key(key) {
+                Some(key) => AlbumOrder::By(key, descending),
+                None => AlbumOrder::Shuffle(seed()),
+            },
+        }
+    }
+
+    /// The caller, when this sort reads their play history.
+    pub fn history_user(self, user_id: &str) -> Option<String> {
+        matches!(self, Self::By(key, _) if key.is_history()).then(|| user_id.to_owned())
+    }
+
+    /// Map a Jellyfin item sort onto a catalog favorite-artist sort.
+    pub fn favorite_artist_order(
+        self,
+        seed: impl FnOnce() -> u32,
+    ) -> droppedneedle_catalog::local::player_favorites::FavoriteArtistOrder {
+        use super::params::SortKey;
+        use droppedneedle_catalog::local::player_favorites::FavoriteArtistOrder;
+        match self {
+            Self::Favorited => FavoriteArtistOrder::FavoritedDesc,
+            Self::By(SortKey::Title, true) => FavoriteArtistOrder::NameDesc,
+            Self::By(SortKey::Recent, false) => FavoriteArtistOrder::AddedAsc,
+            Self::By(SortKey::Recent, true) => FavoriteArtistOrder::AddedDesc,
+            Self::By(SortKey::Random, _) => FavoriteArtistOrder::Shuffle(seed()),
+            _ => FavoriteArtistOrder::NameAsc,
+        }
+    }
+}
+
+fn order_key(
+    key: super::params::SortKey,
+) -> Option<droppedneedle_catalog::local::player::OrderKey> {
+    use super::params::SortKey;
+    use droppedneedle_catalog::local::player::OrderKey;
+    match key {
+        SortKey::Recent => Some(OrderKey::Added),
+        SortKey::Title => Some(OrderKey::Title),
+        SortKey::Year | SortKey::PremiereDate => Some(OrderKey::Year),
+        SortKey::DatePlayed => Some(OrderKey::LastPlayed),
+        SortKey::PlayCount => Some(OrderKey::PlayCount),
+        SortKey::Random => None,
+    }
 }
 
 /// The most items one Jellyfin list answers, whatever its `Limit` says
