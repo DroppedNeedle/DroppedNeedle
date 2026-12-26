@@ -598,6 +598,7 @@ pub(crate) async fn build_on(
         library.scans.clone(),
         &catalog_setup,
         library.sound.clone(),
+        &providers,
     ));
     let concerts = droppedneedle_catalog::concerts::ConcertsSetup::from_platform(p, &providers);
     let precache_sources = jobs::catalog_precache(&catalog_setup, config_store);

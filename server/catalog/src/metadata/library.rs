@@ -346,6 +346,26 @@ impl LocalCatalog {
         Ok(found)
     }
 
+    /// One ISRC of each of `ids` tracks whose tags carry any, by track id.
+    pub async fn track_isrcs(&self, ids: &[String]) -> Result<HashMap<String, String>, StoreError> {
+        let mut found = HashMap::new();
+        for chunk in ids.chunks(MAX_BINDS) {
+            let values = texts(chunk);
+            let rows_found = self
+                .read("catalog.library.track_isrcs", move |conn| {
+                    let text = sql::track_isrcs_in(ListLen::new(values.len()));
+                    rows(conn, &text, &values, sql::TrackIsrcRow::read)
+                })
+                .await?;
+            found.extend(
+                rows_found
+                    .into_iter()
+                    .map(|row| (row.local_track_id, row.isrc)),
+            );
+        }
+        Ok(found)
+    }
+
     /// Every owned release-group MBID (lowercase, sorted): the unfiltered
     /// form of [`Self::owned_albums`].
     pub async fn all_owned_release_groups(&self) -> Result<Vec<String>, StoreError> {

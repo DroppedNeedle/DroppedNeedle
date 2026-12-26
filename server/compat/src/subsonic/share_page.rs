@@ -12,6 +12,11 @@
 //! cover address is built only from the stated `https` public address,
 //! never the request's host, and left out without one. The fonts answer,
 //! as every other `/share/` address does, only while share links are on.
+//!
+//! With the admin's "Save to a music service" on, an album or playlist
+//! share has a "Save to" row: plain form buttons that post back to the
+//! page, which answers with a Soundiiz import link ([`super::share::save`]),
+//! so the policy lets a form go to the page and on to Soundiiz.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -26,6 +31,7 @@ use super::stream::placeholder_pick;
 use super::value::Rendered;
 use super::views::ViewTrack;
 use crate::shares::{ShareKind, ShareRow};
+use droppedneedle_providers::soundiiz::{self, Destination, MAX_SONGS};
 
 /// The page's whole stylesheet (shared tokens/fonts/header plus share rules).
 const STYLE: &str = concat!(
@@ -106,8 +112,16 @@ pub fn font(name: &str) -> Option<&'static [u8]> {
 /// The page's content-security policy. Its one stylesheet and one script
 /// are allowed by their hashes; nothing may be fetched, and the script
 /// writes no HTML, so Trusted Types stay required.
-static POLICY: LazyLock<String> =
-    LazyLock::new(|| policy(STYLE, SCRIPT, "img-src 'self'; media-src 'self'"));
+static POLICY: LazyLock<String> = LazyLock::new(|| {
+    let soundiiz = droppedneedle_providers::executor::Url::parse(soundiiz::IMPORT_URL)
+        .map(|url| url.origin().ascii_serialization())
+        .unwrap_or_default();
+    policy(
+        STYLE,
+        SCRIPT,
+        &format!("img-src 'self'; media-src 'self'; form-action 'self' {soundiiz}"),
+    )
+});
 
 /// The fixed Jam guest page (CSP header and UTF-8 HTML body), built once.
 /// Its font paths step up one folder (`../fonts/`), and its script may ask
@@ -119,7 +133,7 @@ static JAM_PAGE: LazyLock<(String, Vec<u8>)> = LazyLock::new(|| {
         include_str!("share_base.css").replace("url(fonts/", "url(../fonts/"),
         JAM_STYLE,
     );
-    let csp = policy(&style, JAM_SCRIPT, "connect-src 'self'");
+    let csp = policy(&style, JAM_SCRIPT, "connect-src 'self'; form-action 'none'");
     let html = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
@@ -167,7 +181,7 @@ pub(crate) fn jam_page() -> (&'static str, &'static [u8]) {
 fn policy(style: &str, script: &str, allow: &str) -> String {
     format!(
         "default-src 'none'; style-src {}; script-src {}; {allow}; \
-         font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; \
+         font-src 'self'; base-uri 'none'; frame-ancestors 'none'; \
          require-trusted-types-for 'script'",
         hash(style),
         hash(script),
@@ -370,33 +384,49 @@ fn headers() -> Vec<(String, String)> {
     ]
 }
 
+/// The share's name: its description, given when it is made, else its
+/// first song.
+pub(super) fn title(row: &ShareRow, first: Option<&ViewTrack>) -> String {
+    if !row.description.trim().is_empty() {
+        return row.description.clone();
+    }
+    first
+        .filter(|track| !track.title.trim().is_empty())
+        .map(|track| {
+            if track.artist_name.trim().is_empty() {
+                track.title.clone()
+            } else {
+                format!("{} - {}", track.artist_name, track.title)
+            }
+        })
+        .unwrap_or_else(|| "Shared music".to_owned())
+}
+
+/// The services a "Save to" button opens on, as (form value, name); the
+/// last lets the visitor pick on Soundiiz's page.
+const SAVE_TO: [(&str, &str); 4] = [
+    (Destination::Spotify.corename(), "Spotify"),
+    (Destination::AppleMusic.corename(), "Apple Music"),
+    (Destination::YouTubeMusic.corename(), "YouTube Music"),
+    ("other", "Other services"),
+];
+
 /// The share's page for its songs still in the library, each at its
-/// position in the share.
+/// position in the share. `saves` shows an album or playlist share's "Save
+/// to" row, with `notice` above its buttons.
 pub(super) fn render(
     row: &ShareRow,
     tracks: &[(usize, &ViewTrack)],
     base: Option<&str>,
     sig: &str,
+    saves: bool,
+    notice: Option<&str>,
 ) -> Rendered {
     let first = tracks.first().map(|(_, track)| *track);
     let album = first
         .and_then(|track| track.album_title.as_deref())
         .filter(|album| !album.trim().is_empty());
-    // A share is named when it is made; the description is that name.
-    let title = if !row.description.trim().is_empty() {
-        row.description.clone()
-    } else {
-        first
-            .filter(|track| !track.title.trim().is_empty())
-            .map(|track| {
-                if track.artist_name.trim().is_empty() {
-                    track.title.clone()
-                } else {
-                    format!("{} - {}", track.artist_name, track.title)
-                }
-            })
-            .unwrap_or_else(|| "Shared music".to_owned())
-    };
+    let title = title(row, first);
     let preview = preview_tags(row, tracks, &title, base, sig);
     let sig = escape(sig);
     let cover = |index: usize| format!("{}/{index}/cover?sig={sig}", row.id);
@@ -500,6 +530,31 @@ pub(super) fn render(
         }
         _ => String::new(),
     };
+    let save = if saves && matches!(row.kind, Some(ShareKind::Album | ShareKind::Playlist)) {
+        let mut row_html = format!(
+            "<form class=\"o save\" method=post action=\"{id}?sig={sig}\"><span>Save to</span>",
+            id = row.id
+        );
+        if let Some(notice) = notice {
+            let _ = write!(row_html, "<p class=oops role=alert>{}</p>", escape(notice));
+        }
+        for (value, name) in SAVE_TO {
+            let _ = write!(row_html, "<button name=to value={value}>{name}</button>");
+        }
+        let first_only = if tracks.len() > MAX_SONGS {
+            format!(" Only the first {MAX_SONGS} songs go.")
+        } else {
+            String::new()
+        };
+        let _ = write!(
+            row_html,
+            "<p>Opens Soundiiz, a separate service, with these songs.{first_only} \
+             If signing in there doesn't open, open this page in your browser.</p></form>"
+        );
+        row_html
+    } else {
+        String::new()
+    };
     let find = if tracks.len() >= FIND_FROM {
         "<input class=find type=search data-js hidden placeholder=\"Find a song\" \
          aria-label=\"Find a song\">"
@@ -517,7 +572,7 @@ pub(super) fn render(
          <header class=top><span class=brand>{LOGO}DroppedNeedle</span></header>\
          <main><section class=hero>{art}<div><p class=cap>{cap}</p><h1>{title}</h1>{by}{on}\
          <div class=go data-js hidden><button type=button class=play data-act=play-all>\
-         {PLAY}Play</button>{beside_play}</div></div></section>{find}<ol class=songs>",
+         {PLAY}Play</button>{beside_play}</div>{save}</div></section>{find}<ol class=songs>",
         title = escape(&title),
         cap = escape(&cap),
     );

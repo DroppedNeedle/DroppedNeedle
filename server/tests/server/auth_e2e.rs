@@ -304,6 +304,7 @@ impl E2e {
                 library.scans.clone(),
                 &catalog_setup,
                 library.sound.clone(),
+                &droppedneedle_providers::Providers::closed(),
             ),
         );
         let backup_dir = p.config.root_app_dir.join("backups");
