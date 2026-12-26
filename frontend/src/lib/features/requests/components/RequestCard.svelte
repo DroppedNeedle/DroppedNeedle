@@ -102,6 +102,8 @@
 		switch (item.waiting_reason) {
 			case 'no_download_source':
 				return 'Waiting: no download source configured';
+			case 'settings_unreadable':
+				return 'Waiting: download settings unreadable';
 			case 'request_quota_full':
 				return 'Waiting: request quota full';
 			case 'storage_full':

@@ -2031,9 +2031,11 @@ impl Management {
             });
         }
 
-        let sandbox = self.parts.publishing.publish_sandbox().map_err(|error| {
-            ManagementError::Conflict(format!("No library folder can be written: {error}"))
-        })?;
+        let sandbox = self
+            .parts
+            .publishing
+            .publish_sandbox()
+            .map_err(reasons::sandbox_conflict)?;
         let prefer_local_cover_art = self.parts.settings.prefer_local_cover_art();
         let default_org_pins = RootOrganizedPins::from_pinned(&pinned, prefer_local_cover_art);
         let root_org_pins: std::collections::HashMap<String, RootOrganizedPins> = pinned
@@ -3676,9 +3678,11 @@ impl Management {
             .iter()
             .map(|(root_id, rp)| (root_id.clone(), CompiledScripts::new(rp)))
             .collect();
-        let sandbox = self.parts.publishing.publish_sandbox().map_err(|error| {
-            ManagementError::Conflict(format!("No library folder can be written: {error}"))
-        })?;
+        let sandbox = self
+            .parts
+            .publishing
+            .publish_sandbox()
+            .map_err(reasons::sandbox_conflict)?;
         let registry = self.parts.core.live_registry();
         let prefer_local_cover_art = self.parts.settings.prefer_local_cover_art();
         let default_org_pins = RootOrganizedPins::from_pinned(&pinned, prefer_local_cover_art);
@@ -5031,7 +5035,10 @@ impl Management {
                 let path = detail
                     .and_then(|detail| detail.file.as_ref())
                     .map(|file| format!("{}:{}", file.root_id, file.rel));
-                if reason.code == "WRITE_FAILED" || reason.code == "BASELINE_UNAVAILABLE" {
+                if reason.code == "WRITE_FAILED"
+                    || reason.code == "BASELINE_UNAVAILABLE"
+                    || reason.code == "TAG_VERIFY_MISMATCH"
+                {
                     tracing::error!(
                         %error,
                         job_id = snapshot.job.id,

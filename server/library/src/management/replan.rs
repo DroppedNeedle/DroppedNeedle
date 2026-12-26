@@ -115,8 +115,8 @@ fn skipped_by_user_reason() -> ItemReason {
 fn multi_track_recycle_incoming_reason() -> ItemReason {
     ItemReason {
         code: "ALBUM_HAS_OTHER_TRACKS".to_owned(),
-        message: "Recycling one file of a multi-track album is handled from per-track duplicate resolution.".to_owned(),
-        action: "Use per-track duplicate resolution for that file, or pick another option.".to_owned(),
+        message: "Moving an incoming file to the recycle bin is only available when the album has a single track.".to_owned(),
+        action: "Keep the existing file, pick an alternate path, or replace the existing file instead.".to_owned(),
     }
 }
 
@@ -125,9 +125,11 @@ impl Management {
         Ok(Replanner {
             scripts: CompiledScripts::new(&pinned),
             pinned,
-            sandbox: self.parts.publishing.publish_sandbox().map_err(|error| {
-                ManagementError::Conflict(format!("No library folder can be written: {error}"))
-            })?,
+            sandbox: self
+                .parts
+                .publishing
+                .publish_sandbox()
+                .map_err(super::reasons::sandbox_conflict)?,
             registry: self.parts.core.live_registry(),
         })
     }

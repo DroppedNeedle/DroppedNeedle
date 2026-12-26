@@ -2458,7 +2458,7 @@ impl<P: SpaceProbe> PublishRun<'_, P> {
                                     bytes,
                                 )
                                 .map_err(|refusal| {
-                                    PublishError::TagRefused(refusal.to_string().into())
+                                    super::staging::map_refusal(refusal)
                                         .track(&item.track_id)
                                         .file(&item.source_root, &item.source_rel)
                                 })?;

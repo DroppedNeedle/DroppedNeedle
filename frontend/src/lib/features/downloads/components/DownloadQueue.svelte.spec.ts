@@ -101,7 +101,6 @@ function task(id: string, over: Partial<DownloadTask> = {}): DownloadTask {
 		source_username: null,
 		search_job_id: null,
 		candidate_index: null,
-		final_path: null,
 		retry_count: 0,
 		created_at: 1,
 		updated_at: 1,

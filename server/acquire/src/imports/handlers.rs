@@ -669,10 +669,13 @@ pub async fn disconnect_spotify(
 }
 
 /// The caller's owned Spotify playlists. Unlinked reads as a 400,
-/// upstream failures as a 502.
+/// upstream permission/missing refusals as 403/404, and other upstream
+/// failures as a 502.
 #[utoipa::path(get, tag = "imports", path = "/api/v3/acquire/spotify/playlists",
     responses(
         (status = 200, description = "Owned playlists", body = SpotifyPlaylistListResponse),
+        (status = 403, description = "Spotify refused access"),
+        (status = 404, description = "Spotify resource not found"),
         (status = 503, description = "Spotify is rate limiting this server")
     ))]
 pub async fn list_spotify_playlists(
@@ -726,8 +729,9 @@ pub async fn list_spotify_playlists(
     Ok(Json(playlists))
 }
 
-/// Map a Spotify service failure to the wire (400 not-linked, 502
-/// upstream); store failures are server faults.
+/// Map a Spotify service failure to the wire (400 not-linked, 403
+/// forbidden, 404 not found, 502 upstream); store failures are server
+/// faults.
 fn spotify_failed(error: SpotifyError) -> ImportsError {
     match error {
         SpotifyError::NotLinked => ImportsError::NotConfigured {
@@ -736,12 +740,10 @@ fn spotify_failed(error: SpotifyError) -> ImportsError {
         SpotifyError::Unavailable(detail) => ImportsError::Unavailable {
             cause: format!("spotify playlist list failed: {detail}"),
         },
-        SpotifyError::Forbidden => ImportsError::Unavailable {
-            cause: "spotify refused the read (403)".to_owned(),
+        SpotifyError::Forbidden => ImportsError::Forbidden {
+            message: "Spotify refused access to this playlist or account data. Reconnect Spotify in Profile > Linked accounts if permissions changed.".to_owned(),
         },
-        SpotifyError::NotFound => ImportsError::Unavailable {
-            cause: "spotify has no such playlist (404)".to_owned(),
-        },
+        SpotifyError::NotFound => ImportsError::NotFound,
         SpotifyError::RateLimited { retry_after } => ImportsError::SpotifyPaced { retry_after },
         SpotifyError::Store(cause) => ImportsError::internal(&cause),
         SpotifyError::Busy => ImportsError::Busy {

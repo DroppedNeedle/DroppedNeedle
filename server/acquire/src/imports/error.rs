@@ -22,6 +22,11 @@ pub const LIDARR_MISCONFIGURED: &str = "LIDARR_MISCONFIGURED";
 pub enum ImportsError {
     /// Unknown id. Fixed message, no details.
     NotFound,
+    /// Upstream refused access to the requested resource (403).
+    Forbidden {
+        /// What was refused, in plain language.
+        message: String,
+    },
     /// Bad input. The message is shown to the user.
     InvalidInput {
         /// What was wrong.
@@ -89,6 +94,7 @@ impl From<ImportsError> for ApiError {
     fn from(error: ImportsError) -> Self {
         match error {
             ImportsError::NotFound => ApiError::not_found(),
+            ImportsError::Forbidden { message } => ApiError::forbidden(message),
             ImportsError::InvalidInput { message } => ApiError::invalid_input(message),
             ImportsError::InvalidField { field, reason } => {
                 droppedneedle_kernel::runtime_config::settings_error::SettingsError::InvalidField {

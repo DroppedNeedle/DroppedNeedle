@@ -15924,3 +15924,39 @@ fn cover_undo_gone_track_missing_bin_and_undo_of_undo() {
         );
     });
 }
+
+#[test]
+fn verify_mismatch_emits_distinct_reason_code() {
+    use droppedneedle_library::management::reasons;
+    use droppedneedle_library::publish::staging;
+    use droppedneedle_library::tags::save::Refusal;
+
+    let mismatch_err = staging::map_refusal(Refusal::VerifyMismatch {
+        detail: "unexpected frame PRIV changed".to_owned(),
+    });
+    assert!(
+        matches!(mismatch_err, PublishError::VerifyMismatch(_)),
+        "expected PublishError::VerifyMismatch, got {mismatch_err:?}"
+    );
+    let reason = reasons::from_publish(&mismatch_err);
+    assert_eq!(reason.code, "TAG_VERIFY_MISMATCH", "{reason:?}");
+    assert!(
+        !reason.message.contains("PRIV") && !reason.action.contains("PRIV"),
+        "TAG_VERIFY_MISMATCH must not leak frame diagnostics: {reason:?}"
+    );
+    assert!(
+        reason.message.contains("left untouched")
+            && reason.message.contains("post-write verification")
+            && !reason.action.contains("Remove or fix the tag"),
+        "TAG_VERIFY_MISMATCH copy must reflect post-write verification: {reason:?}"
+    );
+
+    let inventory_err = staging::map_refusal(Refusal::NoByteInventory {
+        detail: "corrupt header".to_owned(),
+    });
+    assert!(
+        matches!(inventory_err, PublishError::TagRefused(_)),
+        "NoByteInventory must still map to PublishError::TagRefused, got {inventory_err:?}"
+    );
+    assert_eq!(reasons::from_publish(&inventory_err).code, "WRITE_FAILED");
+}

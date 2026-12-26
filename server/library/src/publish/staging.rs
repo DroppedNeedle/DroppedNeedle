@@ -178,7 +178,7 @@ pub fn stage_raw_header_restore(
         })
     })?;
     if super::snapshots::sha256_hex(&reconstructed) != restore.expected_source_sha256 {
-        return Err(PublishError::TagRefused(
+        return Err(PublishError::VerifyMismatch(
             "raw header restore did not reproduce expected original file hash".into(),
         ));
     }
@@ -252,7 +252,7 @@ pub fn stage_normalized_tags(
     };
     let final_digest = raw_header::core_audio_digest(format, &final_bytes).map_err(map_refusal)?;
     if final_digest != raw_snapshot.original_audio_digest {
-        return Err(PublishError::TagRefused(
+        return Err(PublishError::VerifyMismatch(
             "normalized file audio digest diverged from original".into(),
         ));
     }
@@ -267,7 +267,7 @@ pub fn stage_normalized_tags(
     .map_err(map_refusal)?;
     drop(final_bytes);
     if super::snapshots::sha256_hex(&round_trip) != source_sha256 {
-        return Err(PublishError::TagRefused(
+        return Err(PublishError::VerifyMismatch(
             "raw header undo round-trip did not reproduce original file bytes".into(),
         ));
     }
@@ -463,6 +463,17 @@ pub fn restore_updates(
     updates
 }
 
+/// Map a tag-save [`Refusal`] onto the corresponding [`PublishError`] gate.
+pub fn map_refusal(refusal: Refusal) -> PublishError {
+    match refusal {
+        Refusal::ReadOnlyFormat { .. } => PublishError::Capability(refusal.to_string().into()),
+        Refusal::VerifyMismatch { .. } => PublishError::VerifyMismatch(refusal.to_string().into()),
+        Refusal::NoByteInventory { .. }
+        | Refusal::UnencodableItem { .. }
+        | Refusal::SaveFailed { .. } => PublishError::TagRefused(refusal.to_string().into()),
+    }
+}
+
 /// Map a tag failure onto the publisher gates. Deterministic
 /// refusals (read-only format, unencodable item, mixed tag) are
 /// capability blocks: retrying cannot help. Verify and save faults
@@ -481,13 +492,7 @@ fn map_tags_error(error: TagsError) -> PublishError {
         | TagsError::Fingerprint { path, reason } => PublishError::Validation(
             format!("unreadable audio '{}': {reason}", message_name(&path)).into(),
         ),
-        TagsError::SaveRefused { refusal, .. } => match refusal {
-            Refusal::ReadOnlyFormat { .. } => PublishError::Capability(refusal.to_string().into()),
-            Refusal::NoByteInventory { .. }
-            | Refusal::UnencodableItem { .. }
-            | Refusal::VerifyMismatch { .. }
-            | Refusal::SaveFailed { .. } => PublishError::TagRefused(refusal.to_string().into()),
-        },
+        TagsError::SaveRefused { refusal, .. } => map_refusal(refusal),
     }
 }
 

@@ -673,7 +673,7 @@
         "tags": [
           "imports"
         ],
-        "summary": "The caller's owned Spotify playlists. Unlinked reads as a 400,\nupstream failures as a 502.",
+        "summary": "The caller's owned Spotify playlists. Unlinked reads as a 400,\nupstream permission/missing refusals as 403/404, and other upstream\nfailures as a 502.",
         "operationId": "list_spotify_playlists",
         "responses": {
           "200": {
@@ -682,6 +682,26 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SpotifyPlaylistListResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Spotify refused access",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Spotify resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -56959,7 +56979,7 @@
       },
       "AvatarUploadBody": {
         "type": "object",
-        "description": "Avatar upload payload (parsed manually so the body cap applies).",
+        "description": "Avatar upload payload (mounted with an explicit 8 MiB route body cap).",
         "required": [
           "content_type",
           "image_base64"
@@ -64939,12 +64959,6 @@
           "files_total": {
             "type": "integer",
             "format": "int64"
-          },
-          "final_path": {
-            "type": [
-              "string",
-              "null"
-            ]
           },
           "has_next_source": {
             "type": "boolean",
@@ -103787,6 +103801,7 @@
         "description": "Why a live request waits. It starts by itself once the cause clears.",
         "enum": [
           "no_download_source",
+          "settings_unreadable",
           "request_quota_full",
           "storage_full",
           "waiting_to_start"

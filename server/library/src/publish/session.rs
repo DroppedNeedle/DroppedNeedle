@@ -1295,7 +1295,7 @@ pub struct AppliedBundle {
 /// Map a publisher failure onto HTTP. Collisions, stale state, and
 /// capability blocks are 409s (valid input against the wrong
 /// state); unsafe paths are 400s; store and I/O faults are 5xx.
-pub(crate) fn publish_error(error: PublishError) -> ServiceError {
+pub fn publish_error(error: PublishError) -> ServiceError {
     match error {
         PublishError::Collision(detail)
         | PublishError::Validation(detail)
@@ -1310,13 +1310,22 @@ pub(crate) fn publish_error(error: PublishError) -> ServiceError {
         | PublishError::Cleanup(detail) => ServiceError::Conflict {
             message: detail.message,
         },
+        PublishError::VerifyMismatch(detail) => {
+            tracing::warn!(%detail, "publish blocked by tag write verification mismatch");
+            ServiceError::Conflict {
+                message: "The file was left untouched because post-write verification detected an unexpected change outside the planned tags.".to_owned(),
+            }
+        }
         PublishError::Space {
             root_id,
             needed,
             free,
-        } => ServiceError::Conflict {
-            message: format!("root {root_id} needs {needed} bytes but has {free} free"),
-        },
+        } => {
+            tracing::warn!(%root_id, needed, free, "publish blocked by insufficient disk space");
+            ServiceError::Conflict {
+                message: "There is not enough free disk space in the library folder to finish this change.".to_owned(),
+            }
+        }
         PublishError::UnsafePath(detail) | PublishError::Archive(detail) => {
             ServiceError::InvalidInput {
                 message: detail.message,

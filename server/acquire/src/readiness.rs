@@ -62,6 +62,11 @@ impl SourceReadiness {
     pub fn can_acquire(&self) -> bool {
         self.now().can_acquire()
     }
+
+    /// Whether the download settings sections required to run are readable.
+    pub fn settings_readable(&self) -> bool {
+        self.sources.readable()
+    }
 }
 
 impl droppedneedle_catalog::discover::content::DownloadReadiness for SourceReadiness {

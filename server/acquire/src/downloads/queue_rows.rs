@@ -605,7 +605,6 @@ pub struct TaskExtras {
     pub quality_bit_depth: Option<i64>,
     pub quality_sample_rate: Option<i64>,
     pub advertised_queue_depth: Option<i64>,
-    pub final_path: Option<String>,
     pub wrong_product_verdict_at: Option<f64>,
     pub wrong_product_detail: Option<String>,
 }
@@ -675,7 +674,6 @@ impl QueueTask {
                 quality_bit_depth: row.get("quality_bit_depth")?,
                 quality_sample_rate: row.get("quality_sample_rate")?,
                 advertised_queue_depth: row.get("advertised_queue_depth")?,
-                final_path: row.get("final_path")?,
                 wrong_product_verdict_at: row
                     .get::<_, Option<i64>>("wrong_product_verdict_at")?
                     .map(secs_f64_from_ms),

@@ -15,7 +15,6 @@ use std::sync::Arc;
 
 use axum::{
     Json,
-    body::Bytes,
     extract::{FromRef, Path, State},
     response::IntoResponse,
 };
@@ -128,7 +127,6 @@ pub struct DownloadTaskResponse {
     pub source_username: Option<String>,
     pub search_job_id: Option<String>,
     pub candidate_index: Option<i64>,
-    pub final_path: Option<String>,
     /// The worker's last outcome. Show `reason` instead.
     pub outcome_code: Option<Reason>,
     pub retry_count: i64,
@@ -180,6 +178,24 @@ pub struct MaybeHaveView {
     pub title: String,
 }
 
+const DECISION_LOG_DETAIL: &str = "The server log has the details.";
+
+fn scrub_decision_detail(reason_code: Option<Reason>, detail: Option<String>) -> Option<String> {
+    let raw = detail.filter(|text| !text.trim().is_empty())?;
+    let internal = reason_code.is_some_and(|reason| {
+        reason.kind() == ReasonKind::Library
+            || matches!(
+                reason,
+                Reason::JournalUnreadable | Reason::SettingsUnreadable
+            )
+    });
+    if internal {
+        Some(DECISION_LOG_DETAIL.to_owned())
+    } else {
+        Some(raw)
+    }
+}
+
 impl From<TaskView> for DownloadTaskResponse {
     fn from(view: TaskView) -> Self {
         let TaskView {
@@ -227,7 +243,6 @@ impl From<TaskView> for DownloadTaskResponse {
             source_username: task.source_username,
             search_job_id: task.search_job_id,
             candidate_index: task.candidate_index,
-            final_path: extras.final_path,
             outcome_code: task.outcome_code,
             retry_count: task.retry_count,
             created_at: task.created_at,
@@ -273,7 +288,7 @@ impl From<TaskView> for DownloadTaskResponse {
                     super::reasons::task_action(reason, task_status, will_retry, can_reimport)
                         .to_owned()
                 }),
-                detail: decision.detail,
+                detail: scrub_decision_detail(decision.reason_code, decision.detail),
                 files_total: decision.files_total,
                 files_imported: decision.files_imported,
                 files_held: decision.files_held,
@@ -992,14 +1007,6 @@ fn upgrade_response(outcome: UpgradeOutcome) -> UpgradeRequestResponse {
     }
 }
 
-fn parse_body<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
-    serde_json::from_slice(body).map_err(|cause| {
-        ApiError::from(RequestsError::InvalidInput {
-            message: format!("Invalid request body: {cause}"),
-        })
-    })
-}
-
 fn required(value: &str, name: &str) -> Result<String, ApiError> {
     let value = value.trim();
     if value.is_empty() {
@@ -1022,11 +1029,10 @@ fn required(value: &str, name: &str) -> Result<String, ApiError> {
 pub async fn upgrade_album_handler(
     State(upgrades): State<Upgrades>,
     curator: Curator,
-    body: Bytes,
+    ValidJson(body): ValidJson<UpgradeAlbumRequest>,
 ) -> Result<Json<UpgradeRequestResponse>, ApiError> {
-    // The role check, in the extractor, comes before the body parse, so a
+    // Curator (FromRequestParts) runs before ValidJson (FromRequest), so a
     // plain user always hears 403 whatever they sent.
-    let body: UpgradeAlbumRequest = parse_body(&body)?;
     let outcome = upgrades
         .request(UpgradeAsk {
             user_id: curator.user_id().to_owned(),
@@ -1055,11 +1061,10 @@ pub async fn upgrade_album_handler(
 pub async fn upgrade_track_handler(
     State(upgrades): State<Upgrades>,
     curator: Curator,
-    body: Bytes,
+    ValidJson(body): ValidJson<UpgradeTrackRequest>,
 ) -> Result<Json<UpgradeRequestResponse>, ApiError> {
-    // The role check, in the extractor, comes before the body parse, so a
+    // Curator (FromRequestParts) runs before ValidJson (FromRequest), so a
     // plain user always hears 403 whatever they sent.
-    let body: UpgradeTrackRequest = parse_body(&body)?;
     let outcome = upgrades
         .request(UpgradeAsk {
             user_id: curator.user_id().to_owned(),

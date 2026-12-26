@@ -434,6 +434,8 @@ impl RequestTaskState {
 pub enum WaitingReason {
     /// No download source is set up.
     NoDownloadSource,
+    /// Download settings could not be read.
+    SettingsUnreadable,
     /// The owner's request count for the window is used up (a followed
     /// artist's new release waits this way).
     RequestQuotaFull,

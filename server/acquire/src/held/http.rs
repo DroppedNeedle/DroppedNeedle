@@ -136,6 +136,15 @@ pub struct HeldFileResponse {
 impl HeldFileResponse {
     fn from_file(file: HeldFile, actions: Vec<HeldFileAction>) -> Self {
         let reason_text = reason_text(&file);
+        let reason_detail = if file.reason.kind() == ReasonKind::Library
+            && !matches!(
+                file.reason,
+                Reason::TargetOccupied | Reason::TagsUnsupported
+            ) {
+            None
+        } else {
+            file.reason_detail
+        };
         Self {
             actions,
             id: file.id,
@@ -161,7 +170,7 @@ impl HeldFileResponse {
             reason_text,
             reason_action: file.reason.action().to_owned(),
             reason_kind: file.reason.kind(),
-            reason_detail: file.reason_detail,
+            reason_detail,
             created_at: file.created_at,
         }
     }

@@ -302,9 +302,11 @@ impl Management {
             // overrides only without modifying any files on disk.
             (Vec::new(), Vec::new())
         } else {
-            let sandbox = self.parts.publishing.publish_sandbox().map_err(|error| {
-                ManagementError::Conflict(format!("No library folder can be written: {error}"))
-            })?;
+            let sandbox = self
+                .parts
+                .publishing
+                .publish_sandbox()
+                .map_err(super::reasons::sandbox_conflict)?;
             let scripts = CompiledScripts::new(&pinned);
             let live = if mode == TagEditMode::ResetCanonical {
                 LiveSources::of([Source::Listenbrainz])

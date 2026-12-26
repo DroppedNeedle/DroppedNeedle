@@ -7,7 +7,6 @@
 
 use axum::{
     Json,
-    body::{Body, Bytes, to_bytes},
     extract::{Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
@@ -34,7 +33,7 @@ use droppedneedle_kernel::extract::{ValidJson, ValidQuery};
 
 /// Avatar upload body cap: 8 MiB of JSON holds the 5 MiB image plus base64
 /// overhead with headroom; the decoded 5 MiB rule still applies after.
-const AVATAR_BODY_CAP: usize = 8 * 1024 * 1024;
+pub(crate) const AVATAR_BODY_CAP: usize = 8 * 1024 * 1024;
 
 impl From<UsersError> for ApiError {
     fn from(error: UsersError) -> Self {
@@ -212,9 +211,9 @@ pub async fn post_local_password(
         .map_err(ApiError::from)
 }
 
-/// Avatar upload payload (parsed manually so the body cap applies).
+/// Avatar upload payload (mounted with an explicit 8 MiB route body cap).
 #[derive(Debug, serde::Deserialize, ToSchema)]
-struct AvatarUploadBody {
+pub struct AvatarUploadBody {
     /// Image content type.
     content_type: String,
     /// Base64 image bytes.
@@ -232,15 +231,8 @@ struct AvatarUploadBody {
 pub async fn post_avatar(
     State(deps): State<UsersDeps>,
     User(caller): User,
-    body: Body,
+    ValidJson(parsed): ValidJson<AvatarUploadBody>,
 ) -> Result<Json<UserResponse>, ApiError> {
-    let bytes: Bytes = to_bytes(body, AVATAR_BODY_CAP)
-        .await
-        .map_err(|_| UsersError::TooLarge)?;
-    let parsed: AvatarUploadBody =
-        serde_json::from_slice(&bytes).map_err(|cause| UsersError::InvalidInput {
-            message: format!("Invalid request body: {cause}"),
-        })?;
     services::upload_avatar(&deps, &caller, &parsed.content_type, &parsed.image_base64)
         .await
         .map(Json)

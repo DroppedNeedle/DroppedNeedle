@@ -250,6 +250,7 @@ export const MANAGEMENT_REASON_LABELS: Record<string, string> = {
 	CHOSEN_EDITION_NOT_LISTED: 'Chosen edition no longer on MusicBrainz',
 	CATALOG_CHANGED: 'Library changed while saving',
 	WRITE_FAILED: 'Files could not be written',
+	TAG_VERIFY_MISMATCH: 'Tag write verification failed',
 	INTERRUPTED: 'Server stopped before this album finished',
 	NOT_SCHEDULED: 'Not part of the apply',
 	ALBUM_CHANGED: 'Album changed after this preview was planned',

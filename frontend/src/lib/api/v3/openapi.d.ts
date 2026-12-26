@@ -306,7 +306,8 @@ export interface paths {
         };
         /**
          * The caller's owned Spotify playlists. Unlinked reads as a 400,
-         *     upstream failures as a 502.
+         *     upstream permission/missing refusals as 403/404, and other upstream
+         *     failures as a 502.
          */
         get: operations["list_spotify_playlists"];
         put?: never;
@@ -15851,7 +15852,7 @@ export interface components {
             title: string;
             track_ids: string[];
         };
-        /** @description Avatar upload payload (parsed manually so the body cap applies). */
+        /** @description Avatar upload payload (mounted with an explicit 8 MiB route body cap). */
         AvatarUploadBody: {
             /** @description Image content type. */
             content_type: string;
@@ -19482,7 +19483,6 @@ export interface components {
             files_failed: number;
             /** Format: int64 */
             files_total: number;
-            final_path?: string | null;
             /** @description Whether another source may still be tried. */
             has_next_source: boolean;
             /**
@@ -36617,7 +36617,7 @@ export interface components {
          * @description Why a live request waits. It starts by itself once the cause clears.
          * @enum {string}
          */
-        WaitingReason: "no_download_source" | "request_quota_full" | "storage_full" | "waiting_to_start";
+        WaitingReason: "no_download_source" | "settings_unreadable" | "request_quota_full" | "storage_full" | "waiting_to_start";
         /** @description Wanted mutation outcome. */
         WantedActionResponse: {
             /** @description Watch state after this call. */
@@ -38184,6 +38184,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SpotifyPlaylistListResponse"];
+                };
+            };
+            /** @description Spotify refused access */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Spotify resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             /** @description Spotify is rate limiting this server */

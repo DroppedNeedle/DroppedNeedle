@@ -5174,3 +5174,92 @@ fn quarantine_delete_clears_rejected_copy_decision() {
         .unwrap();
     check_plans(&conn, "without sqlite_stat1");
 }
+
+#[tokio::test]
+async fn download_task_response_omits_final_path() {
+    use crate::common::acquire::{FixedAlbums, worker_over};
+    use crate::common::auth::{test_principal, with_test_principal};
+    use axum::body::Body;
+    use axum::http::{Method, Request, StatusCode};
+    use droppedneedle_acquire::test_support::{downloads_router, scratch_settings};
+    use droppedneedle_auth::Role;
+    use droppedneedle_auth::session::store::SessionKind;
+    use tower::ServiceExt as _;
+
+    let db = AcquireDb::scratch().unwrap();
+    db.add_user("u-ada", "Ada", "user").await.unwrap();
+    let journal = Arc::new(Journal::new(db.clone(), quiet_ticks()));
+    journal
+        .run("test.seed_final_path", |store| {
+            store.insert_task(
+                &NewTask {
+                    id: "t-v2-migrated".to_owned(),
+                    user_id: "u-ada".to_owned(),
+                    artist_name: "Artist".to_owned(),
+                    album_title: "Album".to_owned(),
+                    release_group_mbid: "rg-v2".to_owned(),
+                    origin: "user".to_owned(),
+                    retry_count: 0,
+                },
+                1000.0,
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    db.db()
+        .write(
+            droppedneedle_kernel::db::Lane::Foreground,
+            "test.set_final_path",
+            |tx| {
+                tx.execute(
+                    "UPDATE download_tasks SET final_path = '/srv/secret/v2/artist/album/01.flac' \
+                     WHERE id = 't-v2-migrated'",
+                    [],
+                )?;
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            },
+        )
+        .await
+        .unwrap();
+
+    let dir = db.path().parent().unwrap();
+    let settings = scratch_settings(&dir.join("settings")).unwrap();
+    let (worker, _) = worker_over(
+        &db,
+        journal,
+        &settings,
+        dir.join("slskd"),
+        Arc::new(FixedAlbums::default()),
+        None,
+        droppedneedle_kernel::events::EventHub::new(),
+    )
+    .await;
+    let router = downloads_router(worker).unwrap();
+    let principal = test_principal("u-ada", Role::User, "sess-ada", SessionKind::Standard);
+    let response = with_test_principal(router, principal)
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/v3/downloads/tasks")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(
+        !text.contains("/srv/secret/v2"),
+        "GET /api/v3/downloads/tasks leaked final_path: {text}"
+    );
+    let body: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let item = body["items"][0].as_object().unwrap();
+    assert!(
+        !item.contains_key("final_path"),
+        "DownloadTaskResponse must omit final_path: {body}"
+    );
+}

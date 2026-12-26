@@ -318,6 +318,12 @@ fn store_fault(error: PublishError) -> ImportError {
     match error {
         PublishError::Interrupted(cause) => ImportError::Busy(cause),
         PublishError::TagRefused(detail) => ImportError::TagRefused(detail.message),
+        PublishError::VerifyMismatch(detail) => {
+            tracing::warn!(%detail, "import tag write verification mismatch");
+            ImportError::TagRefused(
+                "Post-write verification detected an unexpected tag change, so the file was left untouched.".to_owned(),
+            )
+        }
         other => ImportError::LocalFault(other.to_string()),
     }
 }

@@ -3643,3 +3643,73 @@ async fn spotify_import_job_exhausts_attempts_on_rate_limits() {
         "exhausted rate limits read as rate limited"
     );
 }
+
+#[tokio::test]
+async fn spotify_failed_maps_403_and_404_distinctly() {
+    use axum::routing::get;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (auth, admin_id, user_id) = seed_rig().await;
+    let (_default_api, accounts, covers, recorder) = serve_spotify().await.expect("mock serves");
+
+    // Local loopback Spotify API returning 403 on call 0 and 404 on call 1,
+    // each with an upstream body marker that must never leak.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_handler = Arc::clone(&calls);
+    let custom_api = Router::new()
+        .route(
+            "/me",
+            get(|| async {
+                axum::Json(json!({
+                    "id": SPOTIFY_USER_ID,
+                    "display_name": "Mock Listener",
+                }))
+            }),
+        )
+        .route(
+            "/me/playlists",
+            get(move || {
+                let calls = Arc::clone(&calls_handler);
+                async move {
+                    match calls.fetch_add(1, Ordering::SeqCst) {
+                        0 => (
+                            StatusCode::FORBIDDEN,
+                            r#"{"error":{"status":403,"message":"SECRET_UPSTREAM_403"}}"#,
+                        ),
+                        _ => (
+                            StatusCode::NOT_FOUND,
+                            r#"{"error":{"status":404,"message":"SECRET_UPSTREAM_404"}}"#,
+                        ),
+                    }
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, custom_api).await;
+    });
+
+    let bundle = rig_for(&auth, &api_base, &accounts.base_url, Some(&covers.base_url));
+    seed_spotify_app(bundle.deps.clone(), &admin_id).await;
+    link_spotify(bundle.deps.clone(), &recorder, &user_id).await;
+    let app = || authed_app(bundle.deps.clone(), &user_id, Role::User);
+
+    let (status_403, body_403) = get_json(app(), "/api/v3/acquire/spotify/playlists").await;
+    assert_eq!(status_403, StatusCode::FORBIDDEN, "{body_403}");
+    assert_eq!(body_403["error"]["code"], "FORBIDDEN", "{body_403}");
+    assert!(
+        !body_403.to_string().contains("SECRET_UPSTREAM_403"),
+        "403 leaked upstream body: {body_403}"
+    );
+
+    let (status_404, body_404) = get_json(app(), "/api/v3/acquire/spotify/playlists").await;
+    assert_eq!(status_404, StatusCode::NOT_FOUND, "{body_404}");
+    assert_eq!(body_404["error"]["code"], "NOT_FOUND", "{body_404}");
+    assert!(
+        !body_404.to_string().contains("SECRET_UPSTREAM_404"),
+        "404 leaked upstream body: {body_404}"
+    );
+
+    server.abort();
+}

@@ -221,8 +221,10 @@ fn path_text(path: &Path) -> String {
 impl PluginLauncher for ProcessLauncher {
     fn launch(&self, spec: LaunchSpec) -> Result<Arc<dyn PluginConnection>, String> {
         let command = plugin_command(&spec.manifest, &spec.plugin_dir, &self.python)?;
-        std::fs::create_dir_all(spec.data_dir.join("tmp"))
-            .map_err(|error| format!("cannot create the plugin data folder: {error}"))?;
+        std::fs::create_dir_all(spec.data_dir.join("tmp")).map_err(|error| {
+            tracing::warn!(plugin = %spec.manifest.name, %error, "cannot create plugin data folder");
+            "The plugin data folder could not be created.".to_owned()
+        })?;
         tokio::runtime::Handle::try_current()
             .map_err(|_| "plugins start only inside the server runtime".to_owned())?;
         let env = plugin_env(&spec, &self.sdk_dir);
@@ -720,7 +722,13 @@ async fn run_child(shared: &Arc<Shared>, spec: &ChildSpec) -> RunEnd {
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
-            return RunEnd::Crashed(format!("could not start {}: {error}", spec.command.program));
+            tracing::warn!(
+                plugin = %shared.name,
+                program = %spec.command.program,
+                %error,
+                "plugin process could not be started"
+            );
+            return RunEnd::Crashed("The plugin process could not be started.".to_owned());
         }
     };
     // Kills the group if this run is dropped before it reaps the child (the
@@ -746,10 +754,10 @@ async fn run_child(shared: &Arc<Shared>, spec: &ChildSpec) -> RunEnd {
 
     let handshake = tokio::select! {
         answer = handshake(shared, spec, &session) => answer,
-        ended = &mut reader => Err(RunEnd::Crashed(format!(
-            "plugin exited during the handshake ({})",
-            ended.unwrap_or_else(|error| error.to_string())
-        ))),
+        ended = &mut reader => {
+            tracing::warn!(plugin = %shared.name, ?ended, "plugin exited during startup handshake");
+            Err(RunEnd::Crashed("The plugin exited during startup.".to_owned()))
+        }
         () = shared.stop.cancelled() => Err(RunEnd::Stopped),
     };
     let implemented = match handshake {
@@ -806,15 +814,25 @@ async fn run_child(shared: &Arc<Shared>, spec: &ChildSpec) -> RunEnd {
                 // cap): the child cannot be talked to any more, so it goes now.
                 // Never wait on it unbounded; a child that closed stdout but
                 // keeps running would wedge the supervisor.
-                let reason = ended.unwrap_or_else(|error| error.to_string());
-                let status = match tokio::time::timeout(SHUTDOWN_GRACE, child.wait()).await {
-                    Ok(Ok(status)) => status.to_string(),
-                    _ => {
-                        kill_group(&mut child, &mut group).await;
-                        "killed".to_owned()
+                let reason = match ended {
+                    Ok(reason) => reason,
+                    Err(error) => {
+                        tracing::warn!(plugin = %shared.name, %error, "plugin output reader task failed");
+                        "The plugin stopped unexpectedly.".to_owned()
                     }
                 };
-                break RunEnd::Crashed(format!("{reason} ({status})"));
+                let status = match tokio::time::timeout(SHUTDOWN_GRACE, child.wait()).await {
+                    Ok(Ok(exit)) => {
+                        tracing::warn!(plugin = %shared.name, %exit, "plugin process exited");
+                        "exited"
+                    }
+                    _ => {
+                        kill_group(&mut child, &mut group).await;
+                        "killed"
+                    }
+                };
+                let reason = reason.trim_end_matches('.');
+                break RunEnd::Crashed(format!("{reason} ({status})."));
             }
             () = session.hung.cancelled() => {
                 break RunEnd::Crashed("plugin stopped answering".to_owned());
@@ -886,7 +904,14 @@ async fn ask_health(shared: &Shared, session: &Arc<Session>) {
         },
         Err(error) => {
             tracing::warn!(plugin = %shared.name, %error, "plugin health check failed");
-            failed(error.to_string())
+            let message = match error {
+                CallError::Timeout => "Health check timed out.",
+                CallError::NotRunning(_) => "Plugin is not running.",
+                CallError::Failed { .. } | CallError::Malformed(_) | CallError::Unsupported(_) => {
+                    "Health check failed."
+                }
+            };
+            failed(message.to_owned())
         }
     };
     if let Ok(mut slot) = shared.health.lock() {
@@ -926,8 +951,10 @@ async fn handshake(
         plugin_dir: path_text(&spec.plugin_dir),
         data_dir: path_text(&spec.data_dir),
     };
-    let params = serde_json::to_value(&params)
-        .map_err(|error| RunEnd::Fatal(format!("cannot encode initialize: {error}")))?;
+    let params = serde_json::to_value(&params).map_err(|error| {
+        tracing::warn!(plugin = %shared.name, %error, "cannot encode plugin initialize payload");
+        RunEnd::Fatal("The plugin startup handshake could not be prepared.".to_owned())
+    })?;
     let id = session.next_id.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = oneshot::channel();
     if let Ok(mut pending) = session.pending.lock() {
@@ -939,10 +966,14 @@ async fn handshake(
     let answer = match tokio::time::timeout(HANDSHAKE_TIMEOUT, rx).await {
         Ok(Ok(Ok(value))) => value,
         Ok(Ok(Err(error))) => {
-            return Err(RunEnd::Fatal(format!(
-                "plugin refused initialize: {}",
-                error.message
-            )));
+            tracing::warn!(
+                plugin = %shared.name,
+                message = %error.message,
+                "plugin refused initialize"
+            );
+            return Err(RunEnd::Fatal(
+                "The plugin refused to initialize.".to_owned(),
+            ));
         }
         Ok(Err(_)) => {
             return Err(RunEnd::Crashed(
@@ -955,8 +986,10 @@ async fn handshake(
             ));
         }
     };
-    let result: InitializeResult = serde_json::from_value(answer)
-        .map_err(|error| RunEnd::Fatal(format!("bad initialize answer: {error}")))?;
+    let result: InitializeResult = serde_json::from_value(answer).map_err(|error| {
+        tracing::warn!(plugin = %shared.name, %error, "plugin returned invalid initialize response");
+        RunEnd::Fatal("The plugin returned an invalid initialize response.".to_owned())
+    })?;
     if result.protocol_version != protocol::PROTOCOL_VERSION {
         return Err(RunEnd::Fatal(format!(
             "plugin speaks protocol {}; this server speaks {}",
@@ -1124,7 +1157,14 @@ async fn read_output(
         match read_capped_line(&mut reader, &mut buf, protocol::MAX_MESSAGE_BYTES).await {
             Ok(true) => {}
             Ok(false) => return "plugin closed its output".to_owned(),
-            Err(error) => return error.to_string(),
+            Err(error) if error.kind() == std::io::ErrorKind::Other => {
+                tracing::warn!(plugin = %name, %error, "plugin sent an oversized message");
+                return "The plugin sent an oversized message.".to_owned();
+            }
+            Err(error) => {
+                tracing::warn!(plugin = %name, %error, "plugin output stream failed");
+                return "The plugin output stream failed.".to_owned();
+            }
         }
         if buf.iter().all(u8::is_ascii_whitespace) {
             continue;

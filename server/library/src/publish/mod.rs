@@ -230,10 +230,14 @@ pub enum PublishError {
     #[error("capability blocked: {0}")]
     Capability(Detail),
     /// Tag writer refused to save the file (corrupt/unparseable or conflicting
-    /// tag frames, unencodable item, verification mismatch, or native writer
-    /// failure) without risking data loss or corruption.
+    /// tag frames, unencodable item, or native writer failure) without risking
+    /// data loss or corruption.
     #[error("tag write refused: {0}")]
     TagRefused(Detail),
+    /// Post-write verification detected an unexpected change outside the
+    /// planned tags, so the file was left untouched.
+    #[error("tag write verification mismatch: {0}")]
+    VerifyMismatch(Detail),
     /// Collision gate: an occupied or fold-colliding destination.
     #[error("collision: {0}")]
     Collision(Detail),
@@ -350,6 +354,7 @@ impl PublishError {
         match self {
             Self::Capability(detail)
             | Self::TagRefused(detail)
+            | Self::VerifyMismatch(detail)
             | Self::Collision(detail)
             | Self::Snapshot(detail)
             | Self::Journal(detail)
@@ -376,6 +381,7 @@ impl PublishError {
         match self {
             Self::Capability(detail)
             | Self::TagRefused(detail)
+            | Self::VerifyMismatch(detail)
             | Self::Collision(detail)
             | Self::Snapshot(detail)
             | Self::Journal(detail)

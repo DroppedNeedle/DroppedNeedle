@@ -98,6 +98,32 @@ pub enum HeldError {
     Unavailable(String),
 }
 
+impl HeldError {
+    /// User-safe message for 200-body per-item outcomes and single-entry recheck
+    /// refusals. Logs internal `Unavailable` and `Busy` causes at `warn` and
+    /// substitutes fixed plain sentences.
+    pub(crate) fn public_message(
+        &self,
+        entry_id: i64,
+        context: &'static str,
+        unavailable_message: &'static str,
+    ) -> String {
+        match self {
+            Self::Unavailable(cause) => {
+                tracing::warn!(entry_id, %cause, "{context}");
+                unavailable_message.to_owned()
+            }
+            Self::Busy(operation) => {
+                tracing::warn!(entry_id, %operation, "{context}: server busy");
+                "The server was busy. Try this entry again.".to_owned()
+            }
+            Self::NotFound(message) => (*message).to_owned(),
+            Self::Refused(message) | Self::Invalid(message) => message.clone(),
+            Self::InUse => self.to_string(),
+        }
+    }
+}
+
 impl From<DbError> for HeldError {
     fn from(error: DbError) -> Self {
         match error {
@@ -682,7 +708,14 @@ impl HeldService {
                     self.release(entry.id).await;
                     done
                 }
-                Err(error) => ids.iter().map(|id| (*id, Err(error.to_string()))).collect(),
+                Err(error) => {
+                    let message = error.public_message(
+                        entry.id,
+                        "held bulk re-check claim failed",
+                        "The re-check failed.",
+                    );
+                    ids.iter().map(|id| (*id, Err(message.clone()))).collect()
+                }
             };
             results.extend(outcome.into_iter().map(|(file_id, outcome)| Rechecked {
                 entry_id: entry.id,
@@ -717,13 +750,12 @@ impl HeldService {
                 BulkAction::Import => self.import_in_bulk(viewer, entry_id, actor).await,
                 BulkAction::Discard => self.discard(viewer, entry_id, None).await,
             };
-            let done = done.map_err(|error| match error {
-                HeldError::Unavailable(cause) => {
-                    tracing::warn!(entry_id, %cause, "held bulk action failed");
-                    "This entry could not be handled.".to_owned()
-                }
-                HeldError::Busy(_) => "The server was busy. Try this entry again.".to_owned(),
-                other => other.to_string(),
+            let done = done.map_err(|error| {
+                error.public_message(
+                    entry_id,
+                    "held bulk action failed",
+                    "This entry could not be handled.",
+                )
             });
             results.push((entry_id, done));
         }
@@ -792,7 +824,12 @@ impl HeldService {
                     continue;
                 }
                 Err(error) => {
-                    out.push((file, Err(error.to_string())));
+                    let message = error.public_message(
+                        entry.id,
+                        "held re-check file check failed",
+                        "The re-check failed.",
+                    );
+                    out.push((file, Err(message)));
                     continue;
                 }
             };
@@ -888,13 +925,11 @@ impl HeldService {
                 results.extend(ids.into_iter().map(|id| (id, Ok(!still.contains(&id)))));
             }
             Err(error) => {
-                if let HeldError::Unavailable(cause) = &error {
-                    tracing::warn!(entry_id = entry.id, %cause, "held re-check import failed");
-                }
-                let message = match error {
-                    HeldError::Unavailable(_) => "The re-check failed.".to_owned(),
-                    other => other.to_string(),
-                };
+                let message = error.public_message(
+                    entry.id,
+                    "held re-check import failed",
+                    "The re-check failed.",
+                );
                 results.extend(ids.into_iter().map(|id| (id, Err(message.clone()))));
             }
         }
@@ -2798,5 +2833,17 @@ mod tests {
             wait.as_mut().now_or_never().is_some(),
             "wait_actions_idle resolves immediately once active hits 0"
         );
+    }
+
+    #[test]
+    fn held_error_public_message_scrubs_unavailable_and_busy() {
+        let unavailable = HeldError::Unavailable("sqlite disk I/O at /srv/secret/dn.db".to_owned());
+        let msg = unavailable.public_message(7, "test context", "The re-check failed.");
+        assert_eq!(msg, "The re-check failed.");
+
+        let busy = HeldError::Busy("held.claim".to_owned());
+        let msg = busy.public_message(7, "test context", "The re-check failed.");
+        assert_eq!(msg, "The server was busy. Try this entry again.");
+        assert!(!msg.contains("held.claim"));
     }
 }

@@ -377,7 +377,7 @@ impl PluginHost {
             Ok(runtime) => runtime,
             Err(reason) => {
                 tracing::error!(plugin = %manifest.name, %reason, "plugin failed to start");
-                let reason = format!("Failed to start: {reason}");
+                let reason = "Failed to start. Check the server log for details.".to_owned();
                 plugins.insert(manifest.name.clone(), disabled(manifest, Some(reason)));
                 return;
             }

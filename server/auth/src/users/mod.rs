@@ -33,7 +33,7 @@ pub mod stores;
 
 use std::sync::Arc;
 
-use axum::extract::FromRef;
+use axum::extract::{DefaultBodyLimit, FromRef};
 use droppedneedle_kernel::mount::{Routes, routes};
 
 pub use error::UsersError;
@@ -142,13 +142,16 @@ where
 {
     use handlers::*;
 
+    let (avatar_schemas, avatar_paths, avatar_route) = routes!(post_avatar);
+    let avatar_route = avatar_route.layer(DefaultBodyLimit::max(handlers::AVATAR_BODY_CAP));
+
     Routes::new()
         .user(routes!(get_profile, patch_profile))
         .user(routes!(put_username))
         .user(routes!(put_email))
         .user(routes!(post_password))
         .user(routes!(post_local_password))
-        .user(routes!(post_avatar))
+        .user((avatar_schemas, avatar_paths, avatar_route))
         .user(routes!(get_avatar))
         .user(routes!(user_directory))
         .user(routes!(list_sessions))

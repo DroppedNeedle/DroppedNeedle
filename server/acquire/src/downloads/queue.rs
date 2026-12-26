@@ -416,6 +416,7 @@ impl DownloadQueue {
             .as_ref()
             .map(|config| config.max_failover_attempts)
             .unwrap_or_default();
+        let settings_readable = self.worker.settings_readable();
         let no_source = !self.worker.readiness().can_acquire();
         let library_wait = self.worker.library_wait();
         Ok(rows
@@ -436,8 +437,13 @@ impl DownloadQueue {
                 // A library wait says more than a copy that gave way.
                 .filter(|reason| *reason != Reason::QueueGaveWay || library_wait.is_none())
                 .or_else(|| {
-                    if row.task.status == TaskStatus::Queued && no_source {
-                        return Some(Reason::NoDownloadSource);
+                    if row.task.status == TaskStatus::Queued {
+                        if !settings_readable {
+                            return Some(Reason::SettingsUnreadable);
+                        }
+                        if no_source {
+                            return Some(Reason::NoDownloadSource);
+                        }
                     }
                     if row.task.status.is_terminal() {
                         return None;

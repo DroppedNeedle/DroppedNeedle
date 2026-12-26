@@ -556,8 +556,12 @@ impl RequestsService {
                         item.error_message = snapshot.error_message;
                     }
                 }
-                if snapshot.status == TaskStatus::Queued && !self.readiness.sources.can_acquire() {
-                    item.waiting_reason = Some(WaitingReason::NoDownloadSource);
+                if snapshot.status == TaskStatus::Queued {
+                    if !self.readiness.sources.settings_readable() {
+                        item.waiting_reason = Some(WaitingReason::SettingsUnreadable);
+                    } else if !self.readiness.sources.can_acquire() {
+                        item.waiting_reason = Some(WaitingReason::NoDownloadSource);
+                    }
                 }
                 item.quality = snapshot.quality;
                 item.protocol = Some(snapshot.protocol);

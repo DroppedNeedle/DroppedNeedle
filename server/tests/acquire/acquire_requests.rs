@@ -4674,3 +4674,117 @@ async fn mix_sources_shares_artist_top_recordings_and_meters_background_budget()
     );
     let _ = state;
 }
+
+#[tokio::test]
+async fn waiting_reason_reports_settings_unreadable() {
+    use droppedneedle_acquire::test_support::downloads_router;
+
+    let db = AcquireDb::scratch().expect("scratch db");
+    db.add_user(TRUSTED.0, TRUSTED.2, "trusted")
+        .await
+        .expect("trusted user");
+    // Corrupt download_policy JSON before opening ConfigStore so WorkerSettings::readable() is false.
+    db.db()
+        .write(
+            droppedneedle_kernel::db::Lane::Foreground,
+            "test.corrupt_download_policy",
+            |tx| {
+                tx.execute(
+                    "INSERT OR REPLACE INTO config_sections (key, value_json, revision, updated_at) \
+                     VALUES ('download_policy', '{\"max_concurrent_downloads\":\"not-a-number\"}', 99, 0)",
+                    [],
+                )?;
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            },
+        )
+        .await
+        .expect("corrupt config_sections");
+
+    let dir = db.path().parent().expect("scratch dir").to_path_buf();
+    let platform = crate::common::TestPlatform::on(db.db(), &dir).build().await;
+    let (library, _) = crate::common::library::library_at(&platform);
+    let acquire = crate::common::bundles::acquire_at(
+        &platform,
+        crate::common::auth::AuthRig::on(&platform).deps,
+        &library,
+        &crate::common::bundles::collections_at(&platform).stores,
+    );
+    let quota = Arc::new(QuotaLedger::unlimited(acquire.db.clone()).expect("quota ledger"));
+    let state = RequestsState {
+        quota,
+        ..acquire.requests.clone()
+    };
+
+    // Create an active album request (auto-approved for trusted -> queued task).
+    let (status, created) = call(
+        &state,
+        Method::POST,
+        "/api/v3/requests/albums",
+        Some(TRUSTED),
+        Some(json!({
+            "musicbrainz_id": MBID_A,
+            "artist": "Artist",
+            "album": "Album",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{created}");
+
+    // With unreadable download_policy, active requests must report settings_unreadable.
+    let (status, active) = call(
+        &state,
+        Method::GET,
+        "/api/v3/requests/active",
+        Some(TRUSTED),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{active}");
+    assert_eq!(
+        active["items"][0]["waiting_reason"], "settings_unreadable",
+        "{active}"
+    );
+
+    // Download queue views must also report settings_unreadable.
+    let dl_router = downloads_router(acquire.worker.clone()).expect("downloads router");
+    let principal = test_principal(TRUSTED.0, TRUSTED.1, "sess-tris", SessionKind::Standard);
+    let dl_resp = with_test_principal(dl_router, principal)
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/v3/downloads/tasks")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dl_resp.status(), StatusCode::OK);
+    let dl_bytes = axum::body::to_bytes(dl_resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let dl_body: Value = serde_json::from_slice(&dl_bytes).unwrap();
+    assert_eq!(
+        dl_body["items"][0]["reason"]["code"], "settings_unreadable",
+        "{dl_body}"
+    );
+
+    // Once download_policy is readable again (still with no download source configured),
+    // active requests must report no_download_source.
+    platform
+        .settings
+        .save_blocking(DownloadPolicy::default())
+        .expect("restore valid download policy");
+    let (status, active) = call(
+        &state,
+        Method::GET,
+        "/api/v3/requests/active",
+        Some(TRUSTED),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{active}");
+    assert_eq!(
+        active["items"][0]["waiting_reason"], "no_download_source",
+        "{active}"
+    );
+}

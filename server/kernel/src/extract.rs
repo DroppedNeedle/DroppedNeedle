@@ -10,6 +10,11 @@ use serde::de::DeserializeOwned;
 
 use crate::error::ApiError;
 
+/// Fixed 400 message when a JSON request body cannot be decoded.
+pub const INVALID_BODY_MESSAGE: &str = "Invalid request body";
+/// Fixed 400 message when query parameters cannot be decoded.
+pub const INVALID_QUERY_MESSAGE: &str = "Invalid query parameters";
+
 /// A JSON body. A malformed one is 400 `INVALID_INPUT`, an oversized one
 /// 413 `PAYLOAD_TOO_LARGE`.
 pub struct ValidJson<T>(pub T);
@@ -23,9 +28,10 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for ValidJson<T> {
             Err(cause) if cause.status() == StatusCode::PAYLOAD_TOO_LARGE => {
                 Err(ApiError::too_large())
             }
-            Err(cause) => Err(ApiError::invalid_input(format!(
-                "Invalid request body: {cause}"
-            ))),
+            Err(cause) => {
+                tracing::debug!(%cause, "rejected invalid JSON request body");
+                Err(ApiError::invalid_input(INVALID_BODY_MESSAGE))
+            }
         }
     }
 }
@@ -41,7 +47,10 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for ValidQuery<T> 
         Query::<T>::from_request_parts(parts, state)
             .await
             .map(|Query(value)| Self(value))
-            .map_err(|cause| ApiError::invalid_input(format!("Invalid query string: {cause}")))
+            .map_err(|cause| {
+                tracing::debug!(%cause, "rejected invalid query string");
+                ApiError::invalid_input(INVALID_QUERY_MESSAGE)
+            })
     }
 }
 
@@ -77,6 +86,9 @@ mod tests {
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json["error"]["code"], "INVALID_INPUT");
         let message = json["error"]["message"].as_str().unwrap();
-        assert!(message.starts_with("Invalid request body: "), "{message}");
+        assert_eq!(message, INVALID_BODY_MESSAGE);
+        assert!(
+            !message.contains("EOF") && !message.contains("line") && !message.contains("column")
+        );
     }
 }

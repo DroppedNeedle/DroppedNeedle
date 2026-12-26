@@ -82,6 +82,7 @@ describe('an active request card that waits to start', () => {
 			['request_quota_full', 'Waiting: request quota full'],
 			['storage_full', 'Waiting: storage full'],
 			['no_download_source', 'Waiting: no download source configured'],
+			['settings_unreadable', 'Waiting: download settings unreadable'],
 			['waiting_to_start', 'Waiting to start']
 		] as const) {
 			const view = await renderWithQuery(RequestCard, {
@@ -144,7 +145,6 @@ describe("an admin reviewing another user's download from Requests", () => {
 			source_username: null,
 			search_job_id: 'job-9',
 			candidate_index: null,
-			final_path: null,
 			retry_count: 0,
 			created_at: 1,
 			updated_at: 1,

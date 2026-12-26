@@ -569,9 +569,11 @@ impl Management {
                 "This track is not in the library.",
             ));
         }
-        let sandbox = self.parts.publishing.publish_sandbox().map_err(|error| {
-            ManagementError::Conflict(format!("No library folder can be written: {error}"))
-        })?;
+        let sandbox = self
+            .parts
+            .publishing
+            .publish_sandbox()
+            .map_err(super::reasons::sandbox_conflict)?;
         let scripts = CompiledScripts::new(&pinned);
         let job_id = self.parts.ids.new_id();
         let ctx = PlanContext {
