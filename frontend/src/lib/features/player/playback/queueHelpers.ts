@@ -227,7 +227,7 @@ export function buildQueueItemsFromLocal(tracks: LocalTrackInfo[], meta: TrackMe
 		coverRemoteUrl:
 			t.cover_url === undefined && meta.coverUrl?.startsWith('http') ? meta.coverUrl : null,
 		sourceType: 'local' as const,
-		artistId: meta.artistId,
+		artistId: meta.artistId ?? t.album_artist_id ?? undefined,
 		format: t.format.toLowerCase(),
 		bitRate: t.bitrate ?? null,
 		sampleRate: t.sample_rate ?? null,

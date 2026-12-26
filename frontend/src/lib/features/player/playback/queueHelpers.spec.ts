@@ -180,6 +180,14 @@ describe('buildQueueItemsFromLocal', () => {
 			expect(items[0].artMissing).toBe(true);
 		}
 	});
+
+	it("links the album's artist when the play names none", () => {
+		const track = { ...localTrack, album_artist_id: 'local-artist-1' };
+		const [unnamed] = buildQueueItemsFromLocal([track], { ...baseMeta, artistId: undefined });
+		expect(unnamed.artistId).toBe('local-artist-1');
+		const [named] = buildQueueItemsFromLocal([track], baseMeta);
+		expect(named.artistId).toBe('artist-1');
+	});
 });
 
 describe('buildDiscoveryQueueFromLocal', () => {

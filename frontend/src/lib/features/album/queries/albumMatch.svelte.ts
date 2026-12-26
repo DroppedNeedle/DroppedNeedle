@@ -26,6 +26,7 @@ function toLocalTrack(track: components['schemas']['TrackView']): LocalTrackInfo
 	return {
 		track_file_id: track.id,
 		album_id: track.album_id,
+		album_artist_id: track.album_artist_id,
 		cover_url: libraryCoverPath(track.album_id, track.art_missing),
 		art_missing: track.art_missing,
 		row_revision: track.row_revision,
