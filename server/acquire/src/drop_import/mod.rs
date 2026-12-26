@@ -33,13 +33,14 @@ pub mod identify;
 pub(crate) mod sql;
 pub mod store;
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use self::identify::Outcome;
 use self::store::{
-    DropItemStatus, DropJobSource, DropJobStatus, DropStore, ItemRecord, JobRecord, StoreError,
+    DropItemStatus, DropJobSource, DropJobStatus, DropStore, FolderPart, ItemRecord, JobRecord,
+    StoreError,
 };
 use crate::flows::seams::{FlowEvent, TickSink};
 use crate::held::store::{
@@ -50,7 +51,7 @@ use crate::import_folder::site::ImportSite;
 use crate::intake;
 use crate::landing::canonical_dirs;
 use crate::landing::confine;
-use crate::landing::matching::{FilePlan, FoundRelease, MatchSummary, plan};
+use crate::landing::matching::{FilePlan, FoundRelease, MatchSummary, album_tag, plan};
 use crate::landing::ports::LandingLibrary;
 use crate::landing::probe::{LandedFile, Landing, probe_beneath};
 use crate::landing::specs::Target;
@@ -58,13 +59,15 @@ use crate::reason::Reason;
 use crate::requests::models::RequestKind;
 use crate::requests::settle::announce_fulfilled;
 use crate::requests::sqlite::RequestStore;
+use crate::target::{LooseSong, SongAlbum, TargetError, Targets};
 use droppedneedle_kernel::events::{
     DropImportUpdated, EventHub, RequestImported, UserNotice, new_event_id,
 };
+use droppedneedle_providers::RequestPriority;
 
 /// Most files one upload may carry.
 pub const MAX_FILES_PER_DROP: usize = 25;
-/// More audio than this in one folder is not one album.
+/// More audio than this under one album is not one album.
 const MAX_FILES_PER_UNIT: usize = 60;
 /// Jobs listed per page.
 const LIST_LIMIT: i64 = 50;
@@ -74,6 +77,9 @@ const INCOMING_DIR: &str = "_incoming";
 /// How one item's run ended.
 enum Ran {
     Done,
+    /// Its files name several albums: each is an item of its own now, still
+    /// to run.
+    Split(Vec<(i64, extract::Unit)>),
     /// The database closed for a shutdown; the job goes no further.
     Stopped,
 }
@@ -81,7 +87,7 @@ enum Ran {
 /// How one album of the import folder's run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FolderRun {
-    /// Its outcome is recorded.
+    /// Its outcome is recorded, or it was split into albums still to run.
     Done,
     /// It waits on something of its own (an earlier publish of it still
     /// being recovered): it stays queued and the albums after it go on.
@@ -285,12 +291,14 @@ pub struct DropImports {
     ticks: Arc<dyn TickSink>,
     ledger: RequestStore,
     site: Arc<ImportSite>,
+    targets: Arc<Targets>,
 }
 
 impl DropImports {
     /// Service over its store, the library port, a staging folder of its
-    /// own, the event sink, the request stores it resolves, and the import
-    /// folder its folder jobs read.
+    /// own, the event sink, the request stores it resolves, the import
+    /// folder its folder jobs read, and what finds a loose song's album.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         store: DropStore,
         library: Arc<dyn LandingLibrary>,
@@ -299,6 +307,7 @@ impl DropImports {
         ticks: Arc<dyn TickSink>,
         ledger: RequestStore,
         site: Arc<ImportSite>,
+        targets: Arc<Targets>,
     ) -> Self {
         Self {
             store,
@@ -308,6 +317,7 @@ impl DropImports {
             ticks,
             ledger,
             site,
+            targets,
         }
     }
 
@@ -833,15 +843,22 @@ impl DropImports {
             .add_items(&job.id, units.iter().map(item_paths).collect())
             .await
             .map_err(|error| error.to_string())?;
-        let items: Vec<_> = ids.into_iter().zip(units).collect();
+        let mut items: VecDeque<_> = ids.into_iter().zip(units).collect();
         self.publish(job.user_id.as_deref(), &job.id);
-        let count = items.len();
-        for (id, unit) in items {
+        let mut count = 0;
+        while let Some((id, unit)) = items.pop_front() {
+            count += 1;
             match self
                 .process_item(job, id, &unit.folder_name, unit.files)
                 .await
             {
                 Ok(Ran::Done) => {}
+                Ok(Ran::Split(parts)) => {
+                    count -= 1;
+                    for part in parts.into_iter().rev() {
+                        items.push_front(part);
+                    }
+                }
                 // Nothing more is written and nothing is tidied: the files
                 // stay staged for the next start's sweep.
                 Ok(Ran::Stopped) => return Ok(None),
@@ -909,6 +926,11 @@ impl DropImports {
         }
         match identify::identify(library.as_ref(), &landing, folder).await {
             Outcome::Matched(summary) => {
+                if identify::holds_another_album(&landing, &summary)
+                    && let Some(parts) = identify::parts_by_album(&landing)
+                {
+                    return self.split_upload(&item, folder, parts).await;
+                }
                 let organised = self
                     .organise(job, item, library.as_ref(), &landing, &summary, false)
                     .await;
@@ -958,6 +980,37 @@ impl DropImports {
             Outcome::Closed => return Ok(Ran::Stopped),
         }
         Ok(Ran::Done)
+    }
+
+    /// Queue an upload's folder that matched one album but holds songs of
+    /// another as the albums its files' tags name, so none is filed beside
+    /// the match as an extra.
+    async fn split_upload(
+        &self,
+        item: &ItemRecord,
+        folder: &str,
+        parts: Vec<Vec<&Path>>,
+    ) -> Result<Ran, String> {
+        let units: Vec<extract::Unit> = parts
+            .into_iter()
+            .map(|files| extract::Unit {
+                folder_name: folder.to_owned(),
+                files: files.into_iter().map(Path::to_path_buf).collect(),
+            })
+            .collect();
+        let parts = units
+            .iter()
+            .map(|unit| FolderPart {
+                files: item_paths(unit).1,
+                album: None,
+            })
+            .collect();
+        let ids = self
+            .store
+            .split_item(item, parts)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(Ran::Split(ids.into_iter().zip(units).collect()))
     }
 
     /// Run one album of the import folder `folder` (its real path, checked
@@ -1025,7 +1078,16 @@ impl DropImports {
             }
             paths = rest;
         }
-        let landing = self.probe(library.as_ref(), paths, Some(folder)).await;
+        let mut landing = self.probe(library.as_ref(), paths, Some(folder)).await;
+        // A song its sound proved is read as if its tags named the album.
+        let proven = item.release_group_mbid.is_some();
+        if let (Some(group), Some(album)) = (&item.release_group_mbid, &item.album_title) {
+            for file in &mut landing.audio {
+                file.tag.album.clone_from(album);
+                file.tag.album_artist.clone_from(&item.artist_name);
+                file.tag.musicbrainz_release_group_id = Some(group.clone());
+            }
+        }
         let name = match item.folder_name.rsplit('/').next() {
             Some(name) if !name.is_empty() => name.to_owned(),
             _ => extract::LOOSE_UNIT_NAME.to_owned(),
@@ -1051,6 +1113,11 @@ impl DropImports {
             return FolderRun::Done;
         }
         if landing.audio.len() > MAX_FILES_PER_UNIT {
+            if already.is_empty()
+                && let Some(run) = self.take_apart(folder, &job, &item, &landing, &name).await
+            {
+                return run;
+            }
             let specifics = format!("It has {} audio files.", landing.audio.len());
             self.folder_wait(
                 &job,
@@ -1065,14 +1132,26 @@ impl DropImports {
         }
         match identify::identify(library.as_ref(), &landing, &name).await {
             Outcome::Matched(summary) => {
+                if already.is_empty()
+                    && identify::holds_another_album(&landing, &summary)
+                    && let Some(run) = self.split_folder(folder, &item, &landing).await
+                {
+                    return run;
+                }
                 let organised = self
                     .organise(&job, item, library.as_ref(), &landing, &summary, false)
                     .await;
                 return self.settle_folder(&job, folder, organised, already).await;
             }
             Outcome::Review { reason, .. }
-                if identify::places_local(library.as_ref(), &landing, reason).await =>
+                if !proven && identify::places_local(library.as_ref(), &landing, reason).await =>
             {
+                if already.is_empty()
+                    && identify::local_only(&landing, &name).is_err()
+                    && let Some(run) = self.take_apart(folder, &job, &item, &landing, &name).await
+                {
+                    return run;
+                }
                 let organised = self
                     .place_local(&job, item, library.as_ref(), &landing, &name)
                     .await;
@@ -1104,6 +1183,163 @@ impl DropImports {
             Outcome::Closed => return FolderRun::Stopped,
         }
         FolderRun::Done
+    }
+
+    /// Queue a folder that is not one album as the albums its tags name, or,
+    /// when they name one at most, as the songs their sound names. `None`
+    /// when neither tells its files apart.
+    async fn take_apart(
+        &self,
+        folder: &Path,
+        job: &JobRecord,
+        item: &ItemRecord,
+        landing: &Landing,
+        name: &str,
+    ) -> Option<FolderRun> {
+        match self.split_folder(folder, item, landing).await {
+            Some(run) => Some(run),
+            None => self.name_songs(folder, job, item, landing, name).await,
+        }
+    }
+
+    /// Queue each song with no album tag whose sound and tags together
+    /// prove the album it belongs on ([`Targets::album_of_song`]) as an item
+    /// of its own, and hold the files left over together. `None` when no
+    /// song is proven. When MusicBrainz stops answering part way, the songs
+    /// proven so far are queued and the files left over run again.
+    async fn name_songs(
+        &self,
+        folder: &Path,
+        job: &JobRecord,
+        item: &ItemRecord,
+        landing: &Landing,
+        name: &str,
+    ) -> Option<FolderRun> {
+        let loose: Vec<(String, PathBuf)> = landing
+            .audio
+            .iter()
+            .enumerate()
+            .filter(|(_, file)| {
+                album_tag(file).is_empty()
+                    && !file.tag.title.trim().is_empty()
+                    && !file.tag.artist.trim().is_empty()
+            })
+            .map(|(index, file)| (index.to_string(), file.path.clone()))
+            .collect();
+        if loose.is_empty() {
+            return None;
+        }
+        let Ok(heard) = self
+            .library
+            .fingerprints(loose, RequestPriority::BackgroundSync)
+            .await
+        else {
+            return Some(FolderRun::Waits);
+        };
+        let mut songs: Vec<(usize, SongAlbum)> = Vec::new();
+        let mut waits = false;
+        for (index, file) in landing.audio.iter().enumerate() {
+            let Some(recordings) = heard.get(&index.to_string()) else {
+                continue;
+            };
+            let song = LooseSong {
+                title: &file.tag.title,
+                artist: &file.tag.artist,
+                seconds: intake::measured_seconds(&file.header),
+            };
+            match self.targets.album_of_song(recordings, &song).await {
+                Ok(Some(album)) => songs.push((index, album)),
+                Ok(None) => {}
+                Err(error) => {
+                    if let TargetError::LocalFault(cause) = &error {
+                        tracing::warn!(item_id = item.id, %cause, "import folder: a song's album not worked out");
+                    }
+                    waits = true;
+                    break;
+                }
+            }
+        }
+        if songs.is_empty() {
+            return waits.then_some(FolderRun::Waits);
+        }
+        let mut left = landing.clone();
+        let mut at = 0..landing.audio.len();
+        left.audio.retain(|_| {
+            at.next()
+                .is_none_or(|index| songs.iter().all(|(song, _)| *song != index))
+        });
+        let rest = folder_part(
+            folder,
+            left.audio
+                .iter()
+                .map(|file| &file.path)
+                .chain(&left.unreadable)
+                .chain(&left.samples)
+                .map(PathBuf::as_path),
+            None,
+        );
+        let holds_rest = !rest.files.is_empty();
+        tracing::info!(
+            item_id = item.id,
+            songs = songs.len(),
+            left = rest.files.len(),
+            "import folder: loose songs placed by their sound"
+        );
+        let parts = holds_rest
+            .then_some(rest)
+            .into_iter()
+            .chain(songs.into_iter().map(|(index, album)| {
+                let file = landing.audio[index].path.as_path();
+                folder_part(folder, std::iter::once(file), Some(album))
+            }))
+            .collect();
+        if let Err(error) = self.store.split_item(item, parts).await {
+            tracing::warn!(item_id = item.id, %error, "import folder: loose songs not queued");
+            return Some(FolderRun::Waits);
+        }
+        if waits {
+            return Some(FolderRun::Waits);
+        }
+        if holds_rest {
+            let (reason, specifics) = match left.audio.len() {
+                files if files > MAX_FILES_PER_UNIT => (
+                    Reason::TooManyFiles,
+                    Some(format!("It has {files} audio files.")),
+                ),
+                _ => (Reason::NoAlbumMatch, None),
+            };
+            let item = named(item.clone(), &left, name);
+            self.folder_wait(job, item, &left, reason, specifics, Vec::new())
+                .await;
+        }
+        Some(FolderRun::Done)
+    }
+
+    /// Queue a folder that is not one album as one item for each album its
+    /// files' tags name, each then run as a folder of its own. `None` when
+    /// the tags do not tell its files apart.
+    async fn split_folder(
+        &self,
+        folder: &Path,
+        item: &ItemRecord,
+        landing: &Landing,
+    ) -> Option<FolderRun> {
+        let parts: Vec<FolderPart> = identify::parts_by_album(landing)?
+            .into_iter()
+            .map(|files| folder_part(folder, files.into_iter(), None))
+            .collect();
+        tracing::info!(
+            item_id = item.id,
+            albums = parts.len(),
+            "import folder: a folder of several albums is split"
+        );
+        match self.store.split_item(item, parts).await {
+            Ok(_) => Some(FolderRun::Done),
+            Err(error) => {
+                tracing::warn!(item_id = item.id, %error, "import folder: a folder of several albums not split");
+                Some(FolderRun::Waits)
+            }
+        }
     }
 
     /// An import-folder album all of whose files a publish already put in
@@ -1284,7 +1520,7 @@ impl DropImports {
             };
         };
         let folder = PathBuf::from(&job.staging_dir);
-        let (origin, sidecars) = batch_origin(job, &item).await;
+        let (origin, sidecars) = batch_origin(&self.store, job, &item).await;
         let batch = intake::IntakeBatch {
             files: landing
                 .audio
@@ -1543,7 +1779,7 @@ impl DropImports {
             release_group_mbid: None,
             ..item
         };
-        let (origin, sidecars) = batch_origin(job, &item).await;
+        let (origin, sidecars) = batch_origin(&self.store, job, &item).await;
         let batch = intake::IntakeBatch {
             files: landing
                 .audio
@@ -2133,6 +2369,19 @@ fn rel_below(folder: &Path, path: &Path) -> String {
         .into_owned()
 }
 
+/// The part of a folder that `files` make, on `album` when a song's sound
+/// proved it.
+fn folder_part<'a>(
+    folder: &Path,
+    files: impl Iterator<Item = &'a Path>,
+    album: Option<SongAlbum>,
+) -> FolderPart {
+    FolderPart {
+        files: files.map(|path| rel_below(folder, path)).collect(),
+        album,
+    }
+}
+
 /// An item waiting for a person, named the way identification named the
 /// files: the album and artist their tags give, else the folder's. Its held
 /// entry and its Match search start from those names.
@@ -2224,8 +2473,10 @@ fn unreadable_fates(landing: &Landing, from_folder: bool) -> Vec<Fate> {
 }
 
 /// Where an item's files come from for the intake, with the import
-/// folder's sidecars beside them.
+/// folder's sidecars beside them. A folder split into several albums keeps
+/// its sidecars: nothing says which album one belongs to.
 async fn batch_origin(
+    store: &DropStore,
     job: &JobRecord,
     item: &ItemRecord,
 ) -> (intake::Origin, Vec<intake::SidecarFile>) {
@@ -2238,11 +2489,18 @@ async fn batch_origin(
         );
     }
     let folder = PathBuf::from(&job.staging_dir);
+    let shared = store.shares_folder(item.id).await.unwrap_or_else(|error| {
+        tracing::warn!(item_id = item.id, %error, "import folder: whether the folder was split does not read; its sidecars stay");
+        true
+    });
     let (root, album) = (folder.clone(), item.folder_name.clone());
-    let found =
+    let found = if shared {
+        Vec::new()
+    } else {
         tokio::task::spawn_blocking(move || crate::import_folder::walk::sidecars(&root, &album))
             .await
-            .unwrap_or_default();
+            .unwrap_or_default()
+    };
     (
         intake::Origin::Folder {
             drop_item_id: item.id,

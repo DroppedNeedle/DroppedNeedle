@@ -549,6 +549,8 @@ impl<'c> HeldRows<'c> {
             self.conn
                 .execute(sql::MARK_LOOKED.text(), params![entry_id])?;
         }
+        self.conn
+            .execute(sql::MARK_SPLIT.text(), params![entry_id])?;
         Ok((entry_id, held))
     }
 

@@ -596,6 +596,57 @@ async fn an_upload_nothing_identifies_goes_in_as_a_local_album() {
     assert_eq!(albums, 1, "the library keeps one album");
 }
 
+/// An upload that matches one album but also holds a song tagged with
+/// another goes in as both albums: the song is not filed beside the match as
+/// an extra, while a bonus track of the album still is.
+#[tokio::test]
+async fn an_upload_of_two_albums_files_each_under_its_own() {
+    let (_db, library, dir, auth) = bundles().await;
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).expect("work dir");
+    let song = |fixture, album, title, track| tagged(&work, fixture, album, title, track);
+    let files = [
+        song("flac_full_01.flac", "Dummy", "Mysterons", 1),
+        song("flac_full_02.flac", "Dummy", "Sour Times", 2),
+        song("flac_full_01.flac", "Dummy", "Hidden Track", 3),
+        song("flac_full_02.flac", "Nothing Alike", "Glory Box", 9),
+    ];
+    let acquire = acquire_over(
+        &auth,
+        &library,
+        Arc::new(LibraryLanding::new(
+            &library,
+            every_priority(Arc::new(one_release(release(
+                &["Mysterons", "Sour Times"],
+                &[None, None],
+            )))),
+        )),
+    );
+    let curator = Viewer {
+        user_id: "u-curator".to_owned(),
+        admin: false,
+    };
+    let entries = [
+        ("Bought/1.flac", &files[0]),
+        ("Bought/2.flac", &files[1]),
+        ("Bought/3.flac", &files[2]),
+        ("Bought/4.flac", &files[3]),
+    ];
+    let job = drop_zip(&acquire, &curator, "upload-two-albums", &entries).await;
+    let went_in: Vec<_> = job.items.iter().map(|item| item.status).collect();
+    assert_eq!(went_in, [DropItemStatus::Imported; 2], "{:?}", job.items);
+
+    let shelf = dir.join("music/Portishead");
+    for placed in [
+        "Dummy/0101 Mysterons.flac",
+        "Dummy/0102 Sour Times.flac",
+        "Dummy/0103 Hidden Track.flac",
+        "Nothing Alike (1997)/0109 Glory Box.flac",
+    ] {
+        assert!(shelf.join(placed).is_file(), "{placed}");
+    }
+}
+
 /// A release source that counts the calls reaching it.
 struct Counted {
     inner: FixedReleases,
