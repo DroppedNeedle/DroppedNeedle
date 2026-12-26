@@ -106,66 +106,34 @@ fn write_chunked_by_shrinks_on_timeout_and_preserves_prefix() {
             })
             .expect("fixture")
     };
-    // Calibrate the spin table size and background abort budget to this host so
-    // a single spin fits with 3x headroom while a 4-item slow chunk exceeds
-    // abort and forces shrinking, and a 2x-wider table times out even alone.
-    let (spin_rows, abort) = {
-        let (_cal_dir, cal_db, cal_store) = make_store("chunk-shrink-cal", LaneLimits::default());
-        let mut rows = 100_usize;
-        let one = loop {
-            run_sql(
-                &cal_store,
-                &format!(
-                    "DROP TABLE IF EXISTS spin; \
-                     CREATE TABLE spin (v INTEGER); \
-                     INSERT INTO spin WITH RECURSIVE n(i) AS \
-                     (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {rows}) SELECT i FROM n;"
-                ),
-            );
-            let elapsed = cal_db
-                .read_blocking("test.cal", |conn| {
-                    let start = std::time::Instant::now();
-                    let _: i64 =
-                        conn.query_row("SELECT COUNT(*) FROM spin a, spin b, spin c", [], |row| {
-                            row.get(0)
-                        })?;
-                    Ok::<_, droppedneedle_kernel::db::DbError>(start.elapsed())
-                })
-                .expect("spin calibration");
-            if elapsed >= Duration::from_millis(60) || rows >= 280 {
-                break elapsed;
-            }
-            rows += 20;
-        };
-        (rows, (one * 3).max(Duration::from_millis(120)))
+    // No outcome depends on how fast the host is: a turn meant to run out of
+    // time counts without end, and every other turn is a few plain inserts.
+    let never_ends = |tx: &Transaction<'_>| {
+        tx.execute(
+            "INSERT INTO hits (item) WITH RECURSIVE n(i) AS \
+             (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT COUNT(*) FROM n",
+            [],
+        )
     };
-    let slow_rows = spin_rows * 2;
     let limits = || LaneLimits {
         background: Budget {
-            warn: abort / 2,
-            abort,
+            warn: Duration::from_millis(500),
+            abort: Duration::from_secs(1),
         },
         watch_tick: Duration::from_millis(10),
         ..LaneLimits::default()
     };
     let items: Vec<String> = (0..8).map(|n| format!("i{n}")).collect();
     let (_dir, db, store) = make_store("chunk-shrink", limits());
-    run_sql(
-        &store,
-        &format!(
-            "CREATE TABLE hits (item TEXT NOT NULL); \
-             CREATE TABLE spin (v INTEGER); \
-             INSERT INTO spin WITH RECURSIVE n(i) AS \
-             (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {spin_rows}) SELECT i FROM n; \
-             CREATE TRIGGER slow_chunk BEFORE INSERT ON hits \
-             WHEN NEW.item IN ('i4', 'i5', 'i6', 'i7') \
-             BEGIN SELECT (SELECT COUNT(*) FROM spin a, spin b, spin c); END;"
-        ),
-    );
+    run_sql(&store, "CREATE TABLE hits (item TEXT NOT NULL);");
     let done = store
         .write_chunked_by(&RunStop::never(), "chunk_shrink", &items, 4, |chunk, tx| {
             for item in chunk {
                 tx.execute("INSERT INTO hits (item) VALUES (?1)", params![item])?;
+            }
+            // The second half only fits one item at a time.
+            if chunk.len() > 1 && chunk.contains(&items[4]) {
+                never_ends(tx)?;
             }
             Ok(chunk.len())
         })
@@ -187,17 +155,7 @@ fn write_chunked_by_shrinks_on_timeout_and_preserves_prefix() {
     // One item that cannot fit the budget even alone fails the write, and
     // the items before it stay committed.
     let (_dir2, db2, store) = make_store("chunk-shrink-stuck", limits());
-    run_sql(
-        &store,
-        &format!(
-            "CREATE TABLE hits (item TEXT NOT NULL); \
-             CREATE TABLE spin (v INTEGER); \
-             INSERT INTO spin WITH RECURSIVE n(i) AS \
-             (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {slow_rows}) SELECT i FROM n; \
-             CREATE TRIGGER slow_five BEFORE INSERT ON hits WHEN NEW.item = 'i5' \
-             BEGIN SELECT (SELECT COUNT(*) FROM spin a, spin b, spin c); END;"
-        ),
-    );
+    run_sql(&store, "CREATE TABLE hits (item TEXT NOT NULL);");
     let stuck = store.write_chunked_by(
         &RunStop::never(),
         "chunk_shrink_stuck",
@@ -206,6 +164,9 @@ fn write_chunked_by_shrinks_on_timeout_and_preserves_prefix() {
         |chunk, tx| {
             for item in chunk {
                 tx.execute("INSERT INTO hits (item) VALUES (?1)", params![item])?;
+            }
+            if chunk.contains(&items[5]) {
+                never_ends(tx)?;
             }
             Ok(chunk.len())
         },
