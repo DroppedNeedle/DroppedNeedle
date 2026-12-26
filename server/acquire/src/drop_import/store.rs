@@ -124,10 +124,10 @@ pub struct ItemRecord {
     pub staging_paths: Vec<String>,
 }
 
-/// Part of an import-folder folder, run as an item of its own.
+/// Part of an item's files, run as an item of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderPart {
-    /// Its files, below the import folder.
+    /// Its files: below the import folder, or an upload's staged paths.
     pub files: Vec<String>,
     /// The album one song's sound proved it belongs on.
     pub album: Option<SongAlbum>,
@@ -345,19 +345,20 @@ impl DropStore {
             .map_err(write_error)
     }
 
-    /// Queue import-folder item `item`, still to run, as one item for each
-    /// of `parts`, in one transaction: it keeps the first part, and the
-    /// others follow it.
-    pub async fn split_folder_item(
+    /// Queue item `item`, still to run, as one item for each of `parts`, in
+    /// one transaction: it keeps the first part, and the others follow it.
+    /// Answers each part's item.
+    pub async fn split_item(
         &self,
         item: &ItemRecord,
         parts: Vec<FolderPart>,
-    ) -> Result<(), StoreError> {
+    ) -> Result<Vec<i64>, StoreError> {
         let item = item.clone();
         let clock = self.db.clock().clone();
         self.db
-            .write_background("drop_import.split_folder_item", move |tx| {
+            .write_background("drop_import.split_item", move |tx| {
                 let at = clock.now_ms();
+                let mut ids = Vec::with_capacity(parts.len());
                 for (index, FolderPart { files, album }) in parts.iter().enumerate() {
                     let total = i64::try_from(files.len()).unwrap_or(i64::MAX);
                     let files = serde_json::to_string(files).unwrap_or_else(|_| "[]".to_owned());
@@ -369,6 +370,7 @@ impl DropStore {
                             sql::KEEP_PART.text(),
                             params![item.id, total, files, at, group, title, artist],
                         )?;
+                        ids.push(item.id);
                     } else {
                         tx.execute(
                             sql::INSERT_PART.text(),
@@ -383,9 +385,10 @@ impl DropStore {
                                 artist
                             ],
                         )?;
+                        ids.push(tx.last_insert_rowid());
                     }
                 }
-                Ok(())
+                Ok(ids)
             })
             .await
             .map_err(write_error)

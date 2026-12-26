@@ -33,7 +33,7 @@ pub mod identify;
 pub(crate) mod sql;
 pub mod store;
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -77,6 +77,9 @@ const INCOMING_DIR: &str = "_incoming";
 /// How one item's run ended.
 enum Ran {
     Done,
+    /// Its files name several albums: each is an item of its own now, still
+    /// to run.
+    Split(Vec<(i64, extract::Unit)>),
     /// The database closed for a shutdown; the job goes no further.
     Stopped,
 }
@@ -840,15 +843,22 @@ impl DropImports {
             .add_items(&job.id, units.iter().map(item_paths).collect())
             .await
             .map_err(|error| error.to_string())?;
-        let items: Vec<_> = ids.into_iter().zip(units).collect();
+        let mut items: VecDeque<_> = ids.into_iter().zip(units).collect();
         self.publish(job.user_id.as_deref(), &job.id);
-        let count = items.len();
-        for (id, unit) in items {
+        let mut count = 0;
+        while let Some((id, unit)) = items.pop_front() {
+            count += 1;
             match self
                 .process_item(job, id, &unit.folder_name, unit.files)
                 .await
             {
                 Ok(Ran::Done) => {}
+                Ok(Ran::Split(parts)) => {
+                    count -= 1;
+                    for part in parts.into_iter().rev() {
+                        items.push_front(part);
+                    }
+                }
                 // Nothing more is written and nothing is tidied: the files
                 // stay staged for the next start's sweep.
                 Ok(Ran::Stopped) => return Ok(None),
@@ -916,6 +926,11 @@ impl DropImports {
         }
         match identify::identify(library.as_ref(), &landing, folder).await {
             Outcome::Matched(summary) => {
+                if identify::holds_another_album(&landing, &summary)
+                    && let Some(parts) = identify::parts_by_album(&landing)
+                {
+                    return self.split_upload(&item, folder, parts).await;
+                }
                 let organised = self
                     .organise(job, item, library.as_ref(), &landing, &summary, false)
                     .await;
@@ -965,6 +980,37 @@ impl DropImports {
             Outcome::Closed => return Ok(Ran::Stopped),
         }
         Ok(Ran::Done)
+    }
+
+    /// Queue an upload's folder that matched one album but holds songs of
+    /// another as the albums its files' tags name, so none is filed beside
+    /// the match as an extra.
+    async fn split_upload(
+        &self,
+        item: &ItemRecord,
+        folder: &str,
+        parts: Vec<Vec<&Path>>,
+    ) -> Result<Ran, String> {
+        let units: Vec<extract::Unit> = parts
+            .into_iter()
+            .map(|files| extract::Unit {
+                folder_name: folder.to_owned(),
+                files: files.into_iter().map(Path::to_path_buf).collect(),
+            })
+            .collect();
+        let parts = units
+            .iter()
+            .map(|unit| FolderPart {
+                files: item_paths(unit).1,
+                album: None,
+            })
+            .collect();
+        let ids = self
+            .store
+            .split_item(item, parts)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(Ran::Split(ids.into_iter().zip(units).collect()))
     }
 
     /// Run one album of the import folder `folder` (its real path, checked
@@ -1247,7 +1293,7 @@ impl DropImports {
                 folder_part(folder, std::iter::once(file), Some(album))
             }))
             .collect();
-        if let Err(error) = self.store.split_folder_item(item, parts).await {
+        if let Err(error) = self.store.split_item(item, parts).await {
             tracing::warn!(item_id = item.id, %error, "import folder: loose songs not queued");
             return Some(FolderRun::Waits);
         }
@@ -1287,8 +1333,8 @@ impl DropImports {
             albums = parts.len(),
             "import folder: a folder of several albums is split"
         );
-        match self.store.split_folder_item(item, parts).await {
-            Ok(()) => Some(FolderRun::Done),
+        match self.store.split_item(item, parts).await {
+            Ok(_) => Some(FolderRun::Done),
             Err(error) => {
                 tracing::warn!(item_id = item.id, %error, "import folder: a folder of several albums not split");
                 Some(FolderRun::Waits)
