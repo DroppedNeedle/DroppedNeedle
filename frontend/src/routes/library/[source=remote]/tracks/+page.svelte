@@ -231,44 +231,59 @@
 							{@const playing = isTrackPlaying(track)}
 							{@const playable = remote.playKey(track) !== null}
 							<tr
-								class="group transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary {playing
+								class="group transition-colors {playing
 									? 'bg-accent/10'
 									: playable
-										? 'hover:bg-base-200/50 cursor-pointer'
+										? 'hover:bg-base-200/50'
 										: 'opacity-50'}"
-								onclick={() => playable && playTrack(track)}
-								onkeydown={(e) =>
-									playable &&
-									e.target === e.currentTarget &&
-									(e.key === 'Enter' || e.key === ' ') &&
-									(e.preventDefault(), playTrack(track))}
-								tabindex={playable ? 0 : -1}
-								role={playable ? 'button' : undefined}
-								aria-label={playable ? `Play ${track.title}` : undefined}
 							>
-								<td class="text-center">
-									<div class="flex items-center justify-center w-8 h-8">
-										{#if playing}
-											<NowPlayingIndicator />
-										{:else if playable}
-											<span class="text-muted text-sm tabular-nums group-hover:hidden">
-												{i + 1}
+								<td colspan="2" class="overflow-hidden">
+									{#if playable}
+										<button
+											type="button"
+											class="flex w-full min-w-0 cursor-pointer items-center gap-3 rounded text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+											aria-label="Play {track.title}"
+											onclick={() => playTrack(track)}
+										>
+											<span class="flex h-8 w-8 shrink-0 items-center justify-center">
+												{#if playing}
+													<NowPlayingIndicator />
+												{:else}
+													<span
+														class="text-muted text-sm tabular-nums group-hover:hidden group-focus-within:hidden"
+													>
+														{i + 1}
+													</span>
+													<Play
+														class="hidden h-3.5 w-3.5 fill-current text-primary group-hover:block group-focus-within:block"
+														aria-hidden="true"
+													/>
+												{/if}
 											</span>
-											<Play
-												class="h-3.5 w-3.5 fill-current text-primary hidden group-hover:block"
-											/>
-										{:else}
-											<span class="text-muted text-sm tabular-nums">{i + 1}</span>
-										{/if}
-									</div>
-								</td>
-								<td class="overflow-hidden">
-									<div class="font-medium truncate text-sm {playing ? 'text-accent' : ''}">
-										{track.title}
-									</div>
-									<div class="text-xs text-muted md:hidden truncate">
-										{track.artist_name}
-									</div>
+											<span class="min-w-0 flex-1">
+												<span
+													class="block truncate text-sm font-medium {playing ? 'text-accent' : ''}"
+												>
+													{track.title}
+												</span>
+												<span class="block truncate text-xs text-muted md:hidden">
+													{track.artist_name}
+												</span>
+											</span>
+										</button>
+									{:else}
+										<div class="flex min-w-0 items-center gap-3">
+											<span class="flex h-8 w-8 shrink-0 items-center justify-center">
+												<span class="text-muted text-sm tabular-nums">{i + 1}</span>
+											</span>
+											<span class="min-w-0 flex-1">
+												<span class="block truncate text-sm font-medium">{track.title}</span>
+												<span class="block truncate text-xs text-muted md:hidden">
+													{track.artist_name}
+												</span>
+											</span>
+										</div>
+									{/if}
 								</td>
 								<td class="hidden md:table-cell overflow-hidden">
 									<span class="text-sm text-muted truncate block {playing ? 'text-accent/70' : ''}">

@@ -66,6 +66,10 @@
 		showDropdown && query.trim().length >= 2 && debouncedQuery !== query.trim()
 	);
 	let loading = $derived(waitingForDebounce || (queryEnabled && suggestQuery.isFetching));
+	const dropdownVisible = $derived(
+		showDropdown && (suggestions.length > 0 || loading || remoteStatus !== 'ok')
+	);
+	const hasListbox = $derived(dropdownVisible && suggestions.length > 0);
 
 	const activeDescendant = $derived(
 		activeIndex >= 0 && activeIndex < suggestions.length ? `${id}-option-${activeIndex}` : undefined
@@ -203,15 +207,7 @@
 	});
 </script>
 
-<div
-	bind:this={rootRef}
-	class="relative w-full"
-	role="combobox"
-	aria-expanded={showDropdown}
-	aria-haspopup="listbox"
-	aria-controls={listboxId}
-	onfocusout={handleFocusOut}
->
+<div bind:this={rootRef} class="relative w-full" onfocusout={handleFocusOut}>
 	<form onsubmit={handleSubmit}>
 		<div class="relative">
 			<Input
@@ -224,8 +220,11 @@
 				onkeydown={handleKeydown}
 				class="w-full {inputClass}"
 				autocomplete="off"
+				role="combobox"
+				aria-expanded={dropdownVisible}
+				aria-haspopup="listbox"
 				aria-autocomplete="list"
-				aria-controls={listboxId}
+				aria-controls={hasListbox ? listboxId : undefined}
 				aria-activedescendant={activeDescendant}
 				{autofocus}
 			/>
@@ -246,107 +245,120 @@
 		</div>
 	</form>
 
-	{#if showDropdown && (suggestions.length > 0 || loading || remoteStatus !== 'ok')}
-		<ul
-			role="listbox"
-			id={listboxId}
-			class="absolute top-full left-0 right-0 z-60 mt-1 rounded-box bg-base-200 shadow-xl"
+	{#if dropdownVisible}
+		<div
+			class="absolute top-full left-0 right-0 z-60 mt-1 overflow-hidden rounded-box border border-edge bg-base-200 shadow-xl"
 		>
-			{#each suggestions as result, i (result.musicbrainz_id)}
-				<li
-					role="option"
-					id="{id}-option-{i}"
-					aria-selected={i === activeIndex}
-					class="flex items-center gap-3 p-3 cursor-pointer hover:bg-base-300 transition-colors {i ===
-					activeIndex
-						? 'bg-base-300'
-						: ''}"
-					onclick={() => handleSelect(result)}
-					onkeydown={(e) => {
-						if (e.key === 'Enter' || e.key === ' ') handleSelect(result);
-					}}
-					tabindex="-1"
-				>
-					{#if result.type === 'artist'}
-						<ArtistImage
-							mbid={imageMbid(result)}
-							alt={result.title}
-							size="full"
-							requestSize={250}
-							lazy={false}
-							rounded="sm"
-							available={!isLocalOnlyRow(result)}
-							className="w-10 h-10"
-						/>
-					{:else}
-						<AlbumImage
-							mbid={imageMbid(result)}
-							alt={result.title}
-							size="full"
-							requestSize={250}
-							lazy={false}
-							rounded="sm"
-							available={!isLocalOnlyRow(result)}
-							retryOnError={false}
-							className="w-10 h-10"
-						/>
-					{/if}
-					<div class="flex-1 min-w-0">
-						<div class="font-medium truncate">{result.title}</div>
-						<div class="text-sm opacity-70 truncate">
-							{#if result.type === 'album' && result.artist}
-								{result.artist}
-							{:else if result.type === 'artist'}
-								Artist
+			{#if hasListbox}
+				<ul role="listbox" id={listboxId} aria-label="Search suggestions">
+					{#each suggestions as result, i (result.musicbrainz_id)}
+						<li
+							role="option"
+							id="{id}-option-{i}"
+							aria-selected={i === activeIndex}
+							class="flex items-center gap-3 p-3 cursor-pointer hover:bg-base-300 transition-colors {i ===
+							activeIndex
+								? 'bg-base-300'
+								: ''}"
+							onclick={() => handleSelect(result)}
+							onkeydown={(e) => {
+								if (e.key === 'Enter' || e.key === ' ') handleSelect(result);
+							}}
+							tabindex="-1"
+						>
+							{#if result.type === 'artist'}
+								<ArtistImage
+									mbid={imageMbid(result)}
+									alt={result.title}
+									size="full"
+									requestSize={250}
+									lazy={false}
+									rounded="sm"
+									available={!isLocalOnlyRow(result)}
+									className="w-10 h-10"
+								/>
+							{:else}
+								<AlbumImage
+									mbid={imageMbid(result)}
+									alt={result.title}
+									size="full"
+									requestSize={250}
+									lazy={false}
+									rounded="sm"
+									available={!isLocalOnlyRow(result)}
+									retryOnError={false}
+									className="w-10 h-10"
+								/>
 							{/if}
-							{#if result.year}
-								&middot; {result.year}
-							{/if}
-							{#if result.disambiguation}
-								({result.disambiguation})
-							{/if}
-						</div>
-					</div>
-					<div class="flex gap-1">
-						<span class="badge badge-sm badge-ghost">
-							{result.type === 'artist' ? 'Artist' : 'Album'}
-						</span>
-						{#if result.type === 'album' && result.place && result.place !== 'yours'}
-							<PlaceMark place={result.place} />
-						{:else if result.in_library}
-							<span class="badge badge-sm badge-success">In Library</span>
-						{/if}
-						{#if result.requested}
-							<span class="badge badge-sm badge-warning">Requested</span>
-						{/if}
-					</div>
-				</li>
-			{/each}
-
-			{#if suggestions.length > 0}
-				<li class="p-3 text-center border-t border-base-300">
-					<button class="text-sm link link-hover opacity-70" onclick={handleViewAll}>
-						View all results
-					</button>
-				</li>
+							<div class="flex-1 min-w-0">
+								<div class="font-medium truncate">{result.title}</div>
+								<div class="text-sm text-muted truncate">
+									{#if result.type === 'album' && result.artist}
+										{result.artist}
+									{:else if result.type === 'artist'}
+										Artist
+									{/if}
+									{#if result.year}
+										&middot; {result.year}
+									{/if}
+									{#if result.disambiguation}
+										({result.disambiguation})
+									{/if}
+								</div>
+							</div>
+							<div class="flex gap-1">
+								<span class="badge badge-sm badge-ghost">
+									{result.type === 'artist' ? 'Artist' : 'Album'}
+								</span>
+								{#if result.type === 'album' && result.place && result.place !== 'yours'}
+									<PlaceMark place={result.place} />
+								{:else if result.in_library}
+									<span class="badge badge-sm badge-success">In Library</span>
+								{/if}
+								{#if result.requested}
+									<span class="badge badge-sm badge-warning">Requested</span>
+								{/if}
+							</div>
+						</li>
+					{/each}
+				</ul>
 			{/if}
 
 			{#if loading && suggestions.length === 0}
-				<li class="p-4 flex justify-center">
-					<span class="loading loading-spinner loading-md"></span>
-				</li>
+				<div class="flex justify-center p-4" role="status" aria-busy="true">
+					<span class="loading loading-spinner loading-md" aria-hidden="true"></span>
+					<span class="sr-only">Loading suggestions</span>
+				</div>
 			{/if}
 
-			{#if !loading && remoteStatus !== 'ok'}
-				<li class="flex items-center justify-between gap-3 border-t border-base-300 p-3 text-sm">
-					<span>
-						{remoteStatus === 'timeout'
-							? 'Suggestions took too long.'
-							: 'Some suggestions are unavailable.'}
-					</span>
-					<Button size="xs" onclick={() => suggestQuery.refetch()}>Retry</Button>
-				</li>
+			{#if suggestions.length > 0 || (!loading && remoteStatus !== 'ok')}
+				<div>
+					{#if suggestions.length > 0}
+						<div class="border-t border-base-300 p-3 text-center">
+							<button
+								type="button"
+								class="text-sm link link-hover text-muted"
+								onclick={handleViewAll}
+							>
+								View all results
+							</button>
+						</div>
+					{/if}
+
+					{#if !loading && remoteStatus !== 'ok'}
+						<div
+							class="flex items-center justify-between gap-3 border-t border-base-300 p-3 text-sm"
+						>
+							<span>
+								{remoteStatus === 'timeout'
+									? 'Suggestions took too long.'
+									: 'Some suggestions are unavailable.'}
+							</span>
+							<Button size="xs" onclick={() => suggestQuery.refetch()}>Retry</Button>
+						</div>
+					{/if}
+				</div>
 			{/if}
-		</ul>
+		</div>
 	{/if}
 </div>

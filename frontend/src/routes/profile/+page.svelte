@@ -227,7 +227,7 @@
 				</div>
 			</aside>
 
-			<main class="pf-pane min-w-0" class:max-lg:hidden={atList && !searching} bind:this={pane}>
+			<div class="pf-pane min-w-0" class:max-lg:hidden={atList && !searching} bind:this={pane}>
 				<div class="dn-set-pane">
 					{#if !atList}
 						<div class="lg:hidden">
@@ -254,7 +254,7 @@
 						{/if}
 					</div>
 				</div>
-			</main>
+			</div>
 		</div>
 	{/if}
 </div>

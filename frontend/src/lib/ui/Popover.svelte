@@ -8,11 +8,13 @@
 	`look="icon"` makes the button an icon alone (`label` is its name), with
 	an optional short mono `tag` beside it; `on` fills it. `side="above"`
 	opens the panel over the button, for one along the bottom of the window.
+	`variant` overrides the trigger button style, `padding="none"` lets list
+	panels manage their own inset, and `onopen` runs when the panel opens.
 -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { ChevronDown } from 'lucide-svelte';
-	import Button, { type ButtonSize, type KitIcon } from './Button.svelte';
+	import Button, { type ButtonSize, type ButtonVariant, type KitIcon } from './Button.svelte';
 
 	interface Props {
 		/** The button's text. */
@@ -21,6 +23,8 @@
 		title: string;
 		icon?: KitIcon;
 		size?: ButtonSize;
+		/** Overrides the trigger button variant. */
+		variant?: ButtonVariant;
 		/** How many settings in the panel are on; shown on the button when above 0. */
 		count?: number;
 		/** A down arrow after the label, so the button reads as a menu. */
@@ -35,6 +39,14 @@
 		tag?: Snippet;
 		/** Fills the button; by default, while `count` is above 0. */
 		on?: boolean;
+		/** Panel inset: default padded stack, or none for flush lists. */
+		padding?: 'default' | 'none';
+		/** Extra classes for the trigger button (layout or icon tint). */
+		buttonClass?: string;
+		/** Extra classes for the trigger button's label span. */
+		labelClass?: string;
+		/** Called when the panel opens (for lazy-loading panel data). */
+		onopen?: () => void;
 		/** Layout only: width, margin, flex. */
 		class?: string;
 		children: Snippet<[close: () => void]>;
@@ -45,6 +57,7 @@
 		title,
 		icon = undefined,
 		size = 'md',
+		variant = undefined,
 		count = 0,
 		caret = false,
 		align = 'end',
@@ -52,6 +65,10 @@
 		look = 'button',
 		tag = undefined,
 		on = undefined,
+		padding = 'default',
+		buttonClass = '',
+		labelClass = '',
+		onopen = undefined,
 		class: className = '',
 		children
 	}: Props = $props();
@@ -97,7 +114,10 @@
 	}
 
 	function toggle(): void {
-		if (!open) place();
+		if (!open) {
+			place();
+			onopen?.();
+		}
 		open = !open;
 	}
 
@@ -149,10 +169,10 @@
 <div class="relative {className}" bind:this={root} onfocusout={leave}>
 	{#if look === 'icon'}
 		<Button
-			variant={filled ? 'primary' : 'ghost'}
+			variant={variant ?? (filled ? 'primary' : 'ghost')}
 			{icon}
 			pill
-			class="[&>svg]:size-5 {tag ? '' : 'btn-circle'}"
+			class="[&>svg]:size-5 {tag ? '' : 'btn-circle'} {buttonClass}"
 			aria-label={label}
 			title={label}
 			aria-expanded={open}
@@ -164,16 +184,18 @@
 		</Button>
 	{:else}
 		<Button
-			variant={filled ? 'primary' : 'outline'}
+			variant={variant ?? (filled ? 'primary' : 'outline')}
 			{size}
 			{icon}
-			class={caret ? 'w-full justify-start' : ''}
+			class="{caret ? 'w-full justify-start' : ''} {buttonClass}"
 			aria-expanded={open}
 			aria-haspopup="dialog"
 			aria-controls={open ? panelId : undefined}
 			onclick={toggle}
 		>
-			{label}{#if count > 0}<span class="badge badge-sm ml-1">
+			{#if labelClass}<span class={labelClass}>{label}</span>{:else}{label}{/if}{#if count > 0}<span
+					class="badge badge-sm ml-1"
+				>
 					{count}
 				</span>{/if}{#if caret}<ChevronDown class="ml-auto size-4" aria-hidden="true" />{/if}
 		</Button>
@@ -181,10 +203,9 @@
 	{#if open}
 		<div
 			id={panelId}
-			class="absolute z-30 space-y-4 rounded-box border border-line bg-base-200 p-4 shadow-xl {side ===
-			'above'
-				? 'bottom-full mb-2'
-				: 'top-full mt-2'}"
+			class="absolute z-30 rounded-box border border-edge bg-base-200 shadow-xl {padding === 'none'
+				? 'overflow-hidden p-0'
+				: 'space-y-4 p-4'} {side === 'above' ? 'bottom-full mb-2' : 'top-full mt-2'}"
 			style:left="{left}px"
 			style:width="{width}px"
 			role="dialog"

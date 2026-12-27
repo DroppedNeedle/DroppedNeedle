@@ -24,6 +24,28 @@
 		}
 		return loadingDescribe;
 	}
+
+	type PopoverComponent = (typeof import('$lib/ui/Popover.svelte'))['default'];
+	let cachedPopover: PopoverComponent | null = null;
+	let loadingPopover: Promise<PopoverComponent> | null = null;
+
+	// Healthy Home loads never render a health badge; keep Popover off the
+	// initial Home bundle and load it only when a problem or degradation appears.
+	function loadPopover(): Promise<PopoverComponent> {
+		if (cachedPopover) return Promise.resolve(cachedPopover);
+		if (!loadingPopover) {
+			loadingPopover = import('$lib/ui/Popover.svelte')
+				.then((mod) => {
+					cachedPopover = mod.default;
+					return mod.default;
+				})
+				.catch((err) => {
+					loadingPopover = null;
+					throw err;
+				});
+		}
+		return loadingPopover;
+	}
 </script>
 
 <script lang="ts">
@@ -32,7 +54,6 @@
 	import { getSystemHealthQuery } from '$lib/features/settings/queries/system.svelte';
 	import { toastStore } from '$lib/stores/toast';
 	import { PROVIDER_NAMES } from '$lib/utils/serviceError';
-	import IconButton from '$lib/ui/IconButton.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import type { ServiceHealthItem } from '$lib/features/settings/queries/system.svelte';
 	import {
@@ -126,122 +147,112 @@
 		});
 	});
 
-	let open = $state(false);
+	let Popover = $state<PopoverComponent | null>(cachedPopover);
 	let describe = $state<DescribeProblem | null>(cachedDescribe);
 	let describeFailed = $state(false);
+	const needsIndicator = $derived(
+		authStore.isAdmin ? Boolean(counts.broken || lookAt) : hasDegradation
+	);
 
-	function toggle() {
-		open = !open;
-		if (open && authStore.isAdmin && !describe) {
-			describeFailed = false;
-			loadDescribeProblem().then(
-				(fn) => {
-					describe = fn;
-				},
-				(err) => {
-					console.error('Loading problem details failed', err);
-					describeFailed = true;
-				}
-			);
-		}
-	}
-	function close() {
-		open = false;
+	$effect(() => {
+		if (!needsIndicator || Popover) return;
+		void loadPopover().then(
+			(component) => {
+				Popover = component;
+			},
+			(err) => {
+				console.error('Loading health popover failed', err);
+			}
+		);
+	});
+
+	function ensureDescribe() {
+		if (!authStore.isAdmin || describe) return;
+		describeFailed = false;
+		loadDescribeProblem().then(
+			(fn) => {
+				describe = fn;
+			},
+			(err) => {
+				console.error('Loading problem details failed', err);
+				describeFailed = true;
+			}
+		);
 	}
 </script>
 
 {#if authStore.isAdmin}
-	{#if counts.broken || lookAt}
-		<div class="relative">
-			<Button
-				variant={counts.broken ? 'danger' : 'warning'}
-				size="xs"
-				icon={TriangleAlert}
-				aria-expanded={open}
-				class={compact ? SMALL : ''}
-				onclick={toggle}
-			>
-				<span class={compact ? 'max-sm:sr-only' : ''}>
-					{counts.broken ? `${counts.broken} need you` : `${lookAt} to look at`}
-				</span>
-			</Button>
-			{#if open}
-				<!-- click-away scrim -->
-				<button class="fixed inset-0 z-40 cursor-default" aria-label="Close status" onclick={close}
-				></button>
-				<div
-					class="absolute right-0 z-50 mt-1 w-72 overflow-hidden rounded-xl border border-base-300 bg-base-100 shadow-xl"
-					role="dialog"
-					aria-label="What is wrong"
-				>
-					{#if describe}
-						<ul class="divide-y divide-base-200">
-							{#each problems.slice(0, 3) as problem (problem.kind + ':' + (problem.subject ?? '') + ':' + (problem.disk?.path ?? ''))}
-								<li class="px-4 py-3 text-sm">{describe(problem).sentence}</li>
-							{/each}
-						</ul>
-					{:else if describeFailed}
-						<p class="px-4 py-3 text-sm text-muted">Couldn't load details.</p>
-					{:else}
-						<p class="px-4 py-3 text-sm text-muted">Loading details...</p>
-					{/if}
-					<div class="border-t border-base-200 px-4 py-2.5">
-						<Button variant="ghost" size="xs" href={settingsHref('status')} onclick={close}>
-							See all problems
-						</Button>
-					</div>
+	{#if (counts.broken || lookAt) && Popover}
+		<Popover
+			variant={counts.broken ? 'danger' : 'warning'}
+			size="xs"
+			icon={TriangleAlert}
+			label={counts.broken ? `${counts.broken} need you` : `${lookAt} to look at`}
+			title="What is wrong"
+			buttonClass={compact ? SMALL : ''}
+			labelClass={compact ? 'max-sm:sr-only' : ''}
+			padding="none"
+			onopen={ensureDescribe}
+		>
+			{#snippet children(close)}
+				{#if describe}
+					<ul class="divide-y divide-line">
+						{#each problems.slice(0, 3) as problem (problem.kind + ':' + (problem.subject ?? '') + ':' + (problem.disk?.path ?? ''))}
+							<li class="px-4 py-3 text-sm">{describe(problem).sentence}</li>
+						{/each}
+					</ul>
+				{:else if describeFailed}
+					<p class="px-4 py-3 text-sm text-muted">Couldn't load details.</p>
+				{:else}
+					<p class="px-4 py-3 text-sm text-muted">Loading details...</p>
+				{/if}
+				<div class="border-t border-line px-4 py-2.5">
+					<Button variant="ghost" size="xs" href={settingsHref('status')} onclick={close}>
+						See all problems
+					</Button>
 				</div>
-			{/if}
-		</div>
+			{/snippet}
+		</Popover>
 	{/if}
-{:else if hasDegradation}
+{:else if hasDegradation && Popover}
 	<div class="relative">
-		<IconButton
+		<Popover
+			look="icon"
 			icon={Activity}
 			label="Service status: {degraded.length} degraded"
-			aria-expanded={open}
-			class="text-warning"
-			onclick={toggle}
-		/>
+			title="Service status"
+			buttonClass="text-warning"
+			padding="none"
+		>
+			<div class="flex items-center gap-2 border-b border-line px-4 py-2.5">
+				<TriangleAlert class="h-4 w-4 text-warning" aria-hidden="true" />
+				<span class="text-sm font-semibold">
+					{degraded.length}
+					{degraded.length === 1 ? 'service' : 'services'} degraded
+				</span>
+			</div>
+			<ul class="divide-y divide-line">
+				{#each degraded as item (item.service + ':' + item.capability)}
+					{@const fb = fallbackLabel(item.fallback)}
+					<li class="px-4 py-3">
+						<div class="flex items-center gap-2">
+							<span class="h-2 w-2 shrink-0 rounded-full bg-warning" aria-hidden="true"></span>
+							<span class="text-sm font-medium">{serviceLabel(item.service)}</span>
+							<span class="text-xs text-muted">· {item.capability}</span>
+						</div>
+						<p class="mt-1 pl-4 text-xs text-muted">{item.message}</p>
+						{#if fb}
+							<p class="mt-0.5 pl-4 text-xs text-muted">
+								Using <span class="font-medium text-muted">{fb}</span> instead. Auto-retrying.
+							</p>
+						{/if}
+					</li>
+				{/each}
+			</ul>
+		</Popover>
 		<span
 			class="pointer-events-none absolute right-1.5 top-1.5 h-2.5 w-2.5 rounded-full bg-warning ring-2 ring-base-100"
+			aria-hidden="true"
 		></span>
-
-		{#if open}
-			<!-- click-away scrim -->
-			<button class="fixed inset-0 z-40 cursor-default" aria-label="Close status" onclick={close}
-			></button>
-			<div
-				class="absolute right-0 z-50 mt-1 w-72 overflow-hidden rounded-xl border border-base-300 bg-base-100 shadow-xl"
-				role="dialog"
-				aria-label="Service status"
-			>
-				<div class="flex items-center gap-2 border-b border-base-200 px-4 py-2.5">
-					<TriangleAlert class="h-4 w-4 text-warning" />
-					<span class="text-sm font-semibold">
-						{degraded.length}
-						{degraded.length === 1 ? 'service' : 'services'} degraded
-					</span>
-				</div>
-				<ul class="divide-y divide-base-200">
-					{#each degraded as item (item.service + ':' + item.capability)}
-						{@const fb = fallbackLabel(item.fallback)}
-						<li class="px-4 py-3">
-							<div class="flex items-center gap-2">
-								<span class="h-2 w-2 shrink-0 rounded-full bg-warning"></span>
-								<span class="text-sm font-medium">{serviceLabel(item.service)}</span>
-								<span class="text-xs text-muted">· {item.capability}</span>
-							</div>
-							<p class="mt-1 pl-4 text-xs text-muted">{item.message}</p>
-							{#if fb}
-								<p class="mt-0.5 pl-4 text-xs text-muted">
-									Using <span class="font-medium text-muted">{fb}</span> instead. Auto-retrying.
-								</p>
-							{/if}
-						</li>
-					{/each}
-				</ul>
-			</div>
-		{/if}
 	</div>
 {/if}

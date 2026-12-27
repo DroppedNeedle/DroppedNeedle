@@ -424,7 +424,7 @@
 	<LibraryViewSwitch value={view} onchange={(show) => setParams({ show })} />
 {/snippet}
 
-<main class="px-4 pb-10 sm:px-6 lg:px-8">
+<div class="px-4 pb-10 sm:px-6 lg:px-8">
 	{@render tabs?.()}
 
 	<Tabs
@@ -775,7 +775,7 @@
 			</div>
 		</QueryBoundary>
 	</Tabs>
-</main>
+</div>
 
 <RuleFilterSheet
 	bind:open={rulesOpen}

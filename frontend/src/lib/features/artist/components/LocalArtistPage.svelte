@@ -113,7 +113,7 @@
 	/>
 {/snippet}
 
-<main class="w-full">
+<div class="w-full">
 	{#if artistQuery.isLoading}
 		<div class="dn-artist-page">
 			{@render back()}
@@ -245,7 +245,7 @@
 			{/if}
 		</div>
 	{/if}
-</main>
+</div>
 
 <style>
 	.dn-artist-page {

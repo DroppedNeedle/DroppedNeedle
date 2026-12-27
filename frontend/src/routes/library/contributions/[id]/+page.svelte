@@ -226,7 +226,7 @@
 
 <svelte:head><title>MusicBrainz contribution - DroppedNeedle</title></svelte:head>
 
-<main class="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 lg:px-8 lg:py-10">
+<div class="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 lg:px-8 lg:py-10">
 	{#if contributionQuery.isLoading}
 		<div class="grid gap-6 lg:grid-cols-[15rem_minmax(0,1fr)]" role="status" aria-busy="true">
 			<div class="space-y-3">
@@ -535,7 +535,7 @@
 			</div>
 		</div>
 	{/if}
-</main>
+</div>
 
 <ConfirmDialog
 	bind:open={cancelOpen}

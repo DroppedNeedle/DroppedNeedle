@@ -137,7 +137,12 @@
 <div class="flex flex-col gap-3">
 	<p class="sr-only" role="status">{saving ? 'Saving' : savedFlash ? 'Saved' : ''}</p>
 	{#if prefsQuery.isLoading && sections.length === 0}
-		<div class="skeleton h-40 w-full rounded-box" aria-label="Loading"></div>
+		<div
+			class="skeleton h-40 w-full rounded-box"
+			role="status"
+			aria-busy="true"
+			aria-label="Loading"
+		></div>
 	{:else if prefsQuery.isError && sections.length === 0}
 		<div class="alert alert-error mt-4">
 			<span>Couldn't load your section settings.</span>

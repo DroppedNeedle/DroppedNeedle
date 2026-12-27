@@ -15,6 +15,7 @@
 	import Field from '$lib/ui/Field.svelte';
 	import Input from '$lib/ui/Input.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
+	import Tabs from '$lib/ui/Tabs.svelte';
 	import TextField from '$lib/ui/TextField.svelte';
 
 	interface Props {
@@ -154,106 +155,95 @@
 	}
 </script>
 
+{#snippet manualFields()}
+	<div class="space-y-3">
+		<TextField label="Album Name" placeholder="Album name" required bind:value={albumName} />
+		<TextField label="Artist" placeholder="Artist name" required bind:value={artistName} />
+		<TextField
+			label="YouTube URL"
+			type="url"
+			placeholder="https://www.youtube.com/watch?v=..."
+			required
+			bind:value={youtubeUrl}
+		/>
+		<TextField
+			label="Cover Image URL"
+			type="url"
+			placeholder="https://example.com/cover.jpg (optional)"
+			bind:value={coverUrl}
+		/>
+
+		{#if selectedAlbumId}
+			<div class="text-xs opacity-50">
+				Linked to album: <span class="font-mono">{selectedAlbumId}</span>
+			</div>
+		{/if}
+	</div>
+{/snippet}
+
 <Modal bind:open title={isEditing ? 'Edit YouTube Link' : 'Add YouTube Link'} onclose={handleClose}>
 	{#if !isEditing}
-		<div role="tablist" class="tabs tabs-box mb-4">
-			<button
-				type="button"
-				role="tab"
-				class="tab"
-				class:tab-active={mode === 'manual'}
-				aria-selected={mode === 'manual'}
-				onclick={() => {
-					mode = 'manual';
-				}}
-			>
-				Manual Entry
-			</button>
-			<button
-				type="button"
-				role="tab"
-				class="tab"
-				class:tab-active={mode === 'search'}
-				aria-selected={mode === 'search'}
-				onclick={() => {
-					mode = 'search';
-				}}
-			>
-				Search Album
-			</button>
-		</div>
-	{/if}
-
-	{#if mode === 'search' && !isEditing}
-		<div class="mb-4">
-			<Field label="Search for an album">
-				{#snippet children(control)}
-					<Input
-						{...control}
-						label="Search for an album"
-						class="w-full"
-						placeholder="Search albums..."
-						bind:value={searchQuery}
-						oninput={handleSearchInput}
-					/>
-				{/snippet}
-			</Field>
-			{#if searching}
-				<div class="flex justify-center py-4">
-					<span class="loading loading-spinner loading-sm"></span>
-				</div>
-			{:else if searchResults.length > 0}
-				<div class="mt-2 max-h-48 overflow-y-auto rounded-box bg-base-200">
-					{#each searchResults as album (album.musicbrainz_id)}
-						<button
-							type="button"
-							class="flex items-center gap-3 w-full p-2 hover:bg-base-300 transition-colors text-left"
-							onclick={() => selectAlbum(album)}
-						>
-							<AlbumImage
-								mbid={album.musicbrainz_id}
-								customUrl={album.cover_url}
-								alt={album.title}
-								size="sm"
-								rounded="md"
+		<Tabs
+			tabs={[
+				{ id: 'manual' as const, label: 'Manual Entry' },
+				{ id: 'search' as const, label: 'Search Album' }
+			]}
+			selected={mode}
+			onselect={(id) => (mode = id)}
+			label="YouTube link entry mode"
+			idPrefix="youtube-link-mode"
+			class="mb-4"
+		>
+			{#if mode === 'search'}
+				<div class="mb-4">
+					<Field label="Search for an album">
+						{#snippet children(control)}
+							<Input
+								{...control}
+								label="Search for an album"
+								class="w-full"
+								placeholder="Search albums..."
+								bind:value={searchQuery}
+								oninput={handleSearchInput}
 							/>
-							<div class="min-w-0 flex-1">
-								<p class="text-sm font-medium truncate">{album.title}</p>
-								<p class="text-xs opacity-60 truncate">
-									{album.artist}{album.year ? ` (${album.year})` : ''}
-								</p>
-							</div>
-						</button>
-					{/each}
+						{/snippet}
+					</Field>
+					{#if searching}
+						<div class="flex justify-center py-4">
+							<span class="loading loading-spinner loading-sm"></span>
+						</div>
+					{:else if searchResults.length > 0}
+						<div class="mt-2 max-h-48 overflow-y-auto rounded-box bg-base-200">
+							{#each searchResults as album (album.musicbrainz_id)}
+								<button
+									type="button"
+									class="flex items-center gap-3 w-full p-2 hover:bg-base-300 transition-colors text-left"
+									onclick={() => selectAlbum(album)}
+								>
+									<AlbumImage
+										mbid={album.musicbrainz_id}
+										customUrl={album.cover_url}
+										alt={album.title}
+										size="sm"
+										rounded="md"
+									/>
+									<div class="min-w-0 flex-1">
+										<p class="text-sm font-medium truncate">{album.title}</p>
+										<p class="text-xs opacity-60 truncate">
+											{album.artist}{album.year ? ` (${album.year})` : ''}
+										</p>
+									</div>
+								</button>
+							{/each}
+						</div>
+					{/if}
 				</div>
+			{:else}
+				{@render manualFields()}
 			{/if}
-		</div>
-	{/if}
-
-	{#if mode === 'manual' || isEditing}
-		<div class="space-y-3">
-			<TextField label="Album Name" placeholder="Album name" required bind:value={albumName} />
-			<TextField label="Artist" placeholder="Artist name" required bind:value={artistName} />
-			<TextField
-				label="YouTube URL"
-				type="url"
-				placeholder="https://www.youtube.com/watch?v=..."
-				required
-				bind:value={youtubeUrl}
-			/>
-			<TextField
-				label="Cover Image URL"
-				type="url"
-				placeholder="https://example.com/cover.jpg (optional)"
-				bind:value={coverUrl}
-			/>
-
-			{#if selectedAlbumId}
-				<div class="text-xs opacity-50">
-					Linked to album: <span class="font-mono">{selectedAlbumId}</span>
-				</div>
-			{/if}
-		</div>
+		</Tabs>
+	{:else}
+		{@render manualFields()}
 	{/if}
 
 	{#snippet actions()}

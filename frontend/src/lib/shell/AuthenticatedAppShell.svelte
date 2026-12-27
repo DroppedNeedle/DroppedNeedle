@@ -549,6 +549,13 @@
 	});
 </script>
 
+<a
+	href="#main-content"
+	class="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-120 focus:rounded-field focus:bg-action focus:px-4 focus:py-2 focus:font-semibold focus:text-action-content"
+>
+	Skip to main content
+</a>
+
 {#if showNavigationProgress}
 	<div class="fixed top-0 left-0 right-0 z-120 pointer-events-none">
 		<progress class="progress dn-progress w-full h-1" aria-label="Loading page"></progress>
@@ -564,6 +571,8 @@
 		type="checkbox"
 		class="drawer-toggle"
 		aria-label={sidebarStore.expanded ? 'Collapse sidebar' : 'Expand sidebar'}
+		aria-hidden={!isDesktopSidebar}
+		tabindex={isDesktopSidebar ? undefined : -1}
 		checked={isDesktopSidebar && sidebarStore.expanded}
 		onchange={(event) => {
 			if (isDesktopSidebar) saveSidebar(event.currentTarget.checked);
@@ -585,7 +594,9 @@
 			{#if framed}
 				{#key currentPath}<FritFrame />{/key}
 			{/if}
-			{@render children()}
+			<main id="main-content" tabindex="-1" class="flex min-h-0 min-w-0 flex-1 flex-col">
+				{@render children()}
+			</main>
 			{#if !isSettingsPane}<Footer />{/if}
 		</div>
 	</div>

@@ -31,7 +31,7 @@
 </script>
 
 {#if statsQuery.isLoading}
-	<div class="space-y-5">
+	<div class="space-y-5" role="status" aria-busy="true" aria-label="Loading library">
 		<div class="skeleton h-[5.25rem] w-full rounded-2xl"></div>
 		<div class="grid grid-cols-1 gap-3.5 sm:grid-cols-2 min-[1400px]:grid-cols-4">
 			{#each Array(4) as _, i (i)}

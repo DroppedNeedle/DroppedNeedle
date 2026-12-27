@@ -286,7 +286,7 @@
 		{#if contextQuery.isError}
 			<div class="alert alert-error" role="alert">Could not load the file's current metadata.</div>
 		{:else if contextQuery.isPending || !context}
-			<div class="grid gap-3" aria-label="Loading tag editor">
+			<div class="grid gap-3" role="status" aria-busy="true" aria-label="Loading tag editor">
 				<div class="skeleton h-20 w-full"></div>
 				<div class="skeleton h-72 w-full"></div>
 			</div>

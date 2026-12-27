@@ -1,4 +1,4 @@
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup } from 'vitest-browser-svelte';
 
@@ -146,5 +146,28 @@ describe('ServiceHealthIndicator', () => {
 			await expect.element(page.getByText('Popularity is unavailable again.')).toBeVisible();
 			await vi.waitFor(() => expect(toast).toHaveBeenCalledTimes(2));
 		}
+	});
+
+	it('closes on Escape with focus back on the trigger and keeps no scrim button in Tab order', async () => {
+		fakeApi({
+			'GET /api/v3/system/health': {
+				degraded: [degradedItem('musicbrainz', 'escape-check', null, 'MusicBrainz is slow.')]
+			}
+		});
+
+		await renderWithQuery(ServiceHealthIndicator, {});
+		const trigger = page.getByRole('button', { name: /service status/i });
+		await trigger.click();
+
+		const dialog = page.getByRole('dialog', { name: 'Service status' });
+		await expect.element(dialog).toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: 'Close status' }))
+			.not.toBeInTheDocument();
+		expect(page.getByRole('button').all()).toHaveLength(1);
+
+		await userEvent.keyboard('{Escape}');
+		await expect.element(dialog).not.toBeInTheDocument();
+		await expect.element(trigger).toHaveFocus();
 	});
 });

@@ -191,7 +191,12 @@
 			{/if}
 
 			{#if isSearching && !linkQuery}
-				<div class="grid gap-5 sm:grid-cols-2" aria-label="Loading top search results">
+				<div
+					class="grid gap-5 sm:grid-cols-2"
+					role="status"
+					aria-busy="true"
+					aria-label="Loading top search results"
+				>
 					<div class="skeleton skeleton-shimmer min-h-48 rounded-box"></div>
 					<div class="skeleton skeleton-shimmer hidden min-h-48 rounded-box sm:block"></div>
 				</div>

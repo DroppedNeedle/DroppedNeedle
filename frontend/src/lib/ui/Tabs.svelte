@@ -151,7 +151,7 @@
 		role="tablist"
 		aria-label={label}
 		tabindex="-1"
-		class="{looks[look]} w-fit max-w-full {scroll
+		class="{looks[look]} {!aside && className.includes('w-full') ? '' : 'w-fit'} max-w-full {scroll
 			? 'dn-tabs-scroll flex-nowrap overflow-x-auto'
 			: 'flex-wrap'} {aside ? '' : className}"
 		onkeydown={move}
@@ -269,19 +269,19 @@
 		color: var(--dn-paper-content);
 		box-shadow: 0 6px 14px rgb(0 0 0 / 0.35);
 	}
-	:global([data-theme='light']) .dn-tabs-folder {
+	:global(:is([data-theme='light'], [data-theme='midnight'])) .dn-tabs-folder {
 		position: relative;
 		z-index: 1;
 		margin-bottom: -1px;
 	}
-	:global([data-theme='light']) .dn-tabs-folder__panel {
+	:global(:is([data-theme='light'], [data-theme='midnight'])) .dn-tabs-folder__panel {
 		border: 1px solid var(--dn-paper-border);
 		box-shadow: none;
 	}
-	:global([data-theme='light']) .dn-tab-folder {
+	:global(:is([data-theme='light'], [data-theme='midnight'])) .dn-tab-folder {
 		border: 1px solid var(--dn-paper-border);
 	}
-	:global([data-theme='light']) .dn-tab-folder.tab-active {
+	:global(:is([data-theme='light'], [data-theme='midnight'])) .dn-tab-folder.tab-active {
 		border-bottom-color: var(--dn-paper-white);
 	}
 	@media (forced-colors: active) {
@@ -293,7 +293,7 @@
 			border: 1px solid CanvasText;
 		}
 		.dn-tab-folder.tab-active,
-		:global([data-theme='light']) .dn-tab-folder.tab-active {
+		:global(:is([data-theme='light'], [data-theme='midnight'])) .dn-tab-folder.tab-active {
 			border-color: Highlight;
 		}
 	}

@@ -8,6 +8,7 @@
 	import { getApiUrl } from '$lib/api/api-utils';
 	import Button from '$lib/ui/Button.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
+	import Tabs from '$lib/ui/Tabs.svelte';
 
 	let { open = $bindable(false), onImported }: { open?: boolean; onImported?: () => void } =
 		$props();
@@ -79,28 +80,26 @@
 	description="Pre-provision accounts from your media server. Each imported user signs in with their own Jellyfin or Plex login - no password is set here."
 	size="lg"
 >
-	<div role="tablist" class="tabs tabs-box">
-		<button
-			role="tab"
-			aria-selected={activeProvider === 'jellyfin'}
-			class="tab gap-2 {activeProvider === 'jellyfin' ? 'tab-active' : ''}"
-			onclick={() => switchProvider('jellyfin')}
-		>
-			<JellyfinIcon class="h-4 w-4 text-info" />
-			Jellyfin
-		</button>
-		<button
-			role="tab"
-			aria-selected={activeProvider === 'plex'}
-			class="tab gap-2 {activeProvider === 'plex' ? 'tab-active' : ''}"
-			onclick={() => switchProvider('plex')}
-		>
-			<PlexIcon class="h-4 w-4 text-plex" />
-			Plex
-		</button>
-	</div>
+	<Tabs
+		tabs={[
+			{ id: 'jellyfin' as const, label: 'Jellyfin' },
+			{ id: 'plex' as const, label: 'Plex' }
+		]}
+		selected={activeProvider}
+		onselect={switchProvider}
+		label="Media server"
+		idPrefix="import-users"
+		panelClass="mt-4 max-h-80 overflow-y-auto space-y-1.5"
+	>
+		{#snippet tab(item)}
+			{#if item.id === 'jellyfin'}
+				<JellyfinIcon class="h-4 w-4 text-info" />
+			{:else}
+				<PlexIcon class="h-4 w-4 text-plex" />
+			{/if}
+			{item.label}
+		{/snippet}
 
-	<div class="mt-4 max-h-80 overflow-y-auto space-y-1.5">
 		{#if candidatesQuery.isPending}
 			{#each Array(3) as _, i (`import-skel-${i}`)}
 				<div class="flex items-center gap-3 p-2.5 bg-base-300/40 rounded-box animate-pulse">
@@ -158,7 +157,7 @@
 				</label>
 			{/each}
 		{/if}
-	</div>
+	</Tabs>
 
 	{#if resultMsg}
 		<div class="alert alert-success py-2 text-sm mt-3">{resultMsg}</div>

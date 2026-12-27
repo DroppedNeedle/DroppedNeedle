@@ -18,8 +18,8 @@ test('a request made with no download source waits, then starts when one is save
 	await expect(page.getByText('Connected to MusicBrainz.')).toBeVisible();
 
 	// Search, open the artist, then the album, and request it from its page.
-	await page.getByRole('searchbox', { name: 'Search' }).first().fill('Radiohead');
-	await page.getByRole('searchbox', { name: 'Search' }).first().press('Enter');
+	await page.getByRole('combobox', { name: 'Search' }).first().fill('Radiohead');
+	await page.getByRole('combobox', { name: 'Search' }).first().press('Enter');
 	await page.getByRole('link', { name: 'Radiohead', exact: true }).first().click();
 	await expect(page.getByRole('heading', { name: 'Radiohead', level: 1 })).toBeVisible();
 	await page

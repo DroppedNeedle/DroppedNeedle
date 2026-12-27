@@ -1,4 +1,4 @@
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { render } from 'vitest-browser-svelte';
 import SearchSuggestionsTestHarness from './SearchSuggestionsTestHarness.svelte';
@@ -98,7 +98,7 @@ describe('SearchSuggestions.svelte', () => {
 		// real time between two keystrokes can outlast the debounce.
 		vi.useFakeTimers({ shouldAdvanceTime: false });
 
-		const input = page.getByRole('searchbox');
+		const input = page.getByRole('combobox');
 		await input.fill('m');
 		await vi.advanceTimersByTimeAsync(100);
 		await input.fill('mu');
@@ -161,7 +161,7 @@ describe('SearchSuggestions.svelte', () => {
 
 		await renderComponent();
 
-		const input = page.getByRole('searchbox');
+		const input = page.getByRole('combobox');
 
 		await input.fill('ab');
 		await vi.advanceTimersByTimeAsync(310);
@@ -188,9 +188,50 @@ describe('SearchSuggestions.svelte', () => {
 		await page.getByRole('button', { name: 'Paste a song link and search' }).click();
 
 		await vi.waitFor(() => expect(onSearch).toHaveBeenCalledTimes(1));
-		await expect.element(page.getByRole('searchbox')).toHaveValue(link);
+		await expect.element(page.getByRole('combobox')).toHaveValue(link);
 		await expect
 			.element(page.getByRole('button', { name: 'Paste a song link and search' }))
 			.not.toBeInTheDocument();
+	});
+
+	it('puts combobox ARIA attributes on the input and keeps View all results outside the listbox', async () => {
+		globalThis.fetch = mockFetchSuccess();
+		await renderComponent();
+
+		const input = page.getByRole('combobox', { name: 'Search' });
+		await expect.element(input).toHaveAttribute('role', 'combobox');
+		await expect.element(input).toHaveAttribute('aria-haspopup', 'listbox');
+		await expect.element(input).toHaveAttribute('aria-expanded', 'false');
+		await expect.element(input).not.toHaveAttribute('aria-controls');
+
+		await input.fill('mus');
+		await vi.advanceTimersByTimeAsync(450);
+
+		const listbox = page.getByRole('listbox');
+		await expect.element(listbox).toBeVisible();
+		await expect.element(listbox).toHaveAttribute('id', 'suggest-listbox');
+		await expect.element(input).toHaveAttribute('aria-expanded', 'true');
+		await expect.element(input).toHaveAttribute('aria-controls', 'suggest-listbox');
+		await expect.element(listbox.getByRole('option', { name: /Origin of Symmetry/ })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'View all results' })).toBeVisible();
+		await expect
+			.element(listbox.getByRole('button', { name: 'View all results' }))
+			.not.toBeInTheDocument();
+
+		await userEvent.keyboard('{ArrowDown}');
+		await expect.element(input).toHaveAttribute('aria-activedescendant', 'suggest-option-0');
+	});
+
+	it('clears aria-expanded and aria-controls when a search settles with zero results', async () => {
+		globalThis.fetch = mockFetchSuccess([]);
+		await renderComponent();
+
+		const input = page.getByRole('combobox', { name: 'Search' });
+		await input.fill('zz');
+		await vi.advanceTimersByTimeAsync(250);
+
+		await expect.element(input).toHaveAttribute('aria-expanded', 'false');
+		await expect.element(input).not.toHaveAttribute('aria-controls');
+		await expect.element(page.getByRole('listbox')).not.toBeInTheDocument();
 	});
 });

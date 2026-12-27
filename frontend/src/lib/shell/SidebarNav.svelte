@@ -98,7 +98,7 @@
 				{@render entry(item)}
 			{/each}
 
-			<div class="dn-rail__rule" aria-hidden="true"></div>
+			<li class="dn-rail__rule" role="separator" aria-hidden="true"></li>
 
 			{#each browseItems as item (item.id)}
 				{@render entry(item)}
@@ -107,14 +107,14 @@
 			<SidebarServices {currentPath} />
 
 			{#if requestItems.length > 0}
-				<div class="dn-rail__rule" aria-hidden="true"></div>
+				<li class="dn-rail__rule" role="separator" aria-hidden="true"></li>
 				{#each requestItems as item (item.id)}
 					{@render entry(item)}
 				{/each}
 			{/if}
 
 			{#if adminItems.length > 0}
-				<div class="dn-rail__rule" aria-hidden="true"></div>
+				<li class="dn-rail__rule" role="separator" aria-hidden="true"></li>
 				<li class="menu-title is-drawer-close:hidden px-3 pb-1 pt-2">
 					<!-- A trusted user sees only Check albums here. -->
 					<span class="font-mono text-xs uppercase tracking-[0.16em] text-muted">
@@ -207,6 +207,7 @@
 		height: 1px;
 		margin: 0.375rem 0.5rem;
 		background-color: var(--color-base-300);
+		opacity: 1;
 	}
 	.dn-rail__footer--player {
 		padding-bottom: var(--ms-player-clearance);

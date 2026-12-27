@@ -168,7 +168,7 @@
 			/>
 		</aside>
 
-		<main
+		<div
 			class="dn-set-pane min-w-0 flex-1 lg:min-h-0 lg:overflow-y-auto lg:pb-8"
 			class:max-lg:hidden={atList && !searching}
 		>
@@ -187,7 +187,7 @@
 					<SettingsTabContent tab={activeTab} isAdmin />
 				{/if}
 			</div>
-		</main>
+		</div>
 	</div>
 </div>
 

@@ -65,7 +65,7 @@
 		previewJobId={organizeShown ? activePreviewId : null}
 	/>
 
-	<main class="px-4 sm:px-6 lg:px-8">
+	<div class="px-4 sm:px-6 lg:px-8">
 		{#if activeTab === 'activity'}
 			<ActivityTab onopenpreview={openPreview} />
 		{:else}
@@ -104,5 +104,5 @@
 				{/snippet}
 			</QueryBoundary>
 		{/if}
-	</main>
+	</div>
 </div>

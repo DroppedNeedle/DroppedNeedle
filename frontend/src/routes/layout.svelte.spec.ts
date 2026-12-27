@@ -360,6 +360,11 @@ describe('+layout.svelte sidebar', () => {
 		await expect.element(link).toBeInTheDocument();
 		await expect.element(link).toHaveAttribute('href', '/library/management');
 		await expect.element(link).toHaveAttribute('aria-label', 'Library Management');
+		await expect.element(page.getByRole('main')).toBeVisible();
+		await expect.element(page.getByRole('contentinfo', { name: 'Site footer' })).toBeVisible();
+		await expect
+			.element(page.getByRole('main').getByRole('contentinfo', { name: 'Site footer' }))
+			.not.toBeInTheDocument();
 		admin.unmount();
 
 		signInAs('user', { id: 'user-1' });

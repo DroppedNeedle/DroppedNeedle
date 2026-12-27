@@ -4,6 +4,7 @@
 	import Card from '$lib/ui/Card.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
+	import Tabs from '$lib/ui/Tabs.svelte';
 	import OperationJobStrip from './OperationJobStrip.svelte';
 	import {
 		getLibraryRepairEstimateQuery,
@@ -258,76 +259,77 @@
 				{/if}Matcher {selected.repair_summary.target_matcher_version} · catalog revision {selected
 					.repair_summary.catalog_snapshot_revision}
 			</p>
-			<div class="tabs tabs-box mt-3 overflow-x-auto" role="tablist" aria-label="Repair findings">
-				{#each tabs as tab (tab.id)}<button
-						type="button"
-						role="tab"
-						class:tab-active={activeTab === tab.id}
-						class="tab whitespace-nowrap"
-						aria-selected={activeTab === tab.id}
-						onclick={() => (activeTab = tab.id)}
+			<Tabs
+				tabs={tabs.map((tab) => ({
+					id: tab.id,
+					label: tab.label,
+					count: selected ? tabCount(selected, tab.id) : 0
+				}))}
+				selected={activeTab}
+				onselect={(id) => (activeTab = id)}
+				label="Repair findings"
+				idPrefix="repair-findings"
+				scroll
+				class="mt-3"
+			>
+				{#if findingsQuery.isLoading}<div
+						class="skeleton mt-3 h-24"
+					></div>{:else if findingsQuery.isError}<div class="alert alert-error mt-3 text-sm">
+						Could not load the repair findings.
+					</div>{:else if findings.length === 0}<p
+						class="mt-3 rounded-box bg-base-100/50 p-4 text-sm text-muted"
 					>
-						{tab.label}
-						<span class="badge badge-sm ml-1">{tabCount(selected, tab.id)}</span>
-					</button>{/each}
-			</div>
-			{#if findingsQuery.isLoading}<div
-					class="skeleton mt-3 h-24"
-				></div>{:else if findingsQuery.isError}<div class="alert alert-error mt-3 text-sm">
-					Could not load the repair findings.
-				</div>{:else if findings.length === 0}<p
-					class="mt-3 rounded-box bg-base-100/50 p-4 text-sm text-muted"
-				>
-					No findings in this result.
-				</p>{:else}<div
-					class="mt-3 divide-y divide-base-content/10 rounded-box border border-base-content/10"
-				>
-					{#each findings as finding (finding.id)}<article
-							class="grid gap-2 p-3 sm:grid-cols-[1fr_auto] sm:items-center"
-						>
-							<div class="min-w-0">
-								<strong class="block truncate">
-									{finding.album_title}{finding.album_artist_name
-										? ` · ${finding.album_artist_name}`
-										: ''}
-								</strong>
-								<p class="mt-1 text-sm">
-									{finding.reason?.message ??
-										finding.reason_code.replaceAll('_', ' ').toLowerCase()}
-								</p>
-								{#if finding.reason?.action}
-									<p class="mt-0.5 text-xs text-muted">{finding.reason.action}</p>
-								{/if}
-								<p class="mt-1 text-xs text-muted">
-									{finding.state === 'applied'
-										? 'Applied'
-										: finding.state === 'stale'
-											? 'Changed after this report'
-											: finding.apply_eligible
-												? 'Safe to apply'
-												: 'Report only'}
-								</p>
-							</div>
-							<Button
-								variant="ghost"
-								size="xs"
-								href={finding.review_id
-									? withBasePath(`/library/review?review=${finding.review_id}`)
-									: withBasePath(`/album/${finding.local_album_id}`)}
+						No findings in this result.
+					</p>{:else}<div
+						class="mt-3 divide-y divide-base-content/10 rounded-box border border-base-content/10"
+					>
+						{#each findings as finding (finding.id)}<article
+								class="grid gap-2 p-3 sm:grid-cols-[1fr_auto] sm:items-center"
 							>
-								{finding.review_id ? 'Open evidence' : 'Open local album'}
-							</Button>
-						</article>{/each}
-				</div>{/if}
-			{#if findingsQuery.hasNextPage}<Button
-					variant="ghost"
-					size="sm"
-					class="mt-3"
-					disabled={findingsQuery.isFetchingNextPage}
-					onclick={() => void findingsQuery.fetchNextPage()}
-				>
-					Load more findings
-				</Button>{/if}
+								<div class="min-w-0">
+									<strong class="block truncate">
+										{finding.album_title}{finding.album_artist_name
+											? ` · ${finding.album_artist_name}`
+											: ''}
+									</strong>
+									<p class="mt-1 text-sm">
+										{finding.reason?.message ??
+											finding.reason_code.replaceAll('_', ' ').toLowerCase()}
+									</p>
+									{#if finding.reason?.action}
+										<p class="mt-0.5 text-xs text-muted">{finding.reason.action}</p>
+									{/if}
+									<p class="mt-1 text-xs text-muted">
+										{finding.state === 'applied'
+											? 'Applied'
+											: finding.state === 'stale'
+												? 'Changed after this report'
+												: finding.apply_eligible
+													? 'Safe to apply'
+													: 'Report only'}
+									</p>
+								</div>
+								<Button
+									variant="ghost"
+									size="xs"
+									href={finding.review_id
+										? withBasePath(`/library/review?review=${finding.review_id}`)
+										: withBasePath(`/album/${finding.local_album_id}`)}
+								>
+									{finding.review_id ? 'Open evidence' : 'Open local album'}
+								</Button>
+							</article>{/each}
+					</div>{/if}
+				{#if findingsQuery.hasNextPage}<Button
+						variant="ghost"
+						size="sm"
+						class="mt-3"
+						disabled={findingsQuery.isFetchingNextPage}
+						onclick={() => void findingsQuery.fetchNextPage()}
+					>
+						Load more findings
+					</Button>{/if}
+			</Tabs>
 		</section>
 	{/if}
 </Card>
