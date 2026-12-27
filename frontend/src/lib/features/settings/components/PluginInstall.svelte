@@ -107,13 +107,12 @@
 				{/each}
 			</ul>
 
-			<div
-				class="mt-3 flex items-start gap-2 rounded-lg bg-warning/10 px-3 py-2 text-xs text-warning-content"
-				role="alert"
-			>
-				<ShieldAlert class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
-				<span>{shown.warning}</span>
-			</div>
+			<Card variant="note" tone="warning" padding="sm" class="mt-3" role="alert">
+				<div class="flex items-start gap-2 text-xs text-base-content">
+					<ShieldAlert class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+					<span>{shown.warning}</span>
+				</div>
+			</Card>
 
 			<div class="mt-3 flex justify-end gap-2">
 				<Button

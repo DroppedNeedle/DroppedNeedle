@@ -10,6 +10,7 @@
 	import type { DownloadSourceUpdate } from '$lib/features/downloads/queries/DownloadSSE.svelte';
 	import type { DownloadTask } from '$lib/features/downloads/queries/types';
 	import Button, { type KitIcon } from '$lib/ui/Button.svelte';
+	import { describeServiceError } from '$lib/utils/serviceError';
 
 	interface Props {
 		task: DownloadTask;
@@ -81,7 +82,7 @@
 	const livePosition = $derived.by(() => {
 		if (queueStart == null) return null;
 		if (queueEnd == null || queueEnd === queueStart) return queueStart.toLocaleString();
-		return `${queueStart.toLocaleString()}–${queueEnd.toLocaleString()}`;
+		return `${queueStart.toLocaleString()}-${queueEnd.toLocaleString()}`;
 	});
 
 	const fallbackLine = $derived(isQueued && !hasNext ? NO_FALLBACK_COPY : null);
@@ -123,10 +124,7 @@
 			{ id: task.id, candidateIndex },
 			{
 				onError: (error: unknown) => {
-					actionMessage =
-						error instanceof Error && error.message
-							? error.message
-							: 'Could not switch to the next source.';
+					actionMessage = describeServiceError(error, 'Source switch').message;
 				}
 			}
 		);
@@ -281,7 +279,7 @@
 		color: var(--dn-muted);
 	}
 	.source-panel__note--warn {
-		color: var(--color-warning);
+		color: var(--dn-paper-warning);
 	}
 	.source-telemetry {
 		display: grid;
@@ -310,7 +308,7 @@
 		flex-wrap: wrap;
 		gap: 0.35rem 0.85rem;
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		color: var(--dn-muted);
 	}
 	.source-facts span {

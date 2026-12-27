@@ -1,11 +1,15 @@
 <script lang="ts">
+	import { browser } from '$app/environment';
+	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
 	import { Disc3, Plus, Check } from 'lucide-svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import MediaTile from '$lib/media/MediaTile.svelte';
 	import MediaTileSkeleton from '$lib/media/MediaTileSkeleton.svelte';
 	import ListPageHeader from '$lib/ui/ListPageHeader.svelte';
+	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import FollowEmpty from '$lib/features/following/components/FollowEmpty.svelte';
@@ -15,7 +19,7 @@
 	import type { NewRelease } from '$lib/features/following/queries/types';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { albumHref, artistHref } from '$lib/utils/entityRoutes';
-	import { SvelteSet } from 'svelte/reactivity';
+	import { SvelteSet, SvelteURL } from 'svelte/reactivity';
 
 	const PAGE = 48;
 	const MAX_LIMIT = 480; // the backend caps the recent endpoint at 500
@@ -25,18 +29,38 @@
 		{ value: '365', label: 'Last year' }
 	];
 
-	let limit = $state(PAGE);
-	let period = $state<'30' | '90' | '365'>('30');
-	let hideOwned = $state(false);
+	function readInitialPeriod(): '30' | '90' | '365' {
+		if (!browser) return '30';
+		const raw = new SvelteURL(window.location.href).searchParams.get('period');
+		return raw === '90' || raw === '365' ? raw : '30';
+	}
 
-	// the release LOG: owned albums included (with a tick) unless hidden
+	function readInitialHideOwned(): boolean {
+		if (!browser) return false;
+		const raw = new SvelteURL(window.location.href).searchParams.get('hideOwned');
+		return raw === '1' || raw === 'true';
+	}
+
+	let limit = $state(PAGE);
+	let period = $state<'30' | '90' | '365'>(readInitialPeriod());
+	let hideOwned = $state(readInitialHideOwned());
+
+	function syncSearchParams(nextPeriod: '30' | '90' | '365', nextHideOwned: boolean): void {
+		if (!browser) return;
+		const url = new SvelteURL(window.location.href);
+		if (nextPeriod === '30') url.searchParams.delete('period');
+		else url.searchParams.set('period', nextPeriod);
+		if (!nextHideOwned) url.searchParams.delete('hideOwned');
+		else url.searchParams.set('hideOwned', '1');
+		void goto(url, { replaceState: true, noScroll: true, keepFocus: true });
+	}
+
+	// the release LOG: owned albums included unless hidden
 	const query = getRecentReleasesQuery(
 		() => Number(period),
 		() => limit,
 		() => !hideOwned
 	);
-	const items = $derived(query.data?.items ?? []);
-	const total = $derived(query.data?.total ?? 0);
 
 	const request = createRequestAlbumMutation();
 	let requested = new SvelteSet<string>();
@@ -72,103 +96,121 @@
 			<div class="nr-controls">
 				<label class="nr-hide">
 					<span>Hide owned</span>
-					<ToggleRow bare label="Hide owned" bind:checked={hideOwned} />
+					<ToggleRow
+						bare
+						label="Hide owned"
+						bind:checked={
+							() => hideOwned,
+							(next) => {
+								hideOwned = next;
+								syncSearchParams(period, next);
+							}
+						}
+					/>
 				</label>
 				<div class="nr-period">
-					<SelectField label="Time period" size="sm" options={PERIODS} bind:value={period} />
+					<SelectField
+						label="Time period"
+						size="sm"
+						options={PERIODS}
+						bind:value={
+							() => period,
+							(next) => {
+								period = next;
+								syncSearchParams(next, hideOwned);
+							}
+						}
+					/>
 				</div>
 			</div>
 		{/snippet}
 	</ListPageHeader>
 
 	<div class="px-4 pb-10 sm:px-6 lg:px-8">
-		{#if query.isPending}
-			<div class="dn-list-grid">
-				{#each Array(10) as _, i (i)}
-					<MediaTileSkeleton />
-				{/each}
-			</div>
-		{:else if items.length === 0}
-			<div class="nr-empty">
-				<FollowEmpty
-					icon={Disc3}
-					titleAs="h2"
-					title={hideOwned ? 'Nothing left to grab' : 'Nothing released in this period'}
-					description={hideOwned
-						? 'Every release from this period is already in your library.'
-						: 'When an artist you follow puts out something new, it shows up here.'}
-					ctaLabel="Your Artists"
-					ctaHref={withBasePath('/following/artists')}
-				/>
-			</div>
-		{:else}
-			<div class="dn-list-grid">
-				{#each items as item (item.release_group_mbid)}
-					{@const isRequested = requested.has(item.release_group_mbid)}
-					<div class="nr-item">
-						<MediaTile
-							title={item.title}
-							titleAs="h2"
-							href={albumHref(item.release_group_mbid)}
-							label="Open {item.title}"
-						>
-							{#snippet art()}
-								<AlbumImage
-									mbid={item.release_group_mbid}
-									alt={item.title}
-									size="full"
-									requestSize={250}
-									className="h-full w-full"
-								/>
-							{/snippet}
-							{#snippet overlay()}
-								{#if item.in_library}
-									<span class="nr-tick" title="In your library">
-										<Check class="size-3.5" strokeWidth={3} aria-hidden="true" />
-									</span>
-								{/if}
-							{/snippet}
-						</MediaTile>
-						<div class="nr-item__foot">
-							<a href={artistHref(item.artist_mbid)} class="nr-item__artist">
-								{item.artist_name}
-							</a>
-							<div class="nr-item__row">
-								<span class="nr-item__date">{item.first_release_date ?? ''}</span>
-								{#if item.in_library}
-									<span class="nr-item__owned">
-										<Check class="size-3.5" strokeWidth={2.5} aria-hidden="true" />In library
-									</span>
-								{:else}
-									<Button
-										variant={isRequested ? 'outline' : 'primary'}
-										size="xs"
-										icon={isRequested ? Check : Plus}
-										disabled={isRequested}
-										onclick={() => onRequest(item)}
-									>
-										{isRequested ? 'Requested' : 'Request'}
-									</Button>
-								{/if}
+		<QueryBoundary {query} what="new releases">
+			{#snippet loading()}
+				<div class="dn-list-grid" aria-busy="true" aria-label="Loading new releases">
+					{#each Array(10) as _, i (i)}
+						<MediaTileSkeleton />
+					{/each}
+				</div>
+			{/snippet}
+			{#snippet empty()}
+				<div class="nr-empty">
+					<FollowEmpty
+						icon={Disc3}
+						titleAs="h2"
+						title={hideOwned ? 'Nothing left to grab' : 'Nothing released in this period'}
+						description={hideOwned
+							? 'Every release from this period is already in your library.'
+							: 'When an artist you follow puts out something new, it shows up here.'}
+						ctaLabel="Your Artists"
+						ctaHref={withBasePath('/following/artists')}
+					/>
+				</div>
+			{/snippet}
+			{#snippet children(data)}
+				{@const items = data.items}
+				{@const total = data.total}
+				<div class="dn-list-grid">
+					{#each items as item (item.release_group_mbid)}
+						{@const isRequested = requested.has(item.release_group_mbid)}
+						<div class="nr-item">
+							<MediaTile
+								title={item.title}
+								titleAs="h2"
+								href={albumHref(item.release_group_mbid)}
+								label="Open {item.title}"
+							>
+								{#snippet art()}
+									<AlbumImage
+										mbid={item.release_group_mbid}
+										alt={item.title}
+										size="full"
+										requestSize={250}
+										className="h-full w-full"
+									/>
+								{/snippet}
+							</MediaTile>
+							<div class="nr-item__foot">
+								<a href={artistHref(item.artist_mbid)} class="nr-item__artist">
+									{item.artist_name}
+								</a>
+								<div class="nr-item__row">
+									<span class="nr-item__date">{item.first_release_date ?? ''}</span>
+									{#if item.in_library}
+										<StatusChip tone="action" size="xs">In library</StatusChip>
+									{:else}
+										<Button
+											variant="outline"
+											size="xs"
+											icon={isRequested ? Check : Plus}
+											disabled={isRequested}
+											onclick={() => onRequest(item)}
+										>
+											{isRequested ? 'Requested' : 'Request'}
+										</Button>
+									{/if}
+								</div>
 							</div>
 						</div>
-					</div>
-				{/each}
-			</div>
-
-			{#if items.length < total && limit < MAX_LIMIT}
-				<div class="mt-8 flex justify-center">
-					<Button
-						variant="outline"
-						size="display-sm"
-						disabled={query.isFetching}
-						onclick={() => (limit = Math.min(limit + PAGE, MAX_LIMIT))}
-					>
-						{query.isFetching ? 'Loading...' : `Load more (${total - items.length} more)`}
-					</Button>
+					{/each}
 				</div>
-			{/if}
-		{/if}
+
+				{#if items.length < total && limit < MAX_LIMIT}
+					<div class="mt-8 flex justify-center">
+						<Button
+							variant="outline"
+							size="display-sm"
+							disabled={query.isFetching}
+							onclick={() => (limit = Math.min(limit + PAGE, MAX_LIMIT))}
+						>
+							{query.isFetching ? 'Loading...' : `Load more (${total - items.length} more)`}
+						</Button>
+					</div>
+				{/if}
+			{/snippet}
+		</QueryBoundary>
 	</div>
 </div>
 
@@ -200,9 +242,9 @@
 	.nr-period :global(.fieldset-legend) {
 		padding: 0 0 0.375rem;
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 700;
-		letter-spacing: 0.14em;
+		letter-spacing: 0.12em;
 		text-transform: uppercase;
 		color: var(--color-muted);
 	}
@@ -211,21 +253,6 @@
 		max-width: 46rem;
 		margin-inline: auto;
 		padding-top: 0.5rem;
-	}
-
-	.nr-tick {
-		position: absolute;
-		top: 0.375rem;
-		right: 0.375rem;
-		display: grid;
-		place-items: center;
-		width: 1.5rem;
-		height: 1.5rem;
-		border: 1px solid var(--dn-action-edge);
-		border-radius: 9999px;
-		background-color: var(--dn-action);
-		color: var(--dn-action-content);
-		box-shadow: 0 2px 6px rgb(0 0 0 / 0.35);
 	}
 
 	.nr-item {
@@ -257,22 +284,10 @@
 		min-height: 1.5rem;
 		margin-top: 0.5rem;
 	}
-	.nr-item__owned {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.25rem;
-		font-family: var(--font-mono);
-		font-size: 0.6875rem;
-		font-weight: 700;
-		letter-spacing: 0.06em;
-		text-transform: uppercase;
-		white-space: nowrap;
-		color: var(--color-success);
-	}
 	.nr-item__date {
 		white-space: nowrap;
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		letter-spacing: 0.04em;
 		color: var(--color-muted);
 		font-variant-numeric: tabular-nums;

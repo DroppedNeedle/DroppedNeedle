@@ -114,6 +114,9 @@
 	let currentTime = $state(0);
 	let mediaDuration = $state(0);
 	const total = $derived(mediaDuration || file.duration_seconds || 0);
+	const progressPercent = $derived(
+		total > 0 ? Math.min(100, Math.max(0, (currentTime / total) * 100)) : 0
+	);
 	let failed = $state(false);
 
 	function ensureSource(): void {
@@ -171,6 +174,17 @@
 	const replaceLabel = $derived(
 		offers.has('use_this_version') ? 'Use this version' : 'Use this file'
 	);
+	const primaryAction = $derived<'import' | 'retry' | 'replace' | 'from_album' | null>(
+		offers.has('import')
+			? 'import'
+			: offers.has('retry')
+				? 'retry'
+				: offers.has('use_this_version') || offers.has('use_this_file')
+					? 'replace'
+					: offers.has('get_from_album') && recording
+						? 'from_album'
+						: null
+	);
 
 	async function replaceYours(): Promise<void> {
 		const result = await importMut.mutateAsync(input);
@@ -185,7 +199,7 @@
 				<LibraryFormatBadge format={file.file_format} size="badge-xs" />
 			{/if}
 			{#if audioSpecs}
-				<span class="font-mono text-[11px] whitespace-nowrap text-muted tabular-nums">
+				<span class="font-mono text-xs whitespace-nowrap text-muted tabular-nums">
 					{audioSpecs}
 				</span>
 			{/if}
@@ -211,7 +225,7 @@
 		<p class="text-xs text-muted">{file.reason_action}</p>
 	{/if}
 	{#if meta}
-		<p class="text-[11px] tabular-nums text-muted">{meta}</p>
+		<p class="text-xs tabular-nums text-muted">{meta}</p>
 	{/if}
 
 	<div class="flex items-center gap-2">
@@ -219,13 +233,14 @@
 			size="sm"
 			icon={playing ? Pause : Play}
 			label={playing ? 'Pause' : 'Listen'}
-			class="shrink-0"
+			class="relative z-10 shrink-0"
 			onclick={togglePlay}
 			disabled={failed}
 		/>
 		<input
 			type="range"
-			class="held-seek h-1 min-w-0 flex-1"
+			class="dn-range dn-range-seek min-w-0 flex-1"
+			style:--fill="{progressPercent}%"
 			min="0"
 			max={total || 1}
 			step="0.1"
@@ -234,7 +249,7 @@
 			disabled={failed}
 			aria-label="Scrub {title}"
 		/>
-		<span class="shrink-0 text-[11px] tabular-nums text-muted">
+		<span class="shrink-0 text-xs tabular-nums text-muted">
 			{fmt(currentTime)} / {fmt(total)}
 		</span>
 		<audio
@@ -255,13 +270,13 @@
 		></audio>
 	</div>
 	{#if failed}
-		<p class="text-[11px] text-muted">Can't play this one here.</p>
+		<p class="text-xs text-muted">Can't play this one here.</p>
 	{/if}
 
 	<div class="flex flex-wrap items-center gap-1.5">
 		{#if offers.has('import')}
 			<Button
-				variant="primary"
+				variant={primaryAction === 'import' ? 'primary' : 'outline'}
 				size="xs"
 				icon={Check}
 				onclick={() => importMut.mutate(input, settleIfGone)}
@@ -272,7 +287,7 @@
 		{/if}
 		{#if offers.has('retry')}
 			<Button
-				variant="primary"
+				variant={primaryAction === 'retry' ? 'primary' : 'outline'}
 				size="xs"
 				icon={RotateCcw}
 				onclick={() => importMut.mutate(input, settleIfGone)}
@@ -283,7 +298,7 @@
 		{/if}
 		{#if offers.has('use_this_version') || offers.has('use_this_file')}
 			<Button
-				variant="primary"
+				variant={primaryAction === 'replace' ? 'primary' : 'outline'}
 				size="xs"
 				icon={Check}
 				onclick={() => (replaceOpen = true)}
@@ -294,7 +309,7 @@
 		{/if}
 		{#if offers.has('get_from_album') && recording}
 			<Button
-				variant="primary"
+				variant={primaryAction === 'from_album' ? 'primary' : 'outline'}
 				size="xs"
 				icon={Disc3}
 				onclick={() => fromAlbum.mutate(recording)}
@@ -347,17 +362,9 @@
 	title="{replaceLabel}?"
 	message="Yours goes to the recycle bin."
 	confirmLabel={replaceLabel}
+	tone="warning"
+	paper
+	focusTitle
 	pending={importMut.isPending}
 	onconfirm={replaceYours}
 />
-
-<style>
-	.held-seek {
-		accent-color: oklch(from var(--color-warning) l c h);
-		cursor: pointer;
-	}
-	.held-seek:disabled {
-		cursor: not-allowed;
-		opacity: 0.5;
-	}
-</style>

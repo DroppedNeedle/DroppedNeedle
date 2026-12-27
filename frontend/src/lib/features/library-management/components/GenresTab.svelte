@@ -6,7 +6,10 @@
 	SaveBar (with Sample Check when saving widens active automatic folders).
 -->
 <script lang="ts">
-	import { Ban, ChevronDown, Disc3, FileCode2, Search, Sparkles, Tags } from 'lucide-svelte';
+	import { browser } from '$app/environment';
+	import { goto } from '$app/navigation';
+	import { Ban, ChevronDown, Disc3, FileCode2, Package, Search, Tags } from 'lucide-svelte';
+	import { SvelteURL } from 'svelte/reactivity';
 	import { readonlyMap, readonlySet } from '$lib/utils/collections';
 
 	import {
@@ -77,7 +80,20 @@
 
 	let selectedProfileId = $state('');
 	let selectedRootId = $state('');
-	let activeSubtab = $state<'mapping' | 'albums'>('mapping');
+	let activeSubtab = $state<'mapping' | 'albums'>(
+		browser && new SvelteURL(window.location.href).searchParams.get('view') === 'albums'
+			? 'albums'
+			: 'mapping'
+	);
+
+	function selectSubtab(next: 'mapping' | 'albums'): void {
+		activeSubtab = next;
+		if (!browser) return;
+		const url = new SvelteURL(window.location.href);
+		if (next === 'mapping') url.searchParams.delete('view');
+		else url.searchParams.set('view', next);
+		void goto(url, { replaceState: true, noScroll: true, keepFocus: true });
+	}
 	let searchQuery = $state('');
 	let statusFilter = $state<'all' | 'unmapped' | 'mapped' | 'blocked'>('all');
 	let visibleCount = $state(CATALOG_PAGE_SIZE);
@@ -648,7 +664,7 @@
 						{ id: 'albums', label: 'Album queue', icon: Disc3 }
 					]}
 					selected={activeSubtab}
-					onselect={(id) => (activeSubtab = id)}
+					onselect={selectSubtab}
 				>
 					{#if activeSubtab === 'albums'}
 						<GenreAlbumQueue profileId={activeProfile.id} rootId={selectedRootId || null} />
@@ -937,7 +953,7 @@
 												<Button
 													variant="outline"
 													size="sm"
-													icon={Sparkles}
+													icon={Package}
 													onclick={() => (startersOpen = true)}
 												>
 													Starter packs...
@@ -1015,7 +1031,7 @@
 														}
 													/>
 													<TextAreaField
-														label="Denylist (one per line)"
+														label="Blocked genres (one per line)"
 														rows={2}
 														value={activeProfile.genres.denylist.join('\n')}
 														oninput={(text) => {
@@ -1023,7 +1039,7 @@
 														}}
 													/>
 													<TextAreaField
-														label="Allowlist (one per line)"
+														label="Always allow (one per line)"
 														rows={2}
 														value={activeProfile.genres.allowlist.join('\n')}
 														oninput={(text) => {
@@ -1098,7 +1114,7 @@
 														</ol>
 													{/if}
 													{#if liveTestPreview.excluded_by_limit.length > 0}
-														<p class="text-xs text-warning">
+														<p class="text-xs text-paper-warning">
 															Excluded by limit: {liveTestPreview.excluded_by_limit.join(', ')}
 														</p>
 													{/if}

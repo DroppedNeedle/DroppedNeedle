@@ -40,7 +40,7 @@
 }
 
 /* A card inside a card is an inset group: a step down, a quieter edge. */
-.dn-set-pane .card .card:not(.dn-card-paper) {
+.dn-set-pane .card .card:not(.dn-card-paper, .border-warning, .border-error, .border-action-edge) {
 	border-color: color-mix(in oklab, var(--dn-line) 80%, transparent);
 	border-radius: 0.625rem;
 	background-color: var(--color-base-100);

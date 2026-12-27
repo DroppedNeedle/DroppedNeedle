@@ -1,6 +1,7 @@
 import { page } from 'vitest/browser';
 import { describe, expect, it } from 'vitest';
-import { fakeApi } from '$lib/test/api';
+import { apiError, fakeApi } from '$lib/test/api';
+import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
 import type { Concert } from '$lib/features/following/queries/types';
 
@@ -61,5 +62,27 @@ describe('the JamBase credit', () => {
 		link.scrollIntoView({ block: 'center' });
 		const box = link.getBoundingClientRect();
 		expect(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)).toBe(link);
+	});
+});
+
+describe('Following error and non-admin unconfigured states', () => {
+	it('shows error states with Retry instead of empty-state lies when API calls fail', async () => {
+		signInAs('user');
+		fakeApi({
+			'GET /api/v3/following/artists': apiError(500, 'INTERNAL', 'Database unavailable'),
+			'GET /api/v3/following/new-releases/recent': { items: [], total: 0 },
+			'GET /api/v3/following/concerts': { configured: false, total: 0, items: [] }
+		});
+		await renderWithQuery(FollowingPage, {});
+
+		const artistsPanel = page.getByRole('region', { name: /Your artists/ });
+		await expect.element(artistsPanel.getByText("your followed artists didn't load")).toBeVisible();
+		await expect.element(artistsPanel.getByRole('button', { name: 'Try again' })).toBeVisible();
+		await expect.element(page.getByText("You're not following anyone yet")).not.toBeInTheDocument();
+
+		const eventsPanel = page.getByRole('region', { name: /Coming up/ });
+		await expect
+			.element(eventsPanel.getByText('An admin can connect an events source in Settings.'))
+			.toBeVisible();
 	});
 });

@@ -235,10 +235,10 @@
 		margin-bottom: 0.1875rem;
 		padding-inline: 0.75rem;
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 600;
 		line-height: 1.5;
-		letter-spacing: 0.14em;
+		letter-spacing: 0.12em;
 		text-transform: uppercase;
 		color: var(--dn-muted);
 	}
@@ -293,10 +293,10 @@
 		flex: none;
 		margin-left: auto;
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 600;
 		white-space: nowrap;
-		color: var(--color-warning);
+		color: var(--color-base-content);
 	}
 	.dn-rail__item.is-active :global(.dn-rail__todo) {
 		color: inherit;
@@ -312,9 +312,9 @@
 		border: 1px solid currentColor;
 		border-radius: 9999px;
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 600;
-		letter-spacing: 0.08em;
+		letter-spacing: 0.06em;
 		text-transform: uppercase;
 	}
 

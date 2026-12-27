@@ -31,6 +31,7 @@
 	const minPasswordLength = $derived(providersQuery.data?.min_password_length ?? 8);
 
 	async function handleSetup() {
+		if (setup.isPending) return;
 		error = null;
 		if (password !== confirmPassword) {
 			error = 'Passwords do not match';
@@ -65,7 +66,7 @@
 <AuthFrame kicker="Welcome to DroppedNeedle">
 	<AuthCard
 		icon={ShieldCheck}
-		title="Admin Account"
+		title="Admin account"
 		lead="Create your admin account to get started. This only appears once."
 		{error}
 	>
@@ -95,7 +96,7 @@
 			{/if}
 
 			<TextField
-				label="Display Name"
+				label="Display name"
 				placeholder="Your name"
 				bind:value={displayName}
 				required
@@ -127,11 +128,11 @@
 				bind:shown={showPassword}
 			/>
 
-			<Field label="Confirm Password">
+			<Field label="Confirm password">
 				{#snippet children(control)}
 					<Input
 						{...control}
-						label="Confirm Password"
+						label="Confirm password"
 						type="password"
 						class="w-full"
 						placeholder="Repeat password"
@@ -149,7 +150,7 @@
 				class="w-full"
 				loading={setup.isPending}
 			>
-				Create Admin Account
+				Create admin account
 			</Button>
 		</form>
 	</AuthCard>

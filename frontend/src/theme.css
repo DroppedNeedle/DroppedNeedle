@@ -125,6 +125,7 @@
 	--color-paper: var(--dn-paper);
 	--color-paper-content: var(--dn-paper-content);
 	--color-paper-border: var(--dn-paper-border);
+	--color-paper-warning: var(--dn-paper-warning);
 	--color-focus: var(--dn-focus);
 	--color-edge: var(--dn-edge);
 	--color-line: var(--dn-line);

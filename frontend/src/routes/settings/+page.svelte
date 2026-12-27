@@ -24,7 +24,6 @@
 	import { SETTINGS_PAGE_CODE } from '$lib/features/settings/components/settingsTabs';
 	import { getUpdateCheckQuery } from '$lib/shell/version.svelte';
 	import Button from '$lib/ui/Button.svelte';
-	import FritEdge from '$lib/ui/FritEdge.svelte';
 	import ListPageHeader from '$lib/ui/ListPageHeader.svelte';
 	import SettingsRail from '$lib/features/settings/components/SettingsRail.svelte';
 	import '$lib/features/settings/components/settings.css';
@@ -136,9 +135,7 @@
 	     viewport column: the page itself doesn't scroll; the rail and the
 	     content pane each scroll on their own. A phone shows the list of pages,
 	     or one page with the way back to the list. -->
-	<div class="dn-settings__head lg:shrink-0">
-		<FritEdge place="top-left" class="dn-settings__frit" />
-		<FritEdge place="top-right" class="dn-settings__frit" />
+	<div class="lg:shrink-0">
 		<ListPageHeader
 			title="Settings"
 			lede="What applies to everyone on this server."
@@ -192,13 +189,3 @@
 </div>
 
 <UnsavedChangesGuard />
-
-<style>
-	.dn-settings__head {
-		position: relative;
-		isolation: isolate;
-	}
-	.dn-settings__head :global(.dn-settings__frit) {
-		z-index: -1;
-	}
-</style>

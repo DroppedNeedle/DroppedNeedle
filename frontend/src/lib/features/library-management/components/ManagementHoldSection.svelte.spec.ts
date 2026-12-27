@@ -69,7 +69,7 @@ describe('an album left unmanaged', () => {
 		await expect.element(section.getByRole('button')).toHaveTextContent('Manage it again');
 	});
 
-	it('hands a stepped-back album back, saying beside the button what that overwrites', async () => {
+	it('confirms on paper before handing a stepped-back album back, saying what that overwrites', async () => {
 		const api = serve();
 		await renderHeld(
 			{ kind: 'files_changed', held_at: heldAt, handing_back: false },
@@ -80,9 +80,18 @@ describe('an album left unmanaged', () => {
 		await expect
 			.element(section)
 			.toHaveTextContent(
-				'DroppedNeedle will retag and rename these files from Local Signals (Deluxe). Changes made outside DroppedNeedle are overwritten.'
+				'DroppedNeedle will retag and rename these files from Local Signals (Deluxe). Changes made outside DroppedNeedle are overwritten. The run can be undone from Activity.'
 			);
 		await section.getByRole('button', { name: 'Manage it again' }).click();
+
+		const dialog = page.getByRole('dialog');
+		await expect.element(dialog.getByText('Manage this album again?')).toBeVisible();
+		await expect.element(dialog.getByText('Files on disk will change.')).toBeVisible();
+		expect(api.calls('POST /api/v3/library/albums/{album_id}/management/hand-back')).toHaveLength(
+			0
+		);
+
+		await dialog.getByRole('button', { name: 'Manage again' }).click();
 
 		await expect
 			.poll(() => api.calls('POST /api/v3/library/albums/{album_id}/management/hand-back').length)

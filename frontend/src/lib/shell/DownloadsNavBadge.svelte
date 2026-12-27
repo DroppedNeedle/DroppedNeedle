@@ -9,14 +9,14 @@
 
 {#if count > 0}
 	<span
-		class="absolute -top-1.5 -right-2 badge badge-primary badge-xs h-4 min-w-4 animate-pulse px-1"
+		class="pointer-events-none absolute -top-2 -right-2 inline-flex h-[1.125rem] min-w-[1.125rem] items-center justify-center rounded-full bg-action px-1 text-xs leading-none font-bold text-action-content tabular-nums"
 		aria-label="{count} active downloads"
 	>
 		{count}
 	</span>
 {:else if held > 0}
 	<span
-		class="absolute -top-1.5 -right-2 badge badge-warning badge-xs h-4 min-w-4 px-1"
+		class="pointer-events-none absolute -top-2 -right-2 inline-flex h-[1.125rem] min-w-[1.125rem] items-center justify-center rounded-full bg-info px-1 text-xs leading-none font-bold text-info-content tabular-nums"
 		aria-label="{held} held for you to check"
 	>
 		{held}

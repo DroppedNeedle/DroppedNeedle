@@ -165,7 +165,10 @@
 			<div class="skeleton h-24 w-full rounded-box"></div>
 		</div>
 	{:else if query.isError && !query.data}
-		<div class="alert alert-error">Couldn't load your downloads - retrying shortly.</div>
+		<div class="alert alert-error flex flex-wrap items-center justify-between gap-3" role="alert">
+			<span>Couldn't load your downloads.</span>
+			<Button variant="outline" size="xs" onclick={() => void query.refetch()}>Retry</Button>
+		</div>
 	{:else}
 		<DownloadClientBanner issues={clientIssues} paused={sourcesPaused} />
 		{#if isEmpty}
@@ -389,7 +392,6 @@
 	message="Every blocked source can be picked again."
 	confirmLabel="Clear all"
 	tone="danger"
-	paper
 	pending={clearQuarantine.isPending}
 	onconfirm={() => clearQuarantine.mutateAsync()}
 />
@@ -440,10 +442,7 @@
 	.dl-pulse__n {
 		color: var(--dn-title);
 	}
-	.dl-pulse__part[data-tone='wait'],
-	.dl-pulse__part[data-tone='wait'] .dl-pulse__n {
-		color: var(--color-warning);
-	}
+	.dl-pulse__part[data-tone='wait'] .dl-pulse__n,
 	.dl-pulse__part[data-tone='quiet'] .dl-pulse__n {
 		color: var(--color-base-content);
 	}

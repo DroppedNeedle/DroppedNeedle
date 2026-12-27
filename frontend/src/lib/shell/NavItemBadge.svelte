@@ -21,10 +21,13 @@
 {#if badge === 'library-sync'}
 	{#if syncStatus.isActive}
 		{#if place === 'bottom'}
-			<span class="droppedneedle-bottom-nav__badge" aria-label="Library sync in progress"></span>
+			<span
+				class="droppedneedle-bottom-nav__dot droppedneedle-bottom-nav__dot--action"
+				aria-label="Library sync in progress"
+			></span>
 		{:else}
 			<span
-				class="absolute -top-1 -right-1 badge badge-primary badge-xs w-2.5 h-2.5 p-0 animate-pulse"
+				class="pointer-events-none absolute -top-1 -right-1 size-2.5 rounded-full bg-action ring-2 ring-base-100"
 				aria-label="Library sync in progress"
 			></span>
 		{/if}
@@ -41,31 +44,35 @@
 	<CheckAlbumsNavBadge />
 {:else if badge === 'update' && updateAvailable}
 	{#if place === 'bottom'}
-		<span class="droppedneedle-bottom-nav__badge" aria-label="Update available">
-			<CircleArrowUp class="h-3 w-3" />
-		</span>
+		<span
+			class="droppedneedle-bottom-nav__dot droppedneedle-bottom-nav__dot--info"
+			aria-label="Update available"
+		></span>
 	{:else}
 		<span
 			class="pointer-events-none absolute -top-1.5 -right-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-info text-info-content ring-1 ring-base-100"
+			aria-label="Update available"
 		>
-			<CircleArrowUp class="h-3 w-3" />
+			<CircleArrowUp class="h-3 w-3" aria-hidden="true" />
 		</span>
 	{/if}
 {/if}
 
 <style>
-	.droppedneedle-bottom-nav__badge {
+	.droppedneedle-bottom-nav__dot {
+		pointer-events: none;
 		position: absolute;
-		top: 0.35rem;
-		right: max(0.6rem, 20%);
-		min-width: 1rem;
-		height: 1rem;
-		padding: 0 0.25rem;
-		border-radius: 999px;
+		top: -0.2rem;
+		right: -0.35rem;
+		width: 0.625rem;
+		height: 0.625rem;
+		border: 2px solid var(--color-base-100);
+		border-radius: 9999px;
+	}
+	.droppedneedle-bottom-nav__dot--action {
+		background: var(--dn-action);
+	}
+	.droppedneedle-bottom-nav__dot--info {
 		background: var(--color-info);
-		color: var(--color-info-content);
-		font-size: 0.625rem;
-		font-weight: 800;
-		line-height: 1rem;
 	}
 </style>

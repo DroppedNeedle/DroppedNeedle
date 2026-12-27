@@ -84,17 +84,30 @@
 	const jellyfinLogin = createJellyfinLoginMutation();
 
 	// plex PIN request is a mutation; authorisation is polled imperatively
+	const PLEX_MAX_POLL_ATTEMPTS = 60;
 	let plexLoading = $state(false);
+	let plexAuthorizeUrl = $state<string | null>(null);
 	let plexError = $state<string | null>(null);
 	let plexPollInterval: ReturnType<typeof setInterval> | null = null;
+	let plexSession = 0;
 	const plexPin = createPlexStartMutation();
 
 	let oidcLoading = $state(false);
 	let oidcError = $state<string | null>(ssoReturnMessage ?? null);
 	const oidcAuthorize = createOidcAuthorizeMutation();
 
+	function stopPlexPolling() {
+		plexSession += 1;
+		if (plexPollInterval) {
+			clearInterval(plexPollInterval);
+			plexPollInterval = null;
+		}
+		plexLoading = false;
+		plexAuthorizeUrl = null;
+	}
+
 	onDestroy(() => {
-		if (plexPollInterval) clearInterval(plexPollInterval);
+		stopPlexPolling();
 	});
 
 	function storeSession(data: { user: SessionUserLike }) {
@@ -103,6 +116,7 @@
 	}
 
 	async function handleLocalLogin() {
+		if (localLogin.isPending) return;
 		localError = null;
 		try {
 			storeSession(await localLogin.mutateAsync({ username, password }));
@@ -112,6 +126,7 @@
 	}
 
 	async function handleJellyfinLogin() {
+		if (jellyfinLogin.isPending) return;
 		jfError = null;
 		try {
 			storeSession(await jellyfinLogin.mutateAsync({ username: jfUsername, password: jfPassword }));
@@ -129,31 +144,56 @@
 	}
 
 	async function handlePlexLogin() {
+		if (plexLoading) return;
+		const session = ++plexSession;
 		plexError = null;
 		plexLoading = true;
-		if (plexPollInterval) clearInterval(plexPollInterval);
+		plexAuthorizeUrl = null;
+		if (plexPollInterval) {
+			clearInterval(plexPollInterval);
+			plexPollInterval = null;
+		}
 		try {
 			const { pin_id, authorize_url } = await plexPin.mutateAsync({ purpose: 'login' });
+			if (session !== plexSession) return;
 			const authorizeLink = outsideLink(authorize_url);
 			if (!authorizeLink) {
 				plexError = 'Sign-in provider address refused';
 				plexLoading = false;
 				return;
 			}
+			plexAuthorizeUrl = authorizeLink;
 			window.open(authorizeLink, '_blank', 'width=800,height=600,noopener,noreferrer');
 
-			plexPollInterval = setInterval(async () => {
+			let attempts = 0;
+			const timer = setInterval(async () => {
+				if (session !== plexSession) {
+					clearInterval(timer);
+					return;
+				}
+				attempts += 1;
+				if (attempts > PLEX_MAX_POLL_ATTEMPTS) {
+					clearInterval(timer);
+					if (session !== plexSession) return;
+					stopPlexPolling();
+					plexError = 'Plex sign-in timed out. Try again.';
+					return;
+				}
 				try {
 					const data = await pollPlexFlow('login', pin_id);
+					if (session !== plexSession) {
+						clearInterval(timer);
+						return;
+					}
 					if (data.completed === false) return;
-					clearInterval(plexPollInterval!);
-					plexLoading = false;
+					stopPlexPolling();
 					if (data.user) {
 						storeSession({ user: data.user });
 					}
 				} catch (e) {
-					clearInterval(plexPollInterval!);
-					plexLoading = false;
+					clearInterval(timer);
+					if (session !== plexSession) return;
+					stopPlexPolling();
 					plexError =
 						providerUnavailableMessage(e) ??
 						(e instanceof ApiError
@@ -163,19 +203,23 @@
 							: 'Plex login failed');
 				}
 			}, 2000);
+			plexPollInterval = timer;
 		} catch (e) {
+			if (session !== plexSession) return;
 			plexError =
 				waitMessage(e) ??
 				(e instanceof ApiError && e.status === 403 && e.message
 					? e.message
 					: 'Plex login unavailable');
 			plexLoading = false;
+			plexAuthorizeUrl = null;
 		}
 	}
 
 	// `replace` keeps the login page out of the tab's history, so Back from
 	// the provider does not land on it and start single sign-on again.
 	async function handleOidcLogin({ replace = false } = {}) {
+		if (oidcLoading) return;
 		oidcError = null;
 		oidcLoading = true;
 		try {
@@ -337,6 +381,21 @@
 					<PlexIcon class="size-5 text-current" />
 					Continue with Plex
 				</Button>
+				{#if plexLoading}
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						{#if plexAuthorizeUrl}
+							<a
+								href={outsideLink(plexAuthorizeUrl)}
+								target="_blank"
+								rel="noopener noreferrer"
+								class="text-sm underline underline-offset-2"
+							>
+								Open sign-in page
+							</a>
+						{/if}
+						<Button variant="ghost" size="sm" onclick={stopPlexPolling}>Cancel</Button>
+					</div>
+				{/if}
 			</div>
 		{:else if activeTab === 'oidc'}
 			<div class="flex flex-col gap-5">

@@ -631,7 +631,7 @@
 						role="note"
 						aria-label="Warnings on every sampled album"
 					>
-						<TriangleAlert class="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden="true" />
+						<TriangleAlert class="mt-0.5 size-3.5 shrink-0 text-paper-warning" aria-hidden="true" />
 						<div class="min-w-0 space-y-0.5">
 							{#each sampleSharedWarnings as warning (warning)}
 								<p class="break-words">
