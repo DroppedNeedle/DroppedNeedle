@@ -429,12 +429,22 @@ impl CompatPlayback {
             .presence
             .compat_now_playing()
             .into_iter()
-            .map(|(entry, file_id, updated_at)| NowPlayingRow {
-                user_name: entry.user_name,
-                file_id,
-                updated_at: updated_at as f64,
-                source: Some(entry.source),
-                device_name: Some(entry.device_name),
+            .map(|row| {
+                let user_name = if row.entry.user_name.is_empty() {
+                    row.user_id
+                        .as_deref()
+                        .map(|user_id| self.deps.store.compat_user_name(user_id))
+                        .unwrap_or_default()
+                } else {
+                    row.entry.user_name
+                };
+                NowPlayingRow {
+                    user_name,
+                    file_id: row.file_id,
+                    updated_at: row.updated_at as f64,
+                    source: Some(row.entry.source),
+                    device_name: Some(row.entry.device_name),
+                }
             })
             .collect()
     }

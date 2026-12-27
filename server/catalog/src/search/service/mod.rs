@@ -25,7 +25,7 @@
 //! `indexed` availability never match. Empty results are absence, never
 //! failure.
 
-mod ranking;
+pub(crate) mod ranking;
 
 #[cfg(test)]
 mod tests;
@@ -48,7 +48,7 @@ use self::ranking::{
     ranked, remote_hits, slice_of, song_hits_with_view, song_item, status_of, with_grace,
     worst_status,
 };
-pub(crate) use self::ranking::{Rank, song_hits, song_query};
+pub(crate) use self::ranking::{Rank, song_hits};
 use super::models::{
     SearchBucketResponse, SearchKind, SearchLinkStatus, SearchRemoteStatus, SearchResponse,
     SearchResultItem, SearchScope, SuggestResponse, SuggestResult,

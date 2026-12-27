@@ -29,11 +29,11 @@ use crate::local::view::LibraryView;
 use crate::local::view::tracks::sql::CheckpointOrder;
 use crate::search::models::SearchResultItem;
 
-pub use crate::local::player::shapes::{
+pub use crate::local::player::models::shapes::{
     AlbumSequence, AlbumShape, HistoryKey, ItemKind, PlayedFilter, TextMatch, TrackKey,
     TrackSequence, TrackShape,
 };
-pub use crate::local::sqlite::search_types::TextSearch;
+pub use crate::local::sqlite::filters::search_types::TextSearch;
 pub use crate::local::store::internals::{CatalogMemo, MissingAlbums, MissingState};
 pub const FILTER_KEEPS: f64 = crate::local::view::FILTER_KEEPS;
 pub use crate::local::view::internals::{Seen, Walked};
@@ -146,7 +146,7 @@ pub async fn deal_suggestions(
     limit: u64,
     decade: Option<i64>,
 ) -> Result<Vec<(TrackRecord, SuggestionReason)>, StoreError> {
-    crate::local::services::deal_suggestions(catalog, view, limit, decade).await
+    crate::local::services::tracks_and_stats::deal_suggestions(catalog, view, limit, decade).await
 }
 
 /// One page of song hits for a folded search query.
@@ -161,7 +161,7 @@ pub async fn song_hits(
 
 /// The song search statement for one page and its binds.
 pub fn song_query(folded: &str, limit: u32, offset: u32) -> (String, Vec<Value>) {
-    crate::search::service::song_query(folded, limit, offset)
+    crate::search::service::ranking::song_query(folded, limit, offset)
 }
 
 /// Build a `Nobody` library view for tests.

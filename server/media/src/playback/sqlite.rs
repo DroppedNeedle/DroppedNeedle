@@ -338,6 +338,21 @@ impl PlaybackStore {
             .unwrap_or_default()
         })
     }
+
+    /// The name compat `getNowPlaying` shows for `user_id`: their chosen
+    /// display name if non-blank, else their login username if non-blank,
+    /// else `user_id`. Native presence stays on [`Self::display_name`] so
+    /// unchosen names never leak to the web feed.
+    pub fn compat_user_name(&self, user_id: &str) -> String {
+        off_worker(|| {
+            or_logged(
+                "playback-compat-user-name",
+                self.read_compat_user_name(user_id),
+                || None,
+            )
+            .unwrap_or_else(|| user_id.to_owned())
+        })
+    }
 }
 
 /// Run blocking database work. On a multi-threaded runtime the worker hands
@@ -567,5 +582,26 @@ impl PlaybackStore {
             Ok::<_, DbError>(name)
         })?;
         Ok(name.filter(|name| !name.trim().is_empty()))
+    }
+
+    /// The user's chosen display name if non-blank, else their login username
+    /// if non-blank; `None` when neither is set or the user is gone.
+    fn read_compat_user_name(&self, user_id: &str) -> Result<Option<String>, DbError> {
+        let names = self.db.read_blocking("playback-compat-user-name", |conn| {
+            Ok::<_, DbError>(
+                conn.query_row(
+                    sql::COMPAT_USER_NAME.text(),
+                    [user_id],
+                    sql::CompatUserNameRow::read,
+                )
+                .optional()?,
+            )
+        })?;
+        Ok(names.and_then(|row| {
+            row.display_name
+                .into_iter()
+                .chain(row.username)
+                .find(|name| !name.trim().is_empty())
+        }))
     }
 }

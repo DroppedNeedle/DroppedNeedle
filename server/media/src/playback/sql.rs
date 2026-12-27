@@ -73,6 +73,16 @@ droppedneedle_kernel::sql! {
     /// Never falls back to an unchosen default or login username.
     pub(super) DISPLAY_NAMES = "SELECT CASE WHEN " + (listed_user!("u")) + " THEN u.display_name END \
          FROM auth_users u WHERE u.id = ?1";
+    /// One user's chosen display name and login username, for compat
+    /// `getNowPlaying` where Subsonic requires a non-empty `username`.
+    pub(super) COMPAT_USER_NAME = "SELECT CASE WHEN " + (listed_user!("u"))
+        + " THEN u.display_name END AS display_name, u.username AS username \
+         FROM auth_users u WHERE u.id = ?1";
+    /// Chosen display name and login username of one account.
+    pub(super) row CompatUserNameRow for [COMPAT_USER_NAME] {
+        display_name: Option<String>,
+        username: Option<String>,
+    }
     /// Record how one playback ended.
     pub(super) RECORD_EVENT = "INSERT INTO media_playback_events \
          (id, user_id, local_track_id, recording_mbid, release_group_mbid, track_name, \

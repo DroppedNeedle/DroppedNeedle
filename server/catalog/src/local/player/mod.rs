@@ -10,7 +10,7 @@
 //! `availability = 'indexed'`.
 
 mod albums;
-mod models;
+pub(crate) mod models;
 mod query;
 mod tracks;
 
@@ -25,6 +25,6 @@ pub use models::{
 };
 pub(crate) use models::{
     AlbumKey, AlbumSequence, AlbumShape, HistoryKey, ItemKind, KeyedBy, PlayedFilter, TextMatch,
-    TrackKey, TrackSequence, TrackShape, shapes,
+    TrackKey, TrackSequence, TrackShape,
 };
 pub(crate) use query::first_text;

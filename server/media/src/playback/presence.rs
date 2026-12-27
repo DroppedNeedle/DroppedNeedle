@@ -128,6 +128,21 @@ fn look_alike(mut before: Vec<NowPlayingEntry>, after: &[NowPlayingEntry]) -> bo
     before == after
 }
 
+/// One live presence entry servable over compat (`getNowPlaying`), carrying
+/// the owning account id when it belongs to a local user, its catalog track
+/// id, and the unix second of its last report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompatNowPlaying {
+    /// Privacy-projected presence entry (`redacted` is always `false`).
+    pub entry: NowPlayingEntry,
+    /// Owning local user id, or `None` for an upstream polled session.
+    pub user_id: Option<String>,
+    /// Catalog track id.
+    pub file_id: String,
+    /// Unix second of the last report.
+    pub updated_at: i64,
+}
+
 /// In-memory live presence registry.
 ///
 /// Presence is transient and process-local: it is intentionally lost on
@@ -375,11 +390,11 @@ impl PresenceRegistry {
         self.lock().list(self.clock.now_ms())
     }
 
-    /// Sessions a Subsonic `getNowPlaying` can serve, each with its catalog
-    /// track id and the unix second of its last report: the track is known
-    /// and the owner's visibility is full. Redacted projections carry
-    /// no track, so they are skipped, not leaked.
-    pub fn compat_now_playing(&self) -> Vec<(NowPlayingEntry, String, i64)> {
+    /// Sessions a Subsonic `getNowPlaying` can serve, each with its owning
+    /// local user id (when present), catalog track id, and unix second of its
+    /// last report: the track is known and the owner's visibility is full.
+    /// Redacted projections carry no track, so they are skipped, not leaked.
+    pub fn compat_now_playing(&self) -> Vec<CompatNowPlaying> {
         let now_ms = self.clock.now_ms();
         let live = self.lock();
         live.entries
@@ -387,7 +402,12 @@ impl PresenceRegistry {
             .filter_map(|entry| {
                 let file_id = entry.track_file_id.clone()?;
                 let session = entry.seen(&live.visibility, now_ms)?;
-                (!session.redacted).then(|| (session, file_id, entry.at_ms.div_euclid(1_000)))
+                (!session.redacted).then(|| CompatNowPlaying {
+                    entry: session,
+                    user_id: entry.user_id.clone(),
+                    file_id,
+                    updated_at: entry.at_ms.div_euclid(1_000),
+                })
             })
             .collect()
     }

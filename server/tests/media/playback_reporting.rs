@@ -642,8 +642,9 @@ async fn presence_visibility_redacts_and_omits() {
         start(&rig, "user-hidden", "track-1", "local").await;
         let served = rig.deps.presence.compat_now_playing();
         assert_eq!(served.len(), 1, "subsonic");
-        assert_eq!(served[0].1, "track-1", "subsonic");
-        assert_eq!(served[0].0.track_name, "Roads", "subsonic");
+        assert_eq!(served[0].file_id, "track-1", "subsonic");
+        assert_eq!(served[0].user_id.as_deref(), Some("user-1"), "subsonic");
+        assert_eq!(served[0].entry.track_name, "Roads", "subsonic");
     }
 }
 

@@ -3,7 +3,7 @@
 //! typed; handlers map them to HTTP in `error`.
 
 mod browse;
-mod tracks_and_stats;
+pub(crate) mod tracks_and_stats;
 mod views;
 
 #[cfg(test)]
@@ -14,7 +14,7 @@ pub use browse::{
     album_copies, album_letters, album_match, album_tracks, artist_albums, artist_appearances,
     artist_gap, artist_letters, get_album, get_artist, list_albums, list_artists, unlinked_copies,
 };
-pub(crate) use tracks_and_stats::{LOSSLESS_FORMATS, deal_suggestions, list_smart_tracks};
+pub(crate) use tracks_and_stats::{LOSSLESS_FORMATS, list_smart_tracks};
 pub use tracks_and_stats::{
     album_format_counts, album_status, decades, genres, list_tracks, lyrics, membership,
     recently_added, resolve_tracks, stats, suggestions, tier_for, track_letters,
