@@ -782,8 +782,9 @@ fn upgrade_turns_a_v2_directory_into_v3_in_place() {
     assert!(config_backup.join("config.json").is_file());
     assert_eq!(schema_stamp(&cache_backup.join("library.db")), 0);
 
-    // The fixture's follow and approval of a deleted user are removed from
-    // the v2 database, and the summary says so, on stderr beside the lines.
+    // The fixture's follow and approval of a deleted user are dropped on a
+    // scratch copy during upgrade (leaving the v2 backup untouched), and the
+    // summary says so, on stderr beside the lines.
     let text = stderr_of(&run);
     assert!(
         text.contains("Removed 2 follows and approvals that belonged to deleted users"),
@@ -799,8 +800,8 @@ fn upgrade_turns_a_v2_directory_into_v3_in_place() {
         text.contains("\n  contact_email (v3 reads"),
         "stderr: {text}"
     );
-    let orphans: i64 = rusqlite::Connection::open(cache_backup.join("library.db"))
-        .expect("v2 database opens")
+    let backup_orphans: i64 = rusqlite::Connection::open(cache_backup.join("library.db"))
+        .expect("v2 backup database opens")
         .query_row(
             "SELECT (SELECT count(*) FROM user_followed_artists
                      WHERE user_id NOT IN (SELECT id FROM auth_users))
@@ -809,8 +810,23 @@ fn upgrade_turns_a_v2_directory_into_v3_in_place() {
             [],
             |row| row.get(0),
         )
-        .expect("orphans count");
-    assert_eq!(orphans, 0);
+        .expect("v2 backup orphans count");
+    assert_eq!(
+        backup_orphans, 2,
+        "v2-backup/library.db must remain untouched during orphan repair"
+    );
+    let v3_orphans: i64 = rusqlite::Connection::open(root.join("cache").join("library.db"))
+        .expect("v3 database opens")
+        .query_row(
+            "SELECT (SELECT count(*) FROM acquire_followed_artists
+                     WHERE user_id NOT IN (SELECT id FROM auth_users))
+                  + (SELECT count(*) FROM auto_download_approvals
+                     WHERE user_id NOT IN (SELECT id FROM auth_users))",
+            [],
+            |row| row.get(0),
+        )
+        .expect("v3 orphans count");
+    assert_eq!(v3_orphans, 0);
 
     // The same counts as the export and import commands give by hand.
     let manual_root = scratch.join("manual");
