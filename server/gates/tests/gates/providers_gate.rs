@@ -130,7 +130,7 @@ const RATE: Rule = Rule {
             why: LOCAL,
         },
         Allow {
-            path: "acquire/src/slskd/repository.rs",
+            path: "acquire/src/slskd/repository/mod.rs",
             shapes: &["semaphore"],
             why: "slskd runs one search and one enqueue at a time; a LAN service is never paced",
         },
@@ -312,7 +312,7 @@ const HTTP: Rule = Rule {
             why: USER_RUN,
         },
         Allow {
-            path: "acquire/src/usenet/sabnzbd.rs",
+            path: "acquire/src/usenet/sabnzbd/client.rs",
             shapes: &["client", "send"],
             why: USER_RUN,
         },
