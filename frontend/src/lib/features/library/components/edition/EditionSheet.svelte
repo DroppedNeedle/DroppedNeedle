@@ -124,7 +124,7 @@
 
 	let copyId = $state('');
 	let selected = $state<string | null>(null);
-	let initialisedFor = $state('');
+	let initialisedFor = '';
 	let step = $state<'list' | 'detail'>('list');
 	let view = $state<'compare' | 'next' | 'handedBack'>('compare');
 	let chosen = $state<{

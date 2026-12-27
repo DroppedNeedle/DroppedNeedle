@@ -3,7 +3,7 @@
 	import HomeSection from '$lib/features/discover/components/HomeSection.svelte';
 	import RadioPlayButton from '$lib/features/discover/components/RadioPlayButton.svelte';
 	import DiscoveryBatchModal from '$lib/features/discover/components/DiscoveryBatchModal.svelte';
-	import { SvelteSet } from 'svelte/reactivity';
+	import { readonlySet } from '$lib/utils/collections';
 	import Button from '$lib/ui/Button.svelte';
 	import type {
 		RadioSeedItem,
@@ -37,7 +37,7 @@
 
 	const seedItems = $derived.by(() => {
 		const items: RadioSeedItem[] = [];
-		const seen = new SvelteSet<string>();
+		const seen = readonlySet<string>();
 		for (const item of albums) {
 			const mbid = item.artist_id;
 			if (!mbid || !item.musicbrainz_id || seen.has(item.musicbrainz_id)) continue;

@@ -8,7 +8,8 @@
 	import { untrack } from 'svelte';
 	import { TriangleAlert } from 'lucide-svelte';
 	import LibraryRootPolicyEditor from '$lib/features/library-management/components/LibraryRootPolicyEditor.svelte';
-	import ScriptWorkbench from '$lib/features/library-management/components/ScriptWorkbench.svelte';
+	import type ScriptWorkbenchType from '$lib/features/library-management/components/ScriptWorkbench.svelte';
+	import Button from '$lib/ui/Button.svelte';
 	import {
 		decideImport,
 		importSwitchesLine
@@ -70,6 +71,27 @@
 	});
 
 	let checkError = $state<string | null>(null);
+	let ScriptWorkbenchComp = $state.raw<typeof ScriptWorkbenchType | null>(null);
+	let workbenchFailed = $state(false);
+	let workbenchAttempt = $state(0);
+
+	const needsNaming = $derived(shows('naming'));
+	$effect(() => {
+		void workbenchAttempt;
+		if (!needsNaming || ScriptWorkbenchComp) return;
+		let cancelled = false;
+		workbenchFailed = false;
+		void import('$lib/features/library-management/components/ScriptWorkbench.svelte')
+			.then((mod) => {
+				if (!cancelled) ScriptWorkbenchComp = mod.default;
+			})
+			.catch(() => {
+				if (!cancelled) workbenchFailed = true;
+			});
+		return () => {
+			cancelled = true;
+		};
+	});
 
 	function addFolder(draft: TypedLibrarySettings, path: string): void {
 		if (draft.library_roots.length > 0) return;
@@ -121,13 +143,24 @@
 		{/if}
 	{/if}
 	{#if shows('naming')}
-		<ScriptWorkbench
-			kind="import_naming"
-			label="Import naming script"
-			help="Where new downloads and dropped files land, unless a folder's Rules place them."
-			bind:value={draft.naming_script}
-			error={section.fieldError('naming_script', 'Import naming script')}
-		/>
+		{#if ScriptWorkbenchComp}
+			<ScriptWorkbenchComp
+				kind="import_naming"
+				label="Import naming script"
+				help="Where new downloads and dropped files land, unless a folder's Rules place them."
+				bind:value={draft.naming_script}
+				error={section.fieldError('naming_script', 'Import naming script')}
+			/>
+		{:else if workbenchFailed}
+			<p class="flex flex-wrap items-center gap-2 text-sm" role="alert">
+				Couldn't load the naming script editor.
+				<Button variant="caps-link" size="xs" onclick={() => (workbenchAttempt += 1)}>
+					Try again
+				</Button>
+			</p>
+		{:else}
+			<div class="skeleton h-32 w-full rounded-box" aria-busy="true"></div>
+		{/if}
 	{/if}
 	{#if shows('on-import')}
 		<div class="flex flex-col gap-3">

@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import { untrack } from 'svelte';
+	import { untrack, type Component } from 'svelte';
 	import {
 		fetchRemoteAlbumTracks,
 		getRemoteAlbumsInfiniteQuery,
@@ -21,7 +21,6 @@
 	import ContextMenu from '$lib/ui/ContextMenu.svelte';
 	import type { MenuItem } from '$lib/ui/ContextMenu.svelte';
 	import { openGlobalPlaylistModal } from '$lib/features/playlists/state/playlistModal.svelte';
-	import SourceAlbumModal from '$lib/features/remote-library/components/SourceAlbumModal.svelte';
 	import LibraryFilterBar from '$lib/features/remote-library/components/LibraryFilterBar.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
@@ -63,10 +62,35 @@
 	let search = $state(initialSearch);
 	let searchTimeout: ReturnType<typeof setTimeout> | undefined;
 
+	type SourceAlbumModalComponent = Component<{
+		open: boolean;
+		sourceType: PageData['remote']['source'];
+		album: RemoteAlbum | null;
+		onclose: () => void;
+	}>;
+	let SourceAlbumModalComp = $state.raw<SourceAlbumModalComponent | null>(null);
 	let selectedAlbum = $state<RemoteAlbum | null>(null);
 	let detailOpen = $state(false);
 	let playingId = $state<string | null>(null);
 	let menuLoadingId = $state<string | null>(null);
+
+	$effect(() => {
+		if (!detailOpen || SourceAlbumModalComp) return;
+		let cancelled = false;
+		void import('$lib/features/remote-library/components/SourceAlbumModal.svelte')
+			.then((mod) => {
+				if (!cancelled) SourceAlbumModalComp = mod.default as SourceAlbumModalComponent;
+			})
+			.catch((error: unknown) => {
+				if (cancelled) return;
+				detailOpen = false;
+				selectedAlbum = null;
+				toastStore.fromError(error, 'Could not open the album dialog. Try again.');
+			});
+		return () => {
+			cancelled = true;
+		};
+	});
 
 	// Plex filters by mood and decade; Jellyfin by studio, year and tag from its facets.
 	const albumParams = $derived({
@@ -411,9 +435,11 @@
 	</QueryBoundary>
 </div>
 
-<SourceAlbumModal
-	bind:open={detailOpen}
-	sourceType={remote.source}
-	album={selectedAlbum}
-	onclose={() => (selectedAlbum = null)}
-/>
+{#if SourceAlbumModalComp}
+	<SourceAlbumModalComp
+		bind:open={detailOpen}
+		sourceType={remote.source}
+		album={selectedAlbum}
+		onclose={() => (selectedAlbum = null)}
+	/>
+{/if}

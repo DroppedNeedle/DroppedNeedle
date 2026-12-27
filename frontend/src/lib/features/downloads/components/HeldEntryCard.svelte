@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { Check, ChevronDown, Disc3, RefreshCw, RotateCcw, Search, Trash2 } from 'lucide-svelte';
-	import { SvelteMap } from 'svelte/reactivity';
+	import { readonlyMap } from '$lib/utils/collections';
 
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import DropImportMatchModal from '$lib/features/downloads/components/DropImportMatchModal.svelte';
@@ -103,7 +103,7 @@
 
 	// Each distinct reason once, with how many files it holds when the entry has several.
 	const reasons = $derived.by(() => {
-		const counts = new SvelteMap<string, number>();
+		const counts = readonlyMap<string, number>();
 		for (const file of files) counts.set(file.reason_text, (counts.get(file.reason_text) ?? 0) + 1);
 		return [...counts].map(([text, count]) => ({ text, count }));
 	});

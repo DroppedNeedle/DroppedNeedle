@@ -226,11 +226,9 @@
 			status === 'awaiting_review' &&
 			!!item.task_id
 	);
-	let reviewOpen = $state(false);
-	// A row that moves on closes its review, so a later wait opens closed.
-	$effect(() => {
-		if (!canReview) reviewOpen = false;
-	});
+	// Remember the task id that opened review so a row moving on to a later wait opens closed.
+	let reviewOpenForTask = $state<string | null>(null);
+	const reviewOpen = $derived(canReview && Boolean(item.task_id) && reviewOpenForTask === item.task_id);
 	const reviewDownloads = getAlbumDownloadsQuery(
 		() => item.musicbrainz_id,
 		() => canReview && reviewOpen
@@ -338,7 +336,11 @@
 		{/snippet}
 		{#if reviewJobId}
 			{#key reviewJobId}
-				<ManualSearch jobId={reviewJobId} closable={false} onClose={() => (reviewOpen = false)} />
+				<ManualSearch
+					jobId={reviewJobId}
+					closable={false}
+					onClose={() => (reviewOpenForTask = null)}
+				/>
 			{/key}
 		{:else}
 			<p class="rq-review-note">
@@ -427,7 +429,7 @@
 				size="display-sm"
 				icon={Eye}
 				aria-expanded={reviewOpen}
-				onclick={() => (reviewOpen = !reviewOpen)}
+				onclick={() => (reviewOpenForTask = reviewOpen ? null : (item.task_id ?? null))}
 			>
 				<!-- both labels take the same cell, so the button keeps its width when it flips -->
 				<span class="rq-flip">

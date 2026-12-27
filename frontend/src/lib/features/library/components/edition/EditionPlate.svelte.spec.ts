@@ -1,3 +1,4 @@
+import { tick } from 'svelte';
 import { page } from 'vitest/browser';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -34,6 +35,7 @@ vi.mock('$lib/media/AlbumImage.svelte', () => {
 import '../../../../../app.css';
 import { HomeQueryKeyFactory } from '$lib/queries/featureKeys';
 import { queryClient, setQueryDataWithPersister } from '$lib/queries/QueryClient';
+import { toastStore } from '$lib/stores/toast';
 import EditionPlate from './EditionPlate.svelte';
 
 function setDownloadSource(set_up: boolean): Promise<void> {
@@ -804,5 +806,37 @@ describe('multi-copy labels and immediate join in the edition sheet', () => {
 			.element(sheet().getByRole('button', { name: 'Undo this change' }))
 			.not.toBeInTheDocument();
 		expect(oncopychange).toHaveBeenCalledWith('local-1');
+	});
+
+	it('shows a single error toast on failed EditionSheet import and retries cleanly on next click', async () => {
+		serveEdition();
+		const fromError = vi.spyOn(toastStore, 'fromError');
+		let attempts = 0;
+		const loadSheet = vi.fn(() => {
+			attempts += 1;
+			if (attempts === 1) return Promise.reject(new Error('EditionSheet chunk unavailable'));
+			return import('./EditionSheet.svelte').then((mod) => mod.default);
+		});
+
+		await renderWithQuery(EditionPlate, {
+			copies: [copy],
+			groupMbid: 'group-1',
+			loadSheet
+		});
+
+		await plate().click();
+		await expect.poll(() => fromError.mock.calls.length).toBe(1);
+		await tick();
+		await new Promise<void>((resolve) =>
+			requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+		);
+		expect(loadSheet).toHaveBeenCalledTimes(1);
+		expect(fromError).toHaveBeenCalledTimes(1);
+		await expect.element(sheet()).not.toBeInTheDocument();
+
+		await plate().click();
+		await expect.element(sheet()).toBeVisible();
+		expect(loadSheet).toHaveBeenCalledTimes(2);
+		fromError.mockRestore();
 	});
 });

@@ -166,8 +166,8 @@
 	let pendingDirectAction = $state<'try5' | 'all' | null>(null);
 	let mixedUndoOpen = $state(false);
 	let mixedUndoTarget = $state<{ jobId: string; revision: number } | null>(null);
-	let mixedBlocked = $state<LibraryManagementUndoBlockedBundle[]>([]);
-	let mixedClean = $state<LibraryManagementUndoCleanBundle[]>([]);
+	let mixedBlocked = $state.raw<LibraryManagementUndoBlockedBundle[]>([]);
+	let mixedClean = $state.raw<LibraryManagementUndoCleanBundle[]>([]);
 	let errorMessage = $state<string | null>(null);
 	/** The review plan built from "Review updates", and how many albums it set out to check. */
 	let staleReview = $state<{ jobId: string; count: number } | null>(null);
@@ -204,22 +204,23 @@
 	});
 	// A wide run covers only the folders that are not left alone.
 	const rootIds = $derived(folders.filter((folder) => folder.enabled).map((folder) => folder.id));
-	const selectedFolder = $derived(folders.find((folder) => folder.id === selectedRootId));
+	// A chosen folder that is removed or left alone while the tab is open drops back
+	// to the whole library.
+	const effectiveRootId = $derived.by(() => {
+		if (!selectedRootId) return '';
+		if (folders.length === 0) return selectedRootId;
+		const folder = folders.find((item) => item.id === selectedRootId);
+		return folder?.enabled === true ? selectedRootId : '';
+	});
+	const selectedFolder = $derived(folders.find((folder) => folder.id === effectiveRootId));
 	const hasScopeRoots = $derived(
-		selectedRootId ? selectedFolder?.enabled !== false : rootIds.length > 0
+		effectiveRootId ? selectedFolder?.enabled !== false : rootIds.length > 0
 	);
 	const noManagedFolder = $derived(folders.length > 0 && !hasScopeRoots);
 	// The folder list has loaded and holds nothing.
 	const noFolders = $derived(
 		Boolean(settingsQuery.data && policyQuery.data) && folders.length === 0
 	);
-
-	// A chosen folder that is removed or left alone while the tab is open drops back
-	// to the whole library.
-	$effect(() => {
-		if (!selectedRootId || folders.length === 0) return;
-		if (selectedFolder?.enabled !== true) selectedRootId = '';
-	});
 
 	function profileName(id: string): string {
 		return profiles.find((profile) => profile.id === id)?.name ?? 'Default rules';
@@ -234,7 +235,7 @@
 
 	// The rule sets this run uses: the chosen override, else each folder's own.
 	const scopeFolders = $derived(
-		selectedRootId ? folders.filter((folder) => folder.id === selectedRootId) : folders
+		effectiveRootId ? folders.filter((folder) => folder.id === effectiveRootId) : folders
 	);
 	const savedProfileIds = $derived(distinctProfileIds(scopeFolders));
 	const runProfileIds = $derived(selectedProfileId ? [selectedProfileId] : savedProfileIds);
@@ -242,7 +243,7 @@
 		if (selectedProfileId) {
 			const name = profileName(selectedProfileId);
 			if (!savedProfileIds.some((id) => id !== selectedProfileId)) return name;
-			return selectedRootId ? `${name} (for this run)` : `${name} (override)`;
+			return effectiveRootId ? `${name} (for this run)` : `${name} (override)`;
 		}
 		if (runProfileIds.length > 1) return "each folder's rules";
 		if (runProfileIds.length === 1) return profileName(runProfileIds[0]);
@@ -323,14 +324,14 @@
 		if (staleReview && staleReviewShown) {
 			return `Review updates · ${staleReview.count.toLocaleString()} ${staleReview.count === 1 ? 'album' : 'albums'}`;
 		}
-		if (!selectedRootId) return 'Whole library';
+		if (!effectiveRootId) return 'Whole library';
 		return selectedFolder?.name ?? 'Selected folder';
 	});
 
 	const waitingCount = $derived.by(() => {
 		if (!overview) return 0;
-		if (selectedRootId) {
-			const root = overview.roots.find((item) => item.root_id === selectedRootId);
+		if (effectiveRootId) {
+			const root = overview.roots.find((item) => item.root_id === effectiveRootId);
 			return root?.waiting_clean_albums ?? 0;
 		}
 		return overview.waiting_clean_albums;
@@ -338,8 +339,8 @@
 
 	const organizedCount = $derived.by(() => {
 		if (!overview) return 0;
-		if (selectedRootId) {
-			const root = overview.roots.find((item) => item.root_id === selectedRootId);
+		if (effectiveRootId) {
+			const root = overview.roots.find((item) => item.root_id === effectiveRootId);
 			return root?.organized_albums ?? 0;
 		}
 		return overview.organized_albums;
@@ -347,8 +348,8 @@
 
 	const needsCallCount = $derived.by(() => {
 		if (!overview) return 0;
-		if (selectedRootId) {
-			const root = overview.roots.find((item) => item.root_id === selectedRootId);
+		if (effectiveRootId) {
+			const root = overview.roots.find((item) => item.root_id === effectiveRootId);
 			return root?.needs_call_albums ?? 0;
 		}
 		return overview.needs_call_albums;
@@ -356,8 +357,8 @@
 
 	const staleRulesCount = $derived.by(() => {
 		if (!overview) return 0;
-		if (selectedRootId) {
-			const root = overview.roots.find((item) => item.root_id === selectedRootId);
+		if (effectiveRootId) {
+			const root = overview.roots.find((item) => item.root_id === effectiveRootId);
 			return root?.stale_rules_albums ?? 0;
 		}
 		return overview.stale_rules_albums;
@@ -551,11 +552,11 @@
 	});
 
 	const scopeCount = $derived(
-		Number(Boolean(selectedRootId)) + Number(Boolean(selectedProfileId)) + Number(includeOrganized)
+		Number(Boolean(effectiveRootId)) + Number(Boolean(selectedProfileId)) + Number(includeOrganized)
 	);
 
 	function buildSelection(): LibraryManagementSelection {
-		if (selectedRootId) return { kind: 'roots', ids: [selectedRootId] };
+		if (effectiveRootId) return { kind: 'roots', ids: [effectiveRootId] };
 		return { kind: 'roots', ids: rootIds };
 	}
 
@@ -988,7 +989,12 @@
 									disabled: !folder.enabled
 								}))
 							]}
-							bind:value={selectedRootId}
+							bind:value={
+								() => effectiveRootId,
+								(next) => {
+									selectedRootId = next;
+								}
+							}
 						/>
 						{#if profiles.length > 1}
 							<SelectField

@@ -32,6 +32,11 @@ describe('a private playlist of someone else', () => {
 				'PLAYLIST_PRIVATE',
 				'This playlist is private.',
 				{ id: 'p-1', is_redacted: true, can_delete: false, owner_name: 'Cara', track_count: 4 }
+			),
+			'POST /api/v3/playlists/{playlist_id}/resolve-sources': apiError(
+				403,
+				'PLAYLIST_PRIVATE',
+				'This playlist is private.'
 			)
 		});
 		await renderWithQuery(PlaylistPage, {

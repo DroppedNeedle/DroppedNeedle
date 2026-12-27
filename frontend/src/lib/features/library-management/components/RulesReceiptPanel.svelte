@@ -43,7 +43,7 @@
 		namingScripts: ManagementScriptSettings[];
 		taggingScripts: ManagementScriptSettings[];
 		selectedAlbumId?: string | null;
-		receipt?: ManagementSampleReceiptResponse | null;
+		onreceipt?: (receipt: ManagementSampleReceiptResponse | null) => void;
 		sticky?: boolean;
 		/** The height cap while pinned, set beside the pinned offset. */
 		pinnedMaxHeight?: string;
@@ -57,7 +57,7 @@
 		namingScripts,
 		taggingScripts,
 		selectedAlbumId = $bindable(null),
-		receipt = $bindable(null),
+		onreceipt,
 		sticky = false,
 		pinnedMaxHeight = '',
 		hideEyebrow = false,
@@ -131,7 +131,7 @@
 	);
 
 	$effect(() => {
-		receipt = receiptQuery.data ?? null;
+		onreceipt?.(receiptQuery.data ?? null);
 	});
 
 	let announcement = $state('');

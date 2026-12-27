@@ -49,7 +49,7 @@
 	// even if they resolve out of order. Identity comparison against the raw
 	// response tells a fresh answer from an already-filed one on retries.
 	let pages = new SvelteMap<number, SearchBucketResponseV3>();
-	let enrichment: EnrichmentResponseV3 | null = $state(null);
+	let enrichment: EnrichmentResponseV3 | null = $state.raw(null);
 	let enrichmentSource: EnrichmentSource = $state(null);
 	let sentinel = $state<HTMLElement>();
 

@@ -30,7 +30,7 @@
 	} from '$lib/features/library/queries/EditionQueries.svelte';
 	import { albumHref } from '$lib/utils/entityRoutes';
 	import EditionDisc from './EditionDisc.svelte';
-	import EditionSheet from './EditionSheet.svelte';
+	import type EditionSheetType from './EditionSheet.svelte';
 	import {
 		editionFactsLine,
 		editionName,
@@ -54,9 +54,19 @@
 		onmerge?: () => void;
 		/** Opens the single-album Organize modal for admins from Next steps on a manual folder. */
 		onorganizefiles?: (albumId: string) => void;
+		/** Optional override for lazy-loading EditionSheet (used by browser tests). */
+		loadSheet?: () => Promise<typeof EditionSheetType>;
 	}
 
-	let { copies, groupMbid = '', request, oncopychange, onmerge, onorganizefiles }: Props = $props();
+	let {
+		copies,
+		groupMbid = '',
+		request,
+		oncopychange,
+		onmerge,
+		onorganizefiles,
+		loadSheet
+	}: Props = $props();
 
 	const userId = () => authStore.user?.id;
 	const copy = $derived(copies[0]);
@@ -80,6 +90,27 @@
 	// Fetch lazily: only when an edition is explicitly pinned or the sheet is open.
 	let sheetOpen = $state(false);
 	let sheetMounted = $state(false);
+	type EditionSheetComponent = typeof EditionSheetType;
+	let EditionSheetComp = $state.raw<EditionSheetComponent | null>(null);
+
+	$effect(() => {
+		if (!sheetOpen || EditionSheetComp) return;
+		let cancelled = false;
+		const loader = loadSheet ?? (() => import('./EditionSheet.svelte').then((mod) => mod.default));
+		void loader()
+			.then((comp) => {
+				if (!cancelled) EditionSheetComp = comp as EditionSheetComponent;
+			})
+			.catch((error: unknown) => {
+				if (cancelled) return;
+				sheetOpen = false;
+				sheetMounted = false;
+				toastStore.fromError(error, 'Could not load the edition sheet. Try again.');
+			});
+		return () => {
+			cancelled = true;
+		};
+	});
 	const wanted = $derived(!copy && request ? request : null);
 	const editionsQuery = getAlbumEditionsQuery(
 		userId,
@@ -126,7 +157,7 @@
 		};
 	});
 
-	let sheetCopies = $state<AlbumView[]>([]);
+	let sheetCopies = $state.raw<AlbumView[]>([]);
 
 	// The sheet keeps the copies it opened with: a choice can move the copy
 	// off this page while the sheet still shows what happened.
@@ -408,10 +439,10 @@
 	{/if}
 {/snippet}
 
-{#if sheetMounted && wanted}
-	<EditionSheet bind:open={sheetOpen} copies={[]} {groupMbid} request={wanted} />
-{:else if sheetMounted && sheetCopies.length}
-	<EditionSheet
+{#if EditionSheetComp && sheetMounted && wanted}
+	<EditionSheetComp bind:open={sheetOpen} copies={[]} {groupMbid} request={wanted} />
+{:else if EditionSheetComp && sheetMounted && sheetCopies.length}
+	<EditionSheetComp
 		bind:open={sheetOpen}
 		copies={sheetCopies}
 		{groupMbid}

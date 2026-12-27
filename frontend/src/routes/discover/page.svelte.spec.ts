@@ -563,4 +563,13 @@ describe('the listening post', () => {
 			vi.useRealTimers();
 		}
 	});
+
+	it('skips stated-artists when the weekly set is already ready', async () => {
+		const api = fakeApi(routes(ready()));
+		const view = await renderWithQuery(Discover, PROPS, { client: queryClient });
+
+		await expect.element(page.getByRole('heading', { name: 'Album 1' })).toBeVisible();
+		expect(api.calls('GET /api/v3/discover/stated-artists')).toHaveLength(0);
+		view.unmount();
+	});
 });

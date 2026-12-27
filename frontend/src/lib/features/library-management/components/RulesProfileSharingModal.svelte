@@ -59,17 +59,17 @@
 	const importProfile = createImportLibraryManagementProfileMutation();
 
 	let shareOpen = $state(false);
-	let shareResult = $state<LibraryManagementProfileExportResponse | null>(null);
+	let shareResult = $state.raw<LibraryManagementProfileExportResponse | null>(null);
 	let shareError = $state('');
 	let shareCopied = $state(false);
-	let openedShareId = $state<string | null>(null);
+	let openedShareId: string | null = null;
 
 	let importShown = $state(false);
 	let fileInput = $state<HTMLInputElement>();
-	let openedImport = $state(false);
+	let openedImport = false;
 	let importContent = $state('');
 	let importFilename = $state('');
-	let importPreview = $state<LibraryManagementProfileImportPreviewResponse | null>(null);
+	let importPreview = $state.raw<LibraryManagementProfileImportPreviewResponse | null>(null);
 	let importName = $state('');
 	let importError = $state('');
 	let dragging = $state(false);

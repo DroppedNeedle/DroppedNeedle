@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { SvelteSet } from 'svelte/reactivity';
+	import { readonlySet } from '$lib/utils/collections';
 	import { ChevronDown, ChevronUp, ExternalLink } from 'lucide-svelte';
 	import type { AlbumAboutResponse } from '$lib/features/album/queries/types';
 	import Button from '$lib/ui/Button.svelte';
@@ -18,7 +18,7 @@
 	const summary = $derived(about?.summary?.trim() ?? '');
 	const sourceLink = $derived(outsideLink(about?.source_url));
 	const tags = $derived.by(() => {
-		const seen = new SvelteSet<string>();
+		const seen = readonlySet<string>();
 		const unique: string[] = [];
 		for (const raw of about?.tags ?? []) {
 			const tag = raw.trim();

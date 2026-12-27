@@ -7,7 +7,7 @@
 -->
 <script lang="ts">
 	import { Ban, ChevronDown, Disc3, FileCode2, Search, Sparkles, Tags } from 'lucide-svelte';
-	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+	import { readonlyMap, readonlySet } from '$lib/utils/collections';
 
 	import {
 		createPreviewLibraryManagementSettingsImpactMutation,
@@ -79,29 +79,20 @@
 	let searchQuery = $state('');
 	let statusFilter = $state<'all' | 'unmapped' | 'mapped' | 'blocked'>('all');
 	let visibleCount = $state(CATALOG_PAGE_SIZE);
-	let selectedSources = $state<string[]>([]);
+	let selectedSources = $state.raw<string[]>([]);
 	let testInput = $state('Pop/Rock, hip hop, indie pop, r&b, seen live');
 
 	let mapModalOpen = $state(false);
-	let mapModalSources = $state<string[]>([]);
-	let mapModalInitialTargets = $state<string[]>([]);
+	let mapModalSources = $state.raw<string[]>([]);
+	let mapModalInitialTargets = $state.raw<string[]>([]);
 	let mapModalHasExisting = $state(false);
 
 	let startersOpen = $state(false);
 	let importExportOpen = $state(false);
 
 	let sampleSheetOpen = $state(false);
-	let sampleSheetSettings = $state<LibraryManagementSettings | null>(null);
-	let sampleSheetRootIds = $state<string[]>([]);
-
-	$effect(() => {
-		const draft = settings.draft;
-		if (!draft) return;
-		const exists = draft.profiles.some((profile) => profile.id === selectedProfileId);
-		if (!exists) {
-			selectedProfileId = draft.default_profile_id || draft.profiles[0]?.id || '';
-		}
-	});
+	let sampleSheetSettings = $state.raw<LibraryManagementSettings | null>(null);
+	let sampleSheetRootIds = $state.raw<string[]>([]);
 
 	const activeProfile = $derived.by((): LibraryManagementProfile | null => {
 		const draft = settings.draft;
@@ -113,6 +104,7 @@
 			null
 		);
 	});
+	const effectiveProfileId = $derived(activeProfile?.id ?? '');
 
 	const profileOptions = $derived(
 		settings.profiles.map((profile) => ({
@@ -231,14 +223,14 @@
 	const visibleItems = $derived(filteredItems.slice(0, visibleCount));
 	const hasMoreItems = $derived(filteredItems.length > visibleCount);
 
-	const selectedSet = $derived(new Set(selectedSources));
+	const selectedSet = $derived(readonlySet(selectedSources));
 
 	const allVisibleSelected = $derived(
 		visibleItems.length > 0 && visibleItems.every((item) => selectedSet.has(item.name))
 	);
 
 	const canonicalSuggestions = $derived.by((): string[] => {
-		const seen = new SvelteSet<string>();
+		const seen = readonlySet<string>();
 		const out: string[] = [];
 		const add = (value: string) => {
 			const trimmed = value.trim();
@@ -270,7 +262,7 @@
 	}
 
 	const aliasesByFolded = $derived.by(() => {
-		const map = new SvelteMap<string, GenreAlias>();
+		const map = readonlyMap<string, GenreAlias>();
 		for (const alias of activeProfile?.genres.aliases ?? []) {
 			const key = alias.source.trim().toLowerCase();
 			if (key && !map.has(key)) map.set(key, alias);
@@ -290,7 +282,7 @@
 
 	const savedMappingGroups = $derived.by((): MappingGroup[] => {
 		const aliases = activeProfile?.genres.aliases ?? [];
-		const map = new SvelteMap<string, MappingGroup>();
+		const map = readonlyMap<string, MappingGroup>();
 		for (const alias of aliases) {
 			const targets = aliasTargets(alias);
 			if (targets.length === 0) continue;
@@ -337,7 +329,7 @@
 			const visible = new Set(visibleItems.map((item) => item.name));
 			selectedSources = selectedSources.filter((name) => !visible.has(name));
 		} else {
-			const next = new SvelteSet(selectedSources);
+			const next = readonlySet(selectedSources);
 			for (const item of visibleItems) next.add(item.name);
 			selectedSources = [...next];
 		}
@@ -398,7 +390,7 @@
 
 	function blockSelected(): void {
 		if (!activeProfile || selectedSources.length === 0) return;
-		const existing = new SvelteSet(
+		const existing = readonlySet(
 			activeProfile.genres.denylist.map((entry) => entry.trim().toLowerCase())
 		);
 		const nextDeny = [...activeProfile.genres.denylist];
@@ -415,7 +407,7 @@
 	}
 
 	function mergeStringList(current: string[], incoming: string[]): string[] {
-		const seen = new SvelteSet(current.map((item) => item.trim().toLowerCase()));
+		const seen = readonlySet(current.map((item) => item.trim().toLowerCase()));
 		const out = [...current];
 		for (const item of incoming) {
 			const trimmed = item.trim();
@@ -612,7 +604,7 @@
 							size="sm"
 							options={profileOptions}
 							bind:value={
-								() => selectedProfileId,
+								() => effectiveProfileId,
 								(next) => {
 									selectedProfileId = next;
 									selectedSources = [];

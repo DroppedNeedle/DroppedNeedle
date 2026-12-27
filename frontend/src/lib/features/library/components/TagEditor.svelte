@@ -39,13 +39,13 @@
 	let originals = $state<Record<string, string>>({});
 	let resetFields = $state<string[]>([]);
 	let advancedSearch = $state('');
-	let seededTrackRevision = $state<number | null>(null);
+	let seededTrackRevision: number | null = null;
 	let localError = $state('');
 
 	let mixedUndoOpen = $state(false);
 	let mixedUndoTarget = $state<{ jobId: string; revision: number } | null>(null);
-	let mixedBlocked = $state<LibraryManagementUndoBlockedBundle[]>([]);
-	let mixedClean = $state<LibraryManagementUndoCleanBundle[]>([]);
+	let mixedBlocked = $state.raw<LibraryManagementUndoBlockedBundle[]>([]);
+	let mixedClean = $state.raw<LibraryManagementUndoCleanBundle[]>([]);
 
 	const contextQuery = getLibraryManagementTagEditorQuery(
 		() => authStore.user?.id,

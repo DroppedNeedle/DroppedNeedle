@@ -161,14 +161,16 @@
 
 	/** Named artists a first set needs. */
 	const FIRST_SET = 3;
-	const statedQuery = getStatedArtistsQuery();
-	const statedCount = $derived(statedQuery.data?.items.length ?? 0);
 	// Once the empty card has shown the picker it stays until three are
 	// named, though the first name already has the week being set out.
 	let naming = $state(false);
 	$effect(() => {
 		if (status === 'nothing_yet') naming = true;
 	});
+	const statedQuery = getStatedArtistsQuery(
+		() => !set && (status === 'nothing_yet' || (status === 'being_set_out' && naming))
+	);
+	const statedCount = $derived(statedQuery.data?.items.length ?? 0);
 	const holdPicker = $derived(
 		!set &&
 			(status === 'nothing_yet' ||

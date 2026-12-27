@@ -7,7 +7,8 @@
 <script lang="ts">
 	import { ListPlus, Play, Radio, Route, Search, X } from 'lucide-svelte';
 	import { untrack, type Component } from 'svelte';
-	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+	import { SvelteMap } from 'svelte/reactivity';
+	import { readonlyMap, readonlySet } from '$lib/utils/collections';
 	import { goto } from '$app/navigation';
 	import {
 		CURATED_SOUND_TAGS,
@@ -43,6 +44,7 @@
 
 	type MapCanvasComponent = Component<{
 		map: import('../queries/soundQueries.svelte').SoundMapResponse;
+		albumIndexById?: ReadonlyMap<string, number>;
 		mode: MapInteractionMode;
 		selectedAlbumId: string | null;
 		spotlightTags: readonly CuratedSoundTag[];
@@ -73,7 +75,12 @@
 		onalbumchange: (albumId: string) => void;
 		onopenjourney: (from: string, to: string, steps: number) => void;
 		onclearroute: () => void;
+		/** Optional override for tests verifying chunk-load retry fallback. */
+		loadCanvas?: () => Promise<MapCanvasComponent>;
 	}
+
+	const defaultLoadCanvas = () =>
+		import('./SoundMapCanvas.svelte').then((mod) => mod.default as MapCanvasComponent);
 
 	let {
 		view,
@@ -86,7 +93,8 @@
 		ontagschange,
 		onalbumchange,
 		onopenjourney,
-		onclearroute
+		onclearroute,
+		loadCanvas = defaultLoadCanvas
 	}: Props = $props();
 
 	const MODE_OPTIONS: { value: MapInteractionMode; label: string }[] = [
@@ -110,12 +118,20 @@
 	const savePlaylistMutation = createSaveSoundPlaylistMutation();
 
 	let MapCanvas = $state<MapCanvasComponent | null>(null);
+	let canvasLoadFailed = $state(false);
+	let canvasAttempt = $state(0);
 	$effect(() => {
+		void canvasAttempt;
 		if (!enabled || MapCanvas) return;
 		let cancelled = false;
-		void import('./SoundMapCanvas.svelte').then((mod) => {
-			if (!cancelled) MapCanvas = mod.default as MapCanvasComponent;
-		});
+		canvasLoadFailed = false;
+		void loadCanvas()
+			.then((component) => {
+				if (!cancelled) MapCanvas = component;
+			})
+			.catch(() => {
+				if (!cancelled) canvasLoadFailed = true;
+			});
 		return () => {
 			cancelled = true;
 		};
@@ -124,18 +140,26 @@
 	let mode = $state<MapInteractionMode>('pan');
 	let selectedAlbumId = $state<string | null>(null);
 	let spotlightArtistGroup = $state<number | null>(null);
-	let lassoIds = $state<string[]>([]);
+	let lassoIds = $state.raw<string[]>([]);
 	let lassoTrackCount = $state(0);
 	let pinA = $state<{ albumId: string; trackId: string } | null>(null);
 	let pinB = $state<{ albumId: string; trackId: string } | null>(null);
-	let plottedJourney = $state<JourneyResponse | null>(null);
+	let plottedJourney = $state.raw<JourneyResponse | null>(null);
 	let focusSeq = $state(0);
 	let focusAlbumRequest = $state<{ albumId: string; seq: number } | null>(null);
 	let inspectorWrapEl = $state<HTMLDivElement | null>(null);
 
 	// Client-side inspection cache (cleared when view changes).
 	const detailCache = new SvelteMap<string, SoundMapAlbumDetail>();
-	const lassoSet = $derived(new SvelteSet(lassoIds));
+	const lassoSet = $derived(readonlySet(lassoIds));
+	const albumIndexById = $derived.by(() => {
+		const idx = readonlyMap<string, number>();
+		const ids = mapQuery.data?.album_ids ?? [];
+		for (let i = 0; i < ids.length; i++) {
+			idx.set(ids[i], i);
+		}
+		return idx;
+	});
 
 	// Quick-jump album search
 	let albumSearch = $state('');
@@ -207,7 +231,7 @@
 		untrack(() => {
 			const id = selectedAlbumId;
 			if (!id) return;
-			if (mapData.album_ids.includes(id)) {
+			if (albumIndexById.has(id)) {
 				void ensureInspected([id]);
 			} else {
 				selectedAlbumId = null;
@@ -252,7 +276,7 @@
 	$effect(() => {
 		const mapData = mapQuery.data;
 		if (!enabled || !mapData || !initialAlbumId || initialAlbumId === handledInitialAlbum) return;
-		if (!mapData.album_ids.includes(initialAlbumId)) return;
+		if (!albumIndexById.has(initialAlbumId)) return;
 		handledInitialAlbum = initialAlbumId;
 		untrack(() => {
 			void selectAlbum(initialAlbumId, true);
@@ -353,8 +377,8 @@
 	function toggleArtistSpread(album: SoundMapAlbumDetail) {
 		const mapData = mapQuery.data;
 		if (!mapData) return;
-		const idx = mapData.album_ids.indexOf(album.album_id);
-		if (idx === -1) return;
+		const idx = albumIndexById.get(album.album_id);
+		if (idx === undefined) return;
 		const group = mapData.artist_groups[idx];
 		const nextGroup = spotlightArtistGroup === group ? null : group;
 		spotlightArtistGroup = nextGroup;
@@ -492,8 +516,8 @@
 	);
 	const selectedCoordinate = $derived.by<string | null>(() => {
 		if (!selectedAlbumId || !mapQuery.data) return null;
-		const idx = mapQuery.data.album_ids.indexOf(selectedAlbumId);
-		if (idx === -1) return null;
+		const idx = albumIndexById.get(selectedAlbumId);
+		if (idx === undefined) return null;
 		return surveyorCoord(mapQuery.data.xs[idx], mapQuery.data.ys[idx]);
 	});
 	const hasBannerPrimary = $derived(
@@ -501,11 +525,10 @@
 	);
 	const selectedArtistSpreadActive = $derived.by(() => {
 		if (spotlightArtistGroup === null || !selectedAlbumId || !mapQuery.data) return false;
-		const idx = mapQuery.data.album_ids.indexOf(selectedAlbumId);
-		return idx !== -1 && mapQuery.data.artist_groups[idx] === spotlightArtistGroup;
+		const idx = albumIndexById.get(selectedAlbumId);
+		return idx !== undefined && mapQuery.data.artist_groups[idx] === spotlightArtistGroup;
 	});
 	const journeyAlbumIds = $derived(plottedJourney?.steps.map((s) => s.album_id) ?? []);
-	const mappedAlbumSet = $derived(new SvelteSet(mapQuery.data?.album_ids ?? []));
 </script>
 
 <div class="space-y-4">
@@ -544,7 +567,7 @@
 				onfocus={() => (searchDismissed = false)}
 			/>
 			{#if showJumpPopover && albumSearchQuery.data}
-				{@const hits = albumSearchQuery.data.items.filter((a) => mappedAlbumSet.has(a.id))}
+				{@const hits = albumSearchQuery.data.items.filter((a) => albumIndexById.has(a.id))}
 				<div class="dn-map-jump-popover" role="region" aria-label="Mapped album matches">
 					<ul class="dn-map-jump-list">
 						{#each hits as item (item.id)}
@@ -665,6 +688,7 @@
 					{#if MapCanvas}
 						<MapCanvas
 							map={mapData}
+							{albumIndexById}
 							{mode}
 							{selectedAlbumId}
 							{spotlightTags}
@@ -682,6 +706,16 @@
 							{ontagschange}
 							onfocusinspector={focusInspector}
 						/>
+					{:else if canvasLoadFailed}
+						<div
+							class="flex h-[26rem] flex-col items-center justify-center gap-3 rounded-box border border-line bg-base-200 px-4 text-center lg:h-[34rem]"
+							role="alert"
+						>
+							<p class="text-sm text-base-content">Couldn't load the Sound Map canvas.</p>
+							<Button variant="caps-link" size="xs" onclick={() => (canvasAttempt += 1)}>
+								Try again
+							</Button>
+						</div>
 					{:else}
 						<div
 							class="flex h-[26rem] items-center justify-center rounded-box border border-line bg-base-200 lg:h-[34rem]"

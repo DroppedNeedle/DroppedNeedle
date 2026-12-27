@@ -45,8 +45,8 @@
 
 	let undoConfirmOpen = $state(false);
 	let mixedUndoOpen = $state(false);
-	let mixedBlocked = $state<LibraryManagementUndoBlockedBundle[]>([]);
-	let mixedClean = $state<LibraryManagementUndoCleanBundle[]>([]);
+	let mixedBlocked = $state.raw<LibraryManagementUndoBlockedBundle[]>([]);
+	let mixedClean = $state.raw<LibraryManagementUndoCleanBundle[]>([]);
 
 	const detail = $derived(opQuery.data ?? null);
 	const items = $derived(resultsQuery.data?.pages.flatMap((page) => page.items) ?? []);

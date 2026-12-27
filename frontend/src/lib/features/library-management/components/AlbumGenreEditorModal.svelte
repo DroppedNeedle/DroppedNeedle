@@ -7,6 +7,7 @@
 	writing, and Undo toast with MixedUndoSheet.
 -->
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import {
 		AlertTriangle,
@@ -94,13 +95,13 @@
 	const undoOperation = createUndoLibraryManagementOperationMutation();
 
 	let selectedGenres = $state<string[]>([]);
-	let initialGenres = $state<string[]>([]);
+	let initialGenres = $state.raw<string[]>([]);
 	let inputValue = $state('');
 	let mode = $state<LibraryManagementTagEditMode>('save_override');
 	let applyToArtist = $state(false);
 	let showTrackBreakdown = $state(false);
 	let fetchedForAlbumId = $state<string | null>(null);
-	let fetchedSuggestions = $state<AlbumGenreSuggestionsResponse | null>(null);
+	let fetchedSuggestions = $state.raw<AlbumGenreSuggestionsResponse | null>(null);
 	let seededKey = $state('');
 	let confirmOpen = $state(false);
 	let confirmAdvanceNext = $state(false);
@@ -109,8 +110,8 @@
 
 	let mixedUndoOpen = $state(false);
 	let mixedUndoTarget = $state<{ jobId: string; revision: number } | null>(null);
-	let mixedBlocked = $state<LibraryManagementUndoBlockedBundle[]>([]);
-	let mixedClean = $state<LibraryManagementUndoCleanBundle[]>([]);
+	let mixedBlocked = $state.raw<LibraryManagementUndoBlockedBundle[]>([]);
+	let mixedClean = $state.raw<LibraryManagementUndoCleanBundle[]>([]);
 
 	const editor = $derived(
 		editorQuery.data?.local_album_id === albumId ? editorQuery.data : undefined
@@ -120,34 +121,38 @@
 	// overwrite active unsaved edits.
 	$effect(() => {
 		if (!open) {
-			seededKey = '';
-			confirmOpen = false;
-			confirmAdvanceNext = false;
-			discardOpen = false;
-			applyToArtist = false;
-			localError = '';
+			untrack(() => {
+				seededKey = '';
+				confirmOpen = false;
+				confirmAdvanceNext = false;
+				discardOpen = false;
+				applyToArtist = false;
+				localError = '';
+			});
 			return;
 		}
 		if (!editor) return;
 		const key = editor.local_album_id;
-		if (key === seededKey) return;
-		seededKey = key;
-		const initial =
-			editor.album_override_values.length > 0
-				? [...editor.album_override_values]
-				: [...editor.current_genres];
-		initialGenres = [...initial];
-		selectedGenres = initial;
-		inputValue = '';
-		mode = 'save_override';
-		applyToArtist = false;
-		showTrackBreakdown = false;
-		discardOpen = false;
-		localError = '';
-		if (fetchedForAlbumId !== editor.local_album_id) {
-			fetchedForAlbumId = null;
-			fetchedSuggestions = null;
-		}
+		untrack(() => {
+			if (key === seededKey) return;
+			seededKey = key;
+			const initial =
+				editor.album_override_values.length > 0
+					? [...editor.album_override_values]
+					: [...editor.current_genres];
+			initialGenres = [...initial];
+			selectedGenres = initial;
+			inputValue = '';
+			mode = 'save_override';
+			applyToArtist = false;
+			showTrackBreakdown = false;
+			discardOpen = false;
+			localError = '';
+			if (fetchedForAlbumId !== editor.local_album_id) {
+				fetchedForAlbumId = null;
+				fetchedSuggestions = null;
+			}
+		});
 	});
 
 	const isDirty = $derived(

@@ -41,6 +41,7 @@ import { AppearanceQueryKeyFactory, HomeQueryKeyFactory } from '$lib/queries/fea
 import { setQueryDataWithPersister } from '$lib/queries/QueryClient';
 import { STALE_DEFAULT } from '$lib/queries/staleTime';
 import { libraryStore } from '$lib/stores/library';
+import { localAlbumHref } from '$lib/utils/entityRoutes';
 
 const albumId = '3f3a6d95-326e-4384-80b0-0744f20f24ff';
 const localAlbumId = 'local-album-1';
@@ -2225,5 +2226,49 @@ describe('track requests, video discs, and album cards', () => {
 		await expect
 			.element(page.getByRole('button', { name: 'Request OK Computer' }))
 			.toBeInTheDocument();
+	});
+
+	it('fires MusicBrainz basic read in parallel with library status without duplicate GETs', async () => {
+		const statusGate = Promise.withResolvers<Status>();
+		api.use({
+			'GET /api/v3/library/albums/{id}/status': () => statusGate.promise
+		});
+		await renderWithQuery(AlbumRoute, { data: { albumId } });
+
+		// Basic read starts while library status is still pending.
+		await vi.waitFor(() => {
+			expect(api.calls('GET /api/v3/albums/{album_id}/basic')).toHaveLength(1);
+		});
+		expect(api.calls('GET /api/v3/library/albums/{id}/status')).toHaveLength(1);
+
+		statusGate.resolve(notHeld(albumId));
+		await expect
+			.element(page.getByRole('heading', { name: 'Daylight Hours', level: 1 }))
+			.toBeVisible();
+		// ProviderAlbumPage hydrates from the shared TanStack cache with zero duplicate GETs.
+		expect(api.calls('GET /api/v3/albums/{album_id}/basic')).toHaveLength(1);
+	});
+
+	it('skips MusicBrainz basic read for non-MBID ids and known local album UUID links', async () => {
+		const nonMbidView = await renderWithQuery(AlbumRoute, { data: { albumId: localAlbumId } });
+		await vi.waitFor(() => {
+			expect(api.calls('GET /api/v3/library/albums/{id}/status')).toHaveLength(1);
+		});
+		expect(api.calls('GET /api/v3/albums/{album_id}/basic')).toHaveLength(0);
+		nonMbidView.unmount();
+
+		const localUuid = '8a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
+		localAlbumHref(localUuid);
+		const statusGate = Promise.withResolvers<Status>();
+		api.use({
+			'GET /api/v3/library/albums/{id}/status': () => statusGate.promise
+		});
+		await renderWithQuery(AlbumRoute, { data: { albumId: localUuid } });
+		await vi.waitFor(() => {
+			expect(
+				api.calls('GET /api/v3/library/albums/{id}/status').some((c) => c.params.id === localUuid)
+			).toBe(true);
+		});
+		expect(api.calls('GET /api/v3/albums/{album_id}/basic')).toHaveLength(0);
 	});
 });

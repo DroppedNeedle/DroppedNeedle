@@ -18,10 +18,10 @@
 
 	let { unlocked }: Props = $props();
 
-	let selected = $state<string[]>([]);
-	let result = $state<LidarrImportResult | null>(null);
+	let selected = $state.raw<string[]>([]);
+	let result = $state.raw<LidarrImportResult | null>(null);
 	let importError = $state<string | null>(null);
-	let seededFor = $state<string | null>(null);
+	let seededFor: string | null = null;
 
 	const candidatesQuery = getLidarrImportCandidatesQuery(() => unlocked);
 	const candidates = $derived(candidatesQuery.data?.artists ?? []);

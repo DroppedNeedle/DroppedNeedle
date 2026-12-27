@@ -87,7 +87,7 @@
 		() => enabled && !fromTrackId && !toTrackId
 	);
 
-	let journey = $state<JourneyResponse | null>(null);
+	let journey = $state.raw<JourneyResponse | null>(null);
 	let journeyError = $state<string | null>(null);
 	let lastRequestKey = '';
 

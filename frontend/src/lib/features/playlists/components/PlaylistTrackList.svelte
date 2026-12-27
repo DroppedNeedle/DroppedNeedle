@@ -60,6 +60,7 @@
 	interface Props {
 		playlist: PlaylistDetail;
 		ontrackchange: () => void;
+		onplaylistupdate?: (updated: PlaylistDetail) => void;
 		onsourcechange?: () => void;
 		onplaytrack?: (index: number) => void;
 		readonly?: boolean;
@@ -72,12 +73,25 @@
 	let {
 		playlist,
 		ontrackchange,
+		onplaylistupdate,
 		onsourcechange,
 		onplaytrack,
 		readonly = false,
 		canRequest = false,
 		isOwner = false
 	}: Props = $props();
+
+	function updatePlaylist(
+		patch: Partial<Pick<PlaylistDetail, 'tracks' | 'track_count' | 'total_duration'>>
+	) {
+		if (onplaylistupdate) {
+			onplaylistupdate({ ...playlist, ...patch });
+			return;
+		}
+		if (patch.tracks !== undefined) playlist.tracks = patch.tracks;
+		if (patch.track_count !== undefined) playlist.track_count = patch.track_count;
+		if (patch.total_duration !== undefined) playlist.total_duration = patch.total_duration;
+	}
 
 	// The banner polls this answer; the rows read the same one.
 	const requestState = getPlaylistRequestStateQuery(
@@ -231,9 +245,12 @@
 		const removedDuration = prevTracks
 			.filter((t) => selectedIds.has(t.id))
 			.reduce((sum, t) => sum + (t.duration ?? 0), 0);
-		playlist.tracks = playlist.tracks.filter((t) => !selectedIds.has(t.id));
-		playlist.track_count = playlist.tracks.length;
-		playlist.total_duration = Math.max(0, (playlist.total_duration ?? 0) - removedDuration);
+		const nextTracks = playlist.tracks.filter((t) => !selectedIds.has(t.id));
+		updatePlaylist({
+			tracks: nextTracks,
+			track_count: nextTracks.length,
+			total_duration: Math.max(0, (playlist.total_duration ?? 0) - removedDuration)
+		});
 		clearSelection();
 
 		try {
@@ -242,9 +259,11 @@
 			liveMessage = `${count} track${count === 1 ? '' : 's'} removed from playlist`;
 			ontrackchange();
 		} catch (error) {
-			playlist.tracks = prevTracks;
-			playlist.track_count = prevCount;
-			playlist.total_duration = prevDuration;
+			updatePlaylist({
+				tracks: prevTracks,
+				track_count: prevCount,
+				total_duration: prevDuration
+			});
 			toastStore.fromError(error, "Couldn't remove those tracks");
 		} finally {
 			bulkRemoving = false;
@@ -270,18 +289,23 @@
 		const prevTracks = [...playlist.tracks];
 		const prevDuration = playlist.total_duration;
 		removingTrackIds.add(track.id);
-		playlist.tracks = playlist.tracks.filter((t) => t.id !== track.id);
-		playlist.track_count = playlist.tracks.length;
-		playlist.total_duration = Math.max(0, (playlist.total_duration ?? 0) - (track.duration ?? 0));
+		const nextTracks = playlist.tracks.filter((t) => t.id !== track.id);
+		updatePlaylist({
+			tracks: nextTracks,
+			track_count: nextTracks.length,
+			total_duration: Math.max(0, (playlist.total_duration ?? 0) - (track.duration ?? 0))
+		});
 		try {
 			await removeTrackMutation.mutateAsync({ id: playlist.id, trackId: track.id });
 			toastStore.show({ message: `Removed "${track.track_name}"`, type: 'info' });
 			liveMessage = `${track.track_name} removed from playlist`;
 			ontrackchange();
 		} catch (error) {
-			playlist.tracks = prevTracks;
-			playlist.track_count = prevTracks.length;
-			playlist.total_duration = prevDuration;
+			updatePlaylist({
+				tracks: prevTracks,
+				track_count: prevTracks.length,
+				total_duration: prevDuration
+			});
 			toastStore.fromError(error, "Couldn't remove that track");
 		} finally {
 			removingTrackIds.delete(track.id);
@@ -302,11 +326,22 @@
 		return track.available_sources ?? [track.source_type];
 	}
 
+	function patchTrack(trackId: string, patch: Partial<PlaylistTrack>) {
+		if (onplaylistupdate) {
+			updatePlaylist({
+				tracks: playlist.tracks.map((t) => (t.id === trackId ? { ...t, ...patch } : t))
+			});
+			return;
+		}
+		const target = playlist.tracks.find((t) => t.id === trackId);
+		if (target) Object.assign(target, patch);
+	}
+
 	async function handleSourceChange(track: PlaylistTrack, newSourceType: string) {
 		const prevSource = track.source_type;
 		const prevSourceId = track.track_source_id;
 		const prevFormat = track.format;
-		track.source_type = newSourceType;
+		patchTrack(track.id, { source_type: newSourceType });
 		try {
 			const retargeted = await updateTrackMutation.mutateAsync({
 				id: playlist.id,
@@ -314,13 +349,16 @@
 				sourceType: newSourceType
 			});
 			const updated = toPageTrack(retargeted);
-			track.track_source_id = updated.track_source_id;
-			track.source_type = updated.source_type;
-			track.format = updated.format;
-			track.recording_mbid = updated.recording_mbid;
+			const patch: Partial<PlaylistTrack> = {
+				track_source_id: updated.track_source_id,
+				source_type: updated.source_type,
+				format: updated.format,
+				recording_mbid: updated.recording_mbid
+			};
 			if (updated.available_sources) {
-				track.available_sources = updated.available_sources;
+				patch.available_sources = updated.available_sources;
 			}
+			patchTrack(track.id, patch);
 			if (updated.track_source_id) {
 				playerStore.updateQueueItemByPlaylistTrackId(
 					track.id,
@@ -332,9 +370,11 @@
 			}
 			onsourcechange?.();
 		} catch (error) {
-			track.source_type = prevSource;
-			track.track_source_id = prevSourceId;
-			track.format = prevFormat;
+			patchTrack(track.id, {
+				source_type: prevSource,
+				track_source_id: prevSourceId,
+				format: prevFormat
+			});
 			toastStore.fromError(error, "Couldn't switch the source");
 		}
 	}
@@ -371,7 +411,7 @@
 		const newTracks = [...playlist.tracks];
 		newTracks.splice(fromIndex, 1);
 		newTracks.splice(toIndex, 0, track);
-		playlist.tracks = newTracks;
+		updatePlaylist({ tracks: newTracks });
 
 		dragIndex = null;
 		dragOverIndex = null;
@@ -384,7 +424,7 @@
 			});
 			liveMessage = `Track moved to position ${toIndex + 1}`;
 		} catch (error) {
-			playlist.tracks = prevTracks;
+			updatePlaylist({ tracks: prevTracks });
 			toastStore.fromError(error, "Couldn't reorder that track");
 		}
 	}
@@ -416,7 +456,7 @@
 		const newTracks = [...playlist.tracks];
 		newTracks.splice(index, 1);
 		newTracks.splice(newIndex, 0, track);
-		playlist.tracks = newTracks;
+		updatePlaylist({ tracks: newTracks });
 
 		const movedTo = newIndex;
 		tick().then(() => {
@@ -453,7 +493,7 @@
 					newPosition: position
 				});
 			} catch (error) {
-				if (savedTracks) playlist.tracks = savedTracks;
+				if (savedTracks) updatePlaylist({ tracks: savedTracks });
 				toastStore.fromError(error, "Couldn't reorder that track");
 			}
 		}, 400);

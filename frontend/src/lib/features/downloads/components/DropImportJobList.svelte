@@ -7,7 +7,7 @@
 		SkipForward
 	} from 'lucide-svelte';
 	import { untrack } from 'svelte';
-	import { SvelteMap } from 'svelte/reactivity';
+	import { readonlyMap } from '$lib/utils/collections';
 	import HeldEntryCard from '$lib/features/downloads/components/HeldEntryCard.svelte';
 	import { getHeldEntriesQuery } from '$lib/features/downloads/queries/HeldQueries.svelte';
 	import { getDropImportJobsQuery } from '$lib/features/downloads/queries/import.svelte';
@@ -40,7 +40,7 @@
 		() => authStore.isTrusted && reviewIds.length > 0
 	);
 	const entryByItem = $derived.by(() => {
-		const byItem = new SvelteMap<number, HeldEntry>();
+		const byItem = readonlyMap<number, HeldEntry>();
 		for (const entry of heldQuery.data?.entries ?? []) {
 			if (entry.drop_item_id != null) byItem.set(entry.drop_item_id, entry);
 		}

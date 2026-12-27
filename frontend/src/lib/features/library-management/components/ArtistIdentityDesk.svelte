@@ -76,7 +76,7 @@
 	let providerChoice = $state<'detach' | 'retain_survivor'>('retain_survivor');
 	let confirmed = $state(false);
 	let stalePreview = $state(false);
-	let previewResult = $state<ArtistMergePreviewResponse | null>(null);
+	let previewResult = $state.raw<ArtistMergePreviewResponse | null>(null);
 	let previewRequest = $state<{
 		source_artist_ids: string[];
 		surviving_artist_id: string;
@@ -99,29 +99,30 @@
 			groups[0] ??
 			null
 	);
+	const effectiveGroupId = $derived(selectedGroupId ?? selectedSummary?.id ?? null);
 	const detailQuery = getArtistDuplicateGroupQuery(() => selectedSummary?.id ?? null);
 	const detail = $derived(detailQuery.data ?? null);
+	const effectiveSurvivorId = $derived.by(() => {
+		if (!detail) return survivingId;
+		if (survivingId && detail.members.some((member) => member.id === survivingId)) {
+			return survivingId;
+		}
+		return detail.recommended_survivor_id ?? detail.members[0]?.id ?? '';
+	});
 	const chosenSurvivor = $derived(
 		detail?.members.find(
-			(member) => member.id === (previewRequest?.surviving_artist_id ?? survivingId)
+			(member) => member.id === (previewRequest?.surviving_artist_id ?? effectiveSurvivorId)
 		) ?? null
 	);
 	const retiredMembers = $derived(
 		detail?.members.filter(
-			(member) => member.id !== (previewRequest?.surviving_artist_id ?? survivingId)
+			(member) => member.id !== (previewRequest?.surviving_artist_id ?? effectiveSurvivorId)
 		) ?? []
 	);
 	$effect(() => {
 		filterState = appliedFilterState;
 		search = appliedSearch;
 		selectedGroupId = urlSelectedGroupId;
-	});
-
-	$effect(() => {
-		if (!selectedGroupId && selectedSummary) selectedGroupId = selectedSummary.id;
-		if (detail && (!survivingId || !detail.members.some((member) => member.id === survivingId))) {
-			survivingId = detail.recommended_survivor_id ?? detail.members[0]?.id ?? '';
-		}
 	});
 
 	onMount(() => {
@@ -161,7 +162,7 @@
 		const nextSearch = options.useDraftFilters ? search.trim() : appliedSearch.trim();
 		if (nextFilterState) params.set('state', nextFilterState);
 		if (nextSearch) params.set('q', nextSearch);
-		if (!options.clearGroup && selectedGroupId) params.set('group', selectedGroupId);
+		if (!options.clearGroup && effectiveGroupId) params.set('group', effectiveGroupId);
 		void goto(
 			withBasePath(`/library/management/artists${params.size ? `?${params.toString()}` : ''}`),
 			{
@@ -190,10 +191,10 @@
 	}
 
 	function mergeRequest() {
-		if (!detail || !survivingId) return null;
+		if (!detail || !effectiveSurvivorId) return null;
 		return {
 			source_artist_ids: detail.members.map((member) => member.id),
-			surviving_artist_id: survivingId,
+			surviving_artist_id: effectiveSurvivorId,
 			expected_revisions: detail.member_revisions
 		};
 	}
@@ -468,7 +469,9 @@
 														<input
 															type="radio"
 															class="radio radio-sm mt-0.5"
-															bind:group={survivingId}
+															name="artist-merge-survivor"
+															checked={effectiveSurvivorId === member.id}
+															onchange={() => (survivingId = member.id)}
 															value={member.id}
 														/>
 													{/if}
@@ -582,7 +585,7 @@
 										<Button
 											variant="primary"
 											icon={Merge}
-											disabled={!survivingId || previewArtist.isPending}
+											disabled={!effectiveSurvivorId || previewArtist.isPending}
 											onclick={() => void openMerge()}
 										>
 											Preview group merge

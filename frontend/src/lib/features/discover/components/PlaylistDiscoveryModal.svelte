@@ -30,7 +30,7 @@
 	import Modal from '$lib/ui/Modal.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
 	import { untrack } from 'svelte';
-	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+	import { readonlyMap, readonlySet } from '$lib/utils/collections';
 
 	interface Props {
 		open: boolean;
@@ -54,9 +54,9 @@
 
 	let selectedPlaylistId = $state('');
 	let countValue = $state('15');
-	let ignoredIds = $state(new Set<string>());
+	let ignoredIds = $state.raw<ReadonlySet<string>>(readonlySet());
 	let expandedAlbumId = $state<string | null>(null);
-	let expandedTracks = $state<Track[]>([]);
+	let expandedTracks = $state.raw<Track[]>([]);
 	let expandLoading = $state(false);
 	let expandAbortController = $state<AbortController | null>(null);
 
@@ -117,9 +117,9 @@
 	// genre_distribution lists each artist's genres; a chip is a genre, ranked
 	// by how many of the playlist's artists carry it.
 	const topGenres = $derived.by(() => {
-		const counts = new SvelteMap<string, { name: string; count: number }>();
+		const counts = readonlyMap<string, { name: string; count: number }>();
 		for (const genres of Object.values(profile?.genre_distribution ?? {})) {
-			const seen = new SvelteSet<string>();
+			const seen = readonlySet<string>();
 			for (const genre of genres) {
 				const name = genre.trim();
 				const key = name.toLowerCase();
@@ -148,7 +148,7 @@
 
 	function resetState() {
 		if (!isPreselected) selectedPlaylistId = '';
-		ignoredIds = new Set();
+		ignoredIds = readonlySet();
 		expandAbortController?.abort();
 		expandAbortController = null;
 		expandedAlbumId = null;
@@ -157,7 +157,7 @@
 
 	function ignoreAlbum(album: AlbumRef) {
 		const key = album.musicbrainz_id ?? album.title;
-		ignoredIds = new Set([...ignoredIds, key]);
+		ignoredIds = readonlySet([...ignoredIds, key]);
 		if (expandedAlbumId === key) {
 			expandedAlbumId = null;
 			expandedTracks = [];

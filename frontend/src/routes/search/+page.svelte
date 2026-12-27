@@ -51,9 +51,9 @@
 	// MusicBrainz that keeps failing is not asked again and again.
 	const SONGS_RETRIES = 3;
 
-	let enrichment: EnrichmentResponseV3 | null = $state(null);
+	let enrichment: EnrichmentResponseV3 | null = $state.raw(null);
 	let enrichmentSource: EnrichmentSource = $state(null);
-	let enrichmentQuery = $state('');
+	let enrichmentQuery = '';
 
 	let normalizedQuery = $derived(data.query.trim());
 	const searchQuery = getUnifiedSearchV3Query(

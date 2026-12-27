@@ -25,7 +25,7 @@
 	import Card from '$lib/ui/Card.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import Tape from '$lib/ui/Tape.svelte';
-	import { SvelteSet } from 'svelte/reactivity';
+	import { readonlySet } from '$lib/utils/collections';
 
 	interface Props {
 		mix: DailyMix;
@@ -51,7 +51,7 @@
 
 	// four covers of different albums, in the mix's order
 	const covers = $derived.by(() => {
-		const seen = new SvelteSet<string>();
+		const seen = readonlySet<string>();
 		const picked: MixTrack[] = [];
 		for (const track of mix.tracks) {
 			const key = track.album.musicbrainz_id ?? track.album.local_id ?? track.album.title;
@@ -75,7 +75,7 @@
 
 	// the new tracks' albums, once each, for Download all
 	const newAlbums = $derived.by(() => {
-		const seen = new SvelteSet<string>();
+		const seen = readonlySet<string>();
 		return mix.tracks
 			.filter((track) => track.kind === 'new')
 			.map((track) => track.album)

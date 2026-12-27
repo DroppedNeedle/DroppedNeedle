@@ -142,9 +142,6 @@ export const createKeepSpotifyAlbumMutation = () =>
 		]
 	}));
 
-/** Reads one playlist again, after its tracks' sources were healed. */
-export const refreshPlaylist = (id: string) => applyEffects(...detail(id));
-
 /** Drops one playlist's kept source answer, so the next visit asks again. */
 export const forgetPlaylistSources = (id: string) =>
 	applyEffects(playlistSourcesDropped(authStore.user?.id, id));

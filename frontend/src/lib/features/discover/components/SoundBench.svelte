@@ -111,7 +111,7 @@
 	// The seed starts from `initialSeedId` when deep-linked, else the server's pick,
 	// and changes when the user picks another track, clicks Now Playing, or follows a new ?seed= link.
 	let picked = $state<BenchSeed | null>(null);
-	let lastInitialSeedId = $state<string | null>(null);
+	let lastInitialSeedId: string | null = null;
 	$effect(() => {
 		const next = initialSeedId?.trim() || null;
 		if (next !== lastInitialSeedId) {

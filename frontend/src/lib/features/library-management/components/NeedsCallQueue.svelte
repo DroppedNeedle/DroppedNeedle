@@ -1,9 +1,10 @@
 <script lang="ts">
+	import type { Component } from 'svelte';
 	import { ArrowUpRight, RotateCcw, TriangleAlert } from 'lucide-svelte';
 
-	import EditionSheet from '$lib/features/library/components/edition/EditionSheet.svelte';
 	import { getWaitingAlbumsQuery } from '$lib/features/library/queries/EditionQueries.svelte';
 	import type { AlbumView } from '$lib/features/library/queries/types';
+	import { toastStore } from '$lib/stores/toast';
 	import {
 		createHandBackAllLibraryAlbumsMutation,
 		createHandBackLibraryAlbumMutation,
@@ -56,9 +57,33 @@
 	const handBackOne = createHandBackLibraryAlbumMutation();
 	const handBackAll = createHandBackAllLibraryAlbumsMutation();
 
+	type EditionSheetComponent = Component<{
+		open: boolean;
+		copies: AlbumView[];
+		groupMbid: string;
+		backLabel?: string | null;
+	}>;
+	let EditionSheetComp = $state.raw<EditionSheetComponent | null>(null);
 	let editionSheetOpen = $state(false);
-	let resolveCopies = $state<AlbumView[]>([]);
+	let resolveCopies = $state.raw<AlbumView[]>([]);
 	let resolveGroupMbid = $state('');
+
+	$effect(() => {
+		if (!editionSheetOpen || EditionSheetComp) return;
+		let cancelled = false;
+		void import('$lib/features/library/components/edition/EditionSheet.svelte')
+			.then((mod) => {
+				if (!cancelled) EditionSheetComp = mod.default as EditionSheetComponent;
+			})
+			.catch((error: unknown) => {
+				if (cancelled) return;
+				editionSheetOpen = false;
+				toastStore.fromError(error, 'Could not load the edition sheet. Try again.');
+			});
+		return () => {
+			cancelled = true;
+		};
+	});
 	let handingBackAlbumId = $state<string | null>(null);
 	let confirmAllOpen = $state(false);
 	let confirmOneOpen = $state(false);
@@ -409,9 +434,11 @@
 	{@render filesWillChange()}
 </ConfirmDialog>
 
-<EditionSheet
-	bind:open={editionSheetOpen}
-	copies={resolveCopies}
-	groupMbid={resolveGroupMbid}
-	backLabel="Back to Organize"
-/>
+{#if EditionSheetComp}
+	<EditionSheetComp
+		bind:open={editionSheetOpen}
+		copies={resolveCopies}
+		groupMbid={resolveGroupMbid}
+		backLabel="Back to Organize"
+	/>
+{/if}

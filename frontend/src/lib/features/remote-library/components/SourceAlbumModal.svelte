@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { Component } from 'svelte';
 	import {
 		fetchRemoteAlbumInfo,
 		fetchRemoteMix,
@@ -11,9 +12,9 @@
 	import { launchRemotePlayback } from '$lib/features/player/playback/launchRemotePlayback';
 	import ContextMenu from '$lib/ui/ContextMenu.svelte';
 	import type { MenuItem } from '$lib/ui/ContextMenu.svelte';
-	import AddToPlaylistModal from '$lib/features/playlists/components/AddToPlaylistModal.svelte';
+	import { openGlobalPlaylistModal } from '$lib/features/playlists/state/playlistModal.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
-	import MetadataPanel from '$lib/features/remote-library/components/MetadataPanel.svelte';
+	import { toastStore } from '$lib/stores/toast';
 	import Button from '$lib/ui/Button.svelte';
 	import { formatDurationSec } from '$lib/utils/formatting';
 	import Modal from '$lib/ui/Modal.svelte';
@@ -63,7 +64,6 @@
 				: "Couldn't load the track list."
 			: ''
 	);
-	let playlistModalRef = $state<{ open: (tracks: QueueItem[]) => void } | null>(null);
 	let mixLoading = $state(false);
 	let infoOpen = $state(false);
 	let infoNotes = $state('');
@@ -71,6 +71,34 @@
 	let infoMbid = $state('');
 	let infoImageUrl = $state('');
 	let infoLoading = $state(false);
+
+	type MetadataPanelComponent = Component<{
+		open: boolean;
+		title: string;
+		notes?: string;
+		imageUrl?: string;
+		lastfmUrl?: string;
+		musicbrainzId?: string;
+		onclose: () => void;
+	}>;
+	let MetadataPanelComp = $state.raw<MetadataPanelComponent | null>(null);
+
+	$effect(() => {
+		if (!infoOpen || MetadataPanelComp) return;
+		let cancelled = false;
+		void import('$lib/features/remote-library/components/MetadataPanel.svelte')
+			.then((mod) => {
+				if (!cancelled) MetadataPanelComp = mod.default as MetadataPanelComponent;
+			})
+			.catch((error: unknown) => {
+				if (cancelled) return;
+				infoOpen = false;
+				toastStore.fromError(error, 'Could not load album info. Try again.');
+			});
+		return () => {
+			cancelled = true;
+		};
+	});
 
 	let albumName = $derived(album?.title ?? '');
 	let artistName = $derived(album?.artist_name ?? '');
@@ -227,13 +255,13 @@
 	function addAllToPlaylist(): void {
 		const queueItems = buildAlbumQueueItems();
 		if (queueItems.length === 0) return;
-		playlistModalRef?.open(queueItems);
+		openGlobalPlaylistModal(queueItems);
 	}
 
 	function addTrackToPlaylist(index: number): void {
 		const queueItem = buildTrackQueueItem(index);
 		if (!queueItem) return;
-		playlistModalRef?.open([queueItem]);
+		openGlobalPlaylistModal([queueItem]);
 	}
 
 	function getBulkMenuItems(): MenuItem[] {
@@ -450,14 +478,14 @@
 	</Modal>
 {/if}
 
-<AddToPlaylistModal bind:this={playlistModalRef} />
-
-<MetadataPanel
-	bind:open={infoOpen}
-	title={albumName}
-	notes={infoNotes}
-	imageUrl={infoImageUrl}
-	lastfmUrl={infoLastfmUrl}
-	musicbrainzId={infoMbid}
-	onclose={() => (infoOpen = false)}
-/>
+{#if MetadataPanelComp}
+	<MetadataPanelComp
+		bind:open={infoOpen}
+		title={albumName}
+		notes={infoNotes}
+		imageUrl={infoImageUrl}
+		lastfmUrl={infoLastfmUrl}
+		musicbrainzId={infoMbid}
+		onclose={() => (infoOpen = false)}
+	/>
+{/if}

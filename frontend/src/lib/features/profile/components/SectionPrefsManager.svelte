@@ -7,7 +7,7 @@
 -->
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import { SvelteMap } from 'svelte/reactivity';
+	import { readonlyMap } from '$lib/utils/collections';
 	import { ExternalLink } from 'lucide-svelte';
 	import type {
 		SectionPage,
@@ -33,7 +33,7 @@
 
 	// local working copy so toggles apply instantly; server state re-syncs it
 	let sections = $state<SectionPrefItem[]>([]);
-	let loadedFor = $state('');
+	let loadedFor = '';
 	let saveTimer: ReturnType<typeof setTimeout> | null = null;
 	let saving = $state(false);
 	let savedFlash = $state(false);
@@ -52,7 +52,7 @@
 		// group across the WHOLE list (not consecutive runs): a zone appearing twice
 		// would duplicate the {#each} key and crash the page
 		const grouped: { zone: string; items: SectionPrefItem[] }[] = [];
-		const byZone = new SvelteMap<string, { zone: string; items: SectionPrefItem[] }>();
+		const byZone = readonlyMap<string, { zone: string; items: SectionPrefItem[] }>();
 		for (const s of sections) {
 			let group = byZone.get(s.zone);
 			if (!group) {

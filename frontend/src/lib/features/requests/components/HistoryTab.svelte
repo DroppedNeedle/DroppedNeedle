@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { SvelteMap } from 'svelte/reactivity';
+	import { readonlyMap } from '$lib/utils/collections';
 	import { fade } from '$lib/ui/motion';
 	import { Clock } from 'lucide-svelte';
 	import Pagination from '$lib/ui/Pagination.svelte';
@@ -59,7 +59,7 @@
 	// Failed rows that are still being worked on show a chip instead of reading as dead.
 	const wantedQuery = getWantedWatchesQuery(() => active);
 	const wantedStates = $derived.by(() => {
-		const map = new SvelteMap<string, 'retrying' | 'watching'>();
+		const map = readonlyMap<string, 'retrying' | 'watching'>();
 		for (const entry of wantedQuery.data?.retrying ?? []) {
 			map.set(entry.musicbrainz_id.toLowerCase(), 'retrying');
 		}

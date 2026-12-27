@@ -7,7 +7,7 @@
 <script lang="ts">
 	import { ChevronDown, ChevronUp, Clock, Play } from 'lucide-svelte';
 	import { untrack } from 'svelte';
-	import { SvelteSet } from 'svelte/reactivity';
+	import { readonlySet } from '$lib/utils/collections';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import {
 		browserIanaTimeZone,
@@ -116,7 +116,7 @@
 	const browserTz = browserIanaTimeZone();
 
 	const timezoneOptions = $derived.by(() => {
-		const seen = new SvelteSet<string>();
+		const seen = readonlySet<string>();
 		const defaultLabel = clockQuery.data?.timezone
 			? `Server default (${clockQuery.data.timezone})`
 			: 'Server default';

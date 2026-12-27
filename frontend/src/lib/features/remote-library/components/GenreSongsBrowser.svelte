@@ -31,8 +31,8 @@
 
 	let { genres, fetchSongs, buildQueue, multiSelect = false }: Props = $props();
 
-	let selectedGenres = $state<string[]>([]);
-	let songs = $state<BrowseTrack[]>([]);
+	let selectedGenres = $state.raw<string[]>([]);
+	let songs = $state.raw<BrowseTrack[]>([]);
 	let loading = $state(false);
 	let error = $state<string | null>(null);
 	let offset = $state(0);

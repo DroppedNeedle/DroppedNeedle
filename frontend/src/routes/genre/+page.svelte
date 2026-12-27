@@ -31,7 +31,7 @@
 
 	let genreName = $derived(page.url.searchParams.get('name') || '');
 	let loadAlbumPages = $state(false);
-	let albumPagesGenre = $state('');
+	let albumPagesGenre = '';
 	const genreQuery = getGenreDetailQuery(() => genreName);
 	const albumPagesQuery = getGenreAlbumPagesQuery(
 		() => genreName,

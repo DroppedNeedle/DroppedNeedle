@@ -1,6 +1,43 @@
 import { withBasePath } from '$lib/utils/basePath';
 import { isValidMbid } from '$lib/utils/formatting';
 
+const KNOWN_LOCAL_ID_LIMIT = 512;
+const VARIOUS_ARTISTS_ID = '00000000-0000-4000-8000-000000000001';
+const UNKNOWN_ARTIST_ID = '00000000-0000-4000-8000-000000000002';
+const PERMANENT_LOCAL_ARTIST_IDS = new Set([VARIOUS_ARTISTS_ID, UNKNOWN_ARTIST_ID]);
+
+const knownLocalAlbumIds = new Set<string>();
+const knownLocalArtistIds = new Set<string>();
+
+function rememberLocalId(cache: Set<string>, id: string): void {
+	const key = id.trim().toLowerCase();
+	if (!key || cache.has(key)) return;
+	if (cache.size >= KNOWN_LOCAL_ID_LIMIT) {
+		const oldest = cache.values().next().value;
+		if (oldest !== undefined) cache.delete(oldest);
+	}
+	cache.add(key);
+}
+
+export function markKnownLocalAlbumId(id: string): void {
+	rememberLocalId(knownLocalAlbumIds, id);
+}
+
+export function isKnownLocalAlbumId(id: string): boolean {
+	return knownLocalAlbumIds.has(id.trim().toLowerCase());
+}
+
+export function markKnownLocalArtistId(id: string): void {
+	const key = id.trim().toLowerCase();
+	if (!key || PERMANENT_LOCAL_ARTIST_IDS.has(key)) return;
+	rememberLocalId(knownLocalArtistIds, key);
+}
+
+export function isKnownLocalArtistId(id: string): boolean {
+	const key = id.trim().toLowerCase();
+	return PERMANENT_LOCAL_ARTIST_IDS.has(key) || knownLocalArtistIds.has(key);
+}
+
 export function albumHref(id: string): string {
 	return withBasePath(`/album/${encodeURIComponent(id)}`);
 }
@@ -31,16 +68,20 @@ export function libraryAlbumHref(album: {
 	release_group_mbid?: string | null;
 	guess_contradicted: boolean;
 }): string {
-	return albumHref(
-		album.release_group_mbid && !album.guess_contradicted ? album.release_group_mbid : album.id
-	);
+	if (album.release_group_mbid && !album.guess_contradicted) {
+		return albumHref(album.release_group_mbid);
+	}
+	markKnownLocalAlbumId(album.id);
+	return albumHref(album.id);
 }
 
 export function localAlbumHref(id: string): string {
+	markKnownLocalAlbumId(id);
 	return albumHref(id);
 }
 
 export function localArtistHref(id: string): string {
+	markKnownLocalArtistId(id);
 	return artistHref(id);
 }
 

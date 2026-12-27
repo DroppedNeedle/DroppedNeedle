@@ -146,7 +146,7 @@ export const getUserDirectoryV3Query = (getEnabled: Getter<boolean>) =>
 
 // Resolving looks up where each track can play and stores what it heals on the
 // server, so one answer serves repeat visits for the slow tier.
-export const getPlaylistSourcesV3QueryOptions = (userId: PlaylistV3UserId, playlistId: string) =>
+const getPlaylistSourcesV3QueryOptions = (userId: PlaylistV3UserId, playlistId: string) =>
 	queryOptions({
 		queryKey: PlaylistQueryKeyFactory.sources(userId, playlistId),
 		queryFn: async ({ signal }) =>
@@ -160,6 +160,19 @@ export const getPlaylistSourcesV3QueryOptions = (userId: PlaylistV3UserId, playl
 				)
 			).sources,
 		staleTime: STALE_SLOW
+	});
+
+export const getPlaylistSourcesV3Query = (
+	getPlaylistId: Getter<string>,
+	getEnabled: Getter<boolean> = () => true
+) =>
+	createQuery(() => {
+		const playlistId = getPlaylistId();
+		return {
+			...getPlaylistSourcesV3QueryOptions(authStore.user?.id, playlistId),
+			enabled: getEnabled() && Boolean(authStore.user?.id) && Boolean(playlistId),
+			retry: false
+		};
 	});
 
 /** The caller's playlists as they are now, for the add-to-playlist dialog. */

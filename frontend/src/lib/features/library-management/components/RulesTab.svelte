@@ -69,7 +69,8 @@
 	import ActivationSampleSheet from './ActivationSampleSheet.svelte';
 	import LibraryManagementRootPlacement from './LibraryManagementRootPlacement.svelte';
 	import RecycleBinFolderAccept from './RecycleBinFolderAccept.svelte';
-	import RulesCustomizeSheet, { type CustomizeTabId } from './RulesCustomizeSheet.svelte';
+	import type RulesCustomizeSheetType from './RulesCustomizeSheet.svelte';
+	import type { CustomizeTabId } from './RulesCustomizeSheet.svelte';
 	import RulesProfileSharingModal from './RulesProfileSharingModal.svelte';
 	import RulesReceiptPanel from './RulesReceiptPanel.svelte';
 	import { runManagementSettingsSave } from './managementSaveFlow';
@@ -115,16 +116,34 @@
 
 	let selectedProfileId = $state<string>('');
 	let selectedSampleAlbumId = $state<string | null>(null);
-	let liveReceipt = $state<ManagementSampleReceiptResponse | null>(null);
+	let liveReceipt = $state.raw<ManagementSampleReceiptResponse | null>(null);
 
 	let mobileReceiptOpen = $state(false);
 	let customizeOpen = $state(false);
 	let customizeTab = $state<CustomizeTabId>('naming');
+	let RulesCustomizeSheetComp = $state.raw<typeof RulesCustomizeSheetType | null>(null);
 	let presetUpdateModalOpen = $state(false);
 
 	let sampleSheetOpen = $state(false);
-	let sampleSheetSettings = $state<LibraryManagementSettings | null>(null);
-	let sampleSheetRootIds = $state<string[]>([]);
+	let sampleSheetSettings = $state.raw<LibraryManagementSettings | null>(null);
+	let sampleSheetRootIds = $state.raw<string[]>([]);
+
+	$effect(() => {
+		if (!customizeOpen || RulesCustomizeSheetComp) return;
+		let cancelled = false;
+		void import('./RulesCustomizeSheet.svelte')
+			.then((mod) => {
+				if (!cancelled) RulesCustomizeSheetComp = mod.default;
+			})
+			.catch((error: unknown) => {
+				if (cancelled) return;
+				customizeOpen = false;
+				toastStore.fromError(error, 'Could not load the customize sheet. Try again.');
+			});
+		return () => {
+			cancelled = true;
+		};
+	});
 
 	let shareTarget = $state<LibraryManagementProfile | null>(null);
 	let importOpen = $state(false);
@@ -137,15 +156,6 @@
 	let renameProfileDesc = $state('');
 	let deleteConfirmOpen = $state(false);
 
-	$effect(() => {
-		const draft = settings.draft;
-		if (!draft) return;
-		const exists = draft.profiles.some((profile) => profile.id === selectedProfileId);
-		if (!exists) {
-			selectedProfileId = draft.default_profile_id || draft.profiles[0]?.id || '';
-		}
-	});
-
 	const activeProfile = $derived.by((): LibraryManagementProfile | null => {
 		const draft = settings.draft;
 		if (!draft) return null;
@@ -156,6 +166,7 @@
 			null
 		);
 	});
+	const effectiveProfileId = $derived(activeProfile?.id ?? '');
 
 	const presetMatch = $derived(
 		activeProfile ? describePresetMatch(activeProfile, settings.draft?.naming_scripts ?? []) : null
@@ -1253,7 +1264,12 @@
 													? `${profile.name} (Default)`
 													: profile.name
 										}))}
-										bind:value={selectedProfileId}
+										bind:value={
+											() => effectiveProfileId,
+											(next) => {
+												selectedProfileId = next;
+											}
+										}
 									/>
 								{:else}
 									<span class="text-sm font-semibold text-title">{activeProfile.name}</span>
@@ -1664,7 +1680,7 @@
 								namingScripts={draft.naming_scripts}
 								taggingScripts={draft.tagging_scripts}
 								bind:selectedAlbumId={selectedSampleAlbumId}
-								bind:receipt={liveReceipt}
+								onreceipt={(next) => (liveReceipt = next)}
 								highlightGroup={hoverGroup}
 								sticky
 								pinnedMaxHeight="max-h-[calc(100dvh-6rem)]"
@@ -1813,7 +1829,7 @@
 								namingScripts={draft.naming_scripts}
 								taggingScripts={draft.tagging_scripts}
 								bind:selectedAlbumId={selectedSampleAlbumId}
-								bind:receipt={liveReceipt}
+								onreceipt={(next) => (liveReceipt = next)}
 								hideEyebrow
 							/>
 						{/if}
@@ -1825,15 +1841,17 @@
 					{/snippet}
 				</Modal>
 
-				<RulesCustomizeSheet
-					bind:open={customizeOpen}
-					initialTab={customizeTab}
-					profile={activeProfile}
-					namingScripts={draft.naming_scripts}
-					taggingScripts={draft.tagging_scripts}
-					{managedFields}
-					onapply={applyCustomizedProfile}
-				/>
+				{#if RulesCustomizeSheetComp}
+					<RulesCustomizeSheetComp
+						bind:open={customizeOpen}
+						initialTab={customizeTab}
+						profile={activeProfile}
+						namingScripts={draft.naming_scripts}
+						taggingScripts={draft.tagging_scripts}
+						{managedFields}
+						onapply={applyCustomizedProfile}
+					/>
+				{/if}
 
 				{#if serverPresetProfile}
 					<Modal

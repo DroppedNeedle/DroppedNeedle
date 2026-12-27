@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { Check, CircleAlert, RotateCcw, Trash2, X } from 'lucide-svelte';
-	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+	import { SvelteSet } from 'svelte/reactivity';
+	import { readonlyMap } from '$lib/utils/collections';
 	import {
 		createBulkHeldMutation,
 		createRecheckAllHeldMutation
@@ -38,7 +39,7 @@
 	const ALL = 'all';
 	let reason = $state<string>(ALL);
 	const reasons = $derived.by(() => {
-		const counts = new SvelteMap<string, { text: string; count: number }>();
+		const counts = readonlyMap<string, { text: string; count: number }>();
 		for (const entry of entries) {
 			for (const file of new Map(entry.files.map((f) => [f.reason, f])).values()) {
 				const row = counts.get(file.reason) ?? { text: file.reason_text, count: 0 };

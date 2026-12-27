@@ -9,7 +9,7 @@
 <script lang="ts">
 	import { Crosshair, Minus, Plus, RotateCcw } from 'lucide-svelte';
 	import { onMount, untrack } from 'svelte';
-	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+	import { readonlyMap, readonlySet } from '$lib/utils/collections';
 	import {
 		CURATED_SOUND_TAG_BITS,
 		isCuratedSoundTag
@@ -55,6 +55,7 @@
 
 	interface Props {
 		map: SoundMapResponse;
+		albumIndexById?: ReadonlyMap<string, number>;
 		mode: MapInteractionMode;
 		selectedAlbumId: string | null;
 		spotlightTags: readonly CuratedSoundTag[];
@@ -75,6 +76,7 @@
 
 	let {
 		map,
+		albumIndexById: passedAlbumIndexById,
 		mode,
 		selectedAlbumId,
 		spotlightTags,
@@ -133,7 +135,8 @@
 	let pinchStartZoom = 1;
 	let hoveredIndex = $state<number | null>(null);
 	let pinPreviewPoint = $state<{ x: number; y: number } | null>(null);
-	let lassoPath = $state<{ x: number; y: number }[]>([]);
+	// Plain array: scheduleDraw() drives canvas repaints with zero proxy or copy churn.
+	let lassoPath: { x: number; y: number }[] = [];
 	let statusText = $state('');
 
 	const sleeveCache = createSleeveCache(() => scheduleDraw(), 48);
@@ -141,7 +144,8 @@
 	const viewport = $derived<MapViewport>({ width, height, zoom, panX, panY });
 
 	const albumIndexById = $derived.by(() => {
-		const idx = new SvelteMap<string, number>();
+		if (passedAlbumIndexById) return passedAlbumIndexById;
+		const idx = readonlyMap<string, number>();
 		for (let i = 0; i < map.album_ids.length; i++) {
 			idx.set(map.album_ids[i], i);
 		}
@@ -168,14 +172,21 @@
 		const queue = playerStore.queue;
 		const curIdx = playerStore.currentIndex;
 		if (curIdx < 0 || curIdx >= queue.length) return null;
-		const order =
-			playerStore.shuffleEnabled && playerStore.shuffleOrder.length === queue.length
-				? playerStore.shuffleOrder
-				: queue.map((_, i) => i);
-		const curPos = order.indexOf(curIdx);
-		if (curPos < 0) return null;
-		for (let pos = curPos + 1; pos < order.length; pos++) {
-			const entry = queue[order[pos]];
+		if (playerStore.shuffleEnabled && playerStore.shuffleOrder.length === queue.length) {
+			const order = playerStore.shuffleOrder;
+			const curPos = order.indexOf(curIdx);
+			if (curPos < 0) return null;
+			for (let pos = curPos + 1; pos < order.length; pos++) {
+				const entry = queue[order[pos]];
+				const albumId = entry?.localAlbumId || entry?.albumId;
+				if (!albumId) continue;
+				const hit = albumIndexById.get(albumId);
+				if (hit !== undefined && hit !== nowPlayingIndex) return hit;
+			}
+			return null;
+		}
+		for (let i = curIdx + 1; i < queue.length; i++) {
+			const entry = queue[i];
 			const albumId = entry?.localAlbumId || entry?.albumId;
 			if (!albumId) continue;
 			const hit = albumIndexById.get(albumId);
@@ -202,7 +213,7 @@
 
 	// Up to 12 visible albums near viewport center eligible for deep-zoom sleeves (>= 2.6x).
 	const visibleSleeveIds = $derived.by<ReadonlySet<string>>(() => {
-		const out = new SvelteSet<string>();
+		const out = readonlySet<string>();
 		const vp = viewport;
 		if (vp.zoom < MAP_SLEEVE_ZOOM_THRESHOLD || map.album_ids.length === 0) return out;
 		const cx = vp.width / 2;
@@ -561,7 +572,6 @@
 		void nextQueuedIndex;
 		void hoveredIndex;
 		void pinPreviewPoint;
-		void lassoPath;
 		scheduleDraw();
 	});
 
@@ -598,7 +608,10 @@
 			pinchStartDist = Math.hypot(b.x - a.x, b.y - a.y);
 			pinchStartZoom = zoom;
 			dragging = false;
-			lassoPath = [];
+			if (lassoPath.length > 0) {
+				lassoPath = [];
+				scheduleDraw();
+			}
 			return;
 		}
 
@@ -610,6 +623,7 @@
 		lastPointerY = pt.y;
 		if (mode === 'lasso') {
 			lassoPath = [pt];
+			scheduleDraw();
 		}
 	}
 
@@ -639,7 +653,8 @@
 			if (mode === 'lasso') {
 				const prev = lassoPath.at(-1);
 				if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) > 5) {
-					lassoPath = [...lassoPath, pt];
+					lassoPath.push(pt);
+					scheduleDraw();
 				}
 			} else if (mode === 'pan') {
 				const clamped = clampViewportPan(
@@ -681,6 +696,7 @@
 		if (mode === 'lasso') {
 			const poly = lassoPath;
 			lassoPath = [];
+			scheduleDraw();
 			if (poly.length >= 3) {
 				const selectedIds: string[] = [];
 				let totalTracks = 0;
@@ -738,7 +754,10 @@
 	function handlePointerCancel(event: PointerEvent) {
 		removePointer(event.pointerId);
 		dragging = false;
-		lassoPath = [];
+		if (lassoPath.length > 0) {
+			lassoPath = [];
+			scheduleDraw();
+		}
 	}
 
 	function handlePointerLeave() {

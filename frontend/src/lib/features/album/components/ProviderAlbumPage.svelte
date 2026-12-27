@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { mayPlay } from '$lib/features/library/state/place';
 	import { tick, untrack } from 'svelte';
-	import { SvelteSet } from 'svelte/reactivity';
+	import { readonlySet } from '$lib/utils/collections';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { GitMerge } from 'lucide-svelte';
@@ -18,7 +18,6 @@
 	import EmptyCopyNote from './EmptyCopyNote.svelte';
 	import ForgetAlbumModal from './ForgetAlbumModal.svelte';
 	import RemoveTrackFileDialog from './RemoveTrackFileDialog.svelte';
-	import AddToPlaylistModal from '$lib/features/playlists/components/AddToPlaylistModal.svelte';
 	import TrackCopiesDialog from './TrackCopiesDialog.svelte';
 	import { ApiError } from '$lib/api/errors';
 	import { createAlbumPageState } from '../state/albumPageState.svelte';
@@ -325,7 +324,7 @@
 	});
 
 	const knownAlbumTags = $derived.by(() => {
-		const seen = new SvelteSet<string>();
+		const seen = readonlySet<string>();
 		const unique: string[] = [];
 		for (const tag of albumState.albumAbout?.tags ?? []) {
 			const key = tag.toLowerCase();
@@ -677,7 +676,6 @@
 							getTrackContextMenuItems={trackMenuItems}
 						/>
 					</PaperPanel>
-					<AddToPlaylistModal bind:this={albumState.playlistModalRef} />
 				{:else if albumState.tracksError}
 					<div class="alert alert-warning">
 						<span>Couldn't load the track list.</span>

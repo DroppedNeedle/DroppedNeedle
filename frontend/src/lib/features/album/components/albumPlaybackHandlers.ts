@@ -21,6 +21,7 @@ import { isValidMbid } from '$lib/utils/formatting';
 import { launchRemotePlayback } from '$lib/features/player/playback/launchRemotePlayback';
 import { launchLocalPlayback } from '$lib/features/player/playback/launchLocalPlayback';
 import { queueMenuItems } from '$lib/features/player/state/queueMenu';
+import { openGlobalPlaylistModal } from '$lib/features/playlists/state/playlistModal.svelte';
 import type { MenuItem } from '$lib/ui/ContextMenu.svelte';
 import { ListMusic, Download, Layers, Link, Radio, Trash2 } from 'lucide-svelte';
 import { startRadio } from '$lib/features/player/playback/launchRadio';
@@ -183,7 +184,6 @@ export function getTrackContextMenuItems(
 	resolvedJellyfin: RemoteTrack | null,
 	resolvedNavidrome: RemoteTrack | null,
 	resolvedPlex: RemoteTrack | null,
-	playlistModalRef: { open: (tracks: QueueItem[]) => void } | null,
 	showDownload: boolean = true,
 	onRemoveLocalFile?: (fileId: string) => void,
 	onShare?: () => void,
@@ -208,7 +208,7 @@ export function getTrackContextMenuItems(
 			label: 'Add to Playlist',
 			icon: ListMusic,
 			onclick: () => {
-				if (queueItem) playlistModalRef?.open([queueItem]);
+				if (queueItem) openGlobalPlaylistModal([queueItem]);
 			},
 			disabled: !hasSource
 		}
@@ -330,8 +330,7 @@ export function buildSourceCallbacks<
 		navidrome: () => RemoteTrack[];
 		plex: () => RemoteTrack[];
 	},
-	canonicalTracksGetter: () => Track[],
-	playlistModalRefGetter: () => { open: (tracks: QueueItem[]) => void } | null
+	canonicalTracksGetter: () => Track[]
 ): SourceCallbacks {
 	function queueItems(): QueueItem[] {
 		const a = albumGetter();
@@ -358,7 +357,7 @@ export function buildSourceCallbacks<
 		queueItems,
 		onAddAllToPlaylist: () => {
 			const items = queueItems();
-			if (items.length > 0) playlistModalRefGetter()?.open(items);
+			if (items.length > 0) openGlobalPlaylistModal(items);
 		}
 	};
 }

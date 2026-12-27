@@ -70,10 +70,8 @@
 		isTrackIdCorrected,
 		notesByFile
 	} from './albumEdition';
-	import AddToPlaylistModal from '$lib/features/playlists/components/AddToPlaylistModal.svelte';
 	import TrackCopiesDialog from './TrackCopiesDialog.svelte';
 	import { getTrackContextMenuItems } from './albumPlaybackHandlers';
-	import type { QueueItem } from '$lib/features/player/playback/types';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { toastStore } from '$lib/stores/toast';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
@@ -166,7 +164,6 @@
 		playerStore.playQueue(withPlayedFrom(queue, { kind: 'album', id: albumId }), 0, shuffle);
 	}
 
-	let playlistModal = $state<{ open: (tracks: QueueItem[]) => void } | null>(null);
 	const shareLink = createShareLink();
 
 	let tagEditorTrack = $state<TrackView | null>(null);
@@ -214,7 +211,6 @@
 			null,
 			null,
 			null,
-			playlistModal,
 			downloadAllowed,
 			undefined,
 			shareLink.can ? () => void shareLink.share('track', track.id) : undefined,
@@ -653,7 +649,6 @@
 				onclose={() => (forgetDialogOpen = false)}
 			/>
 		{/if}
-		<AddToPlaylistModal bind:this={playlistModal} />
 		<ShareLinkModal link={shareLink} />
 		{#if copiesTrackId}
 			<TrackCopiesDialog trackId={copiesTrackId} onclose={() => (copiesTrackId = '')} />

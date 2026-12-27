@@ -1,7 +1,7 @@
 <script lang="ts">
+	import type { Component } from 'svelte';
 	import { ChevronDown, Filter, Search, TriangleAlert } from 'lucide-svelte';
 
-	import EditionSheet from '$lib/features/library/components/edition/EditionSheet.svelte';
 	import type { AlbumView } from '$lib/features/library/queries/types';
 	import { ApiError } from '$lib/api/errors';
 	import { getLibraryActivityQuery } from '$lib/features/library-management/queries/LibraryActivityQueries.svelte';
@@ -85,9 +85,9 @@
 	let worthOpen = $state(true);
 	let routineOpen = $state(false);
 	let expandedBundle = $state<number | null>(null);
-	let excludedOrdinals = $state<number[]>([]);
+	let excludedOrdinals = $state.raw<number[]>([]);
 	let masterUnchecked = $state(false);
-	let explicitlyIncluded = $state<number[]>([]);
+	let explicitlyIncluded = $state.raw<number[]>([]);
 	let replanningAlbumId = $state<string | null>(null);
 
 	let selectedTrack = $state<{ albumTitle: string; item: LibraryManagementPlanItem } | null>(null);
@@ -95,9 +95,35 @@
 
 	let applyConfirmOpen = $state(false);
 
+	type EditionSheetComponent = Component<{
+		open: boolean;
+		copies: AlbumView[];
+		groupMbid: string;
+		backLabel?: string | null;
+		onsettled?: () => void;
+		onUseLocalTags?: () => Promise<void>;
+	}>;
+	let EditionSheetComp = $state.raw<EditionSheetComponent | null>(null);
 	let editionSheetOpen = $state(false);
 	let resolveAlbum = $state<LibraryManagementPlanAlbum | null>(null);
-	let resolveCopies = $state<AlbumView[]>([]);
+	let resolveCopies = $state.raw<AlbumView[]>([]);
+
+	$effect(() => {
+		if (!editionSheetOpen || EditionSheetComp) return;
+		let cancelled = false;
+		void import('$lib/features/library/components/edition/EditionSheet.svelte')
+			.then((mod) => {
+				if (!cancelled) EditionSheetComp = mod.default as EditionSheetComponent;
+			})
+			.catch((error: unknown) => {
+				if (cancelled) return;
+				editionSheetOpen = false;
+				toastStore.fromError(error, 'Could not load the edition sheet. Try again.');
+			});
+		return () => {
+			cancelled = true;
+		};
+	});
 
 	$effect(() => {
 		void jobId;
@@ -222,7 +248,7 @@
 	});
 
 	// A finished plan opens on its first tab that holds albums.
-	let openedOn = $state<string | null>(null);
+	let openedOn: string | null = null;
 	$effect(() => {
 		if (!preview?.ready_for_confirmation || openedOn === jobId) return;
 		openedOn = jobId;
@@ -974,11 +1000,13 @@
 	onconfirm={runApply}
 />
 
-<EditionSheet
-	bind:open={editionSheetOpen}
-	copies={resolveCopies}
-	groupMbid=""
-	backLabel="Back to preview"
-	onsettled={() => void handleEditionSettled()}
-	onUseLocalTags={handleUseLocalTagsFromSheet}
-/>
+{#if EditionSheetComp}
+	<EditionSheetComp
+		bind:open={editionSheetOpen}
+		copies={resolveCopies}
+		groupMbid=""
+		backLabel="Back to preview"
+		onsettled={() => void handleEditionSettled()}
+		onUseLocalTags={handleUseLocalTagsFromSheet}
+	/>
+{/if}

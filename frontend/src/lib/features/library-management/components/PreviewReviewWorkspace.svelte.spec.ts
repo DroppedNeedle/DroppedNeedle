@@ -768,4 +768,61 @@ describe('PreviewReviewWorkspace', () => {
 		await expect.element(page.getByRole('tab', { name: /Ready/ })).toBeVisible();
 		await expect.element(page.getByText(line)).not.toBeInTheDocument();
 	});
+
+	it('resets showAllTracks when an album row is collapsed externally by opening another album', async () => {
+		const sixTrackAlbum = {
+			...worthAlbum,
+			bundle_ordinal: 1,
+			local_album_id: 'album-six',
+			title: 'Kid A',
+			items: Array.from({ length: 6 }, (_, i) => ({
+				...worthAlbum.items[0],
+				ordinal: i,
+				item_id: `item-six-${i}`,
+				local_track_id: `track-six-${i}`,
+				source_relative_path: `Radiohead - Kid A/0${i + 1}.flac`,
+				destination_relative_path: `Radiohead/Kid A (2000)/0${i + 1}.flac`
+			}))
+		};
+		const otherAlbum = {
+			...worthAlbum,
+			bundle_ordinal: 2,
+			local_album_id: 'album-other',
+			title: 'Amnesiac',
+			items: [
+				{
+					...worthAlbum.items[0],
+					ordinal: 0,
+					item_id: 'item-other-0',
+					local_album_id: 'album-other',
+					source_relative_path: 'Radiohead/Amnesiac/01.flac',
+					destination_relative_path: 'Radiohead/Amnesiac/01.flac'
+				}
+			]
+		};
+		serve({
+			'GET /api/v3/library/management/previews/{job_id}/albums': {
+				items: [sixTrackAlbum, otherAlbum] as unknown as PlanAlbum[],
+				total: 2,
+				next_cursor: null
+			}
+		});
+
+		await renderWithQuery(PreviewReviewWorkspace, { jobId: 'prev-1' });
+		await page.getByRole('button', { name: 'Toggle Kid A tracks' }).click();
+		await page.getByRole('button', { name: 'Showing 4 of 6 tracks (Show all 6)' }).click();
+		await expect.element(page.getByRole('button', { name: 'Show fewer tracks' })).toBeVisible();
+
+		// Expanding Amnesiac collapses Kid A externally.
+		await page.getByRole('button', { name: 'Toggle Amnesiac tracks' }).click();
+		await expect
+			.element(page.getByRole('button', { name: 'Show fewer tracks' }))
+			.not.toBeInTheDocument();
+
+		// Re-expanding Kid A starts collapsed at 4 tracks again.
+		await page.getByRole('button', { name: 'Toggle Kid A tracks' }).click();
+		await expect
+			.element(page.getByRole('button', { name: 'Showing 4 of 6 tracks (Show all 6)' }))
+			.toBeVisible();
+	});
 });

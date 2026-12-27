@@ -1,3 +1,4 @@
+import { tick } from 'svelte';
 import { page, userEvent } from 'vitest/browser';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -419,5 +420,43 @@ describe('SoundHub', () => {
 		expect(testPage.url.searchParams.get('tab')).toBeNull();
 		await expect.poll(() => seenMapViews.includes('server')).toBe(true);
 		await expect.element(page.getByRole('application', { name: /2D Sound Map/i })).toBeVisible();
+	});
+
+	it('renders a stable retry state without looping when a tab chunk fails and recovers on retry', async () => {
+		signInAs('user');
+		fakeApi({
+			'GET /api/v3/sound/status': READY_STATUS,
+			'GET /api/v3/sound/clock': CLOCK_DATA,
+			'GET /api/v3/me/scrobble-preferences': {
+				scrobble_to_lastfm: false,
+				scrobble_to_listenbrainz: false,
+				navidrome_handles_external_scrobbles: true,
+				auto_request_personal_mix: false,
+				now_playing_visibility: 'full',
+				year_review_include_listens: false,
+				timezone: 'Europe/London'
+			}
+		});
+
+		let attempts = 0;
+		const loadClock = vi.fn(() => {
+			attempts += 1;
+			if (attempts === 1) return Promise.reject(new Error('Chunk load failed'));
+			return import('./SoundClockTab.svelte');
+		});
+
+		testPage.url = new URL('http://localhost/sound?tab=clock');
+		await renderWithQuery(SoundHub, { tabLoaders: { clock: loadClock } });
+
+		await expect.element(page.getByText("Couldn't load this tab.")).toBeVisible();
+		await tick();
+		await new Promise<void>((resolve) =>
+			requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+		);
+		expect(loadClock).toHaveBeenCalledTimes(1);
+
+		await page.getByRole('button', { name: 'Try again' }).click();
+		await expect.element(page.getByText('Evening Mix')).toBeVisible();
+		expect(loadClock).toHaveBeenCalledTimes(2);
 	});
 });

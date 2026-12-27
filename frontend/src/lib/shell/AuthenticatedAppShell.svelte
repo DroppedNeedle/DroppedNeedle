@@ -196,9 +196,13 @@
 	onMount(() => {
 		if (deckA && deckB) {
 			setAudioDecks([deckA, deckB]);
-			void import('$lib/features/player/state/eq.svelte').then(({ eqStore }) => {
-				if (mounted) eqStore.replayToEngine();
-			});
+			void import('$lib/features/player/state/eq.svelte')
+				.then(({ eqStore }) => {
+					if (mounted) eqStore.replayToEngine();
+				})
+				.catch((error: unknown) => {
+					console.warn('Could not load equalizer state', error);
+				});
 		}
 		if (previewDeck) {
 			setPreviewDeck(previewDeck);
@@ -359,9 +363,13 @@
 	$effect(() => {
 		if (!syncStatus.showIndicator || CacheSyncIndicator) return;
 		let cancelled = false;
-		void import('$lib/shell/CacheSyncIndicator.svelte').then((mod) => {
-			if (!cancelled) CacheSyncIndicator = mod.default;
-		});
+		void import('$lib/shell/CacheSyncIndicator.svelte')
+			.then((mod) => {
+				if (!cancelled) CacheSyncIndicator = mod.default;
+			})
+			.catch((error: unknown) => {
+				if (!cancelled) console.warn('Could not load CacheSyncIndicator', error);
+			});
 		return () => {
 			cancelled = true;
 		};
@@ -370,9 +378,13 @@
 	$effect(() => {
 		if (!batchDownloadStore.hasActive || BatchDownloadIndicator) return;
 		let cancelled = false;
-		void import('$lib/shell/BatchDownloadIndicator.svelte').then((mod) => {
-			if (!cancelled) BatchDownloadIndicator = mod.default;
-		});
+		void import('$lib/shell/BatchDownloadIndicator.svelte')
+			.then((mod) => {
+				if (!cancelled) BatchDownloadIndicator = mod.default;
+			})
+			.catch((error: unknown) => {
+				if (!cancelled) console.warn('Could not load BatchDownloadIndicator', error);
+			});
 		return () => {
 			cancelled = true;
 		};
@@ -390,11 +402,13 @@
 		}
 		if (stopLockScreen) return;
 		let cancelled = false;
-		void import('$lib/shell/lockScreen').then(({ startLockScreen }) => {
-			if (!cancelled && !stopLockScreen) {
-				stopLockScreen = startLockScreen(playerStore);
-			}
-		});
+		void import('$lib/shell/lockScreen')
+			.then(({ startLockScreen }) => {
+				if (!cancelled && !stopLockScreen) {
+					stopLockScreen = startLockScreen(playerStore);
+				}
+			})
+			.catch(() => undefined);
 		return () => {
 			cancelled = true;
 		};
@@ -428,19 +442,29 @@
 				const cancelIdle = deferInit(() => {
 					if (cancelled || authStore.user?.id !== sessionUserId) return;
 					// A host's player shows the Jam instead. Their own queue waits for its end.
-					void readHosting(JAM_WAIT_MS).then((hosting) => {
-						if (cancelled || hosting || authStore.user?.id !== sessionUserId) return;
-						void import('$lib/features/player/state/restoreSession').then(({ restoreOwnQueue }) => {
+					void readHosting(JAM_WAIT_MS)
+						.then((hosting) => {
+							if (cancelled || hosting || authStore.user?.id !== sessionUserId) return;
+							void import('$lib/features/player/state/restoreSession')
+								.then(({ restoreOwnQueue }) => {
+									if (!cancelled && authStore.user?.id === sessionUserId) {
+										void restoreOwnQueue(true);
+									}
+								})
+								.catch((error: unknown) => {
+									if (!cancelled) console.warn('Could not load restoreSession', error);
+								});
+						})
+						.catch(() => undefined);
+					void import('$lib/features/player/state/scrobble.svelte')
+						.then(({ scrobbleManager }) => {
 							if (!cancelled && authStore.user?.id === sessionUserId) {
-								void restoreOwnQueue(true);
+								void scrobbleManager.init();
 							}
+						})
+						.catch((error: unknown) => {
+							if (!cancelled) console.warn('Could not load scrobbleManager', error);
 						});
-					});
-					void import('$lib/features/player/state/scrobble.svelte').then(({ scrobbleManager }) => {
-						if (!cancelled && authStore.user?.id === sessionUserId) {
-							void scrobbleManager.init();
-						}
-					});
 					syncStatus.connect();
 				});
 				return () => {

@@ -189,19 +189,13 @@
 	const at = $derived(breakpointOf(view.width, view.phone));
 	const fullProof = $derived(!view.phone && view.width === 'full');
 	const editingCodeBlock = $derived.by(() => {
-		if (!editingCodeBlockId) return null;
+		if (!editingCodeBlockId || lifecycle.stage !== 'live') return null;
 		const found = blockById(draft.definition, editingCodeBlockId);
 		return found?.kind === 'custom' ? found : null;
 	});
 	const effectivePlaceBlocked = $derived(
 		hasCustomCode(draft.definition) ? codePlaceBlocked || placeBlocked : placeBlocked
 	);
-
-	$effect(() => {
-		if (editingCodeBlockId && (!editingCodeBlock || lifecycle.stage !== 'live')) {
-			editingCodeBlockId = null;
-		}
-	});
 
 	onDestroy(() => {
 		if (!lifecycle.editing) cardConsole.clearPrefix(lifecycle.draftId);
