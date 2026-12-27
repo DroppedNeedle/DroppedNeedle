@@ -3,10 +3,12 @@
 	import '$lib/shell/release-notes.css';
 	import { goto } from '$app/navigation';
 	import { dismissWhatsNew } from '$lib/stores/version.svelte';
+	import { authStore } from '$lib/stores/authStore.svelte';
 	import SafeHtml from '$lib/ui/SafeHtml.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
-	import { Sparkles, ExternalLink } from 'lucide-svelte';
+	import { outsideLink } from '$lib/ui/outsideLink';
+	import { Newspaper, ExternalLink } from 'lucide-svelte';
 	import type { GitHubRelease } from '$lib/shell/version.svelte';
 
 	interface Props {
@@ -25,6 +27,7 @@
 			r.body && r.body.trim() ? [{ tag: r.tag_name, name: r.name ?? null, body: r.body }] : []
 		)
 	);
+	const latestReleaseHref = $derived(outsideLink(releases[0]?.html_url));
 
 	// However it closes, this release has been seen.
 	function dismiss() {
@@ -46,7 +49,7 @@
 	bind:open
 	title="What's New"
 	description={currentVersion ?? undefined}
-	icon={Sparkles}
+	icon={Newspaper}
 	size="lg"
 	closeButton
 	onclose={dismiss}
@@ -68,22 +71,37 @@
 	{/if}
 
 	{#snippet actions()}
-		<Button
-			variant="ghost"
-			size="sm"
-			icon={ExternalLink}
-			iconPosition="end"
-			onclick={handleViewChangelog}
-		>
-			View full changelog
-		</Button>
-		<Button variant="accent" size="sm" onclick={close}>Got it</Button>
+		{#if authStore.isAdmin}
+			<Button
+				variant="ghost"
+				size="sm"
+				icon={ExternalLink}
+				iconPosition="end"
+				onclick={handleViewChangelog}
+			>
+				View full changelog
+			</Button>
+		{:else if latestReleaseHref}
+			<Button
+				variant="ghost"
+				size="sm"
+				icon={ExternalLink}
+				iconPosition="end"
+				href={latestReleaseHref}
+				target="_blank"
+				rel="noopener noreferrer"
+				onclick={close}
+			>
+				View release notes
+			</Button>
+		{/if}
+		<Button variant="primary" size="sm" onclick={close}>Got it</Button>
 	{/snippet}
 </Modal>
 
 <style>
 	.whats-new-content {
 		scrollbar-width: thin;
-		scrollbar-color: oklch(from var(--color-accent) l c h / 0.15) transparent;
+		scrollbar-color: var(--dn-edge) transparent;
 	}
 </style>

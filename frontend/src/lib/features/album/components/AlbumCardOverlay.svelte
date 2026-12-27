@@ -112,9 +112,7 @@
 			}
 		}}
 	>
-		<div class="rounded-full bg-black/50 backdrop-blur-sm">
-			<ContextMenu items={getMenuItems()} position="end" size="xs" />
-		</div>
+		<ContextMenu items={getMenuItems()} position="end" size="xs" triggerVariant="neutral" />
 	</div>
 
 	<div

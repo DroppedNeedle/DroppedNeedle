@@ -133,6 +133,32 @@
 		return withBasePath(`/album/${encodeURIComponent(entry.check_album_id)}?${query}`);
 	});
 
+	type PrimaryAction = 'check' | 'import' | 'retry' | 'match' | null;
+	const primaryAction = $derived<PrimaryAction>(
+		checkHref
+			? 'check'
+			: importIds.length > 0
+				? 'import'
+				: retryIds.length > 0
+					? 'retry'
+					: canMatch
+						? 'match'
+						: null
+	);
+	const singleFileHasPrimary = $derived.by(() => {
+		if (!single || !files[0]) return false;
+		const f = files[0];
+		const hasRecording = Boolean(f.recording_mbid ?? entry.recording_mbid);
+		return f.actions.some(
+			(action) =>
+				action === 'import' ||
+				action === 'retry' ||
+				action === 'use_this_version' ||
+				action === 'use_this_file' ||
+				(action === 'get_from_album' && hasRecording)
+		);
+	});
+
 	const expiry = $derived(keptUntil(entry.expires_at));
 	const retrying = $derived(
 		entry.files.some((file) => file.actions.includes('retry'))
@@ -236,7 +262,12 @@
 				<div class="mt-3 border-t border-base-content/8 pt-3">
 					<HeldFileRow {entry} file={files[0]}>
 						{#if checkHref}
-							<Button variant="primary" size="xs" icon={Disc3} href={checkHref}>
+							<Button
+								variant={singleFileHasPrimary ? 'outline' : 'primary'}
+								size="xs"
+								icon={Disc3}
+								href={checkHref}
+							>
 								Check this album
 							</Button>
 						{/if}
@@ -269,13 +300,18 @@
 
 				<div class="mt-3 flex flex-wrap items-center gap-2">
 					{#if checkHref}
-						<Button variant="primary" size="sm" icon={Disc3} href={checkHref}>
+						<Button
+							variant={primaryAction === 'check' ? 'primary' : 'outline'}
+							size="sm"
+							icon={Disc3}
+							href={checkHref}
+						>
 							Check this album
 						</Button>
 					{/if}
 					{#if importIds.length > 0}
 						<Button
-							variant="primary"
+							variant={primaryAction === 'import' ? 'primary' : 'outline'}
 							size="sm"
 							icon={Check}
 							onclick={() => importMut.mutate(forFiles(importIds))}
@@ -286,7 +322,7 @@
 					{/if}
 					{#if retryIds.length > 0}
 						<Button
-							variant="primary"
+							variant={primaryAction === 'retry' ? 'primary' : 'outline'}
 							size="sm"
 							icon={RotateCcw}
 							onclick={() => importMut.mutate(forFiles(retryIds))}
@@ -300,7 +336,7 @@
 					{/if}
 					{#if canMatch}
 						<Button
-							variant={importIds.length === 0 && retryIds.length === 0 ? 'primary' : 'ghost'}
+							variant={primaryAction === 'match' ? 'primary' : 'outline'}
 							size="sm"
 							icon={Search}
 							onclick={() => (matching = true)}

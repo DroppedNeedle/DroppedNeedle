@@ -240,7 +240,6 @@
 			working={run !== null}
 			workingLabel={run?.action === 'import' ? 'Importing' : 'Discarding'}
 			progress={run}
-			alwaysShow={entries.length > 1}
 			onclear={() => selected.clear()}
 		>
 			{#snippet actions()}

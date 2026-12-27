@@ -7,6 +7,8 @@
 	} from '$lib/features/following/queries/FollowMutations.svelte';
 	import type { FollowStatus } from '$lib/features/following/queries/types';
 	import Button, { type ButtonSize } from '$lib/ui/Button.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
+	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 
 	interface Props {
 		artistMbid: string;
@@ -42,7 +44,8 @@
 
 <div class="flex flex-col gap-2">
 	<Button
-		variant={status.followed ? 'accent' : 'outline'}
+		variant="outline"
+		active={status.followed}
 		{size}
 		class="w-fit"
 		onclick={() => followMutation.mutate(!status.followed)}
@@ -56,22 +59,20 @@
 
 	{#if status.followed}
 		<div class="flex flex-wrap items-center gap-2 pl-2">
-			<label class="label cursor-pointer gap-2 py-0">
-				<input
-					type="checkbox"
-					checked={status.auto_download}
-					onchange={() => autoDownloadMutation.mutate(!status.auto_download)}
-					disabled={busy}
-					class="toggle toggle-sm toggle-primary"
-				/>
-				<span class="text-sm text-muted">Auto-download new releases</span>
-			</label>
+			<ToggleRow
+				leading
+				label="Auto-download new releases"
+				bind:checked={
+					() => status.auto_download,
+					(next) => {
+						autoDownloadMutation.mutate(next);
+					}
+				}
+				disabled={busy}
+			/>
 
 			{#if status.auto_download && status.auto_download_state === 'pending'}
-				<span class="badge badge-warning gap-1" aria-label="Pending admin approval">
-					<Clock class="h-3 w-3" />
-					Pending admin approval
-				</span>
+				<StatusChip tone="warning" icon={Clock}>Pending admin approval</StatusChip>
 			{:else if declined}
 				<span class="text-xs text-muted">Approval declined</span>
 			{/if}

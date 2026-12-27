@@ -1080,17 +1080,8 @@
 		.pl-row__grip {
 			display: none;
 		}
-		.pl-row__source:not(:has(:global(.dropdown))) {
+		.pl-row__source:not(:has(button)) {
 			display: none;
-		}
-		/* the picker keeps its icon; its name stays for screen readers */
-		.pl-row__source :global(.dropdown > button > span) {
-			position: absolute;
-			width: 1px;
-			height: 1px;
-			overflow: hidden;
-			clip-path: inset(50%);
-			white-space: nowrap;
 		}
 	}
 

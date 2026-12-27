@@ -77,6 +77,6 @@
 		<Button variant="ghost" disabled={update.isPending} onclick={() => (open = false)}>
 			Cancel
 		</Button>
-		<Button variant="accent" loading={update.isPending} onclick={() => void save()}>Move</Button>
+		<Button variant="primary" loading={update.isPending} onclick={() => void save()}>Move</Button>
 	{/snippet}
 </Modal>

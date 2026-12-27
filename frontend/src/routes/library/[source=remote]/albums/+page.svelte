@@ -225,7 +225,8 @@
 		<div class="flex gap-3 overflow-x-auto pb-2">
 			{#each items as album (album.id)}
 				<button
-					class="shrink-0 w-36 group cursor-pointer transition-transform hover:scale-105 active:scale-95"
+					type="button"
+					class="shrink-0 w-36 group cursor-pointer transition-colors"
 					onclick={() => openDetail(album)}
 				>
 					<div class="aspect-square rounded-lg overflow-hidden shadow-sm relative">
@@ -345,7 +346,7 @@
 					<Card
 						variant="raised"
 						padding="none"
-						class="group relative w-full cursor-pointer transition hover:shadow-md focus-visible:outline-2 focus-visible:outline-primary motion-safe:hover:-translate-y-0.5"
+						class="group relative w-full cursor-pointer transition-colors hover:border-edge"
 						onclick={() => openDetail(album)}
 						onkeydown={(e) => {
 							if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
@@ -384,9 +385,12 @@
 								{#if album.year}
 									<div class="badge badge-sm badge-ghost">{album.year}</div>
 								{/if}
-								<div class="rounded-full bg-black/50 backdrop-blur-sm">
-									<ContextMenu items={albumMenu(album)} position="end" size="xs" />
-								</div>
+								<ContextMenu
+									items={albumMenu(album)}
+									position="end"
+									size="xs"
+									triggerVariant="neutral"
+								/>
 							</div>
 							<div
 								class="absolute bottom-2 right-2 flex items-center gap-1.5 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 transition-opacity"

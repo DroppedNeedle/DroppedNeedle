@@ -115,7 +115,7 @@
 		id: string;
 		n: number;
 		label: string;
-		tone: 'live' | 'wait' | 'quiet' | 'done';
+		tone: 'live' | 'quiet' | 'done';
 		opensHistory?: boolean;
 	};
 
@@ -123,9 +123,9 @@
 		(
 			[
 				{ id: 'queue-spinning', n: sections.now_spinning.length, label: 'spinning', tone: 'live' },
-				{ id: 'queue-hunting', n: sections.wanted.length, label: 'still hunting', tone: 'wait' },
-				{ id: 'queue-needs-you', n: sections.needs_you.length, label: 'needs you', tone: 'wait' },
-				{ id: 'queue-to-decide', n: heldTotal, label: 'to decide', tone: 'wait' },
+				{ id: 'queue-hunting', n: sections.wanted.length, label: 'still hunting', tone: 'quiet' },
+				{ id: 'queue-needs-you', n: sections.needs_you.length, label: 'needs you', tone: 'quiet' },
+				{ id: 'queue-to-decide', n: heldTotal, label: 'to decide', tone: 'quiet' },
 				{ id: 'queue-cueing', n: sections.cueing.length, label: 'cueing up', tone: 'quiet' },
 				{
 					id: 'queue-history',
@@ -442,7 +442,6 @@
 	.dl-pulse__n {
 		color: var(--dn-title);
 	}
-	.dl-pulse__part[data-tone='wait'] .dl-pulse__n,
 	.dl-pulse__part[data-tone='quiet'] .dl-pulse__n {
 		color: var(--color-base-content);
 	}

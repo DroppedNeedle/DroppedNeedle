@@ -50,6 +50,8 @@
 	);
 
 	const hasJam = $derived(currentJam() !== null || currentInvites().length > 0);
+	let hasHealth = $state(false);
+	const compactWordmark = $derived(hasJam || hasHealth);
 
 	const saveTheme = createThemeSaver();
 
@@ -98,7 +100,11 @@
 >
 	<div class="navbar-start w-auto sm:grow-0" class:grow={!onSearchPage}>
 		<Button variant="ghost" href={withBasePath('/')} class="px-2 sm:px-3" aria-label="Home">
-			{#if onSearchPage}
+			{#if compactWordmark}
+				<!-- collapse wordmark below 440px when Jam or health pill is active -->
+				<Logo label="" class="h-7 text-base-content max-[439px]:hidden" />
+				<Logo variant="icon" label="" class="h-7 text-base-content min-[440px]:hidden" />
+			{:else if onSearchPage}
 				<!-- a narrow phone keeps the search field's room: the mark alone -->
 				<Logo label="" class="h-7 text-base-content max-[359px]:hidden" />
 				<Logo variant="icon" label="" class="h-7 text-base-content min-[360px]:hidden" />
@@ -126,7 +132,7 @@
 			<IconButton label="Search" icon={Search} class="sm:hidden" onclick={onsearch} />
 		{/if}
 		{#if hasJam}<JamButton />{/if}
-		<ServiceHealthIndicator compact={hasJam} />
+		<ServiceHealthIndicator compact={hasJam} bind:active={hasHealth} />
 		<IconButton label={themeLabel} glyph={themeGlyph} onclick={toggleTheme} />
 		<IconButton
 			href={withBasePath('/profile')}

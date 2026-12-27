@@ -325,7 +325,7 @@
 	{#snippet actions()}
 		<Button variant="ghost" onclick={handleClose} disabled={submitting}>Cancel</Button>
 		<Button
-			variant="accent"
+			variant="primary"
 			icon={Download}
 			loading={submitting}
 			disabled={discographyDownloadStore.loading ||

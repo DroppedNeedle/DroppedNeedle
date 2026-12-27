@@ -65,8 +65,7 @@
 				if (i.waiting_reason) return false;
 				const status = liveRequestStatus(i);
 				return status === 'pending' || status === 'queued';
-			}).length,
-			fetching: activeListQuery.isFetching
+			}).length
 		};
 	});
 	let counts = $state({ history: 0, wanted: 0, approvals: 0, auto: 0, upgrades: 0 });
@@ -153,16 +152,13 @@
 			scroll
 			class="mb-7 w-full border-b border-line scrollbar-hide"
 		>
-			{#snippet tab(item, open)}
+			{#snippet tab(item)}
 				{#if item.icon}<item.icon class="size-4 shrink-0" aria-hidden="true" />{/if}
 				{item.label}
 				{#if item.count != null}
-					<span class="font-mono text-xs tabular-nums opacity-80">
+					<span class="font-mono text-xs tabular-nums">
 						{item.count.toLocaleString()}
 					</span>
-				{/if}
-				{#if item.id === 'active' && open && activeSummary.fetching}
-					<span class="rq-tab__dot" aria-hidden="true"></span>
 				{/if}
 			{/snippet}
 
@@ -198,7 +194,7 @@
 		<Download class="size-5" aria-hidden="true" />
 		{activeSummary.downloading} downloading
 	</span>
-	<span class="rq-flight" class:rq-flight--warning={activeSummary.searching > 0}>
+	<span class="rq-flight">
 		<Search class="size-5" aria-hidden="true" />
 		{activeSummary.searching} searching
 	</span>
@@ -221,29 +217,6 @@
 		white-space: nowrap;
 		color: var(--color-base-content);
 		font-synthesis: none;
-	}
-	.rq-flight--warning {
-		border-color: var(--color-warning);
-		color: var(--color-warning);
-	}
-
-	.rq-tab__dot {
-		width: 6px;
-		height: 6px;
-		border-radius: 50%;
-		background-color: var(--dn-title);
-		animation: rq-pulse 1.5s ease-in-out infinite;
-	}
-	@keyframes rq-pulse {
-		0%,
-		100% {
-			opacity: 0.3;
-			transform: scale(0.8);
-		}
-		50% {
-			opacity: 1;
-			transform: scale(1.2);
-		}
 	}
 
 	@media (max-width: 767px) {

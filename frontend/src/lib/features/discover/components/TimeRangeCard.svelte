@@ -8,6 +8,7 @@
 	import Card from '$lib/ui/Card.svelte';
 	import CardTitle from '$lib/ui/CardTitle.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
 
 	type ItemType = 'album' | 'artist';
 	type TimeRangeCardVariant = 'featured' | 'overview' | 'expanded';
@@ -53,7 +54,7 @@
 	href={href ?? undefined}
 	class="group {className} {href
 		? ''
-		: 'cursor-pointer transition hover:shadow-md motion-safe:hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-primary'}"
+		: 'cursor-pointer transition-transform hover:border-edge motion-safe:hover:-translate-y-px'}"
 	onclick={href ? undefined : handleCardClick}
 	onkeydown={href ? undefined : handleCardKeydown}
 	role={href ? undefined : 'button'}
@@ -72,27 +73,26 @@
 					customUrl={(item as AlbumRef).cover_url || null}
 				/>
 			{:else}
-				<ArtistImage
-					mbid={item.musicbrainz_id || ''}
-					alt={itemName}
-					size="full"
-					requestSize={250}
-					rounded="none"
-					className="w-full h-full"
-					lazy={false}
-				/>
+				<div class="flex h-full w-full items-center justify-center bg-base-300 p-6">
+					<ArtistImage
+						mbid={item.musicbrainz_id || ''}
+						alt={itemName}
+						size="full"
+						requestSize={250}
+						rounded="full"
+						className="aspect-square w-full"
+						lazy={false}
+					/>
+				</div>
 			{/if}
 			<div
 				class="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent"
 			></div>
-			<div class="absolute left-3 top-3 flex items-center gap-2">
-				<span class="badge badge-primary badge-lg font-bold">#{rank}</span>
-				<span class="badge badge-ghost badge-sm">Most Popular</span>
+			<div class="absolute left-3 top-3 flex flex-wrap items-center gap-1.5">
+				<StatusChip tone="action">#{rank}</StatusChip>
+				<StatusChip tone="neutral">Most popular</StatusChip>
 				{#if item.in_library}
-					<div class="badge badge-success">
-						<Check class="h-3 w-3" />
-						In Library
-					</div>
+					<StatusChip tone="action" icon={Check}>In library</StatusChip>
 				{/if}
 			</div>
 			{#if isAlbum(item) && item.musicbrainz_id && item.in_library}
@@ -138,9 +138,9 @@
 					customUrl={(item as AlbumRef).cover_url || null}
 				/>
 				{#if item.in_library}
-					<div class="badge badge-success badge-sm absolute left-1 top-1 z-20">
-						<Check class="h-3 w-3" />
-					</div>
+					<StatusChip tone="action" size="xs" icon={Check} class="absolute left-1.5 top-1.5 z-20">
+						<span class="sr-only">In library</span>
+					</StatusChip>
 				{/if}
 				{#if item.musicbrainz_id && item.in_library}
 					<AlbumCardOverlay
@@ -151,14 +151,13 @@
 						size="sm"
 					/>
 				{/if}
-				<div
-					class="badge badge-sm absolute bottom-1 left-1 font-bold {variant === 'expanded' &&
-					rank <= 3
-						? 'badge-primary'
-						: 'badge-neutral'}"
+				<StatusChip
+					tone={variant === 'expanded' && rank <= 3 ? 'action' : 'neutral'}
+					size="xs"
+					class="absolute bottom-1.5 left-1.5"
 				>
 					#{rank}
-				</div>
+				</StatusChip>
 				{#if !item.musicbrainz_id}
 					<IconButton
 						size="xs"
@@ -173,29 +172,28 @@
 			<figure
 				class={variant === 'overview'
 					? 'relative flex justify-center pt-4'
-					: 'relative aspect-square overflow-hidden'}
+					: 'relative flex aspect-square items-center justify-center overflow-hidden p-3'}
 			>
 				<ArtistImage
 					mbid={item.musicbrainz_id || ''}
 					alt={itemName}
 					size={variant === 'overview' ? 'md' : 'full'}
-					rounded={variant === 'overview' ? undefined : 'none'}
-					className={variant === 'overview' ? undefined : 'w-full h-full'}
+					rounded="full"
+					className={variant === 'overview' ? undefined : 'aspect-square w-full'}
 					lazy={variant === 'overview' ? false : undefined}
 				/>
 				{#if item.in_library}
-					<div class="badge badge-success badge-sm absolute right-1 top-1">
-						<Check class="h-3 w-3" />
-					</div>
+					<StatusChip tone="action" size="xs" icon={Check} class="absolute right-1.5 top-1.5">
+						<span class="sr-only">In library</span>
+					</StatusChip>
 				{/if}
-				<div
-					class="badge badge-sm absolute bottom-1 left-1 font-bold {variant === 'expanded' &&
-					rank <= 3
-						? 'badge-primary'
-						: 'badge-neutral'}"
+				<StatusChip
+					tone={variant === 'expanded' && rank <= 3 ? 'action' : 'neutral'}
+					size="xs"
+					class="absolute bottom-1.5 left-1.5"
 				>
 					#{rank}
-				</div>
+				</StatusChip>
 				{#if !item.musicbrainz_id}
 					<IconButton
 						size="xs"

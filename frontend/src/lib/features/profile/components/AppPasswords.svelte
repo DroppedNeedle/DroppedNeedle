@@ -215,7 +215,7 @@
 			value={revealedSecret ?? ''}
 		/>
 		<Button
-			variant="accent"
+			variant="primary"
 			icon={Copy}
 			class="join-item"
 			onclick={() => revealedSecret && copy(revealedSecret)}

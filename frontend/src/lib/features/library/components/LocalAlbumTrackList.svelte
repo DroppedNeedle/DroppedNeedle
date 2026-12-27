@@ -85,6 +85,11 @@
 		: 'divide-paper-border/70'}"
 >
 	{#each tracks as track, index (track.id)}
+		{@const isCurrentlyPlaying =
+			playerStore.isPlaying &&
+			playerStore.nowPlaying?.albumId === track.album_id &&
+			(playerStore.currentQueueItem?.discNumber ?? 1) === track.disc_number &&
+			playerStore.currentQueueItem?.trackNumber === track.track_number}
 		<li
 			class="px-2 py-0.5 transition-colors hover:bg-base-content/4 hover:[--dn-quiet-ink:currentColor] focus-within:[--dn-quiet-ink:currentColor] sm:px-4"
 		>
@@ -138,10 +143,10 @@
 					</div>
 				{/if}
 				<span class="order-6 hidden w-16 shrink-0 text-right text-sm tabular-nums sm:block">
-					{track.file_size_bytes > 0 ? formatBytes(track.file_size_bytes) : '—'}
+					{track.file_size_bytes > 0 ? formatBytes(track.file_size_bytes) : '-'}
 				</span>
 				<Button
-					variant="accent"
+					variant={isCurrentlyPlaying ? 'primary' : 'ghost'}
 					size="xs"
 					icon={Play}
 					class="order-7 shrink-0 [&_.lucide-play]:fill-current"
@@ -192,7 +197,7 @@
 				>
 					<span class="sm:hidden">
 						<span class="text-muted">Size:</span>
-						{track.file_size_bytes > 0 ? formatBytes(track.file_size_bytes) : '—'}
+						{track.file_size_bytes > 0 ? formatBytes(track.file_size_bytes) : '-'}
 					</span>
 					{#if rated}
 						<div class="flex items-center">{@render rateAndHeart(track)}</div>

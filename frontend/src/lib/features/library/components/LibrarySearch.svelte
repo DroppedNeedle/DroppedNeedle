@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { Search, X, Music2, Play, ArrowUpRight } from 'lucide-svelte';
-	import { fly, fade } from '$lib/ui/motion';
+	import { fly } from '$lib/ui/motion';
 	import { getLibrarySearchQuery } from '$lib/features/library/queries/LibraryQueries.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import ArtistImage from '$lib/media/ArtistImage.svelte';
@@ -12,6 +12,7 @@
 	import type { TrackView } from '$lib/features/library/queries/types';
 	import { artistHref, libraryAlbumHref } from '$lib/utils/entityRoutes';
 	import { withBasePath } from '$lib/utils/basePath';
+	import { hasOpenModal, hasShortcutModifier, isTypingOrScopedTarget } from '$lib/utils/keyboard';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Input from '$lib/ui/Input.svelte';
 
@@ -21,38 +22,11 @@
 	let inputEl = $state<HTMLInputElement | null>(null);
 	let rootEl = $state<HTMLElement>();
 
-	// rotating placeholder hints signal what's searchable; first entry doubles as the resting label
-	const HINTS = [
-		'Search your library - artists, albums, tracks',
-		"Try 'Radiohead'…",
-		"Try 'In Rainbows'…",
-		'Search a track…'
-	];
-	let hintIdx = $state(0);
-	let reduced = $state(false);
-	const hint = $derived(HINTS[hintIdx]);
-
 	// debounce so each keystroke doesn't fire three endpoints
 	$effect(() => {
 		const next = term;
 		const handle = setTimeout(() => (debounced = next.trim()), 180);
 		return () => clearTimeout(handle);
-	});
-
-	// track motion preference so the hint rotation freezes when the user prefers no motion
-	$effect(() => {
-		const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
-		reduced = mq.matches;
-		const onChange = (e: MediaQueryListEvent) => (reduced = e.matches);
-		mq.addEventListener('change', onChange);
-		return () => mq.removeEventListener('change', onChange);
-	});
-
-	// cycle hints only while the bar is idle - pause once focused or typing so the rest text holds steady
-	$effect(() => {
-		if (reduced || focused || term) return;
-		const id = setInterval(() => (hintIdx = (hintIdx + 1) % HINTS.length), 2800);
-		return () => clearInterval(id);
 	});
 
 	const searchQuery = getLibrarySearchQuery(() => debounced);
@@ -99,15 +73,13 @@
 		};
 	});
 
-	// "/" focuses the bar globally, unless already typing in a field
+	// "/" focuses the bar globally, unless a dialog is open or typing in a field
 	$effect(() => {
 		const onKey = (e: KeyboardEvent) => {
-			if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
-			const el = document.activeElement;
-			const typing =
-				el instanceof HTMLElement &&
-				(el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
-			if (typing) return;
+			if (e.key !== '/' || hasShortcutModifier(e) || hasOpenModal()) return;
+			if (isTypingOrScopedTarget(document.activeElement) || isTypingOrScopedTarget(e.target)) {
+				return;
+			}
 			e.preventDefault();
 			inputEl?.focus();
 		};
@@ -127,24 +99,11 @@
 					<Search class="size-6 sm:size-7" />
 				</span>
 				<span class="min-w-0 flex-1">
-					<span class="lib-search__line relative block">
-						{#if !term}
-							<span class="pointer-events-none absolute inset-0" aria-hidden="true">
-								<!-- one hint fades out before the next fades in, so two never overlap -->
-								{#key hintIdx}
-									<span
-										in:fade={{ duration: 300, delay: 240 }}
-										out:fade={{ duration: 200 }}
-										class="lib-search__hint absolute inset-0 flex items-center"
-									>
-										<span class="line-clamp-2">{hint}</span>
-									</span>
-								{/key}
-							</span>
-						{/if}
+					<span class="lib-search__line relative flex items-center">
 						<Input
 							id="library-search-input"
 							label="Search your library"
+							placeholder="Search artists, albums, or tracks"
 							borderless
 							bind:ref={inputEl}
 							bind:value={term}
@@ -152,11 +111,8 @@
 							onkeydown={onInputKeydown}
 							autocomplete="off"
 							spellcheck="false"
-							class="absolute inset-0 text-lg font-semibold text-base-content sm:text-xl"
+							class="w-full text-lg font-semibold text-base-content sm:text-xl"
 						/>
-					</span>
-					<span class="lib-search__sub mt-0.5 block truncate">
-						Find any artist, album or track instantly
 					</span>
 				</span>
 			</label>
@@ -171,7 +127,7 @@
 	{#if open}
 		<div
 			transition:fly={{ y: -6, duration: 140 }}
-			class="absolute inset-x-0 top-full z-40 mt-2 overflow-hidden rounded-2xl border border-base-content/10 bg-base-200/95 shadow-2xl backdrop-blur-xl"
+			class="absolute inset-x-0 top-full z-40 mt-2 overflow-hidden rounded-box border border-edge bg-base-200 shadow-lg"
 		>
 			{#if showSkeleton}
 				<div class="space-y-2 p-3">
@@ -280,7 +236,7 @@
 										className="h-full w-full object-cover"
 									/>
 									<div
-										class="absolute inset-0 flex items-center justify-center bg-base-100/50 opacity-0 backdrop-blur-[1px] transition-opacity group-hover/track:opacity-100"
+										class="absolute inset-0 flex items-center justify-center bg-base-200/80 opacity-0 transition-opacity group-hover/track:opacity-100"
 									>
 										<Play class="h-4 w-4 text-base-content" />
 									</div>
@@ -321,22 +277,10 @@
 	.lib-search {
 		position: relative;
 		overflow: hidden;
-		border: 1px solid color-mix(in oklab, var(--dn-title) 45%, transparent);
-		border-radius: 0.875rem;
-		background:
-			radial-gradient(
-				ellipse 70% 140% at 85% 50%,
-				color-mix(in oklab, var(--dn-title) 22%, transparent),
-				transparent 70%
-			),
-			linear-gradient(
-				90deg,
-				var(--color-base-100),
-				color-mix(in oklab, var(--dn-title) 10%, var(--color-base-100))
-			);
-		transition:
-			border-color 150ms,
-			box-shadow 150ms;
+		border: 1px solid var(--dn-edge);
+		border-radius: var(--radius-box);
+		background-color: var(--color-base-200);
+		transition: border-color 150ms;
 	}
 	.lib-search:focus-within {
 		border-color: var(--dn-focus);
@@ -347,34 +291,16 @@
 		display: grid;
 		flex: none;
 		place-items: center;
-		width: 4rem;
-		height: 4rem;
+		width: 3rem;
+		height: 3rem;
 		border: 1px solid var(--dn-line);
-		border-radius: 0.625rem;
+		border-radius: var(--radius-field);
 		background-color: var(--color-base-100);
 		color: var(--color-base-content);
 	}
 
 	.lib-search__line {
-		min-height: 2rem;
-	}
-
-	/* the hints in the header's Anton */
-	.lib-search__hint {
-		font-family: var(--font-display);
-		font-size: 1.625rem;
-		line-height: 1.05;
-		letter-spacing: 0.02em;
-		text-transform: uppercase;
-		color: var(--color-base-content);
-		font-synthesis: none;
-	}
-
-	.lib-search__sub {
-		font-size: 1rem;
-		letter-spacing: 0.02em;
-		color: var(--color-base-content);
-		opacity: 0.85;
+		min-height: 2.25rem;
 	}
 
 	.lib-search__key {
@@ -397,12 +323,6 @@
 		}
 		.lib-search__line {
 			min-height: 2.25rem;
-		}
-		.lib-search__hint {
-			font-size: 1rem;
-		}
-		.lib-search__sub {
-			font-size: 0.75rem;
 		}
 		.lib-search__key {
 			width: 1.875rem;

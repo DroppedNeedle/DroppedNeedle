@@ -54,12 +54,10 @@
 	<div class="w-full">
 		<div class="perspective-[1200px]">
 			<button
-				use:tilt={{ shadowColorVar: 'var(--color-secondary)' }}
+				use:tilt={{ shadowColorVar: 'var(--dn-action)' }}
 				type="button"
-				class="group relative w-full overflow-hidden rounded-2xl border cursor-pointer text-left
-					focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-secondary/50 focus-visible:ring-offset-2 focus-visible:ring-offset-base-100
-					active:scale-[0.98]
-					{expanded ? 'border-secondary/30' : 'border-secondary/15'}"
+				class="group relative w-full overflow-hidden rounded-box border cursor-pointer text-left
+					{expanded ? 'border-action-edge' : 'border-edge'}"
 				style:transform-style="preserve-3d"
 				style:transform="var(--tilt-transform, rotateX(0) rotateY(0))"
 				style:box-shadow="var(--tilt-shadow)"
@@ -110,11 +108,7 @@
 				</div>
 
 				<div
-					class="pointer-events-none absolute inset-0 h-[140px] rounded-2xl bg-gradient-to-br from-secondary/[0.06] to-transparent"
-				></div>
-
-				<div
-					class="pointer-events-none absolute inset-0 h-[140px] rounded-2xl"
+					class="pointer-events-none absolute inset-0 h-[140px] rounded-box"
 					style:background="var(--tilt-specular-bg, transparent)"
 				></div>
 
@@ -125,13 +119,13 @@
 				<div class="relative flex h-[140px] items-end justify-between p-4">
 					<div class="mr-3 flex min-w-0 flex-1 flex-col gap-1.5">
 						<h3
-							class="line-clamp-2 font-display text-xl leading-none text-white uppercase drop-shadow-lg sm:text-2xl"
+							class="font-display text-xl leading-none text-white uppercase drop-shadow-lg sm:text-2xl"
 						>
 							{section.title}
 						</h3>
 						<div class="flex items-center gap-2">
 							<span
-								class="inline-flex items-center gap-1 rounded-full bg-black/60 px-2 py-0.5 font-mono text-[0.6875rem] font-semibold tracking-wide text-white"
+								class="inline-flex items-center gap-1 rounded-full bg-black/70 px-2 py-0.5 font-mono text-xs font-semibold tracking-wide text-white"
 							>
 								<Radio class="h-3 w-3" />
 								{albumCount ? `${albumCount} album${albumCount === 1 ? '' : 's'}` : 'Ready to play'}
@@ -140,11 +134,12 @@
 					</div>
 
 					<div
-						class="flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-black/40 backdrop-blur-sm transition-all
-							group-hover:border-secondary/30 group-hover:bg-secondary/20"
+						class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-edge bg-base-200 text-base-content transition-colors
+							group-hover:border-action-edge group-hover:bg-action group-hover:text-action-content
+							{expanded ? 'border-action-edge bg-action text-action-content' : ''}"
 					>
 						<ChevronDown
-							class="h-4 w-4 text-white/80 transition-transform duration-300
+							class="h-4 w-4 transition-transform duration-300
 								{expanded ? 'rotate-180' : ''}"
 						/>
 					</div>
@@ -199,7 +194,7 @@
 
 <style>
 	.radio-waves {
-		--wave-color: oklch(from var(--color-secondary) l c h / 0.12);
+		--wave-color: oklch(from var(--dn-action) l c h / 0.14);
 	}
 
 	.wave {

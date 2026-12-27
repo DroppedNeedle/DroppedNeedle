@@ -324,4 +324,31 @@ describe('held file audio format and quality specs', () => {
 			.element(page.getByText('2 files · Mixed formats · Download', { exact: false }))
 			.toBeVisible();
 	});
+
+	it('renders at most one filled primary action when check, import, retry, and match all apply', async () => {
+		await renderWithQuery(HeldEntryCard, {
+			entry: {
+				...entryWithFiles([
+					{ ...file(1), reason: 'album_needs_check', actions: ['import'] },
+					{ ...file(2), actions: ['retry'] }
+				]),
+				check_album_id: 'local-album-1'
+			}
+		});
+
+		const checkLink = page.getByRole('link', { name: 'Check this album' });
+		const importBtn = page.getByRole('button', { name: 'Import 1' });
+		const retryBtn = page.getByRole('button', { name: 'Retry', exact: true });
+		const matchBtn = page.getByRole('button', { name: 'Match…' });
+		const discardBtn = page.getByRole('button', { name: 'Discard all' });
+
+		await expect.element(checkLink).toHaveClass(/dn-btn-action/);
+		await expect.element(importBtn).toHaveClass(/dn-btn-outline/);
+		await expect.element(importBtn).not.toHaveClass(/dn-btn-action/);
+		await expect.element(retryBtn).toHaveClass(/dn-btn-outline/);
+		await expect.element(retryBtn).not.toHaveClass(/dn-btn-action/);
+		await expect.element(matchBtn).toHaveClass(/dn-btn-outline/);
+		await expect.element(matchBtn).not.toHaveClass(/dn-btn-action/);
+		await expect.element(discardBtn).not.toHaveClass(/dn-btn-action/);
+	});
 });

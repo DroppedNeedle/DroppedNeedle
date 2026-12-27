@@ -1,7 +1,5 @@
 <script lang="ts">
-	import { Play, Shuffle, Sparkles, ArrowRight } from 'lucide-svelte';
-	import { getLocalStatsV3Query } from '$lib/features/library/queries/LocalV3Queries.svelte';
-	import { formatBytes } from '$lib/utils/formatting';
+	import { Play, Shuffle, Dices, ArrowRight } from 'lucide-svelte';
 	import {
 		buildDiscoveryQueueFromLocal,
 		withPlayedFrom
@@ -19,9 +17,6 @@
 	import Illustration from '$lib/ui/Illustration.svelte';
 	import VinylRecord from '$lib/ui/VinylRecord.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
-
-	const statsQuery = getLocalStatsV3Query();
-	const stats = $derived(statsQuery.data);
 
 	const queue = createLibraryTrackQueue({
 		buildQueue: (tracks) =>
@@ -72,7 +67,6 @@
 </script>
 
 <section class="lf-band">
-	<div class="lf-band__glow" aria-hidden="true"></div>
 	<FritEdge class="lf-band__frit" />
 	<VinylRecord label class="lf-band__record" />
 
@@ -87,16 +81,6 @@
 		<div class="lf-band__head">
 			<Illustration name="folder-sticker" class="lf-band__sticker" />
 			<h2 class="lf-band__title">Local Files</h2>
-			<span class="lf-band__rule" aria-hidden="true"></span>
-			<p class="lf-band__counts">
-				{#if stats}
-					<span>{stats.total_tracks.toLocaleString()} tracks</span>
-					<span>{stats.total_artists.toLocaleString()} artists</span>
-					<span>{formatBytes(stats.total_size_bytes)}</span>
-				{:else}
-					<span>Your local music collection</span>
-				{/if}
-			</p>
 		</div>
 
 		<div class="lf-band__ticket-wrap" aria-hidden="true">
@@ -109,7 +93,7 @@
 
 		<div class="lf-band__buttons">
 			<Button
-				variant="primary"
+				variant="outline"
 				size="display"
 				icon={Play}
 				loading={busy === 'play'}
@@ -131,7 +115,7 @@
 			<Button
 				variant="outline"
 				size="display"
-				icon={Sparkles}
+				icon={Dices}
 				loading={busy === 'surprise'}
 				class="pointer-events-auto"
 				onclick={surprise}
@@ -157,22 +141,6 @@
 		border-color: color-mix(in oklab, var(--color-base-content) 55%, transparent);
 	}
 
-	.lf-band__glow {
-		position: absolute;
-		inset: 0;
-		z-index: -1;
-		background:
-			radial-gradient(
-				ellipse 40% 120% at 0% 100%,
-				color-mix(in oklab, var(--dn-title) 22%, transparent),
-				transparent 70%
-			),
-			radial-gradient(
-				ellipse 45% 140% at 62% 100%,
-				color-mix(in oklab, var(--dn-title) 16%, transparent),
-				transparent 70%
-			);
-	}
 	.lf-band :global(.lf-band__frit) {
 		z-index: -1;
 	}
@@ -230,22 +198,6 @@
 		text-transform: uppercase;
 		white-space: nowrap;
 		font-synthesis: none;
-	}
-	.lf-band__rule {
-		width: 2px;
-		height: 3.75rem;
-		flex: none;
-		background-color: color-mix(in oklab, var(--color-base-content) 60%, transparent);
-	}
-	.lf-band__counts {
-		display: flex;
-		flex-direction: column;
-		gap: 0.25rem;
-		font-family: var(--font-mono);
-		font-size: 0.8125rem;
-		font-weight: 600;
-		letter-spacing: 0.16em;
-		text-transform: uppercase;
 	}
 
 	.lf-band__buttons {
@@ -336,42 +288,25 @@
 		}
 	}
 
-	/* Phone: the counts on one line under the title, the buttons share a row */
+	/* Phone: the title and sticker share a row, the buttons share a row */
 	@media (max-width: 639px) {
 		.lf-band__body {
 			padding: 0.875rem 0.75rem 0.875rem;
 			gap: 0.75rem;
 		}
 		.lf-band__head {
-			display: grid;
-			grid-template-columns: auto 1fr;
-			column-gap: 0.875rem;
+			display: flex;
+			align-items: center;
+			gap: 0.875rem;
 		}
 		.lf-band__head :global(.lf-band__sticker) {
-			grid-row: 1 / 3;
 			width: 3.5rem;
 			height: 3.25rem;
 		}
 		.lf-band__title {
 			font-size: 2.375rem;
 		}
-		.lf-band__rule {
-			display: none;
-		}
-		.lf-band__counts {
-			grid-column: 2;
-			flex-direction: row;
-			flex-wrap: wrap;
-			gap: 0 0.375rem;
-			font-size: 0.625rem;
-			letter-spacing: 0.1em;
-			white-space: nowrap;
-		}
-		.lf-band__counts span + span::before {
-			content: '·';
-			margin-right: 0.5rem;
-		}
-		/* the record keeps to the corner, above the counts and right of the title */
+		/* the record keeps to the corner, right of the title */
 		.lf-band :global(.lf-band__record) {
 			top: -4rem;
 			left: auto;
@@ -408,13 +343,20 @@
 		.lf-band__buttons :global(.btn) {
 			--btn-p: 0.25rem;
 			--fontsize: 0.8125rem;
-			--size: 2.375rem;
+			--size: 2.75rem;
+			min-height: 2.75rem;
 			gap: 0.375rem;
 			white-space: nowrap;
 		}
 		.lf-band__buttons :global(.btn svg) {
 			width: 1rem;
 			height: 1rem;
+		}
+	}
+
+	@media (pointer: coarse) {
+		.lf-band__buttons :global(.btn) {
+			min-height: 2.75rem;
 		}
 	}
 

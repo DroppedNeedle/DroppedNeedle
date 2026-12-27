@@ -368,13 +368,13 @@
 	@container (max-width: 54rem) {
 		/* the sleeve, and room beside it for the record to slide out while it plays */
 		.dn-pick__body {
-			grid-template-columns: 24.25rem minmax(0, 1fr);
+			grid-template-columns: minmax(16rem, 24.25rem) minmax(0, 1fr);
 		}
 		.dn-pick__media :global(.dn-pick__sleeve) {
-			width: 22rem;
+			width: min(100%, 22rem);
 		}
 		.dn-pick__media :global(.dn-pick__sticker) {
-			left: 13.5rem;
+			left: min(calc(100% - 6rem), 13.5rem);
 		}
 		.dn-pick__title {
 			font-size: 2.5rem;

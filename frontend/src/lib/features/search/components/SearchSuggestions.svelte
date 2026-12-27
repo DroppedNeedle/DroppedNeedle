@@ -6,6 +6,7 @@
 	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Input from '$lib/ui/Input.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import type { SearchRemoteStatus, SuggestResult } from '$lib/features/search/queries/types';
 	import { getSearchSuggestionsV3Query } from '$lib/features/search/queries/SearchV3Queries.svelte';
 	import {
@@ -273,7 +274,7 @@
 									size="full"
 									requestSize={250}
 									lazy={false}
-									rounded="sm"
+									rounded="full"
 									available={!isLocalOnlyRow(result)}
 									className="w-10 h-10"
 								/>
@@ -306,17 +307,14 @@
 									{/if}
 								</div>
 							</div>
-							<div class="flex gap-1">
-								<span class="badge badge-sm badge-ghost">
-									{result.type === 'artist' ? 'Artist' : 'Album'}
-								</span>
+							<div class="flex shrink-0 items-center gap-1.5">
 								{#if result.type === 'album' && result.place && result.place !== 'yours'}
 									<PlaceMark place={result.place} />
 								{:else if result.in_library}
-									<span class="badge badge-sm badge-success">In Library</span>
+									<StatusChip tone="action" size="xs">In library</StatusChip>
 								{/if}
 								{#if result.requested}
-									<span class="badge badge-sm badge-warning">Requested</span>
+									<StatusChip tone="info" size="xs">Requested</StatusChip>
 								{/if}
 							</div>
 						</li>
@@ -334,7 +332,7 @@
 			{#if suggestions.length > 0 || (!loading && remoteStatus !== 'ok')}
 				<div>
 					{#if suggestions.length > 0}
-						<div class="border-t border-base-300 p-3 text-center">
+						<div class="border-t border-line p-3 text-center">
 							<button
 								type="button"
 								class="text-sm link link-hover text-muted"
@@ -346,9 +344,7 @@
 					{/if}
 
 					{#if !loading && remoteStatus !== 'ok'}
-						<div
-							class="flex items-center justify-between gap-3 border-t border-base-300 p-3 text-sm"
-						>
+						<div class="flex items-center justify-between gap-3 border-t border-line p-3 text-sm">
 							<span>
 								{remoteStatus === 'timeout'
 									? 'Suggestions took too long.'

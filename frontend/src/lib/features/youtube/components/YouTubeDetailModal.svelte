@@ -294,7 +294,7 @@
 				<div class="flex items-center gap-2 mt-4 flex-wrap">
 					{#if tracks.length > 0}
 						<Button
-							variant="accent"
+							variant="primary"
 							size="sm"
 							icon={Play}
 							class="[&_svg]:fill-current"

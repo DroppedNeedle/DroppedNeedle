@@ -100,6 +100,6 @@
 	</div>
 	{#snippet actions()}
 		<Button variant="ghost" disabled={saving} onclick={() => (open = false)}>Cancel</Button>
-		<Button variant="accent" loading={saving} onclick={() => void exportNow()}>Export</Button>
+		<Button variant="primary" loading={saving} onclick={() => void exportNow()}>Export</Button>
 	{/snippet}
 </Modal>

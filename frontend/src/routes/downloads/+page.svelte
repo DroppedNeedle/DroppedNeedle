@@ -109,13 +109,7 @@
 {/snippet}
 
 <div class="min-h-[calc(100vh-200px)]">
-	<ListPageHeader
-		title="Downloads"
-		subtitle="The engine room - live transfers, retries, and things needing your call"
-		longSubtitle
-		snugTitle
-		ticket="DN / CC 3.2"
-	/>
+	<ListPageHeader title="Downloads" compact snugTitle />
 
 	<div class="px-4 pb-10 sm:px-6 lg:px-8">
 		{#if canImport}

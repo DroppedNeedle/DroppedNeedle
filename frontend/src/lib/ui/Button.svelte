@@ -17,7 +17,6 @@
 	export type ButtonVariant =
 		| 'neutral'
 		| 'primary'
-		| 'accent'
 		| 'outline'
 		| 'paper'
 		| 'ghost'
@@ -52,7 +51,6 @@
 	const buttonVariants: Record<ButtonVariant, string> = {
 		neutral: 'btn dn-btn-neutral',
 		primary: 'btn dn-btn-action',
-		accent: 'btn btn-accent',
 		outline: 'btn dn-btn-outline',
 		paper: 'btn dn-btn-paper',
 		ghost: 'btn btn-ghost dn-btn-ghost',

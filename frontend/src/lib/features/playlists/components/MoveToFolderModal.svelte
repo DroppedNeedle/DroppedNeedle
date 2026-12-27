@@ -98,7 +98,7 @@
 	{#snippet actions()}
 		<Button variant="ghost" disabled={move.isPending} onclick={() => (open = false)}>Cancel</Button>
 		<Button
-			variant="accent"
+			variant="primary"
 			loading={move.isPending}
 			disabled={!folders.data}
 			onclick={() => void save()}

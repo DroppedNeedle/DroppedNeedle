@@ -121,12 +121,12 @@
 		switch (status) {
 			case 'pending':
 				return {
-					tone: 'warning',
+					tone: 'neutral',
 					label: 'Searching',
 					icon: Clock
 				};
 			case 'queued':
-				return { tone: 'warning', label: 'Queued', icon: Clock };
+				return { tone: 'neutral', label: 'Queued', icon: Clock };
 			case 'downloading':
 				return {
 					tone: 'info',
@@ -276,7 +276,7 @@
 		/>
 		{#if isActive && status === 'pending' && !waiting}
 			<div class="absolute inset-0 grid place-items-center bg-base-300/60">
-				<Loader class="size-6 text-warning animate-spin motion-keep" aria-hidden="true" />
+				<Loader class="size-6 text-base-content animate-spin motion-keep" aria-hidden="true" />
 			</div>
 		{/if}
 	</div>
@@ -304,11 +304,7 @@
 		{/snippet}
 		{#if reviewJobId}
 			{#key reviewJobId}
-				<ManualSearch
-					jobId={reviewJobId}
-					closable={false}
-					onClose={() => (reviewOpenFor = null)}
-				/>
+				<ManualSearch jobId={reviewJobId} closable={false} onClose={() => (reviewOpenFor = null)} />
 			{/key}
 		{:else}
 			<p class="rq-review-note">

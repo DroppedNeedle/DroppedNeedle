@@ -248,7 +248,7 @@
 
 	{#snippet actions()}
 		<Button variant="ghost" onclick={handleClose}>Cancel</Button>
-		<Button variant="accent" loading={saving} disabled={!isValid} onclick={handleSave}>
+		<Button variant="primary" loading={saving} disabled={!isValid} onclick={handleSave}>
 			{isEditing ? 'Update' : 'Add Link'}
 		</Button>
 	{/snippet}

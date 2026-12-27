@@ -12,7 +12,6 @@
 		History,
 		ListMusic,
 		RotateCcw,
-		Save,
 		Trash2
 	} from 'lucide-svelte';
 	import type { PageData } from './$types';
@@ -34,6 +33,7 @@
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import Field from '$lib/ui/Field.svelte';
 	import Input from '$lib/ui/Input.svelte';
+	import SaveBar from '$lib/ui/SaveBar.svelte';
 
 	type ReleaseTextField = components['schemas']['ReleaseTextField'];
 
@@ -346,7 +346,7 @@
 								</p>
 								{#if contribution.next_actions.includes('rebuild')}
 									<Button
-										variant="warning"
+										variant="primary"
 										size="sm"
 										icon={RotateCcw}
 										class="mt-4"
@@ -455,7 +455,7 @@
 												class="grid gap-2 rounded-box bg-base-100/60 p-3 sm:grid-cols-[3rem_minmax(0,1fr)_minmax(10rem,0.65fr)] sm:items-center"
 											>
 												<span class="text-sm font-bold tabular-nums text-muted">
-													{track.disc_number}.{track.track_number || '–'}
+													{track.disc_number}.{track.track_number || '-'}
 												</span>
 												<Input
 													size="sm"
@@ -501,35 +501,18 @@
 					<ContributionMusicBrainzReview {contribution} canMutate={canUseProviderActions} />
 
 					{#if authStore.isTrusted && (contribution.next_actions.includes('cancel') || canEdit)}
-						<div
-							class="sticky bottom-3 z-10 flex flex-wrap items-center justify-between gap-3 rounded-box border border-base-content/15 bg-base-100/95 p-3 shadow-xl backdrop-blur sm:p-4"
-						>
-							<div class="flex items-center gap-2 text-sm text-muted">
-								<FilePenLine class="h-4 w-4" /> Changes stay in this contribution draft
-							</div>
-							<div class="flex items-center gap-2">
-								{#if contribution.next_actions.includes('cancel')}
-									<Button
-										variant="ghost"
-										size="sm"
-										icon={Trash2}
-										onclick={() => (cancelOpen = true)}
-									>
-										Cancel
-									</Button>
-								{/if}
-								<Button
-									variant="primary"
-									size="sm"
-									icon={Save}
-									disabled={!canEdit}
-									loading={saveMutation.isPending}
-									onclick={save}
-								>
-									Save draft
-								</Button>
-							</div>
-						</div>
+						<SaveBar
+							onsave={save}
+							dirty={canEdit || contribution.next_actions.includes('cancel')}
+							saving={saveMutation.isPending}
+							disabled={!canEdit}
+							saveLabel="Save draft"
+							ondiscard={contribution.next_actions.includes('cancel')
+								? () => (cancelOpen = true)
+								: undefined}
+							discardLabel="Cancel"
+							status={{ tone: 'info', message: 'Changes stay in this contribution draft' }}
+						/>
 					{/if}
 				{/if}
 			</div>

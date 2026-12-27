@@ -131,9 +131,7 @@
 			use:tilt={{ shadowColorVar: 'var(--color-primary)' }}
 			type="button"
 			class="group relative w-full overflow-hidden rounded-xl border bg-base-200 cursor-pointer text-left
-				focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 focus-visible:ring-offset-2 focus-visible:ring-offset-base-100
-				active:scale-[0.98]
-				{expanded ? 'border-action' : 'border-line'}"
+				{expanded ? 'border-action-edge' : 'border-line'}"
 			style:transform-style="preserve-3d"
 			style:transform="var(--tilt-transform, rotateX(0) rotateY(0))"
 			style:box-shadow="var(--tilt-shadow)"
@@ -170,21 +168,16 @@
 
 				<div class="flex min-w-0 flex-1 items-center gap-3 px-4">
 					<div class="flex min-w-0 flex-1 flex-col gap-2">
-						<h3 class="font-display text-xl leading-none uppercase line-clamp-2 sm:text-2xl">
+						<h3 class="font-display text-xl leading-none uppercase sm:text-2xl">
 							{mix.name}
 						</h3>
-						<span
-							class="inline-flex w-fit items-center gap-1 rounded-full border border-edge px-2 py-0.5 font-mono text-[0.6875rem] font-semibold tracking-wide"
-						>
-							<Disc3 class="h-3 w-3" aria-hidden="true" />
-							{counts}
-						</span>
+						<StatusChip tone="neutral" icon={Disc3} class="w-fit">{counts}</StatusChip>
 					</div>
 
 					<span
 						class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-edge transition-colors
-							group-hover:border-action group-hover:bg-action group-hover:text-action-content
-							{expanded ? 'border-action bg-action text-action-content' : ''}"
+							group-hover:border-action-edge group-hover:bg-action group-hover:text-action-content
+							{expanded ? 'border-action-edge bg-action text-action-content' : ''}"
 					>
 						<ChevronDown
 							class="h-4 w-4 transition-transform duration-300 {expanded ? 'rotate-180' : ''}"
@@ -299,7 +292,7 @@
 	.dn-mix__facts {
 		margin-bottom: 0.75rem;
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 500;
 		letter-spacing: 0.12em;
 		text-transform: uppercase;
@@ -330,7 +323,7 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		letter-spacing: 0.08em;
 		text-transform: uppercase;
 		color: var(--dn-muted);

@@ -65,9 +65,11 @@
 	interface Props {
 		/** On a phone, the admin's mark is its icon alone: the bar has no room for its words. */
 		compact?: boolean;
+		/** Bindable indicator state so TopBar can collapse its wordmark on narrow phones. */
+		active?: boolean;
 	}
 
-	let { compact = false }: Props = $props();
+	let { compact = false, active = $bindable(false) }: Props = $props();
 
 	// A small square on a phone, with a finger's room round it.
 	const SMALL =
@@ -153,6 +155,10 @@
 	const needsIndicator = $derived(
 		authStore.isAdmin ? Boolean(counts.broken || lookAt) : hasDegradation
 	);
+
+	$effect(() => {
+		active = needsIndicator;
+	});
 
 	$effect(() => {
 		if (!needsIndicator || Popover) return;

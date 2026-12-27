@@ -75,7 +75,9 @@ describe('requests Active tab', () => {
 			.toBeVisible();
 		// a row with no requester is not the admin's own
 		await expect.element(page.getByRole('checkbox', { name: 'Select Protection' })).toBeVisible();
-		await expect.element(page.getByRole('button', { name: 'Cancel selected' })).toBeDisabled();
+		await expect
+			.element(page.getByRole('button', { name: 'Cancel selected' }))
+			.not.toBeInTheDocument();
 	});
 
 	it('batch-cancels the selected rows with one call per kind', async () => {

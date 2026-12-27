@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { settingsHref } from '$lib/features/settings/state/settingsPages';
+	import { authStore } from '$lib/stores/authStore.svelte';
 	import { getYouTubeLinksQuery } from '$lib/features/youtube/queries/youtube.svelte';
 	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 	import YouTubeIcon from '$lib/media/icons/YouTubeIcon.svelte';
@@ -143,21 +144,30 @@
 		<div class="alert alert-warning mb-4">
 			<Info class="h-4 w-4" />
 			<span>
-				YouTube is not enabled. <a href={settingsHref('youtube')} class="link">
-					Enable it in settings
-				</a> to use YouTube features.
+				{#if authStore.isAdmin}
+					YouTube is not enabled. <a href={settingsHref('youtube')} class="link">
+						Enable it in settings
+					</a> to use YouTube features.
+				{:else}
+					YouTube is not enabled. An admin can enable YouTube in Settings.
+				{/if}
 			</span>
 		</div>
 	{:else if !integrations.current.youtube_api}
 		<div class="alert alert-info mb-4">
 			<Info class="h-4 w-4" />
 			<span>
-				YouTube API is not configured. You can add links manually, or <a
-					href={settingsHref('youtube')}
-					class="link"
-				>
-					enable the API in settings
-				</a> for auto-generation.
+				{#if authStore.isAdmin}
+					YouTube API is not configured. You can add links manually, or <a
+						href={settingsHref('youtube')}
+						class="link"
+					>
+						enable the API in settings
+					</a> for auto-generation.
+				{:else}
+					YouTube API is not configured. You can add links manually, or an admin can enable the API
+					in Settings.
+				{/if}
 			</span>
 		</div>
 	{/if}
@@ -199,7 +209,7 @@
 				<Card
 					variant="raised"
 					padding="none"
-					class="group relative w-full cursor-pointer transition hover:shadow-md focus-visible:outline-2 focus-visible:outline-primary motion-safe:hover:-translate-y-0.5"
+					class="group relative w-full cursor-pointer transition-colors hover:border-edge"
 					onclick={() => openDetail(link)}
 					onkeydown={(e) => {
 						if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
@@ -236,9 +246,14 @@
 						</div>
 						<div class="absolute top-1 right-1 z-30">
 							<div
-								class="rounded-full bg-black/50 backdrop-blur-sm opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 transition-opacity"
+								class="opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 transition-opacity"
 							>
-								<ContextMenu items={getCardMenuItems(link)} position="end" size="sm" />
+								<ContextMenu
+									items={getCardMenuItems(link)}
+									position="end"
+									size="sm"
+									triggerVariant="neutral"
+								/>
 							</div>
 						</div>
 
