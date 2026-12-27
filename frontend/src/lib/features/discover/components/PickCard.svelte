@@ -423,7 +423,7 @@
 		}
 		.dn-pick__facts {
 			margin-top: 0;
-			font-size: 0.71875rem;
+			font-size: 0.75rem;
 			white-space: nowrap;
 		}
 	}

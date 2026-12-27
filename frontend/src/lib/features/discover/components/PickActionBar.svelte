@@ -132,7 +132,7 @@
 			background: var(--dn-mat, var(--color-base-100));
 		}
 		.dn-actions[data-look='bar'].above-player {
-			bottom: calc(var(--ms-bottom-nav-offset, 0px) + var(--ms-player-clearance, 0px) + 0.5rem);
+			position: static;
 		}
 		.dn-actions[data-look='bar'] :global(.dn-actions__btn) {
 			min-height: 3.25rem;
