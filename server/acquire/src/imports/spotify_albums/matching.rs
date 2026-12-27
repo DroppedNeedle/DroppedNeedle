@@ -1,0 +1,710 @@
+//! Spotify album ISRC proof, listing verification, compilation override, and title matching.
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+
+use droppedneedle_kernel::db::fold_text;
+use droppedneedle_kernel::text::is_isrc;
+use droppedneedle_library::identify::artist_links::placeholder;
+use droppedneedle_providers::ProviderError;
+use droppedneedle_providers::cache::{CacheKey, Source};
+use droppedneedle_providers::musicbrainz::models::{
+    ArtistCreditName, RecordingSearchHit, ReleaseGroupRef, ReleaseSearchHit,
+};
+use droppedneedle_providers::musicbrainz::{Criticality, is_valid_mbid, normalize_mb_id};
+
+use super::{ISRC_SEARCHES, IsrcReads, ProofRelease, RESOLVE_POLICY, SEARCH_LIMIT, SpotifyAlbum};
+
+/// A release group a release proved, with what a tie is broken by.
+pub(super) struct Proven {
+    primary_type: Option<String>,
+    secondary_types: Vec<String>,
+    /// The track counts of its proving releases.
+    track_counts: BTreeSet<u32>,
+}
+
+impl Proven {
+    pub(super) fn new(group: &ReleaseGroupRef) -> Self {
+        Self {
+            primary_type: group.primary_type.clone(),
+            secondary_types: group.secondary_types.clone(),
+            track_counts: BTreeSet::new(),
+        }
+    }
+
+    /// Whether the group is the known kind of release Spotify says the album
+    /// is. Returns `None` when `kind` is absent or not one of Spotify's
+    /// `album`, `single` or `compilation` types.
+    pub(super) fn fits_known(&self, kind: Option<&str>) -> Option<bool> {
+        let has_secondary = |want: &str| {
+            self.secondary_types
+                .iter()
+                .any(|secondary| secondary.eq_ignore_ascii_case(want))
+        };
+        let compilation = has_secondary("Compilation");
+        let soundtrack = has_secondary("Soundtrack");
+        match kind.map(str::to_ascii_lowercase).as_deref() {
+            Some("compilation") => Some(compilation || soundtrack),
+            Some("single") => Some(matches!(
+                self.primary_type.as_deref(),
+                Some("Single" | "EP")
+            )),
+            Some("album") => Some(self.primary_type.as_deref() == Some("Album") && !compilation),
+            _ => None,
+        }
+    }
+
+    /// Whether the group is the kind of release Spotify says the album is;
+    /// any group fits an album Spotify gave no type.
+    pub(super) fn fits(&self, kind: Option<&str>) -> bool {
+        self.fits_known(kind).unwrap_or(true)
+    }
+
+    /// Whether the group is a plain Album, EP, or Single with no secondary
+    /// types (so it is not a compilation, soundtrack, remix, or DJ-mix).
+    pub(super) fn is_studio_own_album(&self) -> bool {
+        self.secondary_types.is_empty()
+            && matches!(
+                self.primary_type.as_deref(),
+                Some("Album" | "EP" | "Single")
+            )
+    }
+}
+
+/// The proven group, by the album's ISRCs first and its title and
+/// artist second. Also caches whether the proven group is a plain studio
+/// album/EP/single so `own_album` can skip redundant per-track ISRC lookups.
+pub(super) async fn prove(
+    reads: &IsrcReads,
+    album: &SpotifyAlbum,
+) -> Result<Option<String>, ProviderError> {
+    let mut proven = by_isrc(reads, album).await?;
+    if proven.is_empty() {
+        proven = by_search_cached(reads, album).await?;
+    }
+    let picked = pick_with_studio(album, proven);
+    if let Some((ref group, is_studio)) = picked {
+        let key = CacheKey::new(Source::MusicBrainz, &[&reads.namespace, "rg_studio", group]);
+        if let Ok(bytes) = serde_json::to_vec(&is_studio) {
+            reads.cache.set_bytes(&key, bytes, RESOLVE_POLICY.fresh);
+        }
+    }
+    Ok(picked.map(|(group, _)| group))
+}
+
+/// The groups of the releases a recording search by the album's ISRCs
+/// finds under one of its title forms.
+pub(super) async fn by_isrc(
+    reads: &IsrcReads,
+    album: &SpotifyAlbum,
+) -> Result<BTreeMap<String, Proven>, ProviderError> {
+    Ok(isrc_search(reads, album).await?.0)
+}
+
+/// [`by_isrc`]'s groups, with every hit its searches read and the ISRC
+/// each was searched by. Each ISRC's hits come through the one cached read
+/// ([`IsrcReads::hits`]).
+pub(super) async fn isrc_search(
+    reads: &IsrcReads,
+    album: &SpotifyAlbum,
+) -> Result<(BTreeMap<String, Proven>, Vec<(String, RecordingSearchHit)>), ProviderError> {
+    let matcher = AlbumTitleMatcher::new(album);
+    let mut hits = Vec::new();
+    if matcher.is_empty() {
+        return Ok((BTreeMap::new(), hits));
+    }
+    let is_compilation = filed_as_compilation(album);
+    let mut exact_proven: BTreeMap<String, Proven> = BTreeMap::new();
+    let mut loose_proven: BTreeMap<String, Proven> = BTreeMap::new();
+    for isrc in album
+        .isrcs
+        .iter()
+        .filter(|isrc| is_isrc(isrc))
+        .take(ISRC_SEARCHES)
+    {
+        let items = reads.hits(isrc).await?;
+        for release in items.iter().flat_map(|hit| &hit.releases) {
+            let (Some(title), Some(group)) = (&release.title, &release.release_group) else {
+                continue;
+            };
+            let id = normalize_mb_id(&group.id);
+            if !is_valid_mbid(&id) {
+                continue;
+            }
+            let target = match matcher.match_release(title) {
+                Some(TitleMatch::Exact) => &mut exact_proven,
+                Some(TitleMatch::Loose) => {
+                    if is_compilation && Proven::new(group).is_studio_own_album() {
+                        continue;
+                    }
+                    &mut loose_proven
+                }
+                None => continue,
+            };
+            target
+                .entry(id)
+                .or_insert_with(|| Proven::new(group))
+                .track_counts
+                .extend(release.track_count);
+        }
+        hits.extend(items.into_iter().map(|hit| (isrc.clone(), hit)));
+        if !exact_proven.is_empty() || !loose_proven.is_empty() {
+            break;
+        }
+    }
+    let proven = if !exact_proven.is_empty() {
+        exact_proven
+    } else {
+        loose_proven
+    };
+    Ok((proven, hits))
+}
+
+/// The groups proven by a release search for each title form, until one
+/// form proves any by ISRC; if none does, the first form's listing
+/// matches are returned. Release lookups are cached in `ProviderCacheStore`.
+pub(super) async fn by_search_cached(
+    reads: &IsrcReads,
+    album: &SpotifyAlbum,
+) -> Result<BTreeMap<String, Proven>, ProviderError> {
+    let mut fallback: Option<BTreeMap<String, Proven>> = None;
+    for title in title_forms(&album.title) {
+        let page = reads
+            .view
+            .search_releases(
+                &title,
+                &album.artist,
+                SEARCH_LIMIT,
+                Criticality::IdentityCritical,
+            )
+            .await?;
+        let mut proven: BTreeMap<String, Proven> = BTreeMap::new();
+        let mut by_listing: BTreeMap<String, Proven> = BTreeMap::new();
+        for hit in &page.items {
+            let listed = hit
+                .release_group
+                .as_ref()
+                .map(|group| normalize_mb_id(&group.id));
+            if listed.as_ref().is_some_and(|group| {
+                proven.contains_key(group)
+                    || (album.isrcs.is_empty() && by_listing.contains_key(group))
+            }) {
+                continue;
+            }
+            let Some(release) = reads.proof_release(&hit.id).await? else {
+                continue;
+            };
+            let id = release.group_id.clone();
+            let carries = release
+                .tracks
+                .iter()
+                .flat_map(|track| &track.isrcs)
+                .any(|isrc| album.isrcs.contains(isrc));
+            let candidate = Proven {
+                primary_type: release.primary_type.clone(),
+                secondary_types: release.secondary_types.clone(),
+                track_counts: BTreeSet::new(),
+            };
+            let found = if carries {
+                &mut proven
+            } else if lists_the_album(album, hit, &release, &candidate) {
+                &mut by_listing
+            } else {
+                continue;
+            };
+            found
+                .entry(id)
+                .or_insert(candidate)
+                .track_counts
+                .extend(u32::try_from(release.tracks.len()).ok());
+        }
+        if !proven.is_empty() {
+            return Ok(proven);
+        }
+        if !by_listing.is_empty() {
+            if album.isrcs.is_empty() {
+                return Ok(by_listing);
+            }
+            if fallback.is_none() {
+                fallback = Some(by_listing);
+            }
+        }
+    }
+    Ok(fallback.unwrap_or_default())
+}
+
+/// The one proven group, after a tie is narrowed by the album's type and
+/// then its track count; a rule that would rule out every group is skipped.
+pub(super) fn pick(album: &SpotifyAlbum, proven: BTreeMap<String, Proven>) -> Option<String> {
+    pick_with_studio(album, proven).map(|(group, _)| group)
+}
+
+pub(super) fn pick_with_studio(
+    album: &SpotifyAlbum,
+    proven: BTreeMap<String, Proven>,
+) -> Option<(String, bool)> {
+    let mut left: Vec<(&String, &Proven)> = proven.iter().collect();
+    let rules: [&dyn Fn(&Proven) -> bool; 2] =
+        [&|group| group.fits(album.kind.as_deref()), &|group| {
+            album
+                .total_tracks
+                .is_none_or(|tracks| group.track_counts.contains(&tracks))
+        }];
+    for rule in rules {
+        if left.len() <= 1 {
+            break;
+        }
+        let kept: Vec<_> = left
+            .iter()
+            .copied()
+            .filter(|(_, group)| rule(group))
+            .collect();
+        if !kept.is_empty() {
+            left = kept;
+        }
+    }
+    match left.as_slice() {
+        [(group, info)] => Some(((*group).clone(), info.is_studio_own_album())),
+        [] => None,
+        _ => {
+            tracing::debug!(
+                groups = left.len(),
+                "spotify album matches more than one release group; left unresolved"
+            );
+            None
+        }
+    }
+}
+
+/// Whether a multi-track release MusicBrainz lists no ISRCs for is the
+/// album by its listing: its title is one of the album's title forms, the
+/// album's artist is among its credited artists, it has at least two
+/// tracks and as many as Spotify counts, its group is the known kind
+/// Spotify gives, and every song of the album on the playlist is on it.
+fn lists_the_album(
+    album: &SpotifyAlbum,
+    hit: &ReleaseSearchHit,
+    release: &ProofRelease,
+    group: &Proven,
+) -> bool {
+    let artist = title_key(&album.artist);
+    let album_forms = non_empty_forms(&album.title);
+    if artist.is_empty() || album_forms.is_empty() || album.songs.is_empty() {
+        return false;
+    }
+    let on_release: BTreeSet<String> = release
+        .tracks
+        .iter()
+        .filter_map(|track| track.title.as_deref())
+        .flat_map(non_empty_forms)
+        .collect();
+    let release_title = release
+        .title
+        .as_deref()
+        .filter(|title| !title.trim().is_empty())
+        .or(hit.title.as_deref());
+    album
+        .total_tracks
+        .is_some_and(|n| n >= 2 && Some(n) == u32::try_from(release.tracks.len()).ok())
+        && release.tracks.iter().all(|track| track.isrcs.is_empty())
+        && release_title.is_some_and(|title| !non_empty_forms(title).is_disjoint(&album_forms))
+        && hit.artist_credit.iter().any(|credit| {
+            title_key(&credit.name) == artist || title_key(&credit.artist.name) == artist
+        })
+        && group.fits_known(album.kind.as_deref()) == Some(true)
+        && album.songs.iter().all(|song| {
+            let song_forms = non_empty_forms(song);
+            !song_forms.is_empty() && !song_forms.is_disjoint(&on_release)
+        })
+}
+
+/// The artist's own album or single a compilation's song is on, by its
+/// ISRC: the release group, the title of its earliest release among the
+/// hits, and the recording on it when only one hit recording is there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnGroup {
+    /// The release group, lowercased.
+    pub group: String,
+    /// The title of its earliest release among the hits.
+    pub title: String,
+    /// The recording on it, when exactly one of the hits is.
+    pub recording: Option<String>,
+}
+
+/// How an own album ranks: an album before an EP before a single.
+fn own_kind_rank(group: &ReleaseGroupRef) -> Option<u8> {
+    if !group.secondary_types.is_empty() {
+        return None;
+    }
+    match group.primary_type.as_deref() {
+        Some("Album") => Some(0),
+        Some("EP") => Some(1),
+        Some("Single") => Some(2),
+        _ => None,
+    }
+}
+
+/// Whether a group carries the secondary type `want`.
+fn has_secondary(group: &ReleaseGroupRef, want: &str) -> bool {
+    group
+        .secondary_types
+        .iter()
+        .any(|secondary| secondary.eq_ignore_ascii_case(want))
+}
+
+/// The first credited artist with a real MusicBrainz id, lowercased; a
+/// special-purpose artist (Various Artists, unknown) counts as none.
+fn first_real_artist(credit: &[ArtistCreditName]) -> Option<String> {
+    let id = credit
+        .iter()
+        .map(|name| normalize_mb_id(&name.artist.id))
+        .find(|id| is_valid_mbid(id))?;
+    (!placeholder(&id)).then_some(id)
+}
+
+/// Whether Spotify files `album` as a single.
+#[must_use]
+pub fn filed_as_single(album: &SpotifyAlbum) -> bool {
+    album
+        .kind
+        .as_deref()
+        .is_some_and(|kind| kind.eq_ignore_ascii_case("single"))
+}
+
+/// Whether Spotify itself files `album` as a compilation: its type, or a
+/// "Various Artists" album artist.
+#[must_use]
+pub fn filed_as_compilation(album: &SpotifyAlbum) -> bool {
+    album
+        .kind
+        .as_deref()
+        .is_some_and(|kind| kind.eq_ignore_ascii_case("compilation"))
+        || title_key(&album.artist) == "various artists"
+}
+
+/// The compilation rule, on the recordings an ISRC search found. A song
+/// Spotify files on `album` as a compilation (its type, a "Various
+/// Artists" album artist, or every group the hits list under the album's
+/// title typed Compilation or Soundtrack) is on the artist's own album
+/// when the hits put the same recording on an official release in a group
+/// typed Album, EP or Single with no secondary type, credited first to the
+/// recordings' first artist, and not one of the groups Spotify's filing
+/// is. Album beats EP beats Single, then the earliest release; two groups
+/// on the earliest date, a group of the best kind with no dated release,
+/// artists that disagree or no artist leave the song as Spotify files it.
+/// Names never decide it: the ISRC is the proof of the same recording.
+///
+/// Only compilations qualify here, so an already-proven single or EP is
+/// never moved when its `rg_studio` cache entry is absent. For unproven
+/// albums, see [`pick_own_group_unproven`].
+pub fn pick_own_group(album: &SpotifyAlbum, hits: &[RecordingSearchHit]) -> Option<OwnGroup> {
+    pick_own_group_inner(album, hits, false)
+}
+
+/// Like [`pick_own_group`], for a song whose Spotify album nothing proves:
+/// in addition to compilations, a Spotify single whose title appears under
+/// none of its forms in the ISRC hits (one MusicBrainz does not list) moves
+/// to the artist's own album carrying the same recording.
+pub fn pick_own_group_unproven(
+    album: &SpotifyAlbum,
+    hits: &[RecordingSearchHit],
+) -> Option<OwnGroup> {
+    pick_own_group_inner(album, hits, true)
+}
+
+pub(super) fn pick_own_group_inner(
+    album: &SpotifyAlbum,
+    hits: &[RecordingSearchHit],
+    allow_unlisted_single: bool,
+) -> Option<OwnGroup> {
+    let matcher = AlbumTitleMatcher::new(album);
+    let mut exact_filing: BTreeMap<String, &ReleaseGroupRef> = BTreeMap::new();
+    let mut loose_filing: BTreeMap<String, &ReleaseGroupRef> = BTreeMap::new();
+    for release in hits.iter().flat_map(|hit| &hit.releases) {
+        let (Some(title), Some(group)) = (release.title.as_deref(), release.release_group.as_ref())
+        else {
+            continue;
+        };
+        let target = match matcher.match_release(title) {
+            Some(TitleMatch::Exact) => &mut exact_filing,
+            Some(TitleMatch::Loose) => &mut loose_filing,
+            None => continue,
+        };
+        target.insert(normalize_mb_id(&group.id), group);
+    }
+    let filing = if !exact_filing.is_empty() {
+        &exact_filing
+    } else {
+        &loose_filing
+    };
+    let compilation = filed_as_compilation(album)
+        || (allow_unlisted_single && filing.is_empty() && filed_as_single(album))
+        || (!filing.is_empty()
+            && filing.values().all(|group| {
+                has_secondary(group, "Compilation") || has_secondary(group, "Soundtrack")
+            }));
+    if !compilation {
+        return None;
+    }
+    let artists: BTreeSet<Option<String>> = hits
+        .iter()
+        .map(|hit| first_real_artist(&hit.artist_credit))
+        .collect();
+    let artist = match artists.into_iter().collect::<Vec<_>>().as_slice() {
+        [Some(artist)] => artist.clone(),
+        _ => return None,
+    };
+    // Group, rank, its earliest dated release's date and title, whether
+    // any of its releases is undated, and the recordings on it.
+    struct Candidate {
+        rank: u8,
+        earliest: Option<(String, String)>,
+        recordings: BTreeSet<String>,
+    }
+    let mut candidates: BTreeMap<String, Candidate> = BTreeMap::new();
+    for hit in hits {
+        for release in &hit.releases {
+            let Some(group) = release.release_group.as_ref() else {
+                continue;
+            };
+            let id = normalize_mb_id(&group.id);
+            let Some(rank) = own_kind_rank(group) else {
+                continue;
+            };
+            let official = release
+                .status
+                .as_deref()
+                .is_some_and(|status| status.eq_ignore_ascii_case("Official"));
+            if !official
+                || !is_valid_mbid(&id)
+                || exact_filing.contains_key(&id)
+                || first_real_artist(&release.artist_credit).as_deref() != Some(artist.as_str())
+            {
+                continue;
+            }
+            let candidate = candidates.entry(id).or_insert(Candidate {
+                rank,
+                earliest: None,
+                recordings: BTreeSet::new(),
+            });
+            candidate.recordings.insert(normalize_mb_id(&hit.id));
+            let dated = release
+                .date
+                .as_deref()
+                .map(str::trim)
+                .filter(|date| !date.is_empty());
+            if let Some(date) = dated {
+                let title = release.title.clone().unwrap_or_default();
+                if candidate
+                    .earliest
+                    .as_ref()
+                    .is_none_or(|(earliest, _)| date < earliest.as_str())
+                {
+                    candidate.earliest = Some((date.to_owned(), title));
+                }
+            }
+        }
+    }
+    let best = candidates.values().map(|candidate| candidate.rank).min()?;
+    let mut kind: Vec<(&String, &Candidate)> = candidates
+        .iter()
+        .filter(|(_, candidate)| candidate.rank == best)
+        .collect();
+    if kind
+        .iter()
+        .any(|(_, candidate)| candidate.earliest.is_none())
+    {
+        return None;
+    }
+    kind.sort_by(|a, b| a.1.earliest.cmp(&b.1.earliest));
+    let (group, chosen) = kind.first()?;
+    let date = chosen
+        .earliest
+        .as_ref()
+        .map_or("", |(date, _)| date.as_str());
+    // A year and a full date in that year may be the same day: a tie.
+    if kind.get(1).is_some_and(|(_, next)| {
+        next.earliest
+            .as_ref()
+            .is_some_and(|(at, _)| at.starts_with(date))
+    }) {
+        return None;
+    }
+    let mut recordings = chosen.recordings.iter();
+    let recording = match (recordings.next(), recordings.next()) {
+        (Some(recording), None) => Some(recording.clone()),
+        _ => None,
+    };
+    Some(OwnGroup {
+        group: (*group).clone(),
+        title: chosen
+            .earliest
+            .as_ref()
+            .map(|(_, title)| title.clone())
+            .unwrap_or_default(),
+        recording,
+    })
+}
+
+/// Map masculine ordinal `'º'` to degree `'°'` only when immediately preceded
+/// by an ASCII digit (`42º` -> `42°`), keeping `Nº` distinct so it folds to
+/// `no` alongside `No.` and `№`.
+fn normalize_degree_ordinal(title: &str) -> Cow<'_, str> {
+    if !title.contains('º') {
+        return Cow::Borrowed(title);
+    }
+    let mut out = String::with_capacity(title.len());
+    let mut prev: Option<char> = None;
+    for ch in title.chars() {
+        if ch == 'º' && prev.is_some_and(|p| p.is_ascii_digit()) {
+            out.push('°');
+        } else {
+            out.push(ch);
+        }
+        prev = Some(ch);
+    }
+    Cow::Owned(out)
+}
+
+/// A title as the proof compares it, and the key a found album's
+/// recordings are kept under: folded, with punctuation as spaces,
+/// so "Awesome Mix, Vol. 1" reads as "Awesome Mix Vol. 1". Titles made only
+/// of symbols (`+`, `÷`, `( )`) keep their folded symbols instead of
+/// collapsing to the empty string.
+pub(crate) fn title_key(title: &str) -> String {
+    let normalized = normalize_degree_ordinal(title);
+    let folded = fold_text(&normalized);
+    let words = folded
+        .chars()
+        .map(|character| {
+            if character.is_alphanumeric() {
+                character
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if words.is_empty() {
+        folded.trim().to_owned()
+    } else {
+        words
+    }
+}
+
+/// How closely a MusicBrainz release title matches a Spotify album title
+/// during ISRC-proven matching.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TitleMatch {
+    /// Shares an exact base or edition-stripped title form.
+    Exact,
+    /// Matches only by stripping a trailing copy of the album artist's name
+    /// or a one-sided `: ` subtitle.
+    Loose,
+}
+
+/// ISRC-only album title matcher: prefers exact title forms over loose forms
+/// (a trailing copy of the album artist's name or a one-sided `: ` subtitle).
+pub(super) struct AlbumTitleMatcher {
+    album_base: BTreeSet<String>,
+    album_artist_stripped: BTreeSet<String>,
+    album_sub: Option<String>,
+}
+
+impl AlbumTitleMatcher {
+    pub(super) fn new(album: &SpotifyAlbum) -> Self {
+        let album_base = non_empty_forms(&album.title);
+        let artist = title_key(&album.artist);
+        let album_artist_stripped = if artist.is_empty() {
+            BTreeSet::new()
+        } else {
+            let suffix = format!(" {artist}");
+            album_base
+                .iter()
+                .filter_map(|form| form.strip_suffix(&suffix))
+                .filter(|bare| !bare.is_empty())
+                .map(str::to_owned)
+                .collect()
+        };
+        let album_sub = before_subtitle_key(&album.title);
+        Self {
+            album_base,
+            album_artist_stripped,
+            album_sub,
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.album_base.is_empty()
+    }
+
+    pub(super) fn match_release(&self, release_title: &str) -> Option<TitleMatch> {
+        let release_base = non_empty_forms(release_title);
+        if !release_base.is_disjoint(&self.album_base) {
+            return Some(TitleMatch::Exact);
+        }
+        let loose = !release_base.is_disjoint(&self.album_artist_stripped)
+            || self
+                .album_sub
+                .as_ref()
+                .is_some_and(|sub| release_base.contains(sub))
+            || before_subtitle_key(release_title).is_some_and(|sub| {
+                self.album_base.contains(&sub) || self.album_artist_stripped.contains(&sub)
+            });
+        loose.then_some(TitleMatch::Loose)
+    }
+}
+
+/// Title key before a `: ` subtitle (`Album 2: Chill Beats` -> `album 2`),
+/// requiring at least two characters to block single-character collisions
+/// such as `"1"` or `"a"`.
+fn before_subtitle_key(title: &str) -> Option<String> {
+    let (main, _) = title.split_once(": ")?;
+    let key = title_key(main);
+    (key.chars().count() >= 2).then_some(key)
+}
+
+/// Whether two titles share a title form, as the proofs compare them.
+pub(crate) fn same_title(left: &str, right: &str) -> bool {
+    !non_empty_forms(left).is_disjoint(&non_empty_forms(right))
+}
+
+/// Non-empty title keys for `title` and its stripped edition form, so an
+/// empty or whitespace-only string never matches anything.
+pub(super) fn non_empty_forms(title: &str) -> BTreeSet<String> {
+    title_forms(title)
+        .iter()
+        .map(|form| title_key(form))
+        .filter(|key| !key.is_empty())
+        .collect()
+}
+
+/// The title as Spotify gives it, then without a trailing edition note
+/// (`Abbey Road (Remastered)`, `Glass Tides - Single`), which MusicBrainz
+/// keeps out of the title.
+pub(super) fn title_forms(title: &str) -> Vec<String> {
+    let title = title.trim();
+    let mut forms = vec![title.to_owned()];
+    let base = if let Some(stripped) = title
+        .strip_suffix(')')
+        .and_then(|rest| rest.rfind('(').map(|at| &rest[..at]))
+    {
+        stripped
+    } else if let Some(stripped) = title
+        .strip_suffix(']')
+        .and_then(|rest| rest.rfind('[').map(|at| &rest[..at]))
+    {
+        stripped
+    } else if let Some(at) = title.rfind(" - ") {
+        &title[..at]
+    } else {
+        title
+    };
+    let base = base.trim();
+    if !base.is_empty() && base != title {
+        forms.push(base.to_owned());
+    }
+    forms
+}

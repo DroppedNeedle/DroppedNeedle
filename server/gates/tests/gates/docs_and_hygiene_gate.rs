@@ -29,13 +29,7 @@ const DOCS_URL_DEF_FILE: &str = "frontend/src/lib/ui/docsUrl.ts";
 /// Kept sorted and path-only until strict per-file ceilings lock post-split.
 /// Any entry that drops to `<= 1,200` production lines fails as stale.
 const RUST_MONOLITH_ALLOWLIST: &[&str] = &[
-    "acquire/src/downloads/store.rs",
-    "acquire/src/imports/spotify_albums.rs",
-    "acquire/src/landing/matching.rs",
-    "acquire/src/landing/mod.rs",
-    "acquire/src/landing/specs.rs",
     "acquire/src/requests/service/intake.rs",
-    "acquire/src/requests/sqlite/requests.rs",
     "catalog/src/local/sql/mod.rs",
     "library/src/contrib/service.rs",
     "library/src/identity/sql.rs",
