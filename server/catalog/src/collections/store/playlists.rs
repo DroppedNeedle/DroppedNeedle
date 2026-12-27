@@ -21,13 +21,16 @@
 //! order in two passes: first to negative slots, then to the final ones.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use super::super::db::{CollectionsDb, StoreError};
 use super::super::identify_job::{IDENTIFY, IdentifyJob, identify_key};
-use super::super::models::{AlbumPick, FiledKind, PlaylistMember, PlaylistTrack, SourceAlbumKind};
+use super::super::models::{
+    AlbumPick, FiledKind, PlaylistMember, PlaylistSyncAttention, PlaylistSyncAttentionKind,
+    PlaylistTrack, SourceAlbumKind,
+};
 use super::super::rotation::RotationIdea;
 use super::super::sql::{self, PlaylistExportRow};
 use super::listed::hold_listed_albums;
@@ -88,6 +91,9 @@ pub struct PlaylistRow {
     pub cover_urls: Vec<String>,
     /// The list on rotation it is, when it is one.
     pub rotation: Option<RotationMark>,
+    /// Why an enabled Spotify sync on this playlist needs attention, when it
+    /// does. Populated only for the owner in [`VisiblePlaylists::list_with_sync`].
+    pub sync_attention: Option<PlaylistSyncAttention>,
 }
 
 impl PlaylistRow {
@@ -486,7 +492,95 @@ fn playlist_from_row(row: &Row<'_>) -> rusqlite::Result<PlaylistRow> {
             }),
             None => None,
         },
+        sync_attention: None,
     })
+}
+
+/// Derive the most pressing attention badge for one owner's enabled Spotify
+/// sync row, matching `GET /api/v3/playlists/{playlist_id}/sync` and `syncLine`.
+fn sync_attention_for(row: &sql::OwnedSyncRow, spotify_off: bool) -> Option<PlaylistSyncAttention> {
+    if spotify_off {
+        return Some(PlaylistSyncAttention {
+            kind: PlaylistSyncAttentionKind::SpotifyOff,
+            stopped: true,
+        });
+    }
+    if let Some(failure) = row.failure.as_deref() {
+        let kind = match failure {
+            "not_linked" => Some(PlaylistSyncAttentionKind::NotLinked),
+            "needs_reconnect" => Some(PlaylistSyncAttentionKind::NeedsReconnect),
+            "playlist_gone" => Some(PlaylistSyncAttentionKind::PlaylistGone),
+            "unavailable" => Some(PlaylistSyncAttentionKind::Unavailable),
+            "rate_limited" => Some(PlaylistSyncAttentionKind::RateLimited),
+            "save_failed" => Some(PlaylistSyncAttentionKind::SaveFailed),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            return Some(PlaylistSyncAttention {
+                kind,
+                stopped: true,
+            });
+        }
+    }
+    let is_curator = matches!(row.owner_role.as_deref(), Some("admin" | "trusted"));
+    if !is_curator {
+        match row.grant_state.as_deref() {
+            Some("rejected") => {
+                return Some(PlaylistSyncAttention {
+                    kind: PlaylistSyncAttentionKind::GrantRejected,
+                    stopped: false,
+                });
+            }
+            Some("revoked") => {
+                return Some(PlaylistSyncAttention {
+                    kind: PlaylistSyncAttentionKind::GrantRevoked,
+                    stopped: false,
+                });
+            }
+            Some("approved") => {}
+            // Pending/missing grants wait for an admin (tone 'wait', not 'warn')
+            // and never fall through to `hold`, matching `syncLine`.
+            _ => return None,
+        }
+    }
+    match row.hold.as_deref() {
+        Some("quota") => Some(PlaylistSyncAttention {
+            kind: PlaylistSyncAttentionKind::HoldQuota,
+            stopped: false,
+        }),
+        Some("storage") => Some(PlaylistSyncAttention {
+            kind: PlaylistSyncAttentionKind::HoldStorage,
+            stopped: false,
+        }),
+        _ => None,
+    }
+}
+
+/// Populate `sync_attention` on the caller's own Spotify playlists in one
+/// batched read inside the list's WAL snapshot. Non-owned rows are untouched.
+fn fill_sync_attention<'a>(
+    conn: &Connection,
+    user_id: &str,
+    spotify_off: bool,
+    rows: impl Iterator<Item = &'a mut PlaylistRow>,
+) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare_cached(sql::OWNED_SYNC_ROWS.text())?;
+    let mut by_id: HashMap<String, PlaylistSyncAttention> = HashMap::new();
+    for sync_row in stmt.query_map(params![user_id], sql::OwnedSyncRow::read)? {
+        let sync_row = sync_row?;
+        if let Some(attention) = sync_attention_for(&sync_row, spotify_off) {
+            by_id.insert(sync_row.playlist_id, attention);
+        }
+    }
+    if by_id.is_empty() {
+        return Ok(());
+    }
+    for row in rows {
+        if row.owner_id.as_deref() == Some(user_id) {
+            row.sync_attention = by_id.remove(&row.id);
+        }
+    }
+    Ok(())
 }
 
 fn track_from_row(row: &Row<'_>) -> rusqlite::Result<PlaylistTrack> {
@@ -1891,10 +1985,21 @@ impl VisiblePlaylists<'_> {
     /// cover tiles, other users' private ones as existence only. A private
     /// playlist with no owner is listed only when `with_private_strays`.
     pub async fn list(&self, with_private_strays: bool) -> Result<Vec<Listed>, StoreError> {
+        self.list_with_sync(with_private_strays, false).await
+    }
+
+    /// [`Self::list`], also populating owner-only Spotify sync attention in one
+    /// batched read within the same WAL snapshot.
+    pub async fn list_with_sync(
+        &self,
+        with_private_strays: bool,
+        spotify_off: bool,
+    ) -> Result<Vec<Listed>, StoreError> {
         let user_id = self.user_id.to_owned();
         self.store
             .db
             .read("playlists.list", move |conn| {
+                // One WAL snapshot: list rows, cover tiles, and owner sync attention agree.
                 let mut stmt = conn.prepare_cached(sql::LIST_ALL.text())?;
                 let mut listed = stmt
                     .query_map(params![user_id, with_private_strays], |row| {
@@ -1913,6 +2018,15 @@ impl VisiblePlaylists<'_> {
                 fill_covers(
                     conn,
                     &user_id,
+                    listed.iter_mut().filter_map(|item| match item {
+                        Listed::Readable(row) => Some(row),
+                        Listed::Hidden { .. } => None,
+                    }),
+                )?;
+                fill_sync_attention(
+                    conn,
+                    &user_id,
+                    spotify_off,
                     listed.iter_mut().filter_map(|item| match item {
                         Listed::Readable(row) => Some(row),
                         Listed::Hidden { .. } => None,

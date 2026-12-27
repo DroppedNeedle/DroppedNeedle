@@ -326,8 +326,8 @@ impl PlaybackStore {
         })
     }
 
-    /// The name presence entries show for the user: the display name, else
-    /// the username, else the id.
+    /// The name presence entries show for the user: their chosen display name,
+    /// or empty when they have not chosen one (never their login name or id).
     pub fn display_name(&self, user_id: &str) -> String {
         off_worker(|| {
             or_logged(
@@ -335,7 +335,7 @@ impl PlaybackStore {
                 self.read_display_name(user_id),
                 || None,
             )
-            .unwrap_or_else(|| user_id.to_owned())
+            .unwrap_or_default()
         })
     }
 }
@@ -554,25 +554,18 @@ fn remote_match(conn: &rusqlite::Connection, record: &PlayRecord) -> Option<Stri
 }
 
 impl PlaybackStore {
-    /// The user's display name, else their username; `None` when neither
-    /// is set or the user is gone.
+    /// The user's chosen display name; `None` when they have not chosen one,
+    /// it is blank, or the user is gone.
     fn read_display_name(&self, user_id: &str) -> Result<Option<String>, DbError> {
-        let names = self.db.read_blocking("playback-display-name", |conn| {
-            let names = conn
+        let name = self.db.read_blocking("playback-display-name", |conn| {
+            let name = conn
                 .query_row(sql::DISPLAY_NAMES.text(), [user_id], |row| {
-                    Ok((
-                        row.get::<_, Option<String>>(0)?,
-                        row.get::<_, Option<String>>(1)?,
-                    ))
+                    row.get::<_, Option<String>>(0)
                 })
-                .optional()?;
-            Ok::<_, DbError>(names)
+                .optional()?
+                .flatten();
+            Ok::<_, DbError>(name)
         })?;
-        Ok(names.and_then(|(display, username)| {
-            display
-                .into_iter()
-                .chain(username)
-                .find(|name| !name.trim().is_empty())
-        }))
+        Ok(name.filter(|name| !name.trim().is_empty()))
     }
 }

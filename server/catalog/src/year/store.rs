@@ -62,8 +62,21 @@ pub struct YearRead {
     pub includes_listens: bool,
 }
 
-/// One year in the list: the year, its plays and its distinct artists.
-pub type YearCount = (i32, u64, u64);
+/// One year in the list: the year, its plays, distinct artists, listened
+/// milliseconds, and whether at least one deduplicated imported listen counted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct YearCount {
+    /// Calendar year.
+    pub year: i32,
+    /// Counted plays in that year.
+    pub plays: u64,
+    /// Distinct non-placeholder artists in that year.
+    pub artists: u64,
+    /// Summed song lengths in milliseconds.
+    pub listened_ms: u64,
+    /// True when at least one deduplicated imported listen counted in that year.
+    pub includes_listens: bool,
+}
 
 /// What the year list read found.
 pub struct YearsRead {
@@ -516,24 +529,43 @@ pub fn read_years(
     let mut start = year_start(year);
     let mut plays = 0;
     let mut artists: BTreeSet<ArtistKey> = BTreeSet::new();
+    let mut listened_ms = 0u64;
+    let mut includes_listens = false;
+
+    let positive_ms = |length_ms: Option<i64>| -> u64 {
+        length_ms
+            .and_then(|ms| u64::try_from(ms).ok())
+            .filter(|&ms| ms > 0)
+            .unwrap_or(0)
+    };
 
     if use_listens && has_imported_listens {
         let span = Span {
             start: i64::MIN,
             end,
         };
-        let mut combined = year_plays(conn, user_id, span)?;
+        let local_plays = year_plays(conn, user_id, span)?;
         let raw_listens = year_listens(conn, user_id, span)?;
-        let kept = review::dedupe_listens(&combined, raw_listens);
-        combined.extend(kept);
+        let kept = review::dedupe_listens(&local_plays, raw_listens);
+        let mut combined: Vec<(YearPlay, bool)> = local_plays
+            .into_iter()
+            .map(|row| (row, false))
+            .chain(kept.into_iter().map(|row| (row, true)))
+            .collect();
         // Walk newest first so year bucketing matches the plays-only loop.
-        combined.sort_by_key(|a| std::cmp::Reverse(a.played_at.0));
-        for row in combined {
+        combined.sort_by_key(|(row, _)| std::cmp::Reverse(row.played_at.0));
+        for (row, is_listen) in combined {
             while start.is_some_and(|start| row.played_at.0 < start) {
                 if plays > 0 {
-                    years.push((year, plays, artists.len() as u64));
+                    years.push(YearCount {
+                        year,
+                        plays,
+                        artists: artists.len() as u64,
+                        listened_ms,
+                        includes_listens,
+                    });
                 }
-                (plays, artists) = (0, BTreeSet::new());
+                (plays, artists, listened_ms, includes_listens) = (0, BTreeSet::new(), 0, false);
                 year -= 1;
                 start = (year >= 1).then(|| year_start(year)).flatten();
             }
@@ -541,6 +573,8 @@ pub fn read_years(
                 break;
             }
             plays += 1;
+            listened_ms += positive_ms(row.length_ms);
+            includes_listens |= is_listen;
             if let Some(key) = review::artist_key(
                 row.artist_id.as_deref(),
                 row.artist_placeholder,
@@ -559,9 +593,15 @@ pub fn read_years(
             let row = row?;
             while start.is_some_and(|start| row.played_at.0 < start) {
                 if plays > 0 {
-                    years.push((year, plays, artists.len() as u64));
+                    years.push(YearCount {
+                        year,
+                        plays,
+                        artists: artists.len() as u64,
+                        listened_ms,
+                        includes_listens,
+                    });
                 }
-                (plays, artists) = (0, BTreeSet::new());
+                (plays, artists, listened_ms, includes_listens) = (0, BTreeSet::new(), 0, false);
                 year -= 1;
                 start = (year >= 1).then(|| year_start(year)).flatten();
             }
@@ -570,6 +610,7 @@ pub fn read_years(
                 break;
             }
             plays += 1;
+            listened_ms += positive_ms(row.length_ms);
             if let Some(key) = review::artist_key(
                 row.artist_id.as_deref(),
                 row.artist_placeholder,
@@ -580,7 +621,13 @@ pub fn read_years(
         }
     }
     if plays > 0 {
-        years.push((year, plays, artists.len() as u64));
+        years.push(YearCount {
+            year,
+            plays,
+            artists: artists.len() as u64,
+            listened_ms,
+            includes_listens,
+        });
     }
     Ok(YearsRead {
         years,

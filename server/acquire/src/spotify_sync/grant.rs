@@ -163,6 +163,7 @@ impl SpotifySync {
             return Ok(GrantDecided::NoMatch);
         }
         self.announce(playlist_id, 0, 0).await;
+        self.events.approvals_changed();
         Ok(match to {
             ApprovalState::Approved => GrantDecided::Approved,
             ApprovalState::Rejected => GrantDecided::Rejected,

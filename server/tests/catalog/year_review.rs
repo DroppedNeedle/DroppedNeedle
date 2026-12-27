@@ -379,6 +379,33 @@ async fn phase_counts_callers_own_plays(app: &TestApp) {
     );
     assert_eq!(year["genres"], 3, "{year}");
 
+    let ada_years = review(
+        app,
+        &ada.authorization,
+        "/api/v3/me/year-in-review?zone=UTC",
+    )
+    .await;
+    let adas_2025 = ada_years["years"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["year"] == 2025))
+        .cloned()
+        .expect("Ada's 2025 summary row");
+    assert_eq!(
+        (
+            adas_2025["plays"].clone(),
+            adas_2025["state"].clone(),
+            adas_2025["listened_ms"].clone(),
+            adas_2025["includes_listens"].clone(),
+        ),
+        (
+            year["plays"].clone(),
+            year["state"].clone(),
+            year["listened_ms"].clone(),
+            json!(false),
+        ),
+        "years summary must match full YearReview on plays-only: {ada_years}"
+    );
+
     let years = review(
         app,
         &bob.authorization,
@@ -1125,6 +1152,48 @@ async fn phase_listens_hardened_and_stored_pref(app: &TestApp) {
     assert_eq!(year_2023["has_imported_listens"], true, "{year_2023}");
     assert_eq!(year_2023["listens_enabled"], true, "{year_2023}");
     assert_eq!(year_2023["includes_listens"], false, "{year_2023}");
+
+    // Years summary list must match full YearReview on listened_ms and includes_listens for every year.
+    let year_row = |y: i64| {
+        years_on["years"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["year"] == y)
+            .cloned()
+            .unwrap_or_else(|| panic!("missing year {y} in {years_on}"))
+    };
+    let row_2025 = year_row(2025);
+    assert_eq!(
+        (
+            row_2025["plays"].clone(),
+            row_2025["listened_ms"].clone(),
+            row_2025["includes_listens"].clone(),
+        ),
+        (
+            year_2025["plays"].clone(),
+            year_2025["listened_ms"].clone(),
+            year_2025["includes_listens"].clone(),
+        ),
+        "2025 summary row must match full review with deduplicated listens: {row_2025}"
+    );
+    let row_2023 = year_row(2023);
+    assert_eq!(
+        (
+            row_2023["plays"].clone(),
+            row_2023["listened_ms"].clone(),
+            row_2023["includes_listens"].clone(),
+        ),
+        (
+            year_2023["plays"].clone(),
+            year_2023["listened_ms"].clone(),
+            json!(false),
+        ),
+        "2023 summary row must report includes_listens=false: {row_2023}"
+    );
+    let row_2024 = year_row(2024);
+    assert_eq!(row_2024["includes_listens"], true, "{row_2024}");
+    assert_eq!(row_2024["listened_ms"], 0, "{row_2024}");
 }
 
 #[tokio::test]

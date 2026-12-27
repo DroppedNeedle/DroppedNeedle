@@ -15,7 +15,7 @@ type UserId = string | null | undefined;
 export const AppearanceQueryKeyFactory = {
 	feature: 'appearance',
 	mine: (userId: UserId) => key(userScope(userId), 'appearance', 'mine'),
-	cssSaves: (userId: UserId) => key(userScope(userId), 'appearance', 'mine', 'css-saves'),
+	cssSaves: (userId: UserId) => key(userScope(userId), 'appearance', 'css-saves'),
 	cssThemes: (userId: UserId) => key(userScope(userId), 'appearance', 'css-themes'),
 	cssTheme: (userId: UserId, themeId: string) =>
 		[...AppearanceQueryKeyFactory.cssThemes(userId), themeId] as const,

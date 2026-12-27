@@ -101,7 +101,8 @@ export function createDismissSearchMutation() {
 		},
 		effects: (_data: DismissSearchResponse, jobId: string) => [
 			searchJobChanged(authStore.user?.id, jobId),
-			wantedChanged(authStore.user?.id)
+			wantedChanged(authStore.user?.id),
+			downloadsChanged(authStore.user?.id)
 		],
 		errorFallback: "Couldn't move that to the watchlist."
 	}));
@@ -112,7 +113,8 @@ export function createCancelSearchMutation() {
 		mutationFn: (jobId: string) =>
 			api.v3.POST(v3('/api/v3/downloads/search/{job_id}/cancel', { path: { job_id: jobId } })),
 		effects: (_data: ActionResponse, jobId: string) => [
-			searchJobChanged(authStore.user?.id, jobId)
+			searchJobChanged(authStore.user?.id, jobId),
+			downloadsChanged(authStore.user?.id)
 		],
 		errorFallback: "Couldn't close the search."
 	}));

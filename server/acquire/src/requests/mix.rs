@@ -359,13 +359,16 @@ impl PersonalMixBuilder {
         if !enabled || role.is_curator() {
             return;
         }
-        if let Err(error) = self
+        match self
             .requests
             .mixes
             .file_pending(user_id, self.now_epoch())
             .await
         {
-            tracing::error!(?error, "personal mix approval could not be queued");
+            Ok(()) => self.events.approvals_changed(),
+            Err(error) => {
+                tracing::error!(?error, "personal mix approval could not be queued");
+            }
         }
     }
 

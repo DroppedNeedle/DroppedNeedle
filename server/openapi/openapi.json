@@ -54938,6 +54938,19 @@
           }
         }
       },
+      "ApprovalsChanged": {
+        "type": "object",
+        "description": "`approvals.changed`: an admin approval queue item was created, withdrawn,\nor decided. Sent only to admin streams.",
+        "required": [
+          "event_id"
+        ],
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "description": "Id for de-duplication."
+          }
+        }
+      },
       "ApproveBody": {
         "type": "object",
         "description": "Approve a review with the curator's chosen candidate.",
@@ -63517,6 +63530,19 @@
           "release_group_mbid": {
             "type": "string",
             "description": "MusicBrainz release-group id of the pick."
+          }
+        }
+      },
+      "DiscoverPoolReady": {
+        "type": "object",
+        "description": "`discover.pool_ready`: a user's Discover pool or weekly set finished\nbuilding. Sent to that user only.",
+        "required": [
+          "event_id"
+        ],
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "description": "Id for de-duplication."
           }
         }
       },
@@ -85548,6 +85574,17 @@
             ],
             "description": "Import provenance (`<source>:<id>`), when the playlist was imported."
           },
+          "sync_attention": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PlaylistSyncAttention"
+              }
+            ],
+            "description": "Why an enabled Spotify sync on this playlist needs attention, when it\ndoes. Strictly owner-only; omitted for non-owners and healthy/off syncs."
+          },
           "total_duration": {
             "type": [
               "number",
@@ -85721,6 +85758,41 @@
             "description": "The asks that wait, oldest first."
           }
         }
+      },
+      "PlaylistSyncAttention": {
+        "type": "object",
+        "description": "Summary attention badge for an owner's enabled Spotify playlist sync.\nStrictly owner-only; omitted when sync is off, healthy, or the caller does\nnot own the playlist.",
+        "required": [
+          "kind",
+          "stopped"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/PlaylistSyncAttentionKind",
+            "description": "Most pressing reason the sync needs attention."
+          },
+          "stopped": {
+            "type": "boolean",
+            "description": "True when syncing itself stopped (`spotify_off` or a pass failure),\nfalse when only requests are held (`grant` or `hold`)."
+          }
+        }
+      },
+      "PlaylistSyncAttentionKind": {
+        "type": "string",
+        "description": "Why an owner's enabled Spotify playlist sync needs attention on the\nplaylists list.",
+        "enum": [
+          "spotify_off",
+          "not_linked",
+          "needs_reconnect",
+          "playlist_gone",
+          "unavailable",
+          "rate_limited",
+          "save_failed",
+          "grant_rejected",
+          "grant_revoked",
+          "hold_quota",
+          "hold_storage"
+        ]
       },
       "PlaylistSyncBody": {
         "type": "object",
@@ -87424,6 +87496,24 @@
               "$ref": "#/components/schemas/Problem"
             },
             "description": "Broken first, then warnings, then information."
+          }
+        }
+      },
+      "ProfileDisplayNameChanged": {
+        "type": "object",
+        "description": "`profile.display_name_changed`: a user's chosen display name changed.\nSent to everyone so open tabs refresh live presence and shared playlist\nowner labels.",
+        "required": [
+          "user_id",
+          "display_name"
+        ],
+        "properties": {
+          "display_name": {
+            "type": "string",
+            "description": "The new chosen display name."
+          },
+          "user_id": {
+            "type": "string",
+            "description": "The account whose display name changed."
           }
         }
       },
@@ -91049,6 +91139,19 @@
           "pause",
           "stop"
         ]
+      },
+      "RequestsChanged": {
+        "type": "object",
+        "description": "`requests.changed`: one of a user's single requests was approved or\nrejected by an admin. Sent to that user only.",
+        "required": [
+          "event_id"
+        ],
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "description": "Id for de-duplication."
+          }
+        }
       },
       "RequestsDecided": {
         "type": "object",
@@ -98885,6 +98988,86 @@
           },
           {
             "type": "object",
+            "description": "To everyone: a user updated their chosen display name.",
+            "required": [
+              "data",
+              "event"
+            ],
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/ProfileDisplayNameChanged",
+                "description": "To everyone: a user updated their chosen display name."
+              },
+              "event": {
+                "type": "string",
+                "enum": [
+                  "profile.display_name_changed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "To admins only: an approval queue item was created, withdrawn, or decided.",
+            "required": [
+              "data",
+              "event"
+            ],
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/ApprovalsChanged",
+                "description": "To admins only: an approval queue item was created, withdrawn, or decided."
+              },
+              "event": {
+                "type": "string",
+                "enum": [
+                  "approvals.changed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "To one user: their Discover pool or weekly set finished building.",
+            "required": [
+              "data",
+              "event"
+            ],
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/DiscoverPoolReady",
+                "description": "To one user: their Discover pool or weekly set finished building."
+              },
+              "event": {
+                "type": "string",
+                "enum": [
+                  "discover.pool_ready"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "To one user: one of their single requests was approved or rejected.",
+            "required": [
+              "data",
+              "event"
+            ],
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/RequestsChanged",
+                "description": "To one user: one of their single requests was approved or rejected."
+              },
+              "event": {
+                "type": "string",
+                "enum": [
+                  "requests.changed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
             "description": "To one user: the wanted watcher found new candidates.",
             "required": [
               "data",
@@ -105463,9 +105646,21 @@
         "required": [
           "year",
           "plays",
-          "state"
+          "state",
+          "listened_ms",
+          "includes_listens"
         ],
         "properties": {
+          "includes_listens": {
+            "type": "boolean",
+            "description": "True when at least one deduplicated imported ListenBrainz listen counted\nin this year."
+          },
+          "listened_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The lengths of the songs played, in milliseconds.",
+            "minimum": 0
+          },
           "plays": {
             "type": "integer",
             "format": "int64",

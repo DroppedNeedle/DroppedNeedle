@@ -55,6 +55,11 @@ pub struct YearReviewYear {
     pub plays: u64,
     /// How far its review has come.
     pub state: YearReviewState,
+    /// The lengths of the songs played, in milliseconds.
+    pub listened_ms: u64,
+    /// True when at least one deduplicated imported ListenBrainz listen counted
+    /// in this year.
+    pub includes_listens: bool,
 }
 
 /// A person's year of plays made here.

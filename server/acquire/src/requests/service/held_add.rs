@@ -326,6 +326,9 @@ impl RequestsService {
         };
         let place = Some(place);
         let status = added_status(place);
+        if status == RequestStatus::AwaitingApproval {
+            self.events.approvals_changed();
+        }
         Ok(Some(IntakeResponse {
             success: true,
             message: if status == RequestStatus::Imported {
@@ -365,8 +368,12 @@ impl RequestsService {
             .await?
             .into_values()
             .next();
+        let status = added_status(place);
+        if status == RequestStatus::AwaitingApproval {
+            self.events.approvals_changed();
+        }
         Ok(Some(TrackIntakeResponse {
-            status: added_status(place),
+            status,
             task_id: None,
             place,
         }))
@@ -458,6 +465,9 @@ impl RequestsService {
                 .into_iter()
                 .map(|album| (album, LibraryPlace::Waiting)),
         );
+        if places.values().any(|place| *place == LibraryPlace::Waiting) {
+            self.events.approvals_changed();
+        }
         Ok(LibraryAddResponse {
             albums: album_ids
                 .iter()
@@ -493,19 +503,26 @@ impl RequestsService {
         let asked =
             holdings::json_ids(album_ids).map_err(|error| RequestsError::internal(&error))?;
         let at = self.library.clock().now_ms();
-        let removed = self
+        let (removed, cancelled_waiting) = self
             .library
             .write("requests.library_remove", move |tx| {
                 let ids: Vec<String> = tx
                     .prepare_cached(sql::LIVE_ALBUMS.text())?
                     .query_map([asked], |row| row.get(0))?
                     .collect::<rusqlite::Result<_>>()?;
+                let had_waiting = !ids.is_empty()
+                    && album_places_on_conn(tx, &LibraryView::mine(&person), &ids)?
+                        .values()
+                        .any(|place| *place == LibraryPlace::Waiting);
                 holdings::remove(tx, &person, &ids, at)?;
                 end_album_waits(tx, person.user_id(), &ids)?;
-                Ok::<_, DbError>(!ids.is_empty())
+                Ok::<_, DbError>((!ids.is_empty(), had_waiting))
             })
             .await
             .map_err(|error| lane_error("requests.library_remove", error))?;
+        if cancelled_waiting {
+            self.events.approvals_changed();
+        }
         if removed {
             Ok(())
         } else {
@@ -694,6 +711,7 @@ impl RequestsService {
                     album_title,
                 }),
             );
+            self.events.approvals_changed();
         }
         match write_result {
             Ok(_) => {

@@ -8,12 +8,17 @@ import { toastStore } from '$lib/stores/toast';
 import {
 	applyEffectsIn,
 	buildAppMutationOptions,
+	catalogChanged,
 	EFFECTS,
 	favoritesChanged,
+	myAppearanceChanged,
 	playbackRecorded,
 	ratingsChanged,
+	type Effect,
 	type Sweep
 } from './effects';
+import { AppearanceQueryKeyFactory } from '$lib/queries/featureKeys';
+import { DiscoverQueryKeyFactory } from '$lib/features/discover/queries/DiscoverQueryKeyFactory';
 import { invalidateQueriesWithPersister } from '$lib/queries/QueryClient';
 
 const every = (feature: string, ...parts: string[]): Sweep => ({
@@ -68,6 +73,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		every('drop-import'),
 		key(U, 'search'),
 		key(U, 'albums', 'unlinked-copies'),
+		{ key: [U, 'discover', 'week'], mark: true },
 		...everyCardRead('admin.downloads')
 	],
 	libraryActivityChanged: [key(U, 'library', 'activity')],
@@ -142,6 +148,11 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	],
 	pickHeard: [key(U, 'discover', 'week')],
 	discoverPrefsChanged: [key(U, 'discover', 'prefs'), key(U, 'discover', 'week')],
+	discoverPoolReady: [
+		key(U, 'discover', 'week'),
+		key(U, 'discover', 'taste'),
+		key(U, 'discover', 'pick-evidence')
+	],
 	artistDuplicatesChanged: [every('library', 'artist-reconciliation')],
 	usersChanged: [key(U, 'auth', 'admin-users')],
 	authProvidersChanged: [key('shared', 'auth', 'providers')],
@@ -174,7 +185,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	],
 	appConnectSettingsChanged: [key('admin', 'connect-apps', 'app-connect')],
 	myConnectAppsChanged: [key(U, 'connect-apps', 'mine')],
-	myAppearanceChanged: [key(U, 'appearance', 'mine')],
+	myAppearanceChanged: [key(U, 'appearance', 'css-saves')],
 	cssThemesChanged: [key(U, 'appearance', 'css-themes'), key('admin', 'appearance', 'css-themes')],
 	adminCssThemesChanged: [
 		key('admin', 'appearance', 'css-themes'),
@@ -203,7 +214,8 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	spotifyPlaylistsChanged: [key(U, 'spotify', 'playlists')],
 	playlistSyncChanged: [
 		key(U, 'playlists', 'sync', 'job'),
-		key(U, 'playlists', 'request-state', 'job')
+		key(U, 'playlists', 'request-state', 'job'),
+		key(U, 'playlists', 'list')
 	],
 	playlistSyncApprovalsChanged: [key('admin', 'requests', 'playlist-sync-approvals')],
 	discoverHomeChanged: [key(U, 'discover', 'home')],
@@ -285,6 +297,10 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	upgradesChanged: [key('admin', 'downloads', 'cutoff-unmet')],
 	autoDownloadApprovalsChanged: [key(U, 'following', 'admin-approvals')],
 	pendingApprovalsChanged: [{ key: [U, 'following', 'admin-approvals', 'count'], exact: true }],
+	requestApprovalsChanged: [
+		key(U, 'requests', 'approvals'),
+		key(U, 'requests', 'approval-batches')
+	],
 	followedArtistsChanged: [key(U, 'following', 'artists')],
 	contributionsChanged: [key(U, 'library-contributions')],
 	contributionChanged: [key(U, 'library-contributions', 'detail', 'job')],
@@ -890,6 +906,118 @@ describe('effects', () => {
 				0
 			])
 		).toBe(false);
+	});
+
+	it('recurses into nested RuleGroup.groups up to depth 16 for favorite, rating, and history filters', async () => {
+		const mockInvalidate = vi.mocked(invalidateQueriesWithPersister);
+		const predicateFor = async (effect: Effect) => {
+			mockInvalidate.mockClear();
+			await applyEffectsIn(undefined, [effect]);
+			const sweep = mockInvalidate.mock.calls
+				.map(([filter]) => filter)
+				.find(
+					(filter) =>
+						Array.isArray(filter?.queryKey) &&
+						filter.queryKey.join('/') === `${U}/library/catalog` &&
+						typeof filter.predicate === 'function'
+				);
+			expect(sweep).toBeDefined();
+			const matches = sweep!.predicate!;
+			return (ruleGroup: unknown) => {
+				const queryKey: readonly unknown[] = [
+					U,
+					'library',
+					'catalog',
+					'track-block',
+					{ ruleGroup: JSON.stringify(ruleGroup) },
+					0
+				];
+				return matches({ queryKey } as Parameters<typeof matches>[0]);
+			};
+		};
+
+		const nested = (depth: number, rule: Record<string, unknown>) => {
+			let node: Record<string, unknown> = { match: 'all', rules: [rule] };
+			for (let i = 0; i < depth; i++) {
+				node = { match: 'any', rules: [], groups: [node] };
+			}
+			return node;
+		};
+
+		const favCheck = await predicateFor(favoritesChanged('u'));
+		expect(favCheck(nested(3, { field: 'favorite', value: true }))).toBe(true);
+		expect(favCheck(nested(16, { field: 'favorite', value: true }))).toBe(true);
+		expect(favCheck(nested(17, { field: 'favorite', value: true }))).toBe(false);
+
+		const ratingCheck = await predicateFor(ratingsChanged('u'));
+		expect(ratingCheck(nested(2, { field: 'rating', op: 'at_least', value: 4 }))).toBe(true);
+		expect(ratingCheck(nested(17, { field: 'rating', op: 'at_least', value: 4 }))).toBe(false);
+
+		const historyCheck = await predicateFor(playbackRecorded('u'));
+		expect(historyCheck(nested(2, { field: 'play_count', op: 'at_least', value: 1 }))).toBe(true);
+		expect(historyCheck(nested(2, { field: 'last_played', op: 'never' }))).toBe(true);
+		expect(historyCheck(nested(17, { field: 'play_count', op: 'at_least', value: 1 }))).toBe(
+			false
+		);
+	});
+
+	it('keeps cssSaves as a sibling of mine so myAppearanceChanged never refetches mine', async () => {
+		const mine = AppearanceQueryKeyFactory.mine('u');
+		const cssSaves = AppearanceQueryKeyFactory.cssSaves('u');
+		expect(cssSaves.slice(0, mine.length)).not.toEqual(mine);
+
+		const mockInvalidate = vi.mocked(invalidateQueriesWithPersister);
+		mockInvalidate.mockClear();
+		await applyEffectsIn(undefined, [myAppearanceChanged('u')]);
+
+		expect(mockInvalidate).toHaveBeenCalledOnce();
+		expect(mockInvalidate).toHaveBeenCalledWith({ queryKey: cssSaves });
+	});
+
+	it('collapses mark: true sweeps when an active sweep for the same target is in the batch', async () => {
+		const mockInvalidate = vi.mocked(invalidateQueriesWithPersister);
+		mockInvalidate.mockClear();
+
+		const markFirst: Effect = {
+			name: 'catalogChanged',
+			sweeps: [
+				{ key: [U, 'discover', 'week'], mark: true },
+				{ everyScope: ['library-management'], mark: true }
+			]
+		};
+		const activeSecond: Effect = {
+			name: 'discoverPoolReady',
+			sweeps: [
+				{ key: [U, 'discover', 'week'] },
+				{ everyScope: ['library-management'] }
+			]
+		};
+
+		await applyEffectsIn(undefined, [markFirst, activeSecond]);
+		const filters = mockInvalidate.mock.calls.map(([filter]) => filter);
+		expect(filters).toHaveLength(2);
+		expect(filters[0]).toEqual({ queryKey: [U, 'discover', 'week'] });
+		expect(filters[1]?.refetchType).toBeUndefined();
+
+		// Reverse order (active first, mark second) also collapses to active.
+		mockInvalidate.mockClear();
+		await applyEffectsIn(undefined, [activeSecond, markFirst]);
+		const reverseFilters = mockInvalidate.mock.calls.map(([filter]) => filter);
+		expect(reverseFilters).toHaveLength(2);
+		expect(reverseFilters[0]).toEqual({ queryKey: [U, 'discover', 'week'] });
+		expect(reverseFilters[1]?.refetchType).toBeUndefined();
+	});
+
+	it('catalogChanged marks discover.week stale without actively refetching it', async () => {
+		const mockInvalidate = vi.mocked(invalidateQueriesWithPersister);
+		mockInvalidate.mockClear();
+
+		await applyEffectsIn(undefined, [catalogChanged('u')]);
+		const filters = mockInvalidate.mock.calls.map(([filter]) => filter);
+		expect(filters).toContainEqual({
+			queryKey: DiscoverQueryKeyFactory.v3.week('u'),
+			refetchType: 'none'
+		});
 	});
 });
 

@@ -189,10 +189,12 @@ impl YearReviews {
         let mut years: Vec<YearReviewYear> = read
             .years
             .into_iter()
-            .map(|(year, plays, artists)| YearReviewYear {
-                year,
-                plays,
-                state: review::state(plays, artists, year == current),
+            .map(|entry| YearReviewYear {
+                year: entry.year,
+                plays: entry.plays,
+                state: review::state(entry.plays, entry.artists, entry.year == current),
+                listened_ms: entry.listened_ms,
+                includes_listens: entry.includes_listens,
             })
             .collect();
         if years.first().is_none_or(|first| first.year != current) {
@@ -202,6 +204,8 @@ impl YearReviews {
                     year: current,
                     plays: 0,
                     state: YearReviewState::TooFewPlays,
+                    listened_ms: 0,
+                    includes_listens: false,
                 },
             );
         }

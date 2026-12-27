@@ -171,6 +171,26 @@ droppedneedle_kernel::sql! {
         + " WHERE t.playlist_id IN (SELECT p.id FROM catalog_playlists p WHERE " + READABLE + ") \
          AND " + PLAYLIST_ENTRY_HAS_COVER + ") r \
          WHERE r.rank <= ?2 ORDER BY r.playlist_id, r.rank";
+    /// Enabled Spotify sync rows for playlists owned by caller `?1` only.
+    /// Scoped strictly to `p.user_id = ?1` so non-owners never read sync state.
+    /// `CROSS JOIN` drives from `idx_catalog_playlists_user_source_ref` on the
+    /// `spotify:` prefix range into `acquire_playlist_syncs` by primary key.
+    pub(super) OWNED_SYNC_ROWS = "SELECT s.playlist_id AS playlist_id, \
+         s.failure AS failure, s.hold AS hold, s.grant_state AS grant_state, \
+         u.role AS owner_role \
+         FROM catalog_playlists p \
+         CROSS JOIN acquire_playlist_syncs s ON s.playlist_id = p.id \
+         LEFT JOIN auth_users u ON u.id = p.user_id \
+         WHERE p.user_id = ?1 AND p.source_ref IS NOT NULL \
+           AND p.source_ref >= 'spotify:' AND p.source_ref < 'spotify;' \
+           AND s.enabled = 1";
+    pub(super) row OwnedSyncRow for [OWNED_SYNC_ROWS] {
+        playlist_id: String,
+        failure: Option<String>,
+        hold: Option<String>,
+        grant_state: Option<String>,
+        owner_role: Option<String>,
+    }
     /// One playlist `?2` the caller may read.
     pub(super) GET_READABLE = PLAYLIST_COLUMNS + PLAYLIST_FROM
         + " WHERE p.id = ?2 AND " + READABLE;
@@ -1260,6 +1280,41 @@ mod plan_tests {
                 && !album_covered_plan.contains("TEMP B-TREE"),
             "ALBUM_COVERED_SOURCE_SONGS must drive from idx_catalog_playlist_tracks_missing_album into idx_catalog_playlist_source_songs_entry without a temp B-tree:\n{album_covered_plan}"
         );
+        // Check OWNED_SYNC_ROWS with and without sqlite_stat1.
+        for analyzed in [false, true] {
+            if analyzed {
+                runtime
+                    .db()
+                    .write(
+                        droppedneedle_kernel::db::Lane::Foreground,
+                        "test.plan.analyze",
+                        |tx| {
+                            tx.execute_batch("ANALYZE")?;
+                            Ok::<_, droppedneedle_kernel::db::DbError>(())
+                        },
+                    )
+                    .await
+                    .unwrap();
+            }
+            let sync_plan = runtime
+                .db()
+                .read("test.plan.owned_sync", |conn| {
+                    Ok::<_, droppedneedle_kernel::db::DbError>(explain(
+                        conn,
+                        OWNED_SYNC_ROWS.text(),
+                        &[&"u1"],
+                    ))
+                })
+                .await
+                .unwrap();
+            assert!(
+                sync_plan.contains("idx_catalog_playlists_user_source_ref")
+                    && !sync_plan.contains("SCAN p")
+                    && !sync_plan.contains("SCAN s")
+                    && !sync_plan.contains("TEMP B-TREE"),
+                "OWNED_SYNC_ROWS (analyzed={analyzed}) must stay index-driven without scans:\n{sync_plan}"
+            );
+        }
         runtime.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -144,7 +144,7 @@ fn rig_with(
         platform.clock.clone(),
     ));
     let lidarr_settings = Arc::new(ConfigLidarrSettings::new(platform.settings.clone()));
-    let follows = Follows::new(db.clone());
+    let follows = Follows::new(db.clone(), platform.events.clone());
     let spotify_settings = Arc::new(ConfigSpotifySettings::new(platform.settings.clone()));
     let spotify_states = Arc::new(SqliteSpotifyStates::new(db.clone()));
     let spotify_links = Arc::new(SqliteSpotifyLinks::new(db.clone(), platform.crypto.clone()));
@@ -3467,10 +3467,10 @@ async fn queue_fresh_import(
         handlers.push(Arc::new(SpotifyImportJobs::new(
             service,
             saved_albums_filing(auth),
-            Follows::new(AcquireDb::new(
-                auth.platform.db.clone(),
-                auth.platform.clock.clone(),
-            )),
+            Follows::new(
+                AcquireDb::new(auth.platform.db.clone(), auth.platform.clock.clone()),
+                auth.platform.events.clone(),
+            ),
             auth.platform.events.clone(),
         )));
     }

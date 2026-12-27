@@ -172,6 +172,7 @@ impl CatalogSetup {
                 collections: collections.clone(),
                 timezone: zone.clone(),
                 facts,
+                events: platform.events.clone(),
             },
             settings,
         );

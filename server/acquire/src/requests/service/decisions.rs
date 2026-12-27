@@ -19,7 +19,9 @@ use crate::requests::models::{ClearHistoryResponse, RequestKind};
 use crate::requests::settle::{land_held, push_asked_events};
 use crate::requests::sqlite::{lane_error, row_key};
 use droppedneedle_auth::{Admin, Principal};
-use droppedneedle_kernel::events::{RequestBatchKind, RequestsDecided, UserNotice, new_event_id};
+use droppedneedle_kernel::events::{
+    RequestBatchKind, RequestsChanged, RequestsDecided, UserNotice, new_event_id,
+};
 
 /// How an admin's stop of one row's download ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,6 +175,27 @@ fn requester_decided(
 }
 
 impl RequestsService {
+    /// Tell every requester on `record` (its owner and any co-requesters) that
+    /// one of their requests was decided.
+    fn notify_requesters_changed(&self, record: &RequestRecord) {
+        let mut notified = HashSet::new();
+        for user_id in record
+            .user_id
+            .iter()
+            .map(String::as_str)
+            .chain(record.requesters.iter().map(|r| r.user_id.as_str()))
+        {
+            if notified.insert(user_id) {
+                self.events.notify(
+                    user_id,
+                    UserNotice::RequestsChanged(RequestsChanged {
+                        event_id: new_event_id(),
+                    }),
+                );
+            }
+        }
+    }
+
     /// Cancel a batch of asks. Non-admins detach from shared rows and
     /// cancel their own; only an explicit admin cancels anything (a
     /// missing id must never mint admin rights).
@@ -186,6 +209,7 @@ impl RequestsService {
         let now = self.now_epoch();
         let mut cancelled = 0_u32;
         let mut failed = 0_u32;
+        let mut approvals_touched = false;
         let mut seen = std::collections::HashSet::new();
         for raw in ids {
             if !seen.insert(raw.clone()) {
@@ -198,9 +222,24 @@ impl RequestsService {
             let outcome = if is_admin {
                 self.admin_cancel_one(kind, &mbid, now).await?
             } else {
+                let was_waiting = self
+                    .store
+                    .get(kind, &mbid)
+                    .await?
+                    .is_some_and(|row| row.status == RequestStatus::AwaitingApproval);
+                let result = self
+                    .requester_cancel(kind, &mbid, principal.user_id(), now, false)
+                    .await?;
+                if was_waiting
+                    && matches!(
+                        result,
+                        RequesterCancel::CancelledDirect | RequesterCancel::CancelledTask
+                    )
+                {
+                    approvals_touched = true;
+                }
                 matches!(
-                    self.requester_cancel(kind, &mbid, principal.user_id(), now, false)
-                        .await?,
+                    result,
                     RequesterCancel::Detached
                         | RequesterCancel::CancelledDirect
                         | RequesterCancel::CancelledTask
@@ -211,6 +250,9 @@ impl RequestsService {
             } else {
                 failed = failed.saturating_add(1);
             }
+        }
+        if approvals_touched {
+            self.events.approvals_changed();
         }
         Ok(BatchCancelled { cancelled, failed })
     }
@@ -281,14 +323,24 @@ impl RequestsService {
                 self.store
                     .mark_dispatch_failed(kind, &mbid, now, Some(claimed.generation))
                     .await?;
+                self.events.approvals_changed();
+                self.notify_requesters_changed(&claimed);
                 Ok(Decided::ApprovedNotStarted {
                     title: record_title(&record),
                 })
             }
-            Dispatched::Stale => Ok(Decided::ApprovedStale),
-            Dispatched::Linked(_) => Ok(Decided::Approved {
-                title: record_title(&record),
-            }),
+            Dispatched::Stale => {
+                self.events.approvals_changed();
+                self.notify_requesters_changed(&claimed);
+                Ok(Decided::ApprovedStale)
+            }
+            Dispatched::Linked(_) => {
+                self.events.approvals_changed();
+                self.notify_requesters_changed(&claimed);
+                Ok(Decided::Approved {
+                    title: record_title(&record),
+                })
+            }
         }
     }
 
@@ -367,6 +419,7 @@ impl RequestsService {
                     rejected,
                 }),
             );
+            self.events.approvals_changed();
         }
         for claimed in &approved {
             self.start_card_item(admin, claimed, now).await;
@@ -462,6 +515,8 @@ impl RequestsService {
                 .unwrap_or_else(|| "changed".to_owned());
             return Ok(Decided::NotWaiting { status });
         }
+        self.events.approvals_changed();
+        self.notify_requesters_changed(&record);
         Ok(Decided::Rejected {
             title: record_title(&record),
         })
@@ -485,6 +540,14 @@ impl RequestsService {
             let outcome = self
                 .requester_cancel(kind, &mbid, principal.user_id(), now, false)
                 .await?;
+            if record.status == RequestStatus::AwaitingApproval
+                && matches!(
+                    outcome,
+                    RequesterCancel::CancelledDirect | RequesterCancel::CancelledTask
+                )
+            {
+                self.events.approvals_changed();
+            }
             return requester_decided(outcome, &record);
         }
         if record.status == RequestStatus::AwaitingApproval {
@@ -500,6 +563,7 @@ impl RequestsService {
             self.store
                 .set_dispatch_authorized(kind, &mbid, false)
                 .await?;
+            self.events.approvals_changed();
             return Ok(Decided::CancelledRequest {
                 title: record_title(&record),
             });
@@ -549,7 +613,17 @@ impl RequestsService {
             .await?
         {
             RequesterCancel::Denied(_) => Ok(Decided::Changed),
-            outcome => requester_decided(outcome, &record),
+            outcome => {
+                if record.status == RequestStatus::AwaitingApproval
+                    && matches!(
+                        outcome,
+                        RequesterCancel::CancelledDirect | RequesterCancel::CancelledTask
+                    )
+                {
+                    self.events.approvals_changed();
+                }
+                requester_decided(outcome, &record)
+            }
         }
     }
 
@@ -769,6 +843,7 @@ impl RequestsService {
             }
         };
         if target == RequestStatus::AwaitingApproval {
+            self.events.approvals_changed();
             return Ok(Decided::RetryAwaitingApproval);
         }
         let owner = record
@@ -855,6 +930,7 @@ impl RequestsService {
             self.store
                 .set_dispatch_authorized(kind, mbid, false)
                 .await?;
+            self.events.approvals_changed();
         }
         Ok(true)
     }

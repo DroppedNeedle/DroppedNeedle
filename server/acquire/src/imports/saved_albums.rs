@@ -130,6 +130,9 @@ impl SavedAlbumsFiling {
                 LibraryPlace::OnServer | LibraryPlace::NotHeld => {}
             }
         }
+        if taken.waiting_approval > 0 {
+            self.requests.events.approvals_changed();
+        }
         taken.favorited = count(
             self.favorites
                 .favorite_albums(owner.user_id(), &added_album_ids)

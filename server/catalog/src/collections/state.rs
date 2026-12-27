@@ -1,6 +1,8 @@
 //! Collections state: the SQLite stores.
 
 use droppedneedle_kernel::jobs::queue::JobQueue;
+use droppedneedle_kernel::runtime_config::Live;
+use droppedneedle_kernel::runtime_config::secret_sections::SpotifySettings;
 
 use super::db::CollectionsDb;
 use super::store::Stores;
@@ -53,23 +55,49 @@ pub struct CollectionsState {
     /// The jobs table: a playlist file import queues the job that finds
     /// the albums of the songs it kept.
     pub(crate) jobs: JobQueue,
+    /// Live Spotify settings for inline sync attention badges on playlist
+    /// summaries.
+    spotify_settings: Live<SpotifySettings>,
 }
 
 impl CollectionsState {
-    /// State over one database, the local catalog and the jobs table.
-    pub fn new(db: CollectionsDb, items: LocalCatalog, jobs: JobQueue) -> Self {
+    /// State over one database, the local catalog, the jobs table, and live
+    /// Spotify settings.
+    pub fn new(
+        db: CollectionsDb,
+        items: LocalCatalog,
+        jobs: JobQueue,
+        spotify_settings: Live<SpotifySettings>,
+    ) -> Self {
         let stores = Stores::new(&db);
-        Self::over(db, stores, items, jobs)
+        Self::over(db, stores, items, jobs, spotify_settings)
     }
 
     /// The production state over the stores acquisition was built with,
-    /// the one local catalog and the jobs table the composition root built.
-    pub fn over(db: CollectionsDb, stores: Stores, items: LocalCatalog, jobs: JobQueue) -> Self {
+    /// the one local catalog, the jobs table, and live Spotify settings.
+    pub fn over(
+        db: CollectionsDb,
+        stores: Stores,
+        items: LocalCatalog,
+        jobs: JobQueue,
+        spotify_settings: Live<SpotifySettings>,
+    ) -> Self {
         Self {
             db,
             stores,
             items,
             jobs,
+            spotify_settings,
         }
+    }
+
+    /// True when Spotify settings are readable and the Spotify app is disabled
+    /// or incomplete.
+    pub(crate) fn spotify_off(&self) -> bool {
+        self.spotify_settings.read().is_some_and(|settings| {
+            !(settings.enabled
+                && !settings.client_id.is_empty()
+                && !settings.client_secret.expose().is_empty())
+        })
     }
 }

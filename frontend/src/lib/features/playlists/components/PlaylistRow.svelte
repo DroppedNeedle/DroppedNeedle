@@ -7,7 +7,6 @@
 -->
 <script lang="ts">
 	import type { PlaylistSummary } from '$lib/api/playlists';
-	import { getPlaylistSyncQuery } from '$lib/features/playlists/queries/PlaylistV3Queries.svelte';
 	import { getSourceColor, getSourceLabel, playlistSourceType } from '$lib/utils/sources';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { TriangleAlert } from 'lucide-svelte';
@@ -18,7 +17,7 @@
 	import SpotifyIcon from '$lib/media/icons/SpotifyIcon.svelte';
 	import PlaylistMosaic from '$lib/media/PlaylistMosaic.svelte';
 	import PlaylistPlayButtons from './PlaylistPlayButtons.svelte';
-	import { syncLine } from './syncStates';
+	import { syncAttentionLine } from './syncStates';
 	import type { Attachment } from 'svelte/attachments';
 
 	interface Props {
@@ -33,21 +32,12 @@
 	let sourceLabel = $derived(sourceType ? getSourceLabel(sourceType) : null);
 	let sourceColor = $derived(sourceType ? getSourceColor(sourceType) : null);
 
-	// Only the owner's Spotify lists have a sync to look at.
-	const syncQuery = getPlaylistSyncQuery(
-		() => playlist.id,
-		() => playlist.is_owner && sourceType === 'spotify'
+	// Only the owner's Spotify lists carry inline sync attention from the list read.
+	let syncWarning = $derived(
+		playlist.is_owner && playlist.sync_attention
+			? syncAttentionLine(playlist.sync_attention)
+			: null
 	);
-	let syncWarning = $derived.by(() => {
-		const sync = syncQuery.data;
-		if (!sync?.enabled) return null;
-		const line = syncLine(sync);
-		if (line?.tone !== 'warn') return null;
-		return {
-			text: line.text,
-			short: sync.failure || sync.spotify_off ? 'Sync stopped' : 'Sync held'
-		};
-	});
 
 	let songs = $derived(`${playlist.track_count} song${playlist.track_count === 1 ? '' : 's'}`);
 	let owner = $derived(

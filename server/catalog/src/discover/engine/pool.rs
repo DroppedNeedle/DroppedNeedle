@@ -32,6 +32,7 @@ use std::time::Duration;
 
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::Db;
+use droppedneedle_kernel::events::{DiscoverPoolReady, EventHub, UserNotice, new_event_id};
 use droppedneedle_kernel::jobs::BoxFuture;
 use droppedneedle_kernel::jobs::queue::{JobCtx, JobError, JobHandler, JobKind, KindSpec, Outcome};
 use rusqlite::Transaction;
@@ -73,6 +74,8 @@ pub struct PoolInputs {
     pub listening: ListeningData,
     /// The forget counts every page cache shares.
     pub forgets: ForgetCounts,
+    /// Live event hub for announcing rebuilt pools.
+    pub events: EventHub,
 }
 
 /// Runs [`KIND`] jobs.
@@ -82,6 +85,7 @@ pub struct PoolJobs {
     clock: Arc<dyn Clock>,
     listening: ListeningData,
     forgets: ForgetCounts,
+    events: EventHub,
 }
 
 /// What the walk left.
@@ -99,6 +103,7 @@ impl PoolJobs {
             clock: inputs.clock,
             listening: inputs.listening,
             forgets: inputs.forgets,
+            events: inputs.events,
         }
     }
 
@@ -226,8 +231,17 @@ impl PoolJobs {
         let forgets_at = self.forgets.of(user_id);
         let now_ms = self.clock.now_ms();
         let Some(taste) = pool_store::taste(&self.db, user_id).await? else {
-            pool_store::rebuild(&self.db, &self.forgets, user_id, forgets_at, None, complete)
-                .await?;
+            let written =
+                pool_store::rebuild(&self.db, &self.forgets, user_id, forgets_at, None, complete)
+                    .await?;
+            if written == Written::Written {
+                self.events.notify(
+                    user_id,
+                    UserNotice::DiscoverPoolReady(DiscoverPoolReady {
+                        event_id: new_event_id(),
+                    }),
+                );
+            }
             return Ok(());
         };
         let seed_ids: Vec<String> = taste.seeds.iter().map(|seed| seed.mbid.clone()).collect();
@@ -444,6 +458,12 @@ impl PoolJobs {
             tracing::debug!("a pool build outlived a forget or its account; nothing kept");
             return Ok(());
         }
+        self.events.notify(
+            user_id,
+            UserNotice::DiscoverPoolReady(DiscoverPoolReady {
+                event_id: new_event_id(),
+            }),
+        );
         tracing::info!(
             user = %user_id,
             seconds = started.elapsed().as_secs_f64(),

@@ -215,6 +215,11 @@ pub(super) fn summary(
         is_redacted: false,
         kind: kind(row),
         rotation: rotation_info(row, now_ms),
+        sync_attention: if owns(row, user_id) {
+            row.sync_attention
+        } else {
+            None
+        },
     }
 }
 
@@ -518,10 +523,11 @@ impl CollectionsService<'_> {
         admin: bool,
     ) -> Result<PlaylistListResponse, CollectionsError> {
         let now = self.state.db.now_ms();
+        let spotify_off = self.state.spotify_off();
         let playlists = self
             .playlists()
             .visible_to(user_id)
-            .list(admin)
+            .list_with_sync(admin, spotify_off)
             .await?
             .into_iter()
             // The lists Discover keeps for apps are for apps alone.

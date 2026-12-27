@@ -8,8 +8,10 @@ import { albumHref } from '$lib/utils/entityRoutes';
 import {
 	applyEffects,
 	applyEffectsIn,
+	autoDownloadApprovalsChanged,
 	catalogChanged,
 	concertsChanged,
+	discoverPoolReady,
 	downloadRequestsChanged,
 	downloadsChanged,
 	dropImportsChanged,
@@ -25,11 +27,14 @@ import {
 	anyRequestChanged,
 	newReleasesChanged,
 	pendingApprovalsChanged,
+	personalMixApprovalsChanged,
 	personalizationChanged,
 	playlistChanged,
 	playlistRequestStatesChanged,
+	playlistSyncApprovalsChanged,
 	playlistSyncChanged,
 	playlistsChanged,
+	requestApprovalsChanged,
 	requestsChanged,
 	searchJobChanged,
 	searchJobsChanged,
@@ -103,6 +108,29 @@ export const EVENT_TABLE: { [N in ServerEventName]: EventEntry<N> } = {
 	},
 	'layout.shared_changed': {
 		effects: (data, { userId }) => [layoutChanged(userId, data.page)]
+	},
+	'discover.pool_ready': {
+		effects: (_, { userId }) => [discoverPoolReady(userId)]
+	},
+	'approvals.changed': {
+		effects: (_, { userId, isAdmin }) =>
+			isAdmin
+				? [
+						pendingApprovalsChanged(userId),
+						requestApprovalsChanged(userId),
+						autoDownloadApprovalsChanged(userId),
+						playlistSyncApprovalsChanged(),
+						personalMixApprovalsChanged()
+					]
+				: []
+	},
+	'requests.changed': {
+		effects: (_, { userId }) => [requestsChanged(userId), playlistRequestStatesChanged()]
+	},
+	// Now Playing patches live sessions in place via `serverEvents.on(...)`;
+	// playlists (and user directory) refresh here for shared owner labels.
+	'profile.display_name_changed': {
+		effects: (_, { userId }) => [playlistsChanged(userId)]
 	},
 	wanted_new_candidates: {
 		effects: (_, { userId }) => [wantedChanged(userId)]
@@ -348,7 +376,14 @@ function reconnectEffects({ userId, isAdmin }: EventSession): Effect[] {
 		layoutChanged(userId, 'home'),
 		jamChanged(userId)
 	];
-	if (isAdmin) effects.push(libraryOperationsChanged(), personalizationChanged());
+	if (isAdmin) {
+		effects.push(
+			libraryOperationsChanged(),
+			personalizationChanged(),
+			pendingApprovalsChanged(userId),
+			requestApprovalsChanged(userId)
+		);
+	}
 	return effects;
 }
 

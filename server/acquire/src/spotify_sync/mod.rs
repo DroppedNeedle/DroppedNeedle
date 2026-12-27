@@ -329,6 +329,9 @@ impl SpotifySync {
         let (owner, spotify) = self.playlist_for(caller, playlist_id, false).await?;
         if !body.enabled {
             self.store.turn_off(playlist_id).await?;
+            if !caller.role().is_curator() {
+                self.events.approvals_changed();
+            }
             return self.state(caller, playlist_id).await;
         }
         let Some(spotify) = spotify else {
@@ -356,6 +359,9 @@ impl SpotifySync {
         self.store
             .turn_on(playlist_id, body.whole_albums, ask_grant)
             .await?;
+        if ask_grant {
+            self.events.approvals_changed();
+        }
         self.state(caller, playlist_id).await
     }
 }

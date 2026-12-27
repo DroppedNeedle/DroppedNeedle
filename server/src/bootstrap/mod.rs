@@ -460,6 +460,7 @@ pub(crate) async fn build_on(
         collections.clone(),
         local.clone(),
         queues.queue().clone(),
+        config_store.live(),
     );
     // The artist and album pages, with the follow state, plugin purchase
     // links and details. The artwork service names artist images through
@@ -671,9 +672,10 @@ pub(crate) async fn build_on(
         })
         .map_err(|error| stage("media workers")(error.to_string()))?;
     let live = media.playback.presence.clone();
+    let live_sessions = media.playback.sessions.clone();
     supervisor
         .one_shot(presence::JOB_NAME, move |ctx| async move {
-            live.run(ctx.token().clone()).await;
+            live.run(live_sessions, ctx.token().clone()).await;
             Ok(())
         })
         .map_err(|error| stage("now playing list")(error.to_string()))?;

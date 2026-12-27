@@ -31,7 +31,7 @@
 	import RecycleBinFolderAccept from '$lib/features/library-management/components/RecycleBinFolderAccept.svelte';
 
 	const page = createSettingsPage('health', ['status']);
-	const query = getAdminProblemsQuery();
+	const query = getAdminProblemsQuery({ refetchOnMount: 'always' });
 	const checklist = createSetupChecklist();
 
 	const SECTIONS: { severity: ProblemSeverity; title: string; chip: string }[] = [

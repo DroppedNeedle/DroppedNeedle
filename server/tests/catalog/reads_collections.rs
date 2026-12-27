@@ -129,16 +129,20 @@ impl Rig {
                 self.runtime.db().clone(),
                 std::sync::Arc::new(droppedneedle_kernel::clock::SystemClock),
             ),
+            crate::common::config_store(&self.dir).live(),
         )
     }
 
     /// The collections routes beside the follows' routes, as the app
     /// mounts them.
     fn app(&self) -> Router {
-        let follows = Follows::new(AcquireDb::new(
-            self.runtime.db().clone(),
-            std::sync::Arc::new(droppedneedle_kernel::clock::SystemClock),
-        ));
+        let follows = Follows::new(
+            AcquireDb::new(
+                self.runtime.db().clone(),
+                std::sync::Arc::new(droppedneedle_kernel::clock::SystemClock),
+            ),
+            droppedneedle_kernel::events::EventHub::new(),
+        );
         collections::routes()
             .with_state(self.state())
             .into_router()
@@ -2338,6 +2342,7 @@ async fn recent_releases_and_unseen_count_exclude_future_releases() {
         CollectionsDb::new(rig.runtime.db().clone(), clock.clone()),
         droppedneedle_catalog::local::store::LocalCatalog::new(rig.runtime.db().clone()),
         droppedneedle_kernel::jobs::queue::JobQueue::new(rig.runtime.db().clone(), clock.clone()),
+        crate::common::config_store(&rig.dir).live(),
     );
     let app = collections::routes().with_state(state).into_router();
 
@@ -2905,4 +2910,143 @@ async fn playlist_folders_are_each_persons_own() {
         json!([{"playlist_id": road, "folder_id": inner, "sort_order": 1}]),
         "a move takes it out of every other place"
     );
+}
+
+/// `PlaylistSummary.sync_attention` is populated in one batched read for the
+/// owner's enabled Spotify playlists that need attention (stopped or held),
+/// omitted for healthy or disabled syncs, and strictly never leaked to
+/// non-owners (including admins) viewing the same public playlists.
+#[tokio::test]
+async fn playlist_summary_sync_attention_is_owner_only() {
+    let rig = Rig::open().await;
+    // Enable Spotify credentials so `spotify_off` does not mask specific failure/hold kinds.
+    let settings = crate::common::config_store(&rig.dir);
+    settings
+        .save_secret_blocking(
+            droppedneedle_kernel::runtime_config::secret_sections::SpotifySettings {
+                client_id: "cid".to_owned(),
+                client_secret: droppedneedle_kernel::runtime_config::Secret::new("csec"),
+                enabled: true,
+                spotify_redirect_origin: String::new(),
+            },
+        )
+        .expect("spotify settings save");
+    let app = rig.app();
+
+    let create_public = |name: &'static str, source_ref: Option<&'static str>| {
+        let app = app.clone();
+        async move {
+            let mut body = json!({"name": name});
+            if let Some(sr) = source_ref {
+                body["source_ref"] = json!(sr);
+            }
+            let (status, created) = call(
+                &app,
+                Method::POST,
+                "/api/v3/playlists",
+                Some(ADA),
+                Some(body),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED, "{created}");
+            let id = created["id"].as_str().unwrap().to_owned();
+            let (status, _) = call(
+                &app,
+                Method::PATCH,
+                &format!("/api/v3/playlists/{id}/visibility"),
+                Some(ADA),
+                Some(json!({"is_public": true})),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            id
+        }
+    };
+
+    let pl_failed = create_public("Failed Sync", Some("spotify:pl-failed")).await;
+    let pl_held = create_public("Held Sync", Some("spotify:pl-held")).await;
+    let pl_pending_held =
+        create_public("Pending Grant Held", Some("spotify:pl-pending-held")).await;
+    let pl_ok = create_public("Healthy Sync", Some("spotify:pl-ok")).await;
+    let pl_off = create_public("Off Sync", Some("spotify:pl-off")).await;
+    let pl_local = create_public("Local List", None).await;
+
+    let (f_id, h_id, ph_id, ok_id, off_id) = (
+        pl_failed.clone(),
+        pl_held.clone(),
+        pl_pending_held.clone(),
+        pl_ok.clone(),
+        pl_off.clone(),
+    );
+    rig.runtime
+        .db()
+        .write(
+            droppedneedle_kernel::db::Lane::Foreground,
+            "seed sync rows",
+            move |tx| {
+                tx.execute(
+                    "INSERT INTO acquire_playlist_syncs \
+                     (playlist_id, enabled, whole_albums, enabled_at, next_check_at, \
+                      grant_state, hold, failure) \
+                     VALUES (?1, 1, 0, 100, 200, 'approved', NULL, 'not_linked'), \
+                            (?2, 1, 0, 100, 200, 'approved', 'quota', NULL), \
+                            (?3, 1, 0, 100, 200, 'pending', 'quota', NULL), \
+                            (?4, 1, 0, 100, 200, 'approved', NULL, NULL), \
+                            (?5, 0, 0, 100, 200, 'approved', NULL, 'not_linked')",
+                    rusqlite::params![f_id, h_id, ph_id, ok_id, off_id],
+                )?;
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            },
+        )
+        .await
+        .unwrap();
+
+    let by_id = |list: &Value, id: &str| -> Value {
+        list["playlists"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("playlist {id} missing from {list}"))
+    };
+
+    // Owner sees exact inline sync_attention only for enabled playlists needing attention.
+    let (status, ada_list) = call(&app, Method::GET, "/api/v3/playlists", Some(ADA), None).await;
+    assert_eq!(status, StatusCode::OK, "{ada_list}");
+    assert_eq!(
+        by_id(&ada_list, &pl_failed)["sync_attention"],
+        json!({"kind": "not_linked", "stopped": true})
+    );
+    assert_eq!(
+        by_id(&ada_list, &pl_held)["sync_attention"],
+        json!({"kind": "hold_quota", "stopped": false})
+    );
+    for clean in [&pl_pending_held, &pl_ok, &pl_off, &pl_local] {
+        assert!(
+            by_id(&ada_list, clean).get("sync_attention").is_none(),
+            "clean/pending-grant/disabled/local playlist {clean} must omit sync_attention"
+        );
+    }
+
+    // Non-owners (regular user and admin) NEVER receive sync_attention on Ada's public playlists.
+    for viewer in [BOB, ADMIN] {
+        let (status, viewer_list) =
+            call(&app, Method::GET, "/api/v3/playlists", Some(viewer), None).await;
+        assert_eq!(status, StatusCode::OK, "{viewer_list}");
+        for id in [
+            &pl_failed,
+            &pl_held,
+            &pl_pending_held,
+            &pl_ok,
+            &pl_off,
+            &pl_local,
+        ] {
+            assert!(
+                by_id(&viewer_list, id).get("sync_attention").is_none(),
+                "non-owner {:?} must never see sync_attention on {id}: {viewer_list}",
+                viewer.0
+            );
+        }
+    }
 }

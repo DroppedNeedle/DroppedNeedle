@@ -153,10 +153,11 @@ impl SpotifySync {
         if role.is_curator() {
             return true;
         }
-        if grant.is_none()
-            && let Err(error) = self.store.ask_grant_if_none(playlist_id).await
-        {
-            tracing::warn!(%error, "spotify sync grant ask not filed");
+        if grant.is_none() {
+            match self.store.ask_grant_if_none(playlist_id).await {
+                Ok(()) => self.events.approvals_changed(),
+                Err(error) => tracing::warn!(%error, "spotify sync grant ask not filed"),
+            }
         }
         grant == Some(ApprovalState::Approved)
     }

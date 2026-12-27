@@ -891,7 +891,7 @@ async fn follow_poll_baselines_then_emits() {
     })
     .await
     .unwrap();
-    let follows = Follows::new(db.clone());
+    let follows = Follows::new(db.clone(), EventHub::new());
     // The first poll reads the old page; every later poll the new one.
     const MB: &str = "http://musicbrainz.test/ws/2";
     let wire = Arc::new(ScriptedWire::new());
@@ -1279,7 +1279,7 @@ async fn follow_rig(
         ..requests_over(db).await
     }));
     let deps = FollowDeps {
-        follows: Follows::new(db.clone()),
+        follows: Follows::new(db.clone(), EventHub::new()),
         poll: Arc::new(poll),
         downloads,
         requests: requests.clone(),
@@ -1767,7 +1767,7 @@ async fn follow_poll_reads_fresh_feed_without_musicbrainz_calls_and_caches_fallb
     })
     .await
     .unwrap();
-    let follows = Follows::new(db.clone());
+    let follows = Follows::new(db.clone(), EventHub::new());
 
     let wire = Arc::new(ScriptedWire::new());
     let json = [("content-type", "application/json")];

@@ -49,8 +49,11 @@ pub const SESSION_RECHECK: Duration = Duration::from_secs(60);
 /// What a session recheck found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionStatus {
-    /// Still valid.
-    Valid,
+    /// Still valid, carrying the account's current admin status.
+    Valid {
+        /// Whether the account currently holds admin rights.
+        is_admin: bool,
+    },
     /// Revoked, expired or gone: end the stream.
     Gone,
     /// The lookup failed; keep the stream and try again later.
@@ -67,7 +70,9 @@ pub fn session_check(store: Sessions, clock: Arc<dyn Clock>) -> SessionCheck {
         let now_unix = clock.now_unix();
         Box::pin(async move {
             match store.lookup_valid(&token_hash, now_unix).await {
-                Ok(Some(_)) => SessionStatus::Valid,
+                Ok(Some(valid)) => SessionStatus::Valid {
+                    is_admin: valid.role.is_admin(),
+                },
                 Ok(None) => SessionStatus::Gone,
                 Err(error) => {
                     tracing::warn!(%error, "event stream session recheck failed");
@@ -121,8 +126,10 @@ pub async fn stream(
     let token_hash = extract(&headers)
         .filter(|cred| cred.kind == CredentialKind::Session)
         .map(|cred| hash_token(&cred.token));
+    let is_admin = caller.is_admin();
     let state = Stream {
-        subscription: route.hub.subscribe(caller.user_id()),
+        subscription: route.hub.subscribe_for(caller.user_id(), is_admin),
+        is_admin,
         sessions: route.sessions,
         token_hash,
         stage: OpenStage::Retry,
@@ -150,6 +157,7 @@ enum OpenStage {
 /// One open stream.
 struct Stream {
     subscription: Subscription,
+    is_admin: bool,
     sessions: SessionCheck,
     token_hash: Option<String>,
     stage: OpenStage,
@@ -178,28 +186,47 @@ impl Stream {
             }
             OpenStage::Live => {}
         }
-        if Instant::now() >= self.recheck_at {
-            self.recheck_at = Instant::now() + SESSION_RECHECK;
-            if !self.session_alive().await {
-                return None;
-            }
+        if !self.check_session_if_due().await {
+            return None;
         }
         match tokio::time::timeout(KEEPALIVE, self.subscription.next()).await {
-            Ok(Some(frame)) => Some(
-                SseEvent::default()
-                    .event(frame.name())
-                    .id(frame.seq().to_string())
-                    .data(frame.data()),
-            ),
+            Ok(Some(frame)) => {
+                if !self.check_session_if_due().await {
+                    return None;
+                }
+                Some(
+                    SseEvent::default()
+                        .event(frame.name())
+                        .id(frame.seq().to_string())
+                        .data(frame.data()),
+                )
+            }
             Ok(None) => None,
-            Err(_idle) => Some(SseEvent::default().comment("keepalive")),
+            Err(_idle) => {
+                if !self.check_session_if_due().await {
+                    return None;
+                }
+                Some(SseEvent::default().comment("keepalive"))
+            }
         }
+    }
+
+    async fn check_session_if_due(&mut self) -> bool {
+        if Instant::now() >= self.recheck_at {
+            self.recheck_at = Instant::now() + SESSION_RECHECK;
+            return self.session_alive().await;
+        }
+        true
     }
 
     async fn session_alive(&self) -> bool {
         let Some(token_hash) = self.token_hash.clone() else {
             return true;
         };
-        (self.sessions)(token_hash).await != SessionStatus::Gone
+        match (self.sessions)(token_hash).await {
+            SessionStatus::Valid { is_admin } => is_admin == self.is_admin,
+            SessionStatus::Gone => false,
+            SessionStatus::Unknown => true,
+        }
     }
 }

@@ -110,9 +110,17 @@ pub mod names {
     pub const LAYOUT_POLICY_CHANGED: &str = "layout.policy_changed";
     /// An admin changed or reset the shared house layout, or reset users to it.
     pub const LAYOUT_SHARED_CHANGED: &str = "layout.shared_changed";
+    /// A user's Discover pool or weekly set finished building.
+    pub const DISCOVER_POOL_READY: &str = "discover.pool_ready";
+    /// An admin approval queue changed (created, withdrawn, or decided).
+    pub const APPROVALS_CHANGED: &str = "approvals.changed";
+    /// One of a user's single requests was decided (approved or rejected).
+    pub const REQUESTS_CHANGED: &str = "requests.changed";
+    /// A user's chosen display name changed.
+    pub const PROFILE_DISPLAY_NAME_CHANGED: &str = "profile.display_name_changed";
 
     /// Every event name the stream sends.
-    pub const ALL: [&str; 26] = [
+    pub const ALL: [&str; 30] = [
         STREAM_HELLO,
         ACTIVITY_CHANGED,
         NOW_PLAYING,
@@ -139,6 +147,10 @@ pub mod names {
         CACHE_SYNC,
         LAYOUT_POLICY_CHANGED,
         LAYOUT_SHARED_CHANGED,
+        DISCOVER_POOL_READY,
+        APPROVALS_CHANGED,
+        REQUESTS_CHANGED,
+        PROFILE_DISPLAY_NAME_CHANGED,
     ];
 }
 
@@ -183,6 +195,18 @@ pub enum StreamEvent {
     /// To everyone: the shared house layout changed or users were reset to it.
     #[serde(rename = "layout.shared_changed")]
     LayoutSharedChanged(LayoutSharedChanged),
+    /// To everyone: a user updated their chosen display name.
+    #[serde(rename = "profile.display_name_changed")]
+    ProfileDisplayNameChanged(ProfileDisplayNameChanged),
+    /// To admins only: an approval queue item was created, withdrawn, or decided.
+    #[serde(rename = "approvals.changed")]
+    ApprovalsChanged(ApprovalsChanged),
+    /// To one user: their Discover pool or weekly set finished building.
+    #[serde(rename = "discover.pool_ready")]
+    DiscoverPoolReady(DiscoverPoolReady),
+    /// To one user: one of their single requests was approved or rejected.
+    #[serde(rename = "requests.changed")]
+    RequestsChanged(RequestsChanged),
     /// To one user: the wanted watcher found new candidates.
     #[serde(rename = "wanted_new_candidates")]
     WantedNewCandidates(WantedNotice),
@@ -621,6 +645,41 @@ pub struct LayoutSharedChanged {
     pub revision: i64,
 }
 
+/// `discover.pool_ready`: a user's Discover pool or weekly set finished
+/// building. Sent to that user only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DiscoverPoolReady {
+    /// Id for de-duplication.
+    pub event_id: String,
+}
+
+/// `approvals.changed`: an admin approval queue item was created, withdrawn,
+/// or decided. Sent only to admin streams.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ApprovalsChanged {
+    /// Id for de-duplication.
+    pub event_id: String,
+}
+
+/// `requests.changed`: one of a user's single requests was approved or
+/// rejected by an admin. Sent to that user only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RequestsChanged {
+    /// Id for de-duplication.
+    pub event_id: String,
+}
+
+/// `profile.display_name_changed`: a user's chosen display name changed.
+/// Sent to everyone so open tabs refresh live presence and shared playlist
+/// owner labels.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ProfileDisplayNameChanged {
+    /// The account whose display name changed.
+    pub user_id: String,
+    /// The new chosen display name.
+    pub display_name: String,
+}
+
 /// One event for one user.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UserNotice {
@@ -662,6 +721,10 @@ pub enum UserNotice {
     JamChanged(Box<JamChanged>),
     /// `jam_notice`.
     JamNotice(JamNotice),
+    /// `discover.pool_ready`.
+    DiscoverPoolReady(DiscoverPoolReady),
+    /// `requests.changed`.
+    RequestsChanged(RequestsChanged),
 }
 
 impl UserNotice {
@@ -687,6 +750,8 @@ impl UserNotice {
             Self::PlayQueueChanged(_) => names::PLAY_QUEUE_CHANGED,
             Self::JamChanged(_) => names::JAM_CHANGED,
             Self::JamNotice(_) => names::JAM_NOTICE,
+            Self::DiscoverPoolReady(_) => names::DISCOVER_POOL_READY,
+            Self::RequestsChanged(_) => names::REQUESTS_CHANGED,
         }
     }
 
@@ -711,6 +776,8 @@ impl UserNotice {
             Self::PlayQueueChanged(payload) => serde_json::to_string(payload),
             Self::JamChanged(payload) => serde_json::to_string(payload),
             Self::JamNotice(payload) => serde_json::to_string(payload),
+            Self::DiscoverPoolReady(payload) => serde_json::to_string(payload),
+            Self::RequestsChanged(payload) => serde_json::to_string(payload),
         }
     }
 }
@@ -731,6 +798,10 @@ pub enum Event {
     LayoutPolicyChanged(LayoutPolicyChanged),
     /// `layout.shared_changed`, for everyone.
     LayoutSharedChanged(LayoutSharedChanged),
+    /// `profile.display_name_changed`, for everyone.
+    ProfileDisplayNameChanged(ProfileDisplayNameChanged),
+    /// `approvals.changed`, for admin streams only.
+    ApprovalsChanged(ApprovalsChanged),
     /// A notice for one user only.
     User {
         /// Who receives it.
@@ -745,6 +816,8 @@ pub enum Event {
 pub(super) enum Audience {
     /// Every signed-in stream.
     Everyone,
+    /// Admin streams only.
+    Admins,
     /// Streams of this user only.
     User(String),
 }
@@ -810,6 +883,18 @@ impl Frame {
                 names::LAYOUT_SHARED_CHANGED,
                 serde_json::to_string(&payload)?,
             ),
+            Event::ProfileDisplayNameChanged(payload) => (
+                Audience::Everyone,
+                Replay::Notice,
+                names::PROFILE_DISPLAY_NAME_CHANGED,
+                serde_json::to_string(&payload)?,
+            ),
+            Event::ApprovalsChanged(payload) => (
+                Audience::Admins,
+                Replay::Notice,
+                names::APPROVALS_CHANGED,
+                serde_json::to_string(&payload)?,
+            ),
             Event::User { user_id, notice } => (
                 Audience::User(user_id),
                 Replay::Notice,
@@ -842,10 +927,11 @@ impl Frame {
         &self.data
     }
 
-    /// True when `user_id`'s streams receive this frame.
-    pub(super) fn visible_to(&self, user_id: &str) -> bool {
+    /// True when `user_id`'s streams (with admin status `is_admin`) receive this frame.
+    pub(super) fn visible_to(&self, user_id: &str, is_admin: bool) -> bool {
         match &self.audience {
             Audience::Everyone => true,
+            Audience::Admins => is_admin,
             Audience::User(owner) => owner == user_id,
         }
     }

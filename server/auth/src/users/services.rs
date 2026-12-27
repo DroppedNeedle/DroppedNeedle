@@ -4,7 +4,9 @@
 //! thin. Nothing here touches HTTP types.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
-use droppedneedle_kernel::events::{LibraryChangeReason, LibraryChanged, UserNotice, new_event_id};
+use droppedneedle_kernel::events::{
+    Event, LibraryChangeReason, LibraryChanged, ProfileDisplayNameChanged, UserNotice, new_event_id,
+};
 
 use super::super::federated::password_import::HashScheme;
 use super::super::passwords::{SlotError, StoredPassword, Verdict};
@@ -283,6 +285,12 @@ pub async fn update_display_name(
         .update_profile(caller.user_id(), Some(&name), None)
         .await
         .map_err(store_internal)?;
+    deps.events.publish(Event::ProfileDisplayNameChanged(
+        ProfileDisplayNameChanged {
+            user_id: caller.user_id().to_owned(),
+            display_name: name,
+        },
+    ));
     user_response(deps, &own_user(deps, caller).await?).await
 }
 
@@ -902,6 +910,12 @@ pub async fn admin_set_display_name(
     if !found {
         return Err(UsersError::NotFound);
     }
+    deps.events.publish(Event::ProfileDisplayNameChanged(
+        ProfileDisplayNameChanged {
+            user_id: user_id.to_owned(),
+            display_name: name,
+        },
+    ));
     tracing::info!(
         admin = admin.user_id(),
         user = user_id,

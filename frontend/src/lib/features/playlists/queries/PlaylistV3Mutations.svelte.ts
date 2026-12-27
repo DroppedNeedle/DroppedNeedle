@@ -113,6 +113,7 @@ export function createSetPlaylistSyncMutation() {
 					client
 				),
 			effects: () => [
+				playlistListChanged(authStore.user?.id),
 				playlistRequestStatesChanged(),
 				spotifyPlaylistsChanged(authStore.user?.id),
 				pendingApprovalsChanged(authStore.user?.id)

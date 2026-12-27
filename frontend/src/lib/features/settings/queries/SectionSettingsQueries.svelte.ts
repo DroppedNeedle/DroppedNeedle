@@ -15,7 +15,7 @@ import {
 	concertsChanged,
 	createAppMutation,
 	importFolderChanged,
-	myAppearanceChanged,
+	siteAppearanceChanged,
 	soundAnalysisChanged,
 	type Effect
 } from '$lib/queries/effects';
@@ -78,8 +78,8 @@ const advanced = section<AdvancedSettings>(
 	'advanced',
 	(signal) => api.v3.GET(v3('/api/v3/settings/advanced'), { signal }),
 	(body) => api.v3.PUT(v3('/api/v3/settings/advanced'), body),
-	// the admin's own appearance carries the direct remote images choice
-	() => [myAppearanceChanged(authStore.user?.id)],
+	// every account's appearance carries the direct remote images choice
+	() => [siteAppearanceChanged()],
 	(saved, previous) => {
 		if (saved.prefer_local_cover_art !== previous?.prefer_local_cover_art) {
 			bumpCoverPreferenceEpoch();

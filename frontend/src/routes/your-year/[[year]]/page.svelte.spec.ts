@@ -85,8 +85,8 @@ const years: Years = {
 	has_imported_listens: false,
 	listens_enabled: false,
 	years: [
-		{ year: 2026, plays: 12, state: 'too_few_plays' },
-		{ year: 2025, plays: 900, state: 'complete' }
+		{ year: 2026, plays: 12, state: 'too_few_plays', listened_ms: 0, includes_listens: false },
+		{ year: 2025, plays: 900, state: 'complete', listened_ms: 0, includes_listens: false }
 	]
 };
 

@@ -92,7 +92,7 @@ export type Sweep = { readonly dropSaved?: true } & (
 			readonly ratingLists?: true;
 			readonly historyLists?: true;
 	  }
-	| { readonly everyScope: readonly [feature: string, ...parts: string[]] }
+	| { readonly everyScope: readonly [feature: string, ...parts: string[]]; readonly mark?: true }
 );
 
 /** A named fact about what changed, and the cached areas it refreshes. */
@@ -154,6 +154,7 @@ export const EFFECTS = {
 		{ everyScope: [DropImportQueryKeyFactory.feature] },
 		{ key: SearchQueryKeyFactory.v3.root(userId) },
 		{ key: AlbumQueryKeyFactory.unlinkedCopiesPrefix(userId) },
+		{ key: DiscoverQueryKeyFactory.v3.week(userId), mark: true },
 		...everyCardReads(['admin.downloads'])
 	],
 	/** Scans, identification or operations moved without touching the catalog. */
@@ -369,9 +370,21 @@ export const EFFECTS = {
 	],
 	/** The apps that may sign in through the browser. */
 	appConnectSettingsChanged: (): Sweep[] => [{ key: ConnectAppsQueryKeyFactory.appConnect() }],
-	/** The caller's theme or custom CSS, and its kept saves. */
+	/**
+	 * The caller's Discover candidate pool or weekly set finished building:
+	 * refresh their week (and dig-further under it), taste groups, and pick evidence.
+	 */
+	discoverPoolReady: (userId: UserId): Sweep[] => [
+		{ key: DiscoverQueryKeyFactory.v3.week(userId) },
+		{ key: DiscoverQueryKeyFactory.v3.taste(userId) },
+		{ key: DiscoverQueryKeyFactory.v3.allPickEvidence(userId) }
+	],
+	/**
+	 * The caller's kept CSS saves (their own appearance row is updated in place
+	 * by `keepAnswer`, so `mine` is not refetched here).
+	 */
 	myAppearanceChanged: (userId: UserId): Sweep[] => [
-		{ key: AppearanceQueryKeyFactory.mine(userId) }
+		{ key: AppearanceQueryKeyFactory.cssSaves(userId) }
 	],
 	/** The caller's named CSS themes and the admin moderation list. */
 	cssThemesChanged: (userId: UserId): Sweep[] => [
@@ -405,10 +418,11 @@ export const EFFECTS = {
 	spotifyPlaylistsChanged: (userId: UserId): Sweep[] => [
 		{ key: SpotifyQueryKeyFactory.playlists(userId) }
 	],
-	/** One playlist's Spotify sync, and what its missing songs wait for. */
+	/** One playlist's Spotify sync, its inline list warning, and what its missing songs wait for. */
 	playlistSyncChanged: (userId: UserId, playlistId: string): Sweep[] => [
 		{ key: PlaylistQueryKeyFactory.sync(userId, playlistId) },
-		{ key: PlaylistQueryKeyFactory.requestState(userId, playlistId) }
+		{ key: PlaylistQueryKeyFactory.requestState(userId, playlistId) },
+		{ key: PlaylistQueryKeyFactory.list(userId) }
 	],
 	/** The synced playlists asking an admin to approve their requests. */
 	playlistSyncApprovalsChanged: (): Sweep[] => [
@@ -528,6 +542,11 @@ export const EFFECTS = {
 	/** The count of approvals waiting for an admin. */
 	pendingApprovalsChanged: (userId: UserId): Sweep[] => [
 		{ key: FollowQueryKeyFactory.pendingApprovalCount(userId), exact: true }
+	],
+	/** Request approval rows and grouped approval cards (including library adds). */
+	requestApprovalsChanged: (userId: UserId): Sweep[] => [
+		{ key: RequestQueryKeyFactory.approvals(userId) },
+		{ key: RequestQueryKeyFactory.approvalBatches(userId) }
 	],
 	/** The artists the caller follows. */
 	followedArtistsChanged: (userId: UserId): Sweep[] => [
@@ -781,7 +800,7 @@ export const EFFECTS = {
 		{ key: LibraryQueryKeyFactory.catalog.unconfirmedPrefix(userId) },
 		{ key: LibraryQueryKeyFactory.catalog.stats(userId) },
 		{ key: LibraryQueryKeyFactory.reviewsPrefix() },
-		{ everyScope: ['library-management'] }
+		{ everyScope: [LIBRARY_MANAGEMENT] }
 	],
 	/** One release group's album page: header, tracklist, editions and where to buy it. */
 	albumGroupChanged: (userId: UserId, group: string): Sweep[] => [
@@ -885,6 +904,7 @@ export const laterChanged = fact('laterChanged');
 export const statedArtistsChanged = fact('statedArtistsChanged');
 export const pickHeard = fact('pickHeard');
 export const discoverPrefsChanged = fact('discoverPrefsChanged');
+export const discoverPoolReady = fact('discoverPoolReady');
 export const artistDuplicatesChanged = fact('artistDuplicatesChanged');
 export const usersChanged = fact('usersChanged');
 export const authProvidersChanged = fact('authProvidersChanged');
@@ -939,6 +959,7 @@ export const quarantineChanged = fact('quarantineChanged');
 export const upgradesChanged = fact('upgradesChanged');
 export const autoDownloadApprovalsChanged = fact('autoDownloadApprovalsChanged');
 export const pendingApprovalsChanged = fact('pendingApprovalsChanged');
+export const requestApprovalsChanged = fact('requestApprovalsChanged');
 export const followedArtistsChanged = fact('followedArtistsChanged');
 export const contributionsChanged = fact('contributionsChanged');
 export const contributionChanged = fact('contributionChanged');
@@ -1027,23 +1048,34 @@ const LIBRARY_LIST_SEGMENTS = new Set([
 
 const TRACK_LIST_SEGMENTS = new Set(['tracks', 'track-count', 'track-block', 'track-letters']);
 
-function ruleGroupHasField(
-	raw: unknown,
-	...fields: ('favorite' | 'rating' | 'play_count' | 'last_played')[]
-): boolean {
-	if (typeof raw !== 'string' || !raw) return false;
-	try {
-		const parsed = JSON.parse(raw) as { rules?: unknown };
-		if (!Array.isArray(parsed?.rules)) return false;
-		return parsed.rules.some(
+type RuleMetaField = 'favorite' | 'rating' | 'play_count' | 'last_played';
+
+const MAX_RULE_GROUP_DEPTH = 16;
+
+function groupHasField(node: unknown, fields: readonly RuleMetaField[], depth: number): boolean {
+	if (depth > MAX_RULE_GROUP_DEPTH || typeof node !== 'object' || node === null) return false;
+	const { rules, groups } = node as { rules?: unknown; groups?: unknown };
+	if (
+		Array.isArray(rules) &&
+		rules.some(
 			(rule) =>
 				typeof rule === 'object' &&
 				rule !== null &&
-				fields.includes(
-					(rule as { field?: unknown }).field as
-						'favorite' | 'rating' | 'play_count' | 'last_played'
-				)
-		);
+				fields.includes((rule as { field?: unknown }).field as RuleMetaField)
+		)
+	) {
+		return true;
+	}
+	if (Array.isArray(groups)) {
+		return groups.some((child) => groupHasField(child, fields, depth + 1));
+	}
+	return false;
+}
+
+function ruleGroupHasField(raw: unknown, ...fields: RuleMetaField[]): boolean {
+	if (typeof raw !== 'string' || !raw) return false;
+	try {
+		return groupHasField(JSON.parse(raw), fields, 0);
 	} catch {
 		return false;
 	}
@@ -1105,7 +1137,10 @@ export interface ApplyEffectsOptions {
 function filterFor(sweep: Sweep, updatedBefore?: number) {
 	const base =
 		'everyScope' in sweep
-			? everyScope(...sweep.everyScope)
+			? {
+					...everyScope(...sweep.everyScope),
+					...(sweep.mark ? { refetchType: 'none' as const } : {})
+				}
 			: {
 					queryKey: sweep.key,
 					...(sweep.exact ? { exact: true } : {}),
@@ -1126,9 +1161,44 @@ function filterFor(sweep: Sweep, updatedBefore?: number) {
 	};
 }
 
+function sweepIdentity(sweep: Sweep): string {
+	if ('everyScope' in sweep) {
+		return JSON.stringify({ everyScope: sweep.everyScope });
+	}
+	return JSON.stringify({
+		key: sweep.key,
+		...(sweep.exact ? { exact: true } : {}),
+		...(sweep.favoritesLists ? { favoritesLists: true } : {}),
+		...(sweep.ratingLists ? { ratingLists: true } : {}),
+		...(sweep.historyLists ? { historyLists: true } : {})
+	});
+}
+
+function mergeSweeps(prev: Sweep, next: Sweep): Sweep {
+	const dropSaved = prev.dropSaved === true || next.dropSaved === true;
+	const mark = prev.mark === true && next.mark === true;
+	if ('everyScope' in next) {
+		return {
+			everyScope: next.everyScope,
+			...(mark ? { mark: true } : {}),
+			...(dropSaved ? { dropSaved: true } : {})
+		};
+	}
+	return {
+		key: next.key,
+		...(next.exact ? { exact: true } : {}),
+		...(next.favoritesLists ? { favoritesLists: true } : {}),
+		...(next.ratingLists ? { ratingLists: true } : {}),
+		...(next.historyLists ? { historyLists: true } : {}),
+		...(mark ? { mark: true } : {}),
+		...(dropSaved ? { dropSaved: true } : {})
+	};
+}
+
 /**
  * Refreshes every area the given facts sweep, each area once, in `client`
  * when one is given (a page's own client from context), else the app's.
+ * Collapses a `mark: true` sweep into an active sweep for the same target.
  */
 export async function applyEffectsIn(
 	client: QueryClient | undefined,
@@ -1137,7 +1207,11 @@ export async function applyEffectsIn(
 ): Promise<void> {
 	const sweeps = new Map<string, Sweep>();
 	for (const { sweeps: list } of effects) {
-		for (const sweep of list) sweeps.set(JSON.stringify(sweep), sweep);
+		for (const sweep of list) {
+			const id = sweepIdentity(sweep);
+			const prev = sweeps.get(id);
+			sweeps.set(id, prev ? mergeSweeps(prev, sweep) : sweep);
+		}
 	}
 	await Promise.all(
 		[...sweeps.values()].map((sweep) => {

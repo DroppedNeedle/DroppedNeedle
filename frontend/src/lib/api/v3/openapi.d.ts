@@ -14978,6 +14978,14 @@ export interface components {
             /** @description One card per person with asks to add albums from the server. */
             library_adds: components["schemas"]["LibraryAddsCard"][];
         };
+        /**
+         * @description `approvals.changed`: an admin approval queue item was created, withdrawn,
+         *     or decided. Sent only to admin streams.
+         */
+        ApprovalsChanged: {
+            /** @description Id for de-duplication. */
+            event_id: string;
+        };
         /** @description Approve a review with the curator's chosen candidate. */
         ApproveBody: {
             /** @description Candidate key from the review. */
@@ -18721,6 +18729,14 @@ export interface components {
             event: components["schemas"]["PickEvent"];
             /** @description MusicBrainz release-group id of the pick. */
             release_group_mbid: string;
+        };
+        /**
+         * @description `discover.pool_ready`: a user's Discover pool or weekly set finished
+         *     building. Sent to that user only.
+         */
+        DiscoverPoolReady: {
+            /** @description Id for de-duplication. */
+            event_id: string;
         };
         /** @description How the person's weekly set is made. */
         DiscoverPrefs: {
@@ -28716,6 +28732,11 @@ export interface components {
             /** @description Import provenance (`<source>:<id>`), when the playlist was imported. */
             source_ref?: string | null;
             /**
+             * @description Why an enabled Spotify sync on this playlist needs attention, when it
+             *     does. Strictly owner-only; omitted for non-owners and healthy/off syncs.
+             */
+            sync_attention?: null | components["schemas"]["PlaylistSyncAttention"];
+            /**
              * Format: double
              * @description Total duration in seconds, when any track reports one.
              */
@@ -28792,6 +28813,26 @@ export interface components {
             /** @description The asks that wait, oldest first. */
             items: components["schemas"]["PlaylistSyncApprovalItem"][];
         };
+        /**
+         * @description Summary attention badge for an owner's enabled Spotify playlist sync.
+         *     Strictly owner-only; omitted when sync is off, healthy, or the caller does
+         *     not own the playlist.
+         */
+        PlaylistSyncAttention: {
+            /** @description Most pressing reason the sync needs attention. */
+            kind: components["schemas"]["PlaylistSyncAttentionKind"];
+            /**
+             * @description True when syncing itself stopped (`spotify_off` or a pass failure),
+             *     false when only requests are held (`grant` or `hold`).
+             */
+            stopped: boolean;
+        };
+        /**
+         * @description Why an owner's enabled Spotify playlist sync needs attention on the
+         *     playlists list.
+         * @enum {string}
+         */
+        PlaylistSyncAttentionKind: "spotify_off" | "not_linked" | "needs_reconnect" | "playlist_gone" | "unavailable" | "rate_limited" | "save_failed" | "grant_rejected" | "grant_revoked" | "hold_quota" | "hold_storage";
         /** @description Turn a playlist's sync on or off. */
         PlaylistSyncBody: {
             /** @description Sync on. */
@@ -29618,6 +29659,17 @@ export interface components {
             checked_at: number;
             /** @description Broken first, then warnings, then information. */
             problems: components["schemas"]["Problem"][];
+        };
+        /**
+         * @description `profile.display_name_changed`: a user's chosen display name changed.
+         *     Sent to everyone so open tabs refresh live presence and shared playlist
+         *     owner labels.
+         */
+        ProfileDisplayNameChanged: {
+            /** @description The new chosen display name. */
+            display_name: string;
+            /** @description The account whose display name changed. */
+            user_id: string;
         };
         /** @description Post-publish notifications. */
         ProfileNotificationSettings: {
@@ -31266,6 +31318,14 @@ export interface components {
          * @enum {string}
          */
         RequestedControl: "none" | "pause" | "stop";
+        /**
+         * @description `requests.changed`: one of a user's single requests was approved or
+         *     rejected by an admin. Sent to that user only.
+         */
+        RequestsChanged: {
+            /** @description Id for de-duplication. */
+            event_id: string;
+        };
         /**
          * @description `requests_decided`: an admin decided one of the user's approval cards,
          *     the albums or songs one playlist press asked for.
@@ -34664,6 +34724,26 @@ export interface components {
             /** @enum {string} */
             event: "layout.shared_changed";
         } | {
+            /** @description To everyone: a user updated their chosen display name. */
+            data: components["schemas"]["ProfileDisplayNameChanged"];
+            /** @enum {string} */
+            event: "profile.display_name_changed";
+        } | {
+            /** @description To admins only: an approval queue item was created, withdrawn, or decided. */
+            data: components["schemas"]["ApprovalsChanged"];
+            /** @enum {string} */
+            event: "approvals.changed";
+        } | {
+            /** @description To one user: their Discover pool or weekly set finished building. */
+            data: components["schemas"]["DiscoverPoolReady"];
+            /** @enum {string} */
+            event: "discover.pool_ready";
+        } | {
+            /** @description To one user: one of their single requests was approved or rejected. */
+            data: components["schemas"]["RequestsChanged"];
+            /** @enum {string} */
+            event: "requests.changed";
+        } | {
             /** @description To one user: the wanted watcher found new candidates. */
             data: components["schemas"]["WantedNotice"];
             /** @enum {string} */
@@ -37379,6 +37459,16 @@ export interface components {
         };
         /** @description One year in the list. */
         YearReviewYear: {
+            /**
+             * @description True when at least one deduplicated imported ListenBrainz listen counted
+             *     in this year.
+             */
+            includes_listens: boolean;
+            /**
+             * Format: int64
+             * @description The lengths of the songs played, in milliseconds.
+             */
+            listened_ms: number;
             /**
              * Format: int64
              * @description Plays made here that year.

@@ -392,8 +392,21 @@ async fn discover_pool_an_artist_counted_with_no_listeners_is_under_the_floor() 
     );
     insert(&db, rows).await;
     let deps = deps(&rig, &dir, Arc::new(Script::default()));
+    let mut ada_events = rig.platform.events.subscribe(USER);
+    let mut bob_events = rig.platform.events.subscribe("user-2");
 
     build(&deps).await;
+    let frame = tokio::time::timeout(std::time::Duration::from_secs(2), ada_events.next())
+        .await
+        .expect("discover.pool_ready arrives")
+        .expect("hub open");
+    assert_eq!(frame.name(), "discover.pool_ready");
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), bob_events.next())
+            .await
+            .is_err(),
+        "discover.pool_ready is scoped to the pool owner only"
+    );
     let listeners: Vec<(String, Option<i64>)> = db.rows(
         "SELECT artist_mbid, artist_listeners FROM catalog_discover_candidates \
          WHERE user_id = 'user-1' ORDER BY artist_mbid",

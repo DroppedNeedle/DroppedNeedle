@@ -74,6 +74,8 @@ pub struct DiscoverInputs {
     pub timezone: crate::year::ServerZone,
     /// Process-wide kept facts and ListenBrainz background read budget.
     pub facts: Arc<facts::KeptFacts>,
+    /// Live event hub for announcing Discover pool and weekly set completions.
+    pub events: droppedneedle_kernel::events::EventHub,
 }
 
 /// The live listening reads production makes.
@@ -242,6 +244,7 @@ fn deps_with(
         clock: Arc::clone(&inputs.clock),
         listening: listening.clone(),
         forgets: forgets.clone(),
+        events: inputs.events.clone(),
     }));
     let weekly = Arc::new(engine::weekly::WeeklySets::new(
         engine::weekly::WeeklyInputs {
@@ -251,6 +254,7 @@ fn deps_with(
             forgets: forgets.clone(),
             due: Arc::clone(&due),
             answers: Arc::clone(&answers),
+            events: inputs.events.clone(),
         },
     ));
     let warm_scheduler = Arc::new(scheduler::WarmScheduler::new(

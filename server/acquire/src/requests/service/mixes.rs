@@ -77,6 +77,7 @@ impl RequestsService {
         {
             return Ok(MixDecided::NoMatch);
         }
+        self.events.approvals_changed();
         Ok(MixDecided::Approved)
     }
 
@@ -101,6 +102,7 @@ impl RequestsService {
         }
         // A rejection also turns the user's toggle off.
         mixer.clear_intent(user_id).await;
+        self.events.approvals_changed();
         Ok(MixDecided::Rejected)
     }
 
@@ -119,6 +121,7 @@ impl RequestsService {
             return Ok(MixDecided::NoMatch);
         }
         mixer.clear_intent(user_id).await;
+        self.events.approvals_changed();
         Ok(MixDecided::Revoked)
     }
 

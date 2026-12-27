@@ -222,7 +222,7 @@ pub async fn heartbeat(
     User(user): User,
     ValidJson(body): ValidJson<NowPlayingHeartbeat>,
 ) -> Json<HeartbeatAnswer> {
-    let newest = presence::heartbeat(&deps, user.user_id(), &body);
+    let newest = presence::heartbeat_for(&deps, user.user_id(), user.is_admin(), &body);
     let now_ms = deps.clock.now_ms();
     Json(HeartbeatAnswer { newest, now_ms })
 }

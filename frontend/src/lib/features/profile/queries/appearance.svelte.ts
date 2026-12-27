@@ -71,14 +71,16 @@ export const getMyCssSavesQuery = (enabled: () => boolean = () => true) =>
 export async function keepAnswer(userId: string | undefined, answer: MyAppearance): Promise<void> {
 	if (!userId || authStore.user?.id !== userId) return;
 	const { theme, custom_css, sidebar_expanded, track_popularity_flames, site, stored } = answer;
-	await setQueryDataWithPersister(AppearanceQueryKeyFactory.mine(userId), {
+	const kept: MyAppearance = {
 		theme,
 		custom_css,
 		sidebar_expanded,
 		track_popularity_flames,
 		site,
 		stored
-	});
+	};
+	lastFetched = { userId, answer: kept, fetchedAt: Date.now() };
+	await setQueryDataWithPersister(AppearanceQueryKeyFactory.mine(userId), kept);
 }
 
 /**

@@ -3,7 +3,7 @@ import { api } from '$lib/api/client';
 import { createQuery } from '@tanstack/svelte-query';
 import { FollowQueryKeyFactory } from './FollowQueryKeyFactory';
 import { authStore } from '$lib/stores/authStore.svelte';
-import { STALE_LIVE } from '$lib/queries/staleTime';
+import { STALE_DEFAULT } from '$lib/queries/staleTime';
 
 type Getter<T> = () => T;
 
@@ -30,9 +30,10 @@ export const getPendingApprovalCountQuery = (getEnabled: Getter<boolean>) =>
 		queryKey: FollowQueryKeyFactory.pendingApprovalCount(authStore.user?.id),
 		queryFn: ({ signal }) => api.v3.GET(v3('/api/v3/requests/approvals/count'), { signal }),
 		enabled: getEnabled() && !!authStore.user?.id,
-		staleTime: STALE_LIVE,
-		refetchInterval: 120_000,
+		staleTime: STALE_DEFAULT,
+		// Safety net behind `approvals.changed` SSE.
+		refetchInterval: 5 * 60_000,
 		refetchIntervalInBackground: false,
 		refetchOnReconnect: 'always' as const,
-		refetchOnWindowFocus: 'always' as const
+		refetchOnWindowFocus: false
 	}));

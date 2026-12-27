@@ -1,5 +1,6 @@
 import { ApiError } from '$lib/api/errors';
 import type {
+	PlaylistSyncAttentionV3,
 	PlaylistSyncV3,
 	SyncFailureV3
 } from '$lib/features/playlists/queries/PlaylistV3Queries.svelte';
@@ -99,5 +100,38 @@ export function syncLine(sync: PlaylistSyncV3, isOwner = true): SyncLine | null 
 				sync.checked_at ? `Up to date. Checked ${checkedAt(sync.checked_at)}.` : 'Up to date.',
 				'ok'
 			);
+	}
+}
+
+/** Warning label and full tooltip for an inline `PlaylistSummary.sync_attention`. */
+export function syncAttentionLine(attention: PlaylistSyncAttentionV3): {
+	text: string;
+	short: string;
+} {
+	const short = attention.stopped ? 'Sync stopped' : 'Sync held';
+	switch (attention.kind) {
+		case 'spotify_off':
+			return { text: 'Spotify is turned off on this server.', short };
+		case 'not_linked':
+		case 'needs_reconnect':
+		case 'playlist_gone':
+		case 'unavailable':
+		case 'rate_limited':
+		case 'save_failed':
+			return { text: SYNC_FAILURES[attention.kind], short };
+		case 'grant_rejected':
+			return {
+				text: 'An admin turned down requests for this playlist. New songs are still added.',
+				short
+			};
+		case 'grant_revoked':
+			return {
+				text: 'An admin took back requests for this playlist. New songs are still added.',
+				short
+			};
+		case 'hold_quota':
+			return { text: 'Your request limit is full. Songs wait until there is room.', short };
+		case 'hold_storage':
+			return { text: 'Storage is full. Songs wait until there is room.', short };
 	}
 }

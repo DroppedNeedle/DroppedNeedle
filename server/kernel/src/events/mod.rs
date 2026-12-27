@@ -47,10 +47,11 @@ pub use jam::{
 /// The event loops on the supervisor, always on from boot.
 pub const LOOPS: &[&str] = &[revisions::JOB_NAME, downloads::JOB_NAME];
 pub use model::{
-    ActivityChanged, AutoDownloadEnqueued, CacheSyncProgress, ConcertsNew, DownloadProgress,
-    DownloadsChanged, DropImportUpdated, Event, FollowedArtistsImported, LayoutPolicyChanged,
-    LayoutSharedChanged, LibraryChangeReason, LibraryChanged, NowPlayingEntry, NowPlayingSnapshot,
-    PersonalMixRefreshed, PlayQueueChanged, PlaylistImported, PlaylistSyncChanged,
-    RequestBatchKind, RequestImported, RequestsDecided, SavedAlbumsImported, SearchJobUpdated,
+    ActivityChanged, ApprovalsChanged, AutoDownloadEnqueued, CacheSyncProgress, ConcertsNew,
+    DiscoverPoolReady, DownloadProgress, DownloadsChanged, DropImportUpdated, Event,
+    FollowedArtistsImported, LayoutPolicyChanged, LayoutSharedChanged, LibraryChangeReason,
+    LibraryChanged, NowPlayingEntry, NowPlayingSnapshot, PersonalMixRefreshed, PlayQueueChanged,
+    PlaylistImported, PlaylistSyncChanged, ProfileDisplayNameChanged, RequestBatchKind,
+    RequestImported, RequestsChanged, RequestsDecided, SavedAlbumsImported, SearchJobUpdated,
     StreamEvent, StreamHello, UserNotice, WantedNotice, new_event_id,
 };

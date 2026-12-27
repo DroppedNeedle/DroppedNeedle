@@ -198,20 +198,25 @@ droppedneedle_kernel::sql! {
         length_ms: Option<i64>,
     }
 
-    /// Every counted play in the span with only what tells its artist,
-    /// newest first: the year list's counts. The name is read only for a
-    /// play no artist row holds.
+    /// Every counted play in the span with what tells its artist and length,
+    /// newest first: the year list's counts and listened duration. The name is
+    /// read only for a play no artist row holds.
     pub(super) PLAY_ARTISTS = "SELECT h.played_at AS played_at, \
          h.local_artist_id AS artist_id, " + PLACEHOLDER + " AS artist_placeholder, \
-         CASE WHEN h.local_artist_id IS NULL THEN h.artist_name END AS artist_name \
+         CASE WHEN h.local_artist_id IS NULL THEN h.artist_name END AS artist_name, \
+         CASE WHEN h.duration_ms > 0 THEN h.duration_ms \
+           WHEN t.duration_seconds > 0 THEN CAST(t.duration_seconds * 1000 AS INTEGER) \
+         END AS length_ms \
          FROM library_play_history h \
          LEFT JOIN local_artists r ON r.id = h.local_artist_id \
+         LEFT JOIN local_tracks t ON t.id = h.local_track_id \
          WHERE " + COUNTED + " ORDER BY h.played_at DESC";
     pub(super) row PlayArtist for [PLAY_ARTISTS] {
         played_at: Millis,
         artist_id: Option<String>,
         artist_placeholder: bool,
         artist_name: Option<String>,
+        length_ms: Option<i64>,
     }
 
     /// The artists whose first counted play in the span is at `?4` or
@@ -296,5 +301,77 @@ droppedneedle_kernel::sql! {
         artist_name: String,
         cover_available: bool,
         release_group_mbid: Option<String>,
+    }
+}
+
+#[cfg(test)]
+mod plan_tests {
+    use super::*;
+
+    fn explain(conn: &rusqlite::Connection, sql: &str, params: &[&dyn rusqlite::ToSql]) -> String {
+        let plan_sql = format!("EXPLAIN QUERY PLAN {sql}");
+        let mut stmt = conn.prepare(&plan_sql).unwrap();
+        stmt.query_map(params, |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+            .join("\n")
+    }
+
+    #[tokio::test]
+    async fn play_artists_stays_index_driven_with_and_without_stat1() {
+        let dir = std::env::temp_dir().join(format!("dn-year-plan-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("year-plan.db");
+        droppedneedle_kernel::db::migrate::migrate_file(
+            &path,
+            &droppedneedle_kernel::schema::CHAIN,
+        )
+        .unwrap();
+        let runtime = droppedneedle_kernel::db::factory::open_runtime(
+            &droppedneedle_kernel::db::factory::DbConfig::new(
+                &path,
+                std::sync::Arc::new(droppedneedle_kernel::clock::SystemClock),
+            ),
+        )
+        .await
+        .unwrap();
+        for analyzed in [false, true] {
+            if analyzed {
+                runtime
+                    .db()
+                    .write(
+                        droppedneedle_kernel::db::Lane::Foreground,
+                        "test.plan.year_analyze",
+                        |tx| {
+                            tx.execute_batch("ANALYZE")?;
+                            Ok::<_, droppedneedle_kernel::db::DbError>(())
+                        },
+                    )
+                    .await
+                    .unwrap();
+            }
+            let plan = runtime
+                .db()
+                .read("test.plan.play_artists", |conn| {
+                    Ok::<_, droppedneedle_kernel::db::DbError>(explain(
+                        conn,
+                        PLAY_ARTISTS.text(),
+                        &[&"u1", &0_i64, &2_000_000_000_000_i64],
+                    ))
+                })
+                .await
+                .unwrap();
+            assert!(
+                !plan.contains("SCAN h")
+                    && !plan.contains("SCAN library_play_history")
+                    && !plan.contains("SCAN r")
+                    && !plan.contains("SCAN t")
+                    && !plan.contains("TEMP B-TREE"),
+                "PLAY_ARTISTS (analyzed={analyzed}) must stay index-driven without scans or temp B-trees:\n{plan}"
+            );
+        }
+        runtime.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

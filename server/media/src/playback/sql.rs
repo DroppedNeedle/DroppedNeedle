@@ -1,5 +1,6 @@
 //! The playback store's statements.
 
+use droppedneedle_auth::listed_user;
 use droppedneedle_kernel::db::time::Millis;
 use droppedneedle_library::corrections::continuation::CURRENT_TRACK;
 use droppedneedle_library::recording_mbid;
@@ -68,8 +69,10 @@ droppedneedle_kernel::sql! {
     /// the link is enabled.
     pub(super) CONNECTION = "SELECT connection_data, enabled FROM user_connections \
          WHERE user_id = ?1 AND service = ?2";
-    /// One user's display name and username.
-    pub(super) DISPLAY_NAMES = "SELECT display_name, username FROM auth_users WHERE id = ?1";
+    /// One user's chosen display name; NULL when they have not chosen one.
+    /// Never falls back to an unchosen default or login username.
+    pub(super) DISPLAY_NAMES = "SELECT CASE WHEN " + (listed_user!("u")) + " THEN u.display_name END \
+         FROM auth_users u WHERE u.id = ?1";
     /// Record how one playback ended.
     pub(super) RECORD_EVENT = "INSERT INTO media_playback_events \
          (id, user_id, local_track_id, recording_mbid, release_group_mbid, track_name, \

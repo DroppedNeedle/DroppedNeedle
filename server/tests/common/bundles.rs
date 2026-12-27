@@ -569,6 +569,9 @@ pub struct Collections {
     pub stores: Stores,
     pub catalog: LocalCatalog,
     pub jobs: JobQueue,
+    pub spotify_settings: droppedneedle_kernel::runtime_config::Live<
+        droppedneedle_kernel::runtime_config::secret_sections::SpotifySettings,
+    >,
 }
 
 /// The collections over the platform's database.
@@ -580,6 +583,7 @@ pub fn collections_at(platform: &Platform) -> Collections {
         stores,
         catalog: LocalCatalog::new(platform.db.clone()),
         jobs: JobQueue::new(platform.db.clone(), platform.clock.clone()),
+        spotify_settings: platform.settings.live(),
     }
 }
 
@@ -591,6 +595,7 @@ impl Collections {
             self.stores.clone(),
             self.catalog.clone(),
             self.jobs.clone(),
+            self.spotify_settings.clone(),
         )
     }
 }

@@ -583,6 +583,7 @@ impl RequestsService {
             BeginOutcome::Won(won) => {
                 self.announce_created(&won);
                 if needs_approval {
+                    self.events.approvals_changed();
                     return Ok(IntakeResponse {
                         success: true,
                         message: "Request submitted, awaiting admin approval".to_owned(),
@@ -714,6 +715,7 @@ impl RequestsService {
             BeginOutcome::Won(won) => {
                 self.announce_created(&won);
                 if needs_approval {
+                    self.events.approvals_changed();
                     return Ok(TrackIntakeResponse {
                         status: RequestStatus::AwaitingApproval,
                         task_id: None,
@@ -994,6 +996,7 @@ impl RequestsService {
             });
         }
         if needs_approval {
+            self.events.approvals_changed();
             return Ok(BatchIntakeResponse {
                 success: true,
                 message: "Batch request submitted, awaiting admin approval".to_owned(),

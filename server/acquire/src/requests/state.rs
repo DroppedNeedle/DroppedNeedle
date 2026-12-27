@@ -104,7 +104,7 @@ impl RequestsState {
             quota,
             dispatch,
             wanted: WantedStore::new(db.clone()),
-            follows: Follows::new(db.clone()),
+            follows: Follows::new(db.clone(), ports.events.clone()),
             mixes: Arc::new(PersonalMixStore::new(db.clone())),
             editions: EditionStore::new(db.clone()),
             library: db.clone(),

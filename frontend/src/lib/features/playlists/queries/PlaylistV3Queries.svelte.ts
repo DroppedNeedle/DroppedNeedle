@@ -99,6 +99,7 @@ export const getPlaylistRequestStateQuery = (
 };
 
 export type PlaylistSyncV3 = components['schemas']['PlaylistSync'];
+export type PlaylistSyncAttentionV3 = components['schemas']['PlaylistSyncAttention'];
 export type SyncFailureV3 = components['schemas']['SyncFailure'];
 
 /**

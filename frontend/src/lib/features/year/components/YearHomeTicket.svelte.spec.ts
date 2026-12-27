@@ -13,10 +13,17 @@ function setClock(year: number, month: number, day: number, hour = 12, minute = 
 	vi.setSystemTime(new Date(year, month - 1, day, hour, minute, 0));
 }
 
-function yearsPayload(entries: Years['years']): Years {
+type YearEntryInput = Omit<Years['years'][number], 'listened_ms' | 'includes_listens'> &
+	Partial<Pick<Years['years'][number], 'listened_ms' | 'includes_listens'>>;
+
+function yearsPayload(entries: YearEntryInput[]): Years {
 	return {
 		zone: 'Europe/London',
-		years: entries,
+		years: entries.map((entry) => ({
+			listened_ms: 0,
+			includes_listens: false,
+			...entry
+		})),
 		has_imported_listens: false,
 		listens_enabled: false
 	};

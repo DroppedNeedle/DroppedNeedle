@@ -20,6 +20,7 @@ use super::{
         ProviderFailure, TrackInfo, VISIBILITY_FULL, VISIBILITY_OFFLINE, VISIBILITY_TRACK_HIDDEN,
     },
     rules::presence_cover_url,
+    sessions::SessionStore,
 };
 use droppedneedle_kernel::{
     clock::Clock,
@@ -164,19 +165,36 @@ impl PresenceRegistry {
     }
 
     /// Send the list [`GATHER`] after it changes, and every [`REFRESH`]
-    /// while something plays and someone is connected, until `stop`.
-    pub async fn run(self, stop: CancellationToken) {
+    /// while something plays and someone is connected, until `stop`. Also
+    /// listens for `profile.display_name_changed` to refresh live presence
+    /// entries and cached playback sessions immediately.
+    pub async fn run(self, sessions: SessionStore, stop: CancellationToken) {
         let sending = async {
             let mut changes = self.changed.subscribe();
+            let mut display_names = self.events.subscribe_display_names();
             loop {
                 let sent = Instant::now();
                 tokio::select! {
-                    _ = changes.changed() => tokio::time::sleep(GATHER).await,
-                    () = self.refresh_due(sent) => {}
+                    _ = changes.changed() => {
+                        tokio::time::sleep(GATHER).await;
+                        // Seen before the list is built, so a change after it is not missed.
+                        changes.mark_unchanged();
+                        self.publish();
+                    }
+                    () = self.refresh_due(sent) => {
+                        changes.mark_unchanged();
+                        self.publish();
+                    }
+                    received = display_names.recv() => match received {
+                        Ok(changed) => {
+                            sessions.update_display_name(&changed.user_id, &changed.display_name);
+                            self.update_display_name(&changed.user_id, &changed.display_name);
+                            changes.mark_unchanged();
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    },
                 }
-                // Seen before the list is built, so a change after it is not missed.
-                changes.mark_unchanged();
-                self.publish();
             }
         };
         stop.run_until_cancelled(sending).await;
@@ -206,15 +224,17 @@ impl PresenceRegistry {
     }
 
     /// Change the live state, and have the list sent when others now see
-    /// anything but the songs playing on.
-    fn edit(&self, change: impl FnOnce(&mut Live, i64)) {
+    /// anything but the songs playing on. Returns true when the visible list changed.
+    fn edit(&self, change: impl FnOnce(&mut Live, i64)) -> bool {
         let now_ms = self.clock.now_ms();
         let mut live = self.lock();
         let before = live.list(now_ms);
         change(&mut live, now_ms);
-        if !look_alike(before, &live.list(now_ms)) {
+        let changed = !look_alike(before, &live.list(now_ms));
+        if changed {
             self.changed.send_replace(());
         }
+        changed
     }
 
     fn lock(&self) -> MutexGuard<'_, Live> {
@@ -333,6 +353,22 @@ impl PresenceRegistry {
         self.publish();
     }
 
+    /// Refresh `user_name` on every live entry owned by `user_id` via
+    /// [`Self::edit`] and broadcast an updated snapshot immediately when any
+    /// visible entry changed.
+    pub fn update_display_name(&self, user_id: &str, display_name: &str) {
+        let changed = self.edit(|live, _| {
+            for entry in live.entries.values_mut() {
+                if entry.user_id.as_deref() == Some(user_id) {
+                    entry.session.user_name = display_name.to_owned();
+                }
+            }
+        });
+        if changed {
+            self.publish();
+        }
+    }
+
     /// Privacy-projected live sessions. No sweep here: the sweeper loop owns
     /// TTLs.
     pub fn snapshot(&self) -> Vec<NowPlayingEntry> {
@@ -375,8 +411,19 @@ pub fn device_label(device: &str) -> String {
 /// Record a native heartbeat, answered with the newest event meant for its
 /// sender.
 pub fn heartbeat(deps: &PlaybackDeps, user_id: &str, request: &NowPlayingHeartbeat) -> StreamHello {
+    heartbeat_for(deps, user_id, false, request)
+}
+
+/// Record a native heartbeat for `user_id` (with admin status `is_admin`),
+/// answered with the newest event meant for them.
+pub fn heartbeat_for(
+    deps: &PlaybackDeps,
+    user_id: &str,
+    is_admin: bool,
+    request: &NowPlayingHeartbeat,
+) -> StreamHello {
     write_heartbeat(deps, user_id, request, None, PRESENCE_TTL_SECS);
-    deps.presence.events.newest_for(user_id)
+    deps.presence.events.newest_for_role(user_id, is_admin)
 }
 
 /// Record a compat now-playing report for a catalog track, kept for

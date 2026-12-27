@@ -4788,3 +4788,106 @@ async fn waiting_reason_reports_settings_unreadable() {
         "{active}"
     );
 }
+
+/// Creating an awaiting-approval request emits `approvals.changed` to admins
+/// only; approving or rejecting a single request emits `approvals.changed`
+/// (admin-only) and `requests.changed` (to the requester only).
+#[tokio::test]
+async fn single_request_approval_and_rejection_emit_approvals_and_requests_changed() {
+    let (state, _db, _downloads) = setup().await;
+    let mut admin_sub = state.events.subscribe_for(ADMIN.0, true);
+    let mut ada_sub = state.events.subscribe_for(ADA.0, false);
+    let mut bob_sub = state.events.subscribe_for(BOB.0, false);
+
+    async fn next_event(sub: &mut droppedneedle_kernel::events::Subscription) -> Option<String> {
+        tokio::time::timeout(std::time::Duration::from_secs(2), sub.next())
+            .await
+            .ok()
+            .flatten()
+            .map(|f| f.name().to_owned())
+    }
+    fn drain_events(sub: &mut droppedneedle_kernel::events::Subscription) -> Vec<String> {
+        let mut names = Vec::new();
+        while let Some(Some(frame)) = futures_util::FutureExt::now_or_never(sub.next()) {
+            names.push(frame.name().to_owned());
+        }
+        names
+    }
+
+    // 1) Plain user Ada files two album requests awaiting approval.
+    for mbid in [MBID_A, MBID_B] {
+        let (status, created) = call(
+            &state,
+            Method::POST,
+            "/api/v3/requests/albums",
+            Some(ADA),
+            Some(json!({
+                "musicbrainz_id": mbid,
+                "artist": "Artist",
+                "album": format!("Album {mbid}"),
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{created}");
+        assert_eq!(created["status"], "awaiting_approval", "{created}");
+    }
+    assert_eq!(
+        next_event(&mut admin_sub).await.as_deref(),
+        Some("approvals.changed")
+    );
+    assert_eq!(
+        next_event(&mut admin_sub).await.as_deref(),
+        Some("approvals.changed")
+    );
+    assert!(
+        drain_events(&mut ada_sub).is_empty(),
+        "non-admin requester must not receive approvals.changed"
+    );
+    assert!(
+        drain_events(&mut bob_sub).is_empty(),
+        "unrelated user must not receive approvals.changed"
+    );
+
+    // 2) Admin approves first request -> admin sees approvals.changed, Ada sees requests.changed, Bob sees nothing.
+    let (status, approved) = call(
+        &state,
+        Method::POST,
+        &format!("/api/v3/requests/approvals/{MBID_A}/approve"),
+        Some(ADMIN),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{approved}");
+    assert_eq!(
+        next_event(&mut admin_sub).await.as_deref(),
+        Some("approvals.changed")
+    );
+    assert_eq!(
+        next_event(&mut ada_sub).await.as_deref(),
+        Some("requests.changed")
+    );
+    assert!(
+        drain_events(&mut bob_sub).is_empty(),
+        "unrelated user must not receive Ada's requests.changed"
+    );
+
+    // 3) Admin rejects second request -> admin sees approvals.changed, Ada sees requests.changed.
+    let (status, rejected) = call(
+        &state,
+        Method::POST,
+        &format!("/api/v3/requests/approvals/{MBID_B}/reject"),
+        Some(ADMIN),
+        Some(json!({"reason": "not now"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rejected}");
+    assert_eq!(
+        next_event(&mut admin_sub).await.as_deref(),
+        Some("approvals.changed")
+    );
+    assert_eq!(
+        next_event(&mut ada_sub).await.as_deref(),
+        Some("requests.changed")
+    );
+    assert!(drain_events(&mut bob_sub).is_empty());
+}

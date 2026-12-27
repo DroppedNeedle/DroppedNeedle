@@ -186,6 +186,19 @@ impl SessionStore {
             session.submitted = true;
         }
     }
+
+    /// Refresh the cached display name on every live session owned by `user_id`
+    /// so subsequent `report_progress` calls never write a stale name back to
+    /// presence.
+    pub fn update_display_name(&self, user_id: &str, display_name: &str) {
+        if let Ok(mut sessions) = self.inner.lock() {
+            for (key, session) in sessions.iter_mut() {
+                if key.user_id == user_id {
+                    session.resolved.user_name = display_name.to_owned();
+                }
+            }
+        }
+    }
 }
 
 impl Default for SessionStore {
