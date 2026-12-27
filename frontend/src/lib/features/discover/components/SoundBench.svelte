@@ -405,7 +405,7 @@
 						<p class="dn-bench__note">Nothing in your library sounds close to this one yet.</p>
 					{/snippet}
 					{#snippet loading()}
-						<div class="dn-bench__tuner-wait" role="status" aria-label="Loading stations"></div>
+						<div class="dn-bench__tuner-wait"></div>
 					{/snippet}
 					{#snippet failed(error, retry)}
 						{#if error instanceof ApiError && error.status === 404}

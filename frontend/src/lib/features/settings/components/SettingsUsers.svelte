@@ -21,9 +21,6 @@
 	import SettingsImportUsers from '$lib/features/settings/components/SettingsImportUsers.svelte';
 	import {
 		UserRound,
-		ShieldCheck,
-		UserCheck,
-		UserX,
 		Plus,
 		Download,
 		Eye,
@@ -67,7 +64,6 @@
 	import SaveBar from '$lib/ui/SaveBar.svelte';
 	import { confirmDiscard, createSettingsSection, readAgain } from '$lib/ui/settingsSection.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
-	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import SettingsPaneHeader from './SettingsPaneHeader.svelte';
 	import SettingsPageBar from './SettingsPageBar.svelte';
 	import SettingsRow from './SettingsRow.svelte';
@@ -371,30 +367,12 @@
 		{ value: 'admin', label: 'Admin' }
 	];
 
-	const roleLabel: Record<string, string> = {
-		admin: 'Admin',
-		trusted: 'Trusted',
-		user: 'User'
-	};
-
 	const providerLabel: Record<string, string> = {
 		local: 'Email',
 		jellyfin: 'Jellyfin',
 		plex: 'Plex',
 		oidc: 'SSO'
 	};
-
-	function roleIcon(role: string) {
-		if (role === 'admin') return ShieldCheck;
-		if (role === 'trusted') return UserCheck;
-		return UserX;
-	}
-
-	function roleTone(role: string): 'action' | 'info' | 'neutral' {
-		if (role === 'admin') return 'action';
-		if (role === 'trusted') return 'info';
-		return 'neutral';
-	}
 </script>
 
 <div class="flex flex-col gap-4">
@@ -531,7 +509,6 @@
 			{:else}
 				<div class="divide-y divide-line">
 					{#each users as user (user.id)}
-						{@const RoleIcon = roleIcon(user.role)}
 						{@const canRecover = user.providers.includes('local')}
 						{@const isSelf = user.id === authStore.user?.id}
 						<div class="users-row">
@@ -583,28 +560,20 @@
 							<div
 								class="flex w-full flex-wrap items-center justify-start gap-2 max-sm:pl-13 sm:w-auto sm:shrink-0 sm:justify-end"
 							>
-								<span class="hidden sm:contents">
-									<StatusChip tone={roleTone(user.role)} icon={RoleIcon}>
-										{roleLabel[user.role]}
-									</StatusChip>
-								</span>
 								{#if savingRole === user.id}
 									<span class="loading loading-spinner loading-xs"></span>
 								{:else}
-									<select
-										class="select select-sm w-28 shrink-0"
-										value={user.role}
-										onchange={(e) =>
-											void setRole(
-												user.id,
-												(e.target as HTMLSelectElement).value as 'admin' | 'trusted' | 'user'
-											)}
-										aria-label="Change role"
-									>
-										<option value="user">User</option>
-										<option value="trusted">Trusted</option>
-										<option value="admin">Admin</option>
-									</select>
+									<SelectField
+										bare
+										size="sm"
+										label="Change role"
+										class="w-28 shrink-0"
+										options={roleOptions}
+										bind:value={
+											() => user.role as 'admin' | 'trusted' | 'user',
+											(next) => void setRole(user.id, next)
+										}
+									/>
 								{/if}
 								<div class="flex items-center gap-2 max-sm:w-full max-sm:justify-between">
 									<IconButton

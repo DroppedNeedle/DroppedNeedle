@@ -27,6 +27,16 @@
 	import Button from '$lib/ui/Button.svelte';
 	import Input from '$lib/ui/Input.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
+	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
+	import SelectField from '$lib/ui/SelectField.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
+	import TextAreaField from '$lib/ui/TextAreaField.svelte';
+
+	const BOOLEAN_OPTIONS = [
+		{ value: '', label: 'Not set' },
+		{ value: 'true', label: 'Yes' },
+		{ value: 'false', label: 'No' }
+	];
 
 	interface Props {
 		track: TrackView;
@@ -283,171 +293,175 @@
 	dismissible={!pending}
 >
 	<div class="p-4 md:h-full md:overflow-y-auto md:p-6">
-		{#if contextQuery.isError}
-			<div class="alert alert-error" role="alert">Could not load the file's current metadata.</div>
-		{:else if contextQuery.isPending || !context}
-			<div class="grid gap-3" role="status" aria-busy="true" aria-label="Loading tag editor">
-				<div class="skeleton h-20 w-full"></div>
-				<div class="skeleton h-72 w-full"></div>
-			</div>
-		{:else}
-			{#if !canEdit}
-				<div class="alert alert-warning mb-4">
-					<ShieldAlert class="h-5 w-5" />
-					<span>
-						Tags cannot be edited for this file right now ({context.identity_reason
-							?.replaceAll('_', ' ')
-							.toLowerCase() ?? 'unavailable'}).
-					</span>
+		<QueryBoundary query={contextQuery} what="the file's current metadata">
+			{#snippet loading()}
+				<div class="grid gap-3">
+					<div class="skeleton h-20 w-full"></div>
+					<div class="skeleton h-72 w-full"></div>
 				</div>
-			{:else if context.local_tags && !context.accepted_identity}
-				<div class="alert alert-info mb-4 text-sm">
-					<span>
-						Editing this file's local tags directly. Match the album to a MusicBrainz edition if you
-						want MusicBrainz values later.
-					</span>
-				</div>
-			{/if}
+			{/snippet}
+			{#snippet children(loadedContext)}
+				{#if !canEdit}
+					<div class="alert alert-warning mb-4">
+						<ShieldAlert class="h-5 w-5" aria-hidden="true" />
+						<span>
+							Tags cannot be edited for this file right now ({loadedContext.identity_reason
+								?.replaceAll('_', ' ')
+								.toLowerCase() ?? 'unavailable'}).
+						</span>
+					</div>
+				{:else if loadedContext.local_tags && !loadedContext.accepted_identity}
+					<div class="alert alert-info mb-4 text-sm">
+						<span>
+							Editing this file's local tags directly. Match the album to a MusicBrainz edition if
+							you want MusicBrainz values later.
+						</span>
+					</div>
+				{/if}
 
-			<section aria-labelledby="tag-save-behavior">
-				<h3
-					id="tag-save-behavior"
-					class="font-mono text-xs font-semibold tracking-wider text-muted uppercase"
-				>
-					Choose future behavior
-				</h3>
-				<div class="management-tag-modes mt-2" class:management-tag-modes--two={!canResetCanonical}>
-					<button
-						type="button"
-						class:active={mode === 'save_override'}
-						aria-pressed={mode === 'save_override'}
-						onclick={() => chooseMode('save_override')}
+				<section aria-labelledby="tag-save-behavior">
+					<h3
+						id="tag-save-behavior"
+						class="font-mono text-xs font-semibold tracking-wider text-muted uppercase"
 					>
-						<Check class="h-4 w-4" />
-						<span>
-							<strong>Save as local override</strong><small>
-								Recommended. Future management preserves your value.
-							</small>
-						</span>
-					</button>
-					<button
-						type="button"
-						class:active={mode === 'write_once'}
-						aria-pressed={mode === 'write_once'}
-						onclick={() => chooseMode('write_once')}
+						Choose future behavior
+					</h3>
+					<div
+						class="management-tag-modes mt-2"
+						class:management-tag-modes--two={!canResetCanonical}
 					>
-						<ListPlus class="h-4 w-4" />
-						<span>
-							<strong>Write once</strong><small>
-								A later organize run may replace this value.
-							</small>
-						</span>
-					</button>
-					{#if canResetCanonical}
 						<button
 							type="button"
-							class:active={mode === 'reset_canonical'}
-							aria-pressed={mode === 'reset_canonical'}
-							onclick={() => chooseMode('reset_canonical')}
+							class:active={mode === 'save_override'}
+							aria-pressed={mode === 'save_override'}
+							onclick={() => chooseMode('save_override')}
 						>
-							<RotateCcw class="h-4 w-4" />
+							<Check class="h-4 w-4" aria-hidden="true" />
 							<span>
-								<strong>Reset to MusicBrainz values</strong><small>
-									Remove selected overrides and restore MusicBrainz values.
+								<strong>Save as local override</strong><small>
+									Recommended. Future management preserves your value.
 								</small>
 							</span>
 						</button>
-					{/if}
-				</div>
-			</section>
-
-			{#if mode === 'reset_canonical' && canResetCanonical}
-				<section class="mt-5" aria-labelledby="tag-reset-fields">
-					<h3
-						id="tag-reset-fields"
-						class="font-mono text-xs font-semibold tracking-wider text-muted uppercase"
-					>
-						Select overrides to reset
-					</h3>
-					{#if overriddenFields.length}
-						<div class="mt-2 grid gap-2 sm:grid-cols-2">
-							{#each overriddenFields as field (field.field_name)}
-								<label
-									class="flex cursor-pointer items-start gap-2.5 rounded-box border border-base-content/10 bg-base-200/40 p-3 text-sm"
-								>
-									<input
-										type="checkbox"
-										class="checkbox checkbox-sm mt-0.5"
-										checked={resetFields.includes(field.field_name)}
-										onchange={() => toggleReset(field.field_name)}
-									/>
-									<span class="grid gap-0.5">
-										<strong>{fieldLabel(field.field_name)}</strong><small
-											class="text-xs text-muted"
-										>
-											{field.scope === 'album'
-												? 'Applies to all tracks on this album'
-												: 'This track only'}
-										</small>
-									</span>
-								</label>
-							{/each}
-						</div>
-					{:else}
-						<p class="mt-2 rounded-box bg-base-200/50 p-4 text-sm text-muted">
-							This track has no local overrides to reset.
-						</p>
-					{/if}
-				</section>
-			{:else}
-				<section class="mt-5" aria-labelledby="tag-core-fields">
-					<div class="flex items-end justify-between gap-3">
-						<div>
-							<h3
-								id="tag-core-fields"
-								class="font-mono text-xs font-semibold tracking-wider text-muted uppercase"
+						<button
+							type="button"
+							class:active={mode === 'write_once'}
+							aria-pressed={mode === 'write_once'}
+							onclick={() => chooseMode('write_once')}
+						>
+							<ListPlus class="h-4 w-4" aria-hidden="true" />
+							<span>
+								<strong>Write once</strong><small>
+									A later organize run may replace this value.
+								</small>
+							</span>
+						</button>
+						{#if canResetCanonical}
+							<button
+								type="button"
+								class:active={mode === 'reset_canonical'}
+								aria-pressed={mode === 'reset_canonical'}
+								onclick={() => chooseMode('reset_canonical')}
 							>
-								Core tags
-							</h3>
-							<p class="mt-0.5 text-xs text-muted">Artists and genres use one value per line.</p>
-						</div>
-						<span class="badge badge-ghost badge-sm">{changedFields.length} changed</span>
-					</div>
-					<div class="management-tag-fields mt-3">
-						{#each commonFields as field (field.field_name)}
-							{@render fieldControl(field)}
-						{/each}
+								<RotateCcw class="h-4 w-4" aria-hidden="true" />
+								<span>
+									<strong>Reset to MusicBrainz values</strong><small>
+										Remove selected overrides and restore MusicBrainz values.
+									</small>
+								</span>
+							</button>
+						{/if}
 					</div>
 				</section>
 
-				<details class="management-disclosure mt-5">
-					<summary><span>Advanced managed fields</span><ChevronDown class="h-4 w-4" /></summary>
-					<div class="p-4">
-						<label class="grid gap-1 text-sm">
-							<span>Find a field</span>
-							<Input
-								size="sm"
-								label="Find a field"
-								bind:value={advancedSearch}
-								placeholder="Composer, ISRC, sort name…"
-							/>
-						</label>
+				{#if mode === 'reset_canonical' && canResetCanonical}
+					<section class="mt-5" aria-labelledby="tag-reset-fields">
+						<h3
+							id="tag-reset-fields"
+							class="font-mono text-xs font-semibold tracking-wider text-muted uppercase"
+						>
+							Select overrides to reset
+						</h3>
+						{#if overriddenFields.length}
+							<div class="mt-2 grid gap-2 sm:grid-cols-2">
+								{#each overriddenFields as field (field.field_name)}
+									<label
+										class="flex cursor-pointer items-start gap-2.5 rounded-box border border-base-content/10 bg-base-200/40 p-3 text-sm"
+									>
+										<input
+											type="checkbox"
+											class="checkbox checkbox-sm mt-0.5"
+											checked={resetFields.includes(field.field_name)}
+											onchange={() => toggleReset(field.field_name)}
+										/>
+										<span class="grid gap-0.5">
+											<strong>{fieldLabel(field.field_name)}</strong><small
+												class="text-xs text-muted"
+											>
+												{field.scope === 'album'
+													? 'Applies to all tracks on this album'
+													: 'This track only'}
+											</small>
+										</span>
+									</label>
+								{/each}
+							</div>
+						{:else}
+							<p class="mt-2 rounded-box bg-base-200/50 p-4 text-sm text-muted">
+								This track has no local overrides to reset.
+							</p>
+						{/if}
+					</section>
+				{:else}
+					<section class="mt-5" aria-labelledby="tag-core-fields">
+						<div class="flex items-end justify-between gap-3">
+							<div>
+								<h3
+									id="tag-core-fields"
+									class="font-mono text-xs font-semibold tracking-wider text-muted uppercase"
+								>
+									Core tags
+								</h3>
+								<p class="mt-0.5 text-xs text-muted">Artists and genres use one value per line.</p>
+							</div>
+							<span class="badge badge-ghost badge-sm">{changedFields.length} changed</span>
+						</div>
 						<div class="management-tag-fields mt-3">
-							{#each advancedFields as field (field.field_name)}
+							{#each commonFields as field (field.field_name)}
 								{@render fieldControl(field)}
 							{/each}
 						</div>
-					</div>
-				</details>
-			{/if}
+					</section>
 
-			{#if albumExpansion}
-				<div class="alert alert-info mt-4 text-sm">
-					Album-level fields apply to every track in this album.
-				</div>
-			{/if}
-			{#if localError}<div class="alert alert-error mt-4 text-sm">{localError}</div>{/if}
-		{/if}
+					<details class="management-disclosure mt-5">
+						<summary><span>Advanced managed fields</span><ChevronDown class="h-4 w-4" /></summary>
+						<div class="p-4">
+							<label class="grid gap-1 text-sm">
+								<span>Find a field</span>
+								<Input
+									size="sm"
+									label="Find a field"
+									bind:value={advancedSearch}
+									placeholder="Composer, ISRC, sort name…"
+								/>
+							</label>
+							<div class="management-tag-fields mt-3">
+								{#each advancedFields as field (field.field_name)}
+									{@render fieldControl(field)}
+								{/each}
+							</div>
+						</div>
+					</details>
+				{/if}
+
+				{#if albumExpansion}
+					<div class="alert alert-info mt-4 text-sm">
+						Album-level fields apply to every track in this album.
+					</div>
+				{/if}
+				{#if localError}<div class="alert alert-error mt-4 text-sm">{localError}</div>{/if}
+			{/snippet}
+		</QueryBoundary>
 	</div>
 	{#snippet actions()}
 		<div class="flex flex-wrap items-center justify-between gap-2">
@@ -480,37 +494,55 @@
 
 {#snippet fieldControl(field: LibraryManagementTagEditorField)}
 	{@const hint = fieldHint(field)}
-	<label
+	{@const label = fieldLabel(field.field_name)}
+	<div
 		class="management-tag-field"
 		class:changed={drafts[field.field_name] !== originals[field.field_name]}
 	>
-		<span>
-			<strong>{fieldLabel(field.field_name)}</strong>
-			{#if hint}<small>{hint}</small>{/if}
-		</span>
-		{#if field.override_id}<span class="badge badge-warning badge-outline badge-xs">
-				Local override
-			</span>{/if}
 		{#if field.cardinality === 'ordered_strings'}
-			<textarea class="textarea col-span-2 min-h-20 w-full" bind:value={drafts[field.field_name]}
-			></textarea>
-		{:else if field.cardinality === 'boolean'}
-			<select class="select select-sm col-span-2 w-full" bind:value={drafts[field.field_name]}>
-				<option value="">Not set</option>
-				<option value="true">Yes</option>
-				<option value="false">No</option>
-			</select>
+			<div class="col-span-2">
+				<TextAreaField
+					{label}
+					help={hint ?? undefined}
+					rows={3}
+					bind:value={() => drafts[field.field_name] ?? '', (v) => (drafts[field.field_name] = v)}
+				>
+					{#snippet aside()}
+						{#if field.override_id}
+							<StatusChip tone="warning" size="xs">Local override</StatusChip>
+						{/if}
+					{/snippet}
+				</TextAreaField>
+			</div>
 		{:else}
-			<Input
-				type={field.cardinality === 'integer' ? 'number' : 'text'}
-				min={field.cardinality === 'integer' ? 0 : undefined}
-				size="sm"
-				label={fieldLabel(field.field_name)}
-				class="col-span-2 w-full"
-				bind:value={drafts[field.field_name]}
-			/>
+			<span>
+				<strong>{label}</strong>
+				{#if hint}<small>{hint}</small>{/if}
+			</span>
+			{#if field.override_id}
+				<StatusChip tone="warning" size="xs">Local override</StatusChip>
+			{/if}
+			{#if field.cardinality === 'boolean'}
+				<SelectField
+					bare
+					size="sm"
+					{label}
+					options={BOOLEAN_OPTIONS}
+					class="col-span-2 w-full"
+					bind:value={() => drafts[field.field_name] ?? '', (v) => (drafts[field.field_name] = v)}
+				/>
+			{:else}
+				<Input
+					type={field.cardinality === 'integer' ? 'number' : 'text'}
+					min={field.cardinality === 'integer' ? 0 : undefined}
+					size="sm"
+					{label}
+					class="col-span-2 w-full"
+					bind:value={() => drafts[field.field_name] ?? '', (v) => (drafts[field.field_name] = v)}
+				/>
+			{/if}
 		{/if}
-	</label>
+	</div>
 {/snippet}
 
 <style>
@@ -563,8 +595,8 @@
 
 	.management-tag-modes small,
 	.management-tag-field small {
-		color: color-mix(in oklab, var(--color-base-content) 52%, transparent);
-		font-size: 0.68rem;
+		color: var(--dn-muted);
+		font-size: 0.75rem;
 		font-weight: 400;
 	}
 

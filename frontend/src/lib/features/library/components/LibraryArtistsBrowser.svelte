@@ -18,6 +18,7 @@
 	import Input from '$lib/ui/Input.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import ScrollRail from '$lib/ui/ScrollRail.svelte';
+	import SelectField from '$lib/ui/SelectField.svelte';
 	import VirtualRows, { type VirtualRange } from '$lib/ui/VirtualRows.svelte';
 	import Tabs, { type TabItem } from '$lib/ui/Tabs.svelte';
 	import {
@@ -364,13 +365,35 @@
 		setParams({ q: null });
 	}
 
-	function handleSortChange(event: Event): void {
-		const [sort, order] = (event.target as HTMLSelectElement).value.split(':') as [
-			Sort,
-			'asc' | 'desc'
-		];
+	function handleSortChange(value: string): void {
+		const [sort, order] = value.split(':') as [Sort, 'asc' | 'desc'];
 		setSort(sort, order);
 	}
+
+	const sortOptions = $derived([
+		...(browse.favorites ? [{ value: 'hearted:asc', label: 'Recently favourited' }] : []),
+		{ value: 'name:asc', label: 'Name A-Z' },
+		{ value: 'name:desc', label: 'Name Z-A' },
+		...(browse.scope === 'album_artists'
+			? [
+					{ value: 'album_count:desc', label: 'Most releases' },
+					{ value: 'album_count:asc', label: 'Fewest releases' }
+				]
+			: [
+					{ value: 'appearance_count:desc', label: 'Most appearances' },
+					{ value: 'appearance_count:asc', label: 'Fewest appearances' }
+				]),
+		{ value: 'my_plays:desc', label: 'Most played by me' },
+		{ value: 'my_plays:asc', label: 'Least played by me' },
+		...(canSeeServerPlays
+			? [
+					{ value: 'server_plays:desc', label: 'Most played on server' },
+					{ value: 'server_plays:asc', label: 'Least played on server' }
+				]
+			: []),
+		{ value: 'date_added:desc', label: 'Recently added' },
+		{ value: 'date_added:asc', label: 'Oldest added' }
+	]);
 
 	function setSort(sort: Sort, order: 'asc' | 'desc'): void {
 		setParams({ sort, order: order === 'asc' ? null : order });
@@ -462,33 +485,17 @@
 					? 'max-sm:flex-wrap'
 					: ''}"
 			>
-				<select
-					class="select dn-toolbar__select min-w-0 max-sm:pe-7 max-sm:text-sm {tableLayout
+				<SelectField
+					bare
+					label="Sort artists"
+					class="dn-toolbar__select min-w-0 max-sm:pe-7 max-sm:text-sm {tableLayout
 						? 'max-sm:basis-full'
 						: 'max-sm:flex-1'}"
-					value="{browse.sortBy}:{browse.sortOrder}"
-					onchange={handleSortChange}
-					aria-label="Sort artists"
-				>
-					{#if browse.favorites}<option value="hearted:asc">Recently favourited</option>{/if}
-					<option value="name:asc">Name A-Z</option>
-					<option value="name:desc">Name Z-A</option>
-					{#if browse.scope === 'album_artists'}
-						<option value="album_count:desc">Most releases</option>
-						<option value="album_count:asc">Fewest releases</option>
-					{:else}
-						<option value="appearance_count:desc">Most appearances</option>
-						<option value="appearance_count:asc">Fewest appearances</option>
-					{/if}
-					<option value="my_plays:desc">Most played by me</option>
-					<option value="my_plays:asc">Least played by me</option>
-					{#if canSeeServerPlays}
-						<option value="server_plays:desc">Most played on server</option>
-						<option value="server_plays:asc">Least played on server</option>
-					{/if}
-					<option value="date_added:desc">Recently added</option>
-					<option value="date_added:asc">Oldest added</option>
-				</select>
+					options={sortOptions}
+					bind:value={
+						() => `${browse.sortBy}:${browse.sortOrder}`, (next) => handleSortChange(next)
+					}
+				/>
 				<IconButton
 					variant="ghost"
 					icon={tableLayout ? LayoutGrid : List}

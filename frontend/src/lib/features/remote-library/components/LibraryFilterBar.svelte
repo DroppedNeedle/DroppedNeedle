@@ -3,6 +3,7 @@
 	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Input from '$lib/ui/Input.svelte';
+	import SelectField from '$lib/ui/SelectField.svelte';
 	import { count } from '$lib/utils/formatting';
 
 	interface Props {
@@ -72,24 +73,18 @@
 	);
 	let isAscending = $derived(sortOrder === ascValue);
 
+	const genreOptions = $derived([
+		{ value: '', label: 'All genres' },
+		...(genres ?? []).map((genre) => ({ value: genre, label: genre }))
+	]);
+	const moodOptions = $derived([
+		{ value: '', label: `All ${moodLabel.toLowerCase()}s` },
+		...(moods ?? []).map((mood) => ({ value: mood, label: mood }))
+	]);
+
 	function clearSearch(): void {
 		searchQuery = '';
 		onSearchInput?.();
-	}
-
-	function handleSortSelect(e: Event): void {
-		const value = (e.target as HTMLSelectElement).value;
-		onSortChange?.(value);
-	}
-
-	function handleGenreSelect(e: Event): void {
-		const value = (e.target as HTMLSelectElement).value;
-		onGenreChange?.(value);
-	}
-
-	function handleMoodSelect(e: Event): void {
-		const value = (e.target as HTMLSelectElement).value;
-		onMoodChange?.(value);
 	}
 </script>
 
@@ -117,11 +112,13 @@
 	{#if hasSecondRow}
 		<div class="flex flex-wrap items-center gap-3 mt-3">
 			{#if hasSortControls}
-				<select class="select select-sm" onchange={handleSortSelect} aria-label="Sort by">
-					{#each sortOptions! as opt (opt.value)}
-						<option value={opt.value} selected={sortBy === opt.value}>{opt.label}</option>
-					{/each}
-				</select>
+				<SelectField
+					bare
+					size="sm"
+					label="Sort by"
+					options={sortOptions!}
+					bind:value={() => sortBy ?? sortOptions![0]?.value ?? '', (next) => onSortChange?.(next)}
+				/>
 				<IconButton
 					size="sm"
 					icon={ArrowDown}
@@ -132,25 +129,23 @@
 			{/if}
 
 			{#if hasGenreFilter}
-				<select class="select select-sm" onchange={handleGenreSelect} aria-label="Filter by genre">
-					<option value="">All genres</option>
-					{#each genres! as genre (genre)}
-						<option value={genre} selected={selectedGenre === genre}>{genre}</option>
-					{/each}
-				</select>
+				<SelectField
+					bare
+					size="sm"
+					label="Filter by genre"
+					options={genreOptions}
+					bind:value={() => selectedGenre ?? '', (next) => onGenreChange?.(next)}
+				/>
 			{/if}
 
 			{#if hasMoodFilter}
-				<select
-					class="select select-sm"
-					onchange={handleMoodSelect}
-					aria-label="Filter by {moodLabel.toLowerCase()}"
-				>
-					<option value="">All {moodLabel.toLowerCase()}s</option>
-					{#each moods! as mood (mood)}
-						<option value={mood} selected={selectedMood === mood}>{mood}</option>
-					{/each}
-				</select>
+				<SelectField
+					bare
+					size="sm"
+					label="Filter by {moodLabel.toLowerCase()}"
+					options={moodOptions}
+					bind:value={() => selectedMood ?? '', (next) => onMoodChange?.(next)}
+				/>
 			{/if}
 
 			{#if resultCount != null && !loading}

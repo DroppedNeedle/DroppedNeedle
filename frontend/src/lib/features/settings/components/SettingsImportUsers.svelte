@@ -8,6 +8,7 @@
 	import { getApiUrl } from '$lib/api/api-utils';
 	import Button from '$lib/ui/Button.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
+	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import Tabs from '$lib/ui/Tabs.svelte';
 
 	let { open = $bindable(false), onImported }: { open?: boolean; onImported?: () => void } =
@@ -100,28 +101,34 @@
 			{item.label}
 		{/snippet}
 
-		{#if candidatesQuery.isPending}
-			{#each Array(3) as _, i (`import-skel-${i}`)}
-				<div class="flex items-center gap-3 p-2.5 bg-base-300/40 rounded-box animate-pulse">
-					<div class="w-5 h-5 rounded bg-base-300"></div>
-					<div class="w-8 h-8 rounded-full bg-base-300"></div>
-					<div class="flex-1">
-						<div class="h-3.5 bg-base-300 rounded w-32"></div>
-					</div>
+		<QueryBoundary
+			query={candidatesQuery}
+			what="accounts from this service"
+			isEmpty={() => candidates.length === 0}
+		>
+			{#snippet loading()}
+				<div class="space-y-1.5">
+					{#each Array(3) as _, i (`import-skel-${i}`)}
+						<div class="flex items-center gap-3 p-2.5 bg-base-300/40 rounded-box animate-pulse">
+							<div class="w-5 h-5 rounded bg-base-300"></div>
+							<div class="w-8 h-8 rounded-full bg-base-300"></div>
+							<div class="flex-1">
+								<div class="h-3.5 bg-base-300 rounded w-32"></div>
+							</div>
+						</div>
+					{/each}
 				</div>
-			{/each}
-		{:else if candidatesQuery.isError}
-			<div class="alert alert-error py-2 text-sm">Couldn't load accounts from this service.</div>
-		{:else if candidates.length === 0}
-			<div class="text-center py-10 text-sm text-muted">
-				No {activeProvider === 'plex' ? 'Plex' : 'Jellyfin'} accounts found. Check that this service is
-				configured.
-			</div>
-		{:else}
+			{/snippet}
+			{#snippet empty()}
+				<div class="text-center py-10 text-sm text-muted">
+					No {activeProvider === 'plex' ? 'Plex' : 'Jellyfin'} accounts found. Check that this service
+					is configured.
+				</div>
+			{/snippet}
 			{#each candidates as candidate (candidate.provider_uid)}
 				<label
 					class="flex items-center gap-3 p-2.5 bg-base-300/30 rounded-box transition-colors {candidate.already_imported
-						? 'opacity-50'
+						? 'text-muted'
 						: 'hover:bg-base-300/50 cursor-pointer'}"
 				>
 					<input
@@ -142,7 +149,7 @@
 								onerror={() => (broken = [...broken, candidate.provider_uid])}
 							/>
 						{:else}
-							<UserRound class="h-4 w-4 text-primary/60" />
+							<UserRound class="h-4 w-4 text-primary" aria-hidden="true" />
 						{/if}
 					</div>
 					<div class="flex-1 min-w-0">
@@ -156,7 +163,7 @@
 					{/if}
 				</label>
 			{/each}
-		{/if}
+		</QueryBoundary>
 	</Tabs>
 
 	{#if resultMsg}

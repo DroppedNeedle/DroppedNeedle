@@ -39,6 +39,7 @@
 	import type { AnyRuleGroup, ArtistOption } from '$lib/features/library/state/rules/types';
 	import { encodeRuleGroupParam, parseRuleGroupParam } from '$lib/features/library/state/rules/url';
 	import Button from '$lib/ui/Button.svelte';
+	import SelectField from '$lib/ui/SelectField.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import LibraryFilterMenu, {
 		type FormatMode,
@@ -738,19 +739,18 @@
 				? 'max-sm:flex-wrap'
 				: ''}"
 		>
-			<select
-				class="select dn-toolbar__select min-w-0 max-sm:pe-7 max-sm:text-sm {tableLayout
+			<SelectField
+				bare
+				label="Sort albums"
+				class="dn-toolbar__select min-w-0 max-sm:pe-7 max-sm:text-sm {tableLayout
 					? 'max-sm:basis-full'
 					: 'max-sm:flex-1'}"
-				value={params.sort}
-				onchange={(e) => setSort((e.target as HTMLSelectElement).value)}
-				aria-label="Sort albums"
-			>
-				{#if params.favorites}<option value="hearted">Recently favourited</option>{/if}
-				{#each validSorts as sort (sort)}
-					<option value={sort}>{SORTS[sort]}</option>
-				{/each}
-			</select>
+				options={[
+					...(params.favorites ? [{ value: 'hearted', label: 'Recently favourited' }] : []),
+					...validSorts.map((sort) => ({ value: sort, label: SORTS[sort] }))
+				]}
+				bind:value={() => params.sort, (next) => setSort(next)}
+			/>
 			<IconButton
 				variant="ghost"
 				icon={tableLayout ? LayoutGrid : List}

@@ -11,6 +11,7 @@
 		createCancelRequestMutation
 	} from '$lib/features/requests/queries/RequestMutations.svelte';
 	import Button from '$lib/ui/Button.svelte';
+	import SelectField from '$lib/ui/SelectField.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import RequestsAlert from './RequestsAlert.svelte';
 	import RequestsEmpty from './RequestsEmpty.svelte';
@@ -23,6 +24,12 @@
 	}
 
 	let { requester = $bindable(''), active }: Props = $props();
+
+	const REQUESTER_OPTIONS: { value: HistoryRequester | ''; label: string }[] = [
+		{ value: '', label: 'All requests' },
+		{ value: 'mine', label: 'My requests' },
+		{ value: 'others', label: "Other users' requests" }
+	];
 
 	const activeListQuery = getActiveRequestsQuery(() => active);
 
@@ -103,15 +110,13 @@
 		{#if (authStore.isAdmin && allItems.length) || (activeItems.length > 0 && selectedList.length === 0)}
 			<div class="dn-toolbar">
 				{#if authStore.isAdmin && allItems.length}
-					<select
-						class="select dn-toolbar__select"
-						aria-label="Filter by requester"
+					<SelectField
+						bare
+						label="Filter by requester"
+						class="dn-toolbar__select"
+						options={REQUESTER_OPTIONS}
 						bind:value={requester}
-					>
-						<option value="">All requests</option>
-						<option value="mine">My requests</option>
-						<option value="others">Other users' requests</option>
-					</select>
+					/>
 				{/if}
 				{#if activeItems.length > 0 && selectedList.length === 0}
 					<Button variant="ghost" size="sm" onclick={toggleAll}>Select all</Button>

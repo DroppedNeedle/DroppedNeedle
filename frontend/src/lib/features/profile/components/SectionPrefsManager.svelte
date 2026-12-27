@@ -165,23 +165,25 @@
 					<h3 class="mb-1 px-1 text-xs font-semibold uppercase tracking-widest text-muted">
 						{group.zone}
 					</h3>
-					<div class="divide-y divide-base-content/5 rounded-xl bg-base-100/40">
+					<div class="divide-y divide-line border-t border-line">
 						{#each group.items as section (section.key)}
-							<div class="px-4 py-3 {section.available ? '' : 'opacity-55'}">
-								<ToggleRow
-									label={section.title}
-									description={page === 'sidebar' ? undefined : section.description}
-									bind:checked={() => section.enabled, () => toggleSection(section.key)}
-									disabled={!section.available}
-								/>
+							<div class="py-3">
+								<div class={section.available ? undefined : 'text-muted'}>
+									<ToggleRow
+										label={section.title}
+										description={page === 'sidebar' ? undefined : section.description}
+										bind:checked={() => section.enabled, () => toggleSection(section.key)}
+										disabled={!section.available}
+									/>
+								</div>
 								{#if !section.available && section.turned_off}
 									{@const href = authStore.isAdmin ? settingsFor(section.requires) : null}
 									<p class="mt-1 text-xs text-muted">
 										Turned off.
 										{#if href}
-											<a {href} class="link inline-flex items-center gap-1 text-primary/80">
+											<a {href} class="link link-primary inline-flex items-center gap-1">
 												Settings
-												<ExternalLink class="h-3 w-3" />
+												<ExternalLink class="h-3 w-3" aria-hidden="true" />
 											</a>
 										{/if}
 									</p>
@@ -190,10 +192,10 @@
 									{#if link}
 										<a
 											href={link.href}
-											class="link mt-1 inline-flex items-center gap-1 text-xs text-primary/80"
+											class="link link-primary mt-1 inline-flex items-center gap-1 text-xs"
 										>
 											{link.label}
-											<ExternalLink class="h-3 w-3" />
+											<ExternalLink class="h-3 w-3" aria-hidden="true" />
 										</a>
 									{:else}
 										<p class="mt-1 text-xs text-muted">Ask an admin to set this up.</p>

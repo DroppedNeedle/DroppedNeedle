@@ -288,7 +288,7 @@
 					</HeldFileRow>
 				</div>
 			{:else}
-				<ul class="mt-2 space-y-0.5 text-sm text-base-content/75">
+				<ul class="mt-2 space-y-0.5 text-sm text-base-content">
 					{#each reasons as reason (reason.text)}
 						<li>
 							{reason.text}{#if reasons.length > 1}<span class="text-muted">

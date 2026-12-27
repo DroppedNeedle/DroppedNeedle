@@ -802,7 +802,7 @@
 							{/if}
 							{#if albums.length === 0}
 								<div class="p-8 text-center text-sm text-muted">
-									<Search class="mx-auto mb-2 size-5 opacity-60" aria-hidden="true" />
+									<Search class="mx-auto mb-2 size-5 text-muted" aria-hidden="true" />
 									{#if hasActiveFilter}
 										No albums match your current filter.
 									{:else if bucket === 'ready' && needsCallCount > 0}

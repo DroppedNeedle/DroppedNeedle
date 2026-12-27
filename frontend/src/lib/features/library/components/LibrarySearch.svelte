@@ -171,7 +171,7 @@
 										{artist.led_track_count === 1 ? 'track' : 'tracks'}
 									</div>
 								</div>
-								<ArrowUpRight class="h-4 w-4 shrink-0 text-base-content/30" />
+								<ArrowUpRight class="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />
 							</a>
 						{/each}
 					{/if}
@@ -247,14 +247,14 @@
 										{track.artist_name}{track.album_title ? ` · ${track.album_title}` : ''}
 									</div>
 								</div>
-								<Music2 class="h-4 w-4 shrink-0 text-base-content/25" />
+								<Music2 class="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />
 							</button>
 						{/each}
 					{/if}
 				</div>
 			{:else}
 				<div class="px-4 py-6 text-center text-sm text-muted">
-					No matches in your library for "<span class="font-medium text-base-content/80">
+					No matches in your library for "<span class="font-medium text-base-content">
 						{debounced}
 					</span>".
 				</div>

@@ -50,7 +50,7 @@
 					<div class="alert alert-error max-w-lg shadow-lg" role="alert">
 						<div>
 							<p class="font-semibold">DroppedNeedle did not finish loading.</p>
-							<p class="mt-1 text-sm opacity-80">Check your connection, then try again.</p>
+							<p class="mt-1 text-sm">Check your connection, then try again.</p>
 						</div>
 						<Button size="sm" onclick={retryShellLoad}>Try again</Button>
 					</div>

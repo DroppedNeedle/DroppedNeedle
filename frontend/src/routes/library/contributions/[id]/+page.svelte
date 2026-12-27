@@ -361,7 +361,7 @@
 					</section>
 				{:else if contribution.state === 'cancelled'}
 					<Card variant="bordered" as="section" class="text-center">
-						<Trash2 class="mx-auto h-8 w-8 text-base-content/30" />
+						<Trash2 class="mx-auto h-8 w-8 text-muted" aria-hidden="true" />
 						<h2 class="mt-1 text-lg font-bold">This contribution was cancelled</h2>
 						<p class="text-sm text-muted">You can start a fresh draft from the album page.</p>
 					</Card>

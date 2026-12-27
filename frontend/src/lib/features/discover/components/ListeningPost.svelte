@@ -64,7 +64,7 @@
 	>
 		{weekOn ? 'Stop' : weekPaused ? 'Resume' : 'Play the week'}
 	</Button>
-	<div class="dn-post__readout" aria-live="polite">
+	<div class="dn-post__readout" data-theme="dark" aria-live="polite">
 		<span>{head}</span>
 		<b>{line}</b>
 		{#if playing}
@@ -120,7 +120,7 @@
 		letter-spacing: 0.1em;
 		text-transform: uppercase;
 		white-space: nowrap;
-		color: rgb(255 255 255 / 0.62);
+		color: var(--dn-muted);
 		overflow: hidden;
 	}
 	.dn-post__readout > span:first-child {
@@ -137,7 +137,7 @@
 		height: 2px;
 		overflow: hidden;
 		border-radius: 1px;
-		background: rgb(255 255 255 / 0.12);
+		background: var(--dn-edge);
 	}
 	.dn-post__bar i {
 		display: block;

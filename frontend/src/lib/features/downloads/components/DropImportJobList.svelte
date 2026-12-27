@@ -16,6 +16,7 @@
 	import type { DropImportItemStatus } from '$lib/features/downloads/queries/import.svelte';
 	import type { HeldEntry } from '$lib/features/downloads/queries/types';
 	import Card from '$lib/ui/Card.svelte';
+	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 
 	interface Props {
@@ -80,14 +81,16 @@
 	};
 </script>
 
-{#if jobsQuery.isLoading}
-	<div class="space-y-3">
-		<div class="skeleton h-16 w-full rounded-2xl"></div>
-		<div class="skeleton h-16 w-full rounded-2xl"></div>
-	</div>
-{:else if jobs.length === 0}
-	<p class="dl-import-empty">Nothing imported yet. Drop a purchase above to get started.</p>
-{:else}
+<QueryBoundary query={jobsQuery} what="your imports" isEmpty={() => jobs.length === 0}>
+	{#snippet loading()}
+		<div class="space-y-3">
+			<div class="skeleton h-16 w-full rounded-2xl"></div>
+			<div class="skeleton h-16 w-full rounded-2xl"></div>
+		</div>
+	{/snippet}
+	{#snippet empty()}
+		<p class="dl-import-empty">Nothing imported yet. Drop a purchase above to get started.</p>
+	{/snippet}
 	<div class="space-y-3">
 		{#each jobs as job (job.id)}
 			<Card variant="bordered" padding="md">
@@ -117,7 +120,7 @@
 
 					{#if job.error}
 						<!-- a completed job carries notes here (a skipped corrupt archive),
-					     a failed one carries the reason - only the latter is an error -->
+						     a failed one carries the reason - only the latter is an error -->
 						<p class="mt-2 text-xs {job.status === 'failed' ? 'text-error' : 'text-warning'}">
 							{job.error}
 						</p>
@@ -186,7 +189,7 @@
 			</Card>
 		{/each}
 	</div>
-{/if}
+</QueryBoundary>
 
 <style>
 	.dl-import-empty {

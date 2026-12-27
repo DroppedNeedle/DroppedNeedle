@@ -109,7 +109,7 @@
 		<Link2 class="h-4 w-4 shrink-0" aria-hidden="true" />
 		{#if link.musicbrainz_artist_id && link.set_by && link.selected_at != null}
 			<a
-				class="link link-hover font-medium text-base-content/80"
+				class="link link-hover font-medium text-base-content"
 				href={page}
 				target="_blank"
 				rel="noreferrer"

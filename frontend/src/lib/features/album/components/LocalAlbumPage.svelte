@@ -44,6 +44,8 @@
 	import Card from '$lib/ui/Card.svelte';
 	import ContextMenu, { type MenuItem } from '$lib/ui/ContextMenu.svelte';
 	import PaperPanel from '$lib/ui/PaperPanel.svelte';
+	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
+	import ServiceErrorState from '$lib/ui/ServiceErrorState.svelte';
 	import LazySection from '$lib/ui/LazySection.svelte';
 	import RatingStars from '$lib/ui/RatingStars.svelte';
 	import { formatTotalDurationSec } from '$lib/utils/formatting';
@@ -386,279 +388,297 @@
 {/snippet}
 
 <div class="w-full">
-	{#if albumQuery.isLoading}
-		<AlbumHeroSkeleton tracks />
-	{:else if albumQuery.isError || !album}
-		<div class="dn-album-page">
-			{@render back()}
-			<div class="alert alert-error mt-4">
-				<span>Couldn't load this album.</span>
-				<Button size="sm" onclick={() => albumQuery.refetch()}>Retry</Button>
-			</div>
-		</div>
-	{:else}
-		<AlbumHero eyebrow={album.is_compilation ? 'Compilation' : 'Album'} title={album.title} {back}>
-			{#snippet cover()}
-				<AlbumImage
-					albumId={album.id}
-					mbid={album.release_group_mbid ?? ''}
-					available={album.cover_available}
-					artMissing={album.art_missing}
-					alt={`Album cover for ${album.title} by ${album.artist_name || 'Unknown album artist'}`}
-					size="full"
-					requestSize={500}
-					priority
-					rounded="none"
-					className="aspect-square w-full"
-				/>
-			{/snippet}
-
-			{#snippet meta()}
-				<a
-					href={artistHref(album.artist_mbid ?? album.artist_id)}
-					class="font-bold hover:underline"
-				>
-					{album.artist_name || 'Unknown album artist'}
-				</a>
-				<span class="opacity-50" aria-hidden="true">•</span>
-				<span>{album.year ?? 'Year unknown'}</span>
-				<span class="opacity-50" aria-hidden="true">•</span>
-				<span>{album.track_count} {album.track_count === 1 ? 'track' : 'tracks'}</span>
-				{#if album.total_duration_seconds}
-					<span class="opacity-50" aria-hidden="true">•</span>
-					<span>{formatTotalDurationSec(album.total_duration_seconds)}</span>
-				{/if}
-				{#if hasFiles && formatLabel}
-					<span class="opacity-50" aria-hidden="true">•</span>
-					<span>{formatLabel}</span>
-				{/if}
-				<span class="flex items-center">
-					<RatingStars
-						size="md"
-						value={ratingOf(ratingsQuery.data, 'album', album.id)}
-						label={album.title}
-						onchange={(rating) => rate.mutate({ kind: 'album', itemId: album.id, rating })}
-					/>
-					<FavoriteHeart
-						size="md"
-						favorite={album.favorite ?? false}
-						onchange={(favorited) => heart.mutate({ kind: 'album', itemId: album.id, favorited })}
-					/>
-				</span>
-			{/snippet}
-
-			{#snippet details()}
-				<div class="flex flex-wrap items-center gap-2">
-					{#if !hasFiles}<NoFilesBadge />{/if}
-					<LocalIdentityBadge
-						state={album.identity_state}
-						releaseMbid={album.release_mbid}
-						subject="album"
-						showDescription
-					/>
+	<QueryBoundary query={albumQuery} what="this album">
+		{#snippet loading()}
+			<AlbumHeroSkeleton tracks />
+		{/snippet}
+		{#snippet failed(error, retry)}
+			<div class="dn-album-page">
+				{@render back()}
+				<div class="mt-4">
+					<ServiceErrorState {error} what="this album" onretry={retry} />
 				</div>
-				{#if hasFiles || editionSheet.open}
-					<EditionPlate
-						copies={hasFiles ? [album] : []}
-						onorganizefiles={canManageFiles
-							? (targetId) => openSingleAlbumOrganize(targetId, album.title)
-							: undefined}
+			</div>
+		{/snippet}
+		{#snippet children(loadedAlbum)}
+			<AlbumHero
+				eyebrow={loadedAlbum.is_compilation ? 'Compilation' : 'Album'}
+				title={loadedAlbum.title}
+				{back}
+			>
+				{#snippet cover()}
+					<AlbumImage
+						albumId={loadedAlbum.id}
+						mbid={loadedAlbum.release_group_mbid ?? ''}
+						available={loadedAlbum.cover_available}
+						artMissing={loadedAlbum.art_missing}
+						alt={`Album cover for ${loadedAlbum.title} by ${loadedAlbum.artist_name || 'Unknown album artist'}`}
+						size="full"
+						requestSize={500}
+						priority
+						rounded="none"
+						className="aspect-square w-full"
 					/>
-				{/if}
-				<FoundOnDiscover mbid={album.release_group_mbid} />
-			{/snippet}
+				{/snippet}
 
-			{#snippet actions()}
-				{#if hasFiles}
-					{#if playable}
+				{#snippet meta()}
+					<a
+						href={artistHref(loadedAlbum.artist_mbid ?? loadedAlbum.artist_id)}
+						class="font-bold hover:underline"
+					>
+						{loadedAlbum.artist_name || 'Unknown album artist'}
+					</a>
+					<span class="text-muted" aria-hidden="true">•</span>
+					<span>{loadedAlbum.year ?? 'Year unknown'}</span>
+					<span class="text-muted" aria-hidden="true">•</span>
+					<span>
+						{loadedAlbum.track_count}
+						{loadedAlbum.track_count === 1 ? 'track' : 'tracks'}
+					</span>
+					{#if loadedAlbum.total_duration_seconds}
+						<span class="text-muted" aria-hidden="true">•</span>
+						<span>{formatTotalDurationSec(loadedAlbum.total_duration_seconds)}</span>
+					{/if}
+					{#if hasFiles && formatLabel}
+						<span class="text-muted" aria-hidden="true">•</span>
+						<span>{formatLabel}</span>
+					{/if}
+					<span class="flex items-center">
+						<RatingStars
+							size="md"
+							value={ratingOf(ratingsQuery.data, 'album', loadedAlbum.id)}
+							label={loadedAlbum.title}
+							onchange={(rating) => rate.mutate({ kind: 'album', itemId: loadedAlbum.id, rating })}
+						/>
+						<FavoriteHeart
+							size="md"
+							favorite={loadedAlbum.favorite ?? false}
+							onchange={(favorited) =>
+								heart.mutate({ kind: 'album', itemId: loadedAlbum.id, favorited })}
+						/>
+					</span>
+				{/snippet}
+
+				{#snippet details()}
+					<div class="flex flex-wrap items-center gap-2">
+						{#if !hasFiles}<NoFilesBadge />{/if}
+						<LocalIdentityBadge
+							state={loadedAlbum.identity_state}
+							releaseMbid={loadedAlbum.release_mbid}
+							subject="album"
+							showDescription
+						/>
+					</div>
+					{#if hasFiles || editionSheet.open}
+						<EditionPlate
+							copies={hasFiles ? [loadedAlbum] : []}
+							onorganizefiles={canManageFiles
+								? (targetId) => openSingleAlbumOrganize(targetId, loadedAlbum.title)
+								: undefined}
+						/>
+					{/if}
+					<FoundOnDiscover mbid={loadedAlbum.release_group_mbid} />
+				{/snippet}
+
+				{#snippet actions()}
+					{#if hasFiles}
+						{#if playable}
+							<Button
+								variant="primary"
+								icon={Play}
+								class="min-w-28 [&_svg]:fill-current"
+								disabled={!tracks.length}
+								onclick={() => play(false)}
+							>
+								Play
+							</Button>
+						{/if}
+						<AlbumPlaceActions
+							bind:this={placeMenu}
+							albumId={loadedAlbum.id}
+							title={loadedAlbum.title}
+							artist={loadedAlbum.artist_name}
+							place={loadedAlbum.place}
+						/>
+						{#if loadedAlbum.place === 'yours'}
+							<PlaceMark place="yours" long size="md" />
+							<AlbumDownloadButton
+								albumId={loadedAlbum.id}
+								mbid={null}
+								totalSizeBytes={loadedAlbum.total_size_bytes}
+								trackCount={tracks.length}
+								{downloadAllowed}
+							/>
+						{/if}
+					{:else if canForget}
 						<Button
-							variant="primary"
-							icon={Play}
-							class="min-w-28 [&_svg]:fill-current"
-							disabled={!tracks.length}
-							onclick={() => play(false)}
+							variant="danger-outline"
+							icon={Trash2}
+							onclick={() => (forgetDialogOpen = true)}
 						>
-							Play
+							Forget album
 						</Button>
 					{/if}
-					<AlbumPlaceActions
-						bind:this={placeMenu}
-						albumId={album.id}
-						title={album.title}
-						artist={album.artist_name}
-						place={album.place}
+					{#if menuItems.length > 0}
+						<ContextMenu items={menuItems} trigger="button" label="More album actions" />
+					{/if}
+				{/snippet}
+			</AlbumHero>
+
+			<div class="dn-album-page space-y-8 pt-0">
+				{#if !hasFiles && liveCopies.length > 0}
+					<EmptyCopyNote
+						copies={liveCopies}
+						canForget={loadedAlbum.can_forget}
+						onforget={() => (forgetDialogOpen = true)}
 					/>
-					{#if album.place === 'yours'}
-						<PlaceMark place="yours" long size="md" />
-						<AlbumDownloadButton
-							albumId={album.id}
-							mbid={null}
-							totalSizeBytes={album.total_size_bytes}
-							trackCount={tracks.length}
-							{downloadAllowed}
-						/>
-					{/if}
-				{:else if canForget}
-					<Button variant="danger-outline" icon={Trash2} onclick={() => (forgetDialogOpen = true)}>
-						Forget album
-					</Button>
 				{/if}
-				{#if menuItems.length > 0}
-					<ContextMenu items={menuItems} trigger="button" label="More album actions" />
-				{/if}
-			{/snippet}
-		</AlbumHero>
 
-		<div class="dn-album-page space-y-8 pt-0">
-			{#if !hasFiles && liveCopies.length > 0}
-				<EmptyCopyNote
-					copies={liveCopies}
-					canForget={album.can_forget}
-					onforget={() => (forgetDialogOpen = true)}
-				/>
-			{/if}
-
-			<section class="space-y-3" aria-labelledby="local-tracks-title">
-				<h2 id="local-tracks-title" class="text-2xl text-base-content sm:text-3xl">Tracks</h2>
-				{#if tracksQuery.isLoading}
-					<PaperPanel>
-						<ul class="divide-y divide-paper-border" aria-busy="true">
-							{#each Array(8) as _, index (index)}
-								<li class="flex items-center gap-4 px-4 py-3">
-									<div class="skeleton h-4 w-6"></div>
-									<div class="skeleton h-4 flex-1"></div>
-									<div class="skeleton h-4 w-12"></div>
-								</li>
-							{/each}
-						</ul>
-					</PaperPanel>
-				{:else if tracksQuery.isError}
-					<div class="alert alert-error">Couldn't load tracks.</div>
-				{:else if !tracks.length}
-					<Card class="text-center text-muted">
-						<Disc3 class="mx-auto h-8 w-8 opacity-30" />
-						<p>No playable tracks are attached to this album.</p>
-					</Card>
-				{:else}
-					{#if editionNote}
-						<p class="text-sm text-info">{editionNote}</p>
-					{/if}
-					{#if album.place === 'waiting'}
-						<p class="text-sm text-muted">Plays once an admin approves it.</p>
-					{/if}
-					<PaperPanel>
-						{#snippet head()}
-							{#if playable}
-								<AlbumSourceBar
-									sourceLabel="Local Files"
-									sourceColor="var(--color-accent)"
-									trackCount={tracks.length}
-									totalTracks={tracks.length}
-									extraBadge={formatLabel}
-									onPlayAll={() => play(false)}
-									onShuffle={() => play(true)}
-								>
-									{#snippet icon()}
-										<LocalFilesIcon class="h-5 w-5" />
-									{/snippet}
-								</AlbumSourceBar>
-							{/if}
-							<TrackPopularityLegend tiers={popularity.legend} />
+				<section class="space-y-3" aria-labelledby="local-tracks-title">
+					<h2 id="local-tracks-title" class="text-2xl text-base-content sm:text-3xl">Tracks</h2>
+					<QueryBoundary query={tracksQuery} what="tracks" isEmpty={() => tracks.length === 0}>
+						{#snippet loading()}
+							<PaperPanel>
+								<ul class="divide-y divide-paper-border">
+									{#each Array(8) as _, index (index)}
+										<li class="flex items-center gap-4 px-4 py-3">
+											<div class="skeleton h-4 w-6"></div>
+											<div class="skeleton h-4 flex-1"></div>
+											<div class="skeleton h-4 w-12"></div>
+										</li>
+									{/each}
+								</ul>
+							</PaperPanel>
 						{/snippet}
-						<LocalAlbumTrackList
-							{tracks}
-							popularRecordings={popularity.tiers}
-							framed={false}
-							{playable}
-							notes={fileNotes}
-							getTrackMenuItems={playable ? getLocalTrackMenuItems : undefined}
-							trackRatings={ratingsQuery.data?.tracks}
-							onRateTrack={(trackId, rating) =>
-								rate.mutate({ kind: 'track', itemId: trackId, rating })}
-							onFavoriteTrack={(trackId, favorited) =>
-								heart.mutate({ kind: 'track', itemId: trackId, favorited })}
-						/>
-					</PaperPanel>
+						{#snippet empty()}
+							<Card class="text-center text-muted">
+								<Disc3 class="mx-auto h-8 w-8 text-muted" aria-hidden="true" />
+								<p>No playable tracks are attached to this album.</p>
+							</Card>
+						{/snippet}
+						{#if editionNote}
+							<p class="text-sm text-info">{editionNote}</p>
+						{/if}
+						{#if loadedAlbum.place === 'waiting'}
+							<p class="text-sm text-muted">Plays once an admin approves it.</p>
+						{/if}
+						<PaperPanel>
+							{#snippet head()}
+								{#if playable}
+									<AlbumSourceBar
+										sourceLabel="Local Files"
+										sourceColor="var(--color-accent)"
+										trackCount={tracks.length}
+										totalTracks={tracks.length}
+										extraBadge={formatLabel}
+										onPlayAll={() => play(false)}
+										onShuffle={() => play(true)}
+									>
+										{#snippet icon()}
+											<LocalFilesIcon class="h-5 w-5" />
+										{/snippet}
+									</AlbumSourceBar>
+								{/if}
+								<TrackPopularityLegend tiers={popularity.legend} />
+							{/snippet}
+							<LocalAlbumTrackList
+								{tracks}
+								popularRecordings={popularity.tiers}
+								framed={false}
+								{playable}
+								notes={fileNotes}
+								getTrackMenuItems={playable ? getLocalTrackMenuItems : undefined}
+								trackRatings={ratingsQuery.data?.tracks}
+								onRateTrack={(trackId, rating) =>
+									rate.mutate({ kind: 'track', itemId: trackId, rating })}
+								onFavoriteTrack={(trackId, favorited) =>
+									heart.mutate({ kind: 'track', itemId: trackId, favorited })}
+							/>
+						</PaperPanel>
+					</QueryBoundary>
+				</section>
+
+				{#if authStore.isAdmin}
+					<ManagementHoldSection album={loadedAlbum} />
 				{/if}
-			</section>
+
+				{#if authStore.isTrusted}
+					<LazySection>
+						<RecycledRemovals
+							albumId={loadedAlbum.id}
+							releaseGroupMbid={loadedAlbum.release_group_mbid}
+						/>
+					</LazySection>
+				{/if}
+
+				{#if authStore.isAdmin}
+					<LazySection>
+						<AlbumRetagPairs {albumId} />
+					</LazySection>
+				{/if}
+
+				{#if integrations.current.sound_analysis}
+					<LazySection key={loadedAlbum.id}>
+						<SimilarAlbumsByEar albumId={loadedAlbum.id} />
+					</LazySection>
+				{/if}
+
+				<LazySection>
+					<AlbumHistory {albumId} />
+				</LazySection>
+			</div>
 
 			{#if authStore.isAdmin}
-				<ManagementHoldSection {album} />
+				<AlbumGroupingDialog bind:this={organization} album={loadedAlbum} {tracks} />
+				{#if organizeFilesAlbumId}
+					<SingleAlbumOrganizeModal
+						bind:open={organizeFilesOpen}
+						albumId={organizeFilesAlbumId}
+						albumTitle={organizeFilesAlbumTitle}
+						hasMusicBrainzLink={Boolean(loadedAlbum.release_mbid || loadedAlbum.release_group_mbid)}
+						releaseGroupMbid={loadedAlbum.release_group_mbid ?? null}
+					/>
+				{/if}
+				{#if genreEditorAlbumId}
+					<AlbumGenreEditorModal
+						bind:open={genreEditorOpen}
+						albumId={genreEditorAlbumId}
+						albumTitle={genreEditorAlbumTitle}
+					/>
+				{/if}
 			{/if}
-
-			{#if authStore.isTrusted}
-				<LazySection>
-					<RecycledRemovals albumId={album.id} releaseGroupMbid={album.release_group_mbid} />
-				</LazySection>
-			{/if}
-
-			{#if authStore.isAdmin}
-				<LazySection>
-					<AlbumRetagPairs {albumId} />
-				</LazySection>
-			{/if}
-
-			{#if integrations.current.sound_analysis}
-				<LazySection key={album.id}>
-					<SimilarAlbumsByEar albumId={album.id} />
-				</LazySection>
-			{/if}
-
-			<LazySection>
-				<AlbumHistory {albumId} />
-			</LazySection>
-		</div>
-
-		{#if authStore.isAdmin}
-			<AlbumGroupingDialog bind:this={organization} {album} {tracks} />
-			{#if organizeFilesAlbumId}
-				<SingleAlbumOrganizeModal
-					bind:open={organizeFilesOpen}
-					albumId={organizeFilesAlbumId}
-					albumTitle={organizeFilesAlbumTitle}
-					hasMusicBrainzLink={Boolean(album?.release_mbid || album?.release_group_mbid)}
-					releaseGroupMbid={album?.release_group_mbid ?? null}
+			{#if removeDialogOpen}
+				<DeleteAlbumModal
+					albumTitle={loadedAlbum.title}
+					artistName={loadedAlbum.artist_name}
+					musicbrainzId={loadedAlbum.id}
+					ondeleted={handleRemoved}
+					onclose={() => (removeDialogOpen = false)}
 				/>
 			{/if}
-			{#if genreEditorAlbumId}
-				<AlbumGenreEditorModal
-					bind:open={genreEditorOpen}
-					albumId={genreEditorAlbumId}
-					albumTitle={genreEditorAlbumTitle}
+			{#if forgetDialogOpen}
+				<ForgetAlbumModal
+					albumId={loadedAlbum.id}
+					albumTitle={loadedAlbum.title}
+					artistName={loadedAlbum.artist_name}
+					expectedRevision={loadedAlbum.row_revision}
+					expectedListingRevision={loadedAlbum.listing_revision}
+					hasLiveCopy={liveCopies.length > 0}
+					onforgotten={handleForgotten}
+					onclose={() => (forgetDialogOpen = false)}
 				/>
 			{/if}
-		{/if}
-		{#if removeDialogOpen && album}
-			<DeleteAlbumModal
-				albumTitle={album.title}
-				artistName={album.artist_name}
-				musicbrainzId={album.id}
-				ondeleted={handleRemoved}
-				onclose={() => (removeDialogOpen = false)}
-			/>
-		{/if}
-		{#if forgetDialogOpen && album}
-			<ForgetAlbumModal
-				albumId={album.id}
-				albumTitle={album.title}
-				artistName={album.artist_name}
-				expectedRevision={album.row_revision}
-				expectedListingRevision={album.listing_revision}
-				hasLiveCopy={liveCopies.length > 0}
-				onforgotten={handleForgotten}
-				onclose={() => (forgetDialogOpen = false)}
-			/>
-		{/if}
-		<ShareLinkModal link={shareLink} />
-		{#if copiesTrackId}
-			<TrackCopiesDialog trackId={copiesTrackId} onclose={() => (copiesTrackId = '')} />
-		{/if}
-		{#if authStore.isAdmin && tagEditorTrack}
-			{#key tagEditorTrack.id}
-				<TagEditor track={tagEditorTrack} bind:open={tagEditorOpen} />
-			{/key}
-		{/if}
-	{/if}
+			<ShareLinkModal link={shareLink} />
+			{#if copiesTrackId}
+				<TrackCopiesDialog trackId={copiesTrackId} onclose={() => (copiesTrackId = '')} />
+			{/if}
+			{#if authStore.isAdmin && tagEditorTrack}
+				{#key tagEditorTrack.id}
+					<TagEditor track={tagEditorTrack} bind:open={tagEditorOpen} />
+				{/key}
+			{/if}
+		{/snippet}
+	</QueryBoundary>
 </div>
 
 <style>

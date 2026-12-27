@@ -451,6 +451,71 @@ const errorToastRules = [
 	{ selector: `${scope} ${ERROR_TOAST_NOTIFY_EXPR}`, message: ERROR_TOAST_MESSAGE }
 ]);
 
+// Opacity-dimmed text fails WCAG AA contrast across themes; use text-muted or text-base-content.
+const OPACITY_TEXT = '/\\btext-(base-content|muted|title|ink)\\/\\d+\\b/';
+const OPACITY_TEXT_MESSAGE =
+	'Never dim text with opacity modifiers (text-base-content/N, text-muted/N, text-title/N, text-ink/N); use text-muted or text-base-content.';
+const opacityTextRules = [
+	{
+		selector: `SvelteAttribute[key.name='class'] > SvelteLiteral[value=${OPACITY_TEXT}]`,
+		message: OPACITY_TEXT_MESSAGE
+	},
+	{
+		selector: `Literal[value=${OPACITY_TEXT}]`,
+		message: OPACITY_TEXT_MESSAGE
+	},
+	{
+		selector: `TemplateElement[value.raw=${OPACITY_TEXT}]`,
+		message: OPACITY_TEXT_MESSAGE
+	}
+];
+
+// Raw hex colours bypass the 3-theme token system in theme.css.
+const RAW_HEX_COLOR =
+	'/(text|bg|border|fill|stroke)-\\[#[0-9a-fA-F]{3,8}\\]|(color|background(-color)?|border(-color)?)\\s*:\\s*#[0-9a-fA-F]{3,8}/';
+const RAW_HEX_COLOR_MESSAGE =
+	'Never hardcode raw hex colours in components; use theme tokens from theme.css.';
+const rawHexColorRules = [
+	{
+		selector: `SvelteLiteral[value=${RAW_HEX_COLOR}]`,
+		message: RAW_HEX_COLOR_MESSAGE
+	},
+	{
+		selector: `SvelteText[value=${RAW_HEX_COLOR}]`,
+		message: RAW_HEX_COLOR_MESSAGE
+	},
+	{
+		selector: `Literal[value=${RAW_HEX_COLOR}]`,
+		message: RAW_HEX_COLOR_MESSAGE
+	},
+	{
+		selector: `TemplateElement[value.raw=${RAW_HEX_COLOR}]`,
+		message: RAW_HEX_COLOR_MESSAGE
+	}
+];
+
+// UI copy uses plain hyphens (-), never U+2014 em-dashes.
+const EM_DASH = '/\\u2014/';
+const EM_DASH_MESSAGE = 'Use a plain hyphen (-), never an em-dash (U+2014), in UI copy.';
+const emDashRules = [
+	{
+		selector: `SvelteText[value=${EM_DASH}]`,
+		message: EM_DASH_MESSAGE
+	},
+	{
+		selector: `SvelteLiteral[value=${EM_DASH}]`,
+		message: EM_DASH_MESSAGE
+	},
+	{
+		selector: `Literal[value=${EM_DASH}]`,
+		message: EM_DASH_MESSAGE
+	},
+	{
+		selector: `TemplateElement[value.raw=${EM_DASH}]`,
+		message: EM_DASH_MESSAGE
+	}
+];
+
 // Shared production syntax rules applied across non-spec src/**/*.{ts,js,svelte}.
 const srcBaseSyntax = [
 	...queryClientRules,
@@ -460,6 +525,9 @@ const srcBaseSyntax = [
 	...linkRules,
 	...notifyOnChangePropsRules,
 	...borderAccentRules,
+	...opacityTextRules,
+	...rawHexColorRules,
+	...emDashRules,
 	...errorToastRules
 ];
 

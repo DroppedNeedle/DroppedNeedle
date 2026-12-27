@@ -14,6 +14,7 @@ import {
 	CalendarDays,
 	Code,
 	Compass,
+	Disc3,
 	Flame,
 	Library,
 	Link2,
@@ -25,7 +26,6 @@ import {
 	MonitorSmartphone,
 	PanelLeft,
 	RadioTower,
-	Sparkles,
 	SunMoon,
 	UserRound,
 	Waypoints
@@ -111,7 +111,7 @@ const SEARCH: Record<ProfileBlockId, SearchBlock> = {
 	},
 	'weekly-mix': {
 		label: 'Your Weekly Mix',
-		icon: Sparkles,
+		icon: Disc3,
 		words: 'personal mix playlist listenbrainz refresh',
 		settings: [['Request missing music', 'auto request'], ['Refresh my mix']]
 	},

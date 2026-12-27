@@ -268,7 +268,7 @@
 				</div>
 			{:else}
 				<Card padding="md" class="text-center mb-4">
-					<Library class="h-8 w-8 mx-auto text-base-content/30" />
+					<Library class="h-8 w-8 mx-auto text-muted" aria-hidden="true" />
 					<p class="text-sm text-muted">
 						{#if inLibraryCount === totalReleases}
 							All releases are already in your library

@@ -95,7 +95,7 @@
 		</div>
 
 		{#if hasSummary}
-			<div class="text-sm leading-relaxed text-base-content/80 sm:text-base">
+			<div class="text-sm leading-relaxed text-base-content sm:text-base">
 				{#if textExpanded}
 					<div>{summary}</div>
 					<Button

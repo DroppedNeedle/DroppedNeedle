@@ -159,7 +159,7 @@
 		color: var(--dn-muted);
 	}
 	.yr-months__label.is-ahead {
-		opacity: 0.45;
+		font-weight: 400;
 	}
 
 	.yr-months__repeat {

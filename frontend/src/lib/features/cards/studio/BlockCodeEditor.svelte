@@ -8,7 +8,7 @@
 <script lang="ts">
 	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import { untrack } from 'svelte';
-	import { ArrowLeft, ClipboardPaste, Copy, Play, Sparkles } from 'lucide-svelte';
+	import { ArrowLeft, ClipboardPaste, Copy, Layers, Play } from 'lucide-svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import CodeField from '$lib/ui/CodeField.svelte';
@@ -631,7 +631,7 @@
 										Reads ({totalCardReads.size} / {VISUAL_LIMITS.reads} on card)
 									</p>
 									{#if missingCardSources.length > 0}
-										<Button variant="outline" size="xs" icon={Sparkles} onclick={useCardSources}>
+										<Button variant="outline" size="xs" icon={Layers} onclick={useCardSources}>
 											Use card sources
 										</Button>
 									{/if}
@@ -1089,7 +1089,8 @@
 		cursor: pointer;
 	}
 	.dn-bce__check.is-disabled {
-		opacity: 0.55;
+		color: var(--dn-muted);
+		background: var(--color-base-200);
 		cursor: not-allowed;
 	}
 	.dn-bce__check-text {

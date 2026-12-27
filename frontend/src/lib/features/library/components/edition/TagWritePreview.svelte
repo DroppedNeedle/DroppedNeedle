@@ -172,7 +172,7 @@
 
 <div class="flex w-full flex-col items-start gap-3">
 	{#if busy}
-		<span class="flex items-center gap-2 text-base-content/80">
+		<span class="flex items-center gap-2 text-muted">
 			<span class="loading loading-spinner loading-xs" aria-hidden="true"></span>
 			<span>{busy}</span>
 		</span>
@@ -182,7 +182,7 @@
 			<AsyncButton variant="ghost" size="xs" icon={Undo2} onclick={undoWrite}>Undo</AsyncButton>
 		</span>
 	{:else}
-		<span class="text-base-content/80">
+		<span class="text-muted">
 			{undone ? 'The old tags are back.' : tagsSentence('manual')}
 		</span>
 		{#if planned}
@@ -234,7 +234,7 @@
 				<span class="text-muted">{alreadyTaggedSentence(unchanged)}</span>
 			{/if}
 			{#if changed.length && !blocked.length}
-				<AsyncButton variant="primary" size="sm" onclick={writeTags}>
+				<AsyncButton variant="warning" size="sm" onclick={writeTags}>
 					{writeTagsLabel(changed.length)}
 				</AsyncButton>
 			{/if}

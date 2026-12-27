@@ -41,7 +41,7 @@
 
 		{#if notes}
 			<!-- Last.fm wiki text relayed by Navidrome. Anyone can edit it. -->
-			<SafeHtml html={notes} class="text-sm leading-relaxed text-base-content/80" />
+			<SafeHtml html={notes} class="text-sm leading-relaxed text-base-content" />
 		{:else}
 			<p class="text-center text-muted py-4">No notes available for this release.</p>
 		{/if}

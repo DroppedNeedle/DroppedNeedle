@@ -3,6 +3,7 @@
 	import { batchDownloadStore } from '$lib/features/downloads/state/batchDownloadStatus.svelte';
 	import { libraryStore } from '$lib/stores/library';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
+	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 
@@ -42,32 +43,37 @@
 		aria-label="Batch download progress"
 	>
 		{#if batchDownloadStore.minimized}
-			<button
-				class="flex items-center gap-2 bg-base-200 rounded-full shadow-xl border border-line pl-3 pr-2 py-1.5 w-auto max-w-full cursor-pointer hover:bg-base-300/80 transition-colors animate-slide-in-right ml-auto"
-				onclick={() => batchDownloadStore.toggleMinimized()}
-				aria-label="Expand download progress"
-			>
-				<div class="shrink-0">
-					{#if allComplete}
-						<Check class="h-3.5 w-3.5 text-success" />
-					{:else}
-						<Download class="h-3.5 w-3.5 text-accent animate-pulse" />
-					{/if}
-				</div>
-				<span class="text-xs font-medium truncate" class:text-success={allComplete}>
-					{#if allComplete}
-						Downloads Complete
-					{:else}
-						Downloading ({batchDownloadStore.jobs.length} artist{batchDownloadStore.jobs.length !==
-						1
-							? 's'
-							: ''})
-					{/if}
-				</span>
-				<ChevronUp class="h-3.5 w-3.5 opacity-50 shrink-0" />
-			</button>
+			<div class="flex justify-end">
+				<Button
+					variant="neutral"
+					size="sm"
+					pill
+					class="max-w-full animate-slide-in-right"
+					onclick={() => batchDownloadStore.toggleMinimized()}
+					aria-label="Expand download progress"
+				>
+					<span class="shrink-0" aria-hidden="true">
+						{#if allComplete}
+							<Check class="h-3.5 w-3.5 text-success" />
+						{:else}
+							<Download class="h-3.5 w-3.5 text-accent animate-pulse" />
+						{/if}
+					</span>
+					<span class="text-xs font-medium tabular-nums truncate" class:text-success={allComplete}>
+						{#if allComplete}
+							Downloads Complete
+						{:else}
+							Downloading ({batchDownloadStore.jobs.length} artist{batchDownloadStore.jobs
+								.length !== 1
+								? 's'
+								: ''})
+						{/if}
+					</span>
+					<ChevronUp class="h-3.5 w-3.5 text-muted shrink-0" aria-hidden="true" />
+				</Button>
+			</div>
 		{:else}
-			<Card variant="bordered" padding="md" class="shadow-xl animate-slide-in-right">
+			<Card variant="bordered" padding="md" class="border-edge animate-slide-in-right">
 				<div class="flex items-center justify-between gap-2 mb-3">
 					<div class="flex items-center gap-2.5">
 						<div
@@ -106,7 +112,7 @@
 					<div class="mb-2 last:mb-0">
 						<div class="flex items-center justify-between text-xs mb-1">
 							<span class="font-medium truncate mr-2">{job.artistName}</span>
-							<span class="text-muted shrink-0">
+							<span class="font-mono tabular-nums text-muted shrink-0">
 								{completed}/{job.total}
 							</span>
 						</div>
@@ -148,7 +154,7 @@
 			transform: translateX(0);
 		}
 	}
-	.animate-slide-in-right {
+	.dn-float-indicator :global(.animate-slide-in-right) {
 		animation: slide-in-right 0.35s cubic-bezier(0.16, 1, 0.3, 1);
 	}
 </style>

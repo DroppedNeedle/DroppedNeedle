@@ -30,9 +30,9 @@
 	</Button>
 {:else}
 	<span
-		class="inline-flex h-6 min-w-8 shrink-0 items-center justify-center px-2 text-sm opacity-40"
+		class="inline-flex h-6 min-w-8 shrink-0 items-center justify-center px-2 text-sm text-muted"
 		aria-label="Not available"
 	>
-		—
+		-
 	</span>
 {/if}

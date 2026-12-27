@@ -174,7 +174,7 @@
 		/>
 
 		{#if selectedAlbumId}
-			<div class="text-xs opacity-50">
+			<div class="text-xs text-muted">
 				Linked to album: <span class="font-mono">{selectedAlbumId}</span>
 			</div>
 		{/if}
@@ -229,7 +229,7 @@
 									/>
 									<div class="min-w-0 flex-1">
 										<p class="text-sm font-medium truncate">{album.title}</p>
-										<p class="text-xs opacity-60 truncate">
+										<p class="text-xs text-muted truncate">
 											{album.artist}{album.year ? ` (${album.year})` : ''}
 										</p>
 									</div>

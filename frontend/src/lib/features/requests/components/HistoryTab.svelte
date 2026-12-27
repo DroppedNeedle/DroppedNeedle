@@ -3,6 +3,7 @@
 	import { fade } from '$lib/ui/motion';
 	import { Clock } from 'lucide-svelte';
 	import Pagination from '$lib/ui/Pagination.svelte';
+	import SelectField from '$lib/ui/SelectField.svelte';
 	import RequestCard from '$lib/features/requests/components/RequestCard.svelte';
 	import { getRequestHistoryQuery } from '$lib/features/requests/queries/RequestQueries.svelte';
 	import {
@@ -98,13 +99,35 @@
 		pickedPage = { scope: pageScope, page };
 	}
 
-	function handleFilterChange(e: Event) {
-		historyFilter = (e.target as HTMLSelectElement).value || undefined;
+	const REQUESTER_OPTIONS: { value: HistoryRequester | ''; label: string }[] = [
+		{ value: '', label: 'All requests' },
+		{ value: 'mine', label: 'My requests' },
+		{ value: 'others', label: "Other users' requests" }
+	];
+
+	const statusOptions = $derived([
+		{ value: '', label: 'All statuses' },
+		{ value: 'imported', label: 'Imported' },
+		{ value: 'incomplete', label: 'Incomplete' },
+		{ value: 'failed', label: 'Failed' },
+		{ value: 'cancelled', label: 'Cancelled' },
+		{ value: 'rejected', label: 'Rejected' },
+		...(authStore.isAdmin ? [{ value: 'reimportable', label: 'Can reimport' }] : [])
+	]);
+
+	const SORT_OPTIONS = [
+		{ value: '', label: 'Newest first' },
+		{ value: 'oldest', label: 'Oldest first' },
+		{ value: 'status', label: 'By status' }
+	];
+
+	function handleFilterChange(value: string) {
+		historyFilter = value || undefined;
 		pickedPage.page = 1;
 	}
 
-	function handleSortChange(e: Event) {
-		historySort = (e.target as HTMLSelectElement).value || undefined;
+	function handleSortChange(value: string) {
+		historySort = value || undefined;
 		pickedPage.page = 1;
 	}
 </script>
@@ -113,44 +136,30 @@
 	<div in:fade={{ duration: 150 }}>
 		<div class="dn-toolbar">
 			{#if authStore.isAdmin}
-				<select
-					class="select dn-toolbar__select"
-					aria-label="Filter by requester"
+				<SelectField
+					bare
+					label="Filter by requester"
+					class="dn-toolbar__select"
+					options={REQUESTER_OPTIONS}
 					bind:value={requester}
-				>
-					<option value="">All requests</option>
-					<option value="mine">My requests</option>
-					<option value="others">Other users' requests</option>
-				</select>
+				/>
 			{/if}
 
-			<select
-				class="select dn-toolbar__select"
-				aria-label="Filter by status"
-				value={historyFilter ?? ''}
-				onchange={handleFilterChange}
-			>
-				<option value="">All statuses</option>
-				<option value="imported">Imported</option>
-				<option value="incomplete">Incomplete</option>
-				<option value="failed">Failed</option>
-				<option value="cancelled">Cancelled</option>
-				<option value="rejected">Rejected</option>
-				{#if authStore.isAdmin}
-					<option value="reimportable">Can reimport</option>
-				{/if}
-			</select>
+			<SelectField
+				bare
+				label="Filter by status"
+				class="dn-toolbar__select"
+				options={statusOptions}
+				bind:value={() => historyFilter ?? '', handleFilterChange}
+			/>
 
-			<select
-				class="select dn-toolbar__select"
-				aria-label="Sort order"
-				value={historySort ?? ''}
-				onchange={handleSortChange}
-			>
-				<option value="">Newest first</option>
-				<option value="oldest">Oldest first</option>
-				<option value="status">By status</option>
-			</select>
+			<SelectField
+				bare
+				label="Sort order"
+				class="dn-toolbar__select"
+				options={SORT_OPTIONS}
+				bind:value={() => historySort ?? '', handleSortChange}
+			/>
 
 			{#if historyTotalPages > 1}
 				<div class="ml-auto">

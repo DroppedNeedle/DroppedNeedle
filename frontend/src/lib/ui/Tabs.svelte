@@ -172,7 +172,10 @@
 							class="h-4 w-4"
 							aria-hidden="true"
 						/>{/if}{tab.label}{#if tab.count != null}&nbsp;<span
-							class="font-mono text-xs tabular-nums opacity-80"
+							class={[
+								'font-mono text-xs tabular-nums',
+								look !== 'folder' && !(look === 'box' && tab.id === selected) && 'text-muted'
+							]}
 						>
 							{tab.count.toLocaleString()}
 						</span>{/if}{/if}

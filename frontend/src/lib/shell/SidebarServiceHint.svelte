@@ -14,7 +14,7 @@
 	let { icon, label, setting }: Props = $props();
 </script>
 
-<li class="opacity-60 transition-opacity duration-150 hover:opacity-100">
+<li class="text-muted transition-colors duration-150 hover:text-base-content">
 	<a
 		href={settingsHref(setting)}
 		class="is-drawer-close:tooltip is-drawer-close:tooltip-right"

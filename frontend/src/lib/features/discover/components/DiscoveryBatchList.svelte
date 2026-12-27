@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { ChevronDown, LoaderCircle, Sparkles, Trash2 } from 'lucide-svelte';
+	import { ChevronDown, Layers, LoaderCircle, Trash2 } from 'lucide-svelte';
 	import { slide } from '$lib/ui/motion';
 	import { SvelteSet } from 'svelte/reactivity';
 	import {
@@ -69,7 +69,7 @@
 			case 'cancelled':
 				return 'Cancelled';
 			default:
-				return status ?? '—';
+				return status ?? '-';
 		}
 	}
 </script>
@@ -77,7 +77,7 @@
 {#if batches.length > 0}
 	<section class="mt-8">
 		<div class="mb-3 flex items-center gap-2">
-			<Sparkles class="h-4 w-4 text-primary" />
+			<Layers class="h-4 w-4 text-primary" aria-hidden="true" />
 			<h2 class="text-lg font-bold">Discovery Batches</h2>
 			<span class="text-xs text-muted">
 				Sections you grabbed in one go - removable in one go, too

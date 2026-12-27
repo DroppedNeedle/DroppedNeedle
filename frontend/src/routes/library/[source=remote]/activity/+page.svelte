@@ -46,7 +46,7 @@
 
 	<QueryBoundary query={analyticsQuery} what="{remote.label} analytics">
 		{#snippet loading()}
-			<div class="flex justify-center py-8" role="status" aria-label="Loading analytics">
+			<div class="flex justify-center py-8">
 				<span class="loading loading-spinner loading-lg" aria-hidden="true"></span>
 			</div>
 		{/snippet}
@@ -107,7 +107,7 @@
 		<h2 class="text-xl font-bold mb-4">Full listening history</h2>
 		<QueryBoundary query={historyQuery} what="Listening history">
 			{#snippet loading()}
-				<div class="flex justify-center py-4" role="status" aria-label="Loading history">
+				<div class="flex justify-center py-4">
 					<span class="loading loading-spinner loading-md" aria-hidden="true"></span>
 				</div>
 			{/snippet}

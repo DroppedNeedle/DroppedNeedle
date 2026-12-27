@@ -107,10 +107,9 @@
 		border: 1.5px solid currentColor;
 		border-radius: 0.25rem;
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 700;
 		line-height: 1;
-		opacity: 0.7;
 	}
 
 	.dn-actions[data-look='bar'] {

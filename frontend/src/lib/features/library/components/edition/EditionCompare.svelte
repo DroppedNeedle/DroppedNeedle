@@ -488,7 +488,7 @@
 			<span class="col-start-2 min-w-0 md:col-start-auto" role="cell">
 				{#if row.file}
 					<span class="mr-1 font-mono text-xs text-muted md:hidden">Your file:</span>
-					<span class="break-words {differs ? 'font-mono text-xs text-base-content/80' : ''}">
+					<span class="break-words {differs ? 'font-mono text-xs text-base-content' : ''}">
 						{row.file.title}
 					</span>
 					<span class="ml-1 whitespace-nowrap text-muted tabular-nums">

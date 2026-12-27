@@ -59,33 +59,38 @@
 	>
 		{#if syncStatus.isMinimized}
 			<!-- Minimized pill -->
-			<button
-				class="flex items-center gap-2 bg-base-200 rounded-full shadow-xl border border-line pl-3 pr-2 py-1.5 w-auto max-w-full cursor-pointer hover:bg-base-300/80 transition-colors animate-slide-in-right ml-auto"
-				onclick={() => syncStatus.expand()}
-				aria-label="Expand sync progress"
-			>
-				<div class="shrink-0">
-					{#if isComplete}
-						<Check class="h-3.5 w-3.5 text-success" />
-					{:else if syncStatus.error}
-						<TriangleAlert class="h-3.5 w-3.5 text-error" />
-					{:else}
-						<PhaseIcon
-							class="h-3.5 w-3.5 text-primary {syncStatus.isActive ? 'animate-pulse' : ''}"
-						/>
-					{/if}
-				</div>
-				<span
-					class="text-xs font-medium truncate"
-					class:text-success={isComplete}
-					class:text-error={syncStatus.error}
+			<div class="flex justify-end">
+				<Button
+					variant="neutral"
+					size="sm"
+					pill
+					class="max-w-full animate-slide-in-right"
+					onclick={() => syncStatus.expand()}
+					aria-label="Expand sync progress"
 				>
-					{pillLabel}
-				</span>
-				<ChevronUp class="h-3.5 w-3.5 opacity-50 shrink-0" />
-			</button>
+					<span class="shrink-0" aria-hidden="true">
+						{#if isComplete}
+							<Check class="h-3.5 w-3.5 text-success" />
+						{:else if syncStatus.error}
+							<TriangleAlert class="h-3.5 w-3.5 text-error" />
+						{:else}
+							<PhaseIcon
+								class="h-3.5 w-3.5 text-primary {syncStatus.isActive ? 'animate-pulse' : ''}"
+							/>
+						{/if}
+					</span>
+					<span
+						class="text-xs font-medium tabular-nums truncate"
+						class:text-success={isComplete}
+						class:text-error={syncStatus.error}
+					>
+						{pillLabel}
+					</span>
+					<ChevronUp class="h-3.5 w-3.5 text-muted shrink-0" aria-hidden="true" />
+				</Button>
+			</div>
 		{:else}
-			<Card variant="bordered" padding="md" class="shadow-xl animate-slide-in-right">
+			<Card variant="bordered" padding="md" class="border-edge animate-slide-in-right">
 				<div class="flex items-center justify-between gap-2 mb-3">
 					<div class="flex items-center gap-2.5 min-w-0">
 						{#if isComplete}
@@ -107,7 +112,7 @@
 							<div class="min-w-0">
 								<span class="font-semibold text-sm">{syncStatus.phaseLabel}</span>
 								{#if syncStatus.phaseNumber > 0}
-									<span class="text-xs text-muted ml-1">
+									<span class="text-xs font-mono tabular-nums text-muted ml-1">
 										{syncStatus.phaseNumber}/{syncStatus.totalPhases}
 									</span>
 								{/if}
@@ -145,9 +150,12 @@
 						></div>
 					</div>
 
-					<div class="flex justify-between items-center text-xs text-muted">
+					<div class="flex justify-between items-center text-xs tabular-nums text-muted">
 						{#if syncStatus.totalItems === 0}
-							<span>Cached ✓</span>
+							<span class="inline-flex items-center gap-1">
+								<Check class="h-3.5 w-3.5 text-success" aria-hidden="true" />
+								Cached
+							</span>
 						{:else}
 							<span>{syncStatus.processedItems} / {syncStatus.totalItems}</span>
 							<span>{syncStatus.progress}%</span>
@@ -162,13 +170,15 @@
 
 					{#if authStore.isTrusted}
 						<div class="flex justify-end mt-2">
-							<Button variant="ghost" size="xs" loading={stopping} onclick={stop}>Stop</Button>
+							<Button variant="danger-outline" size="xs" loading={stopping} onclick={stop}>
+								Stop
+							</Button>
 						</div>
 					{/if}
 				{/if}
 
 				{#if syncStatus.error}
-					<p class="text-xs text-error/70 truncate mt-1">{syncStatus.error}</p>
+					<p class="text-xs text-error truncate mt-1">{syncStatus.error}</p>
 				{/if}
 			</Card>
 		{/if}
@@ -192,7 +202,7 @@
 			transform: translateX(0);
 		}
 	}
-	.animate-slide-in-right {
+	.dn-float-indicator :global(.animate-slide-in-right) {
 		animation: slide-in-right 0.35s cubic-bezier(0.16, 1, 0.3, 1);
 	}
 </style>

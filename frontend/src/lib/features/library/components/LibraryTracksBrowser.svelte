@@ -30,6 +30,7 @@
 	import { formatDurationSec } from '$lib/utils/formatting';
 	import Button from '$lib/ui/Button.svelte';
 	import EmptyState from '$lib/ui/EmptyState.svelte';
+	import SelectField from '$lib/ui/SelectField.svelte';
 	import PlaceMark from '$lib/features/album/components/PlaceMark.svelte';
 	import { mayPlay } from '$lib/features/library/state/place';
 	import LibraryViewSwitch, { readView } from './LibraryViewSwitch.svelte';
@@ -811,17 +812,16 @@
 			{/if}
 		</div>
 		<div class="ml-auto flex min-w-0 items-center gap-2 max-sm:gap-1.5">
-			<select
-				class="select dn-toolbar__select min-w-0 max-sm:flex-1 max-sm:pe-7 max-sm:text-sm"
-				value={browse.sort}
-				onchange={(e) => setSort(e.currentTarget.value as LibraryTrackSort)}
-				aria-label="Sort tracks"
-			>
-				{#if browse.favorites}<option value="hearted">Recently favourited</option>{/if}
-				{#each validSorts as sort (sort)}
-					<option value={sort}>{sortLabels[sort]}</option>
-				{/each}
-			</select>
+			<SelectField
+				bare
+				label="Sort tracks"
+				class="dn-toolbar__select min-w-0 max-sm:flex-1 max-sm:pe-7 max-sm:text-sm"
+				options={[
+					...(browse.favorites ? [{ value: 'hearted', label: 'Recently favourited' }] : []),
+					...validSorts.map((sort) => ({ value: sort, label: sortLabels[sort] }))
+				]}
+				bind:value={() => browse.sort, (next) => setSort(next as LibraryTrackSort)}
+			/>
 			<LibraryColumns
 				title="Track columns"
 				{labels}

@@ -235,7 +235,7 @@
 									? 'bg-accent/10'
 									: playable
 										? 'hover:bg-base-200/50'
-										: 'opacity-50'}"
+										: 'text-muted'}"
 							>
 								<td colspan="2" class="overflow-hidden">
 									{#if playable}
@@ -286,7 +286,7 @@
 									{/if}
 								</td>
 								<td class="hidden md:table-cell overflow-hidden">
-									<span class="text-sm text-muted truncate block {playing ? 'text-accent/70' : ''}">
+									<span class="text-sm truncate block {playing ? 'text-accent' : 'text-muted'}">
 										{track.artist_name}
 									</span>
 								</td>
@@ -294,7 +294,7 @@
 									<span class="text-sm text-muted truncate block">{track.album_name}</span>
 								</td>
 								<td class="text-right hidden sm:table-cell">
-									<span class="text-sm text-muted tabular-nums {playing ? 'text-accent/60' : ''}">
+									<span class="text-sm tabular-nums {playing ? 'text-accent' : 'text-muted'}">
 										{formatDurationSec(track.duration_secs ?? 0)}
 									</span>
 								</td>

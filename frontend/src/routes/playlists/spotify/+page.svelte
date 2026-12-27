@@ -738,7 +738,7 @@
 		gap: 0.5rem;
 		border-radius: 0.5rem;
 		background-color: rgb(0 0 0 / 0.62);
-		color: #fff;
+		color: var(--dn-paper-tile-content);
 		opacity: 0;
 		transition: opacity 150ms;
 	}

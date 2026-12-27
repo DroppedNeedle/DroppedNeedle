@@ -21,7 +21,7 @@
 }
 
 .release-notes-prose li::marker {
-	color: oklch(from var(--color-accent) l c h / 0.6);
+	color: var(--dn-muted);
 }
 
 .release-notes-prose :is(h1, h2, h3, h4) {
@@ -32,7 +32,7 @@
 
 .release-notes-prose h2 {
 	font-size: 1.1em;
-	border-bottom: 1px solid oklch(from var(--color-base-content) l c h / 0.08);
+	border-bottom: 1px solid var(--dn-line);
 	padding-bottom: 0.3em;
 }
 
@@ -42,20 +42,20 @@
 }
 
 .release-notes-prose code {
-	background: oklch(from var(--color-base-content) l c h / 0.08);
+	background: var(--color-base-300);
 	padding: 0.15em 0.35em;
 	border-radius: 0.25em;
 	font-size: 0.875em;
 }
 
 .release-notes-prose a {
-	color: oklch(from var(--color-accent) l c h);
+	color: var(--color-primary);
 	text-decoration: underline;
 	text-underline-offset: 2px;
 }
 
 .release-notes-prose a:hover {
-	opacity: 0.8;
+	color: var(--dn-title);
 }
 
 .release-notes-prose blockquote {
@@ -67,7 +67,7 @@
 }
 
 .release-notes-prose pre {
-	background: oklch(from var(--color-base-content) l c h / 0.05);
+	background: var(--color-base-300);
 	padding: 0.75em 1em;
 	border-radius: 0.375em;
 	overflow-x: auto;
@@ -75,6 +75,6 @@
 }
 
 .release-notes-prose hr {
-	border-color: oklch(from var(--color-base-content) l c h / 0.1);
+	border-color: var(--dn-line);
 	margin: 1em 0;
 }

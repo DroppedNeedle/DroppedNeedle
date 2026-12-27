@@ -6,7 +6,6 @@
 		BadgeCheck,
 		CircleAlert,
 		FingerprintPattern,
-		ListFilter,
 		Merge,
 		Search,
 		ShieldQuestionMark,
@@ -43,6 +42,7 @@
 	import Card from '$lib/ui/Card.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Input from '$lib/ui/Input.svelte';
+	import SelectField from '$lib/ui/SelectField.svelte';
 
 	import ArtistIdentityDeskSkeleton from './ArtistIdentityDeskSkeleton.svelte';
 
@@ -284,7 +284,7 @@
 <section class="space-y-5" aria-labelledby="artist-identity-desk-title">
 	<header class="flex flex-wrap items-end justify-between gap-4">
 		<div>
-			<p class="font-mono text-xs uppercase tracking-[0.18em] text-library-identify/80">
+			<p class="font-mono text-xs uppercase tracking-[0.18em] text-library-identify">
 				Provider proof desk
 			</p>
 			<h1 id="artist-identity-desk-title" class="font-display text-3xl font-bold">
@@ -346,14 +346,7 @@
 				bind:value={search}
 				placeholder="Search names or local artists"
 			/>
-			<label class="select flex items-center gap-2">
-				<ListFilter class="h-4 w-4 text-muted" />
-				<select bind:value={filterState} aria-label="Evidence state">
-					{#each stateOptions as option (option.value)}
-						<option value={option.value}>{option.label}</option>
-					{/each}
-				</select>
-			</label>
+			<SelectField bare label="Evidence state" options={stateOptions} bind:value={filterState} />
 			<Button type="submit" variant="primary">Apply filters</Button>
 		</form>
 	</Card>
@@ -422,7 +415,7 @@
 				<aside class={isWide ? 'sticky top-24' : ''} aria-label="Artist identity inspector">
 					{#if !selectedSummary}
 						<Card variant="bordered" class="text-center">
-							<FingerprintPattern class="mx-auto h-8 w-8 text-base-content/35" />
+							<FingerprintPattern class="mx-auto h-8 w-8 text-muted" aria-hidden="true" />
 							<p class="mt-3 font-semibold">Select a dossier</p>
 							<p class="mt-1 text-sm text-muted">Inspect evidence and persisted references here.</p>
 						</Card>

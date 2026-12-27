@@ -6,6 +6,7 @@
 	import LibraryHubTiles from './LibraryHubTiles.svelte';
 	import EmptyState from '$lib/ui/EmptyState.svelte';
 	import Button from '$lib/ui/Button.svelte';
+	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 	import { formatBytes, formatLastUpdated } from '$lib/utils/formatting';
@@ -16,7 +17,6 @@
 	const localEnabled = $derived(integrations.current.localfiles);
 
 	const stats = $derived(statsQuery.data);
-	const isEmpty = $derived(!!stats && stats.total_albums === 0);
 	const lastScan = $derived(stats?.last_scan_at ? new Date(stats.last_scan_at * 1000) : null);
 	const formatSummary = $derived(
 		stats
@@ -30,64 +30,70 @@
 	}
 </script>
 
-{#if statsQuery.isLoading}
-	<div class="space-y-5" role="status" aria-busy="true" aria-label="Loading library">
-		<div class="skeleton h-[5.25rem] w-full rounded-2xl"></div>
-		<div class="grid grid-cols-1 gap-3.5 sm:grid-cols-2 min-[1400px]:grid-cols-4">
-			{#each Array(4) as _, i (i)}
-				<div class="skeleton h-38 w-full rounded-xl sm:h-59"></div>
-			{/each}
+<QueryBoundary
+	query={statsQuery}
+	what="your library"
+	isEmpty={(loadedStats) => loadedStats.total_albums === 0}
+>
+	{#snippet loading()}
+		<div class="space-y-5">
+			<div class="skeleton h-[5.25rem] w-full rounded-2xl"></div>
+			<div class="grid grid-cols-1 gap-3.5 sm:grid-cols-2 min-[1400px]:grid-cols-4">
+				{#each Array(4) as _, i (i)}
+					<div class="skeleton h-38 w-full rounded-xl sm:h-59"></div>
+				{/each}
+			</div>
+			<div class="skeleton h-11 w-full rounded-xl"></div>
 		</div>
-		<div class="skeleton h-11 w-full rounded-xl"></div>
-	</div>
-{:else if statsQuery.isError}
-	<div class="alert alert-error">Failed to load library: {statsQuery.error.message}</div>
-{:else if isEmpty}
-	{#if authStore.isAdmin}
-		<EmptyState
-			icon={Music}
-			title="Your library is empty"
-			description="Add a library path in Settings, then open Manage library to start a scan."
-		/>
-	{:else}
-		<EmptyState
-			icon={Clock}
-			title="Your library is being prepared"
-			description="An admin is setting up the library. Check back soon."
-		/>
-	{/if}
-{:else if stats}
-	<LibrarySearch />
+	{/snippet}
+	{#snippet empty()}
+		{#if authStore.isAdmin}
+			<EmptyState
+				icon={Music}
+				title="Your library is empty"
+				description="Add a library path in Settings, then open Manage library to start a scan."
+			/>
+		{:else}
+			<EmptyState
+				icon={Clock}
+				title="Your library is being prepared"
+				description="An admin is setting up the library. Check back soon."
+			/>
+		{/if}
+	{/snippet}
+	{#snippet children(loadedStats)}
+		<LibrarySearch />
 
-	<div class="space-y-6">
-		<LibraryHubTiles {stats} />
+		<div class="space-y-6">
+			<LibraryHubTiles stats={loadedStats} />
 
-		<div class="hub-stats">
-			<p class="hub-stats__item">
-				<HardDrive class="hub-stats__icon" aria-hidden="true" />
-				<span><b>{formatBytes(stats.total_size_bytes)}</b> on disk</span>
-			</p>
-			<span class="hub-stats__rule" aria-hidden="true"></span>
-			<p class="hub-stats__item">
-				<Clock class="hub-stats__icon" aria-hidden="true" />
-				<span>Last scan <b>{lastScan ? formatLastUpdated(lastScan) : 'never'}</b></span>
-			</p>
-			<span class="hub-stats__rule" aria-hidden="true"></span>
-			<p class="hub-stats__item">
-				<Layers class="hub-stats__icon" aria-hidden="true" />
-				<span>{formatSummary || '-'}</span>
-			</p>
+			<div class="hub-stats">
+				<p class="hub-stats__item">
+					<HardDrive class="hub-stats__icon" aria-hidden="true" />
+					<span><b>{formatBytes(loadedStats.total_size_bytes)}</b> on disk</span>
+				</p>
+				<span class="hub-stats__rule" aria-hidden="true"></span>
+				<p class="hub-stats__item">
+					<Clock class="hub-stats__icon" aria-hidden="true" />
+					<span>Last scan <b>{lastScan ? formatLastUpdated(lastScan) : 'never'}</b></span>
+				</p>
+				<span class="hub-stats__rule" aria-hidden="true"></span>
+				<p class="hub-stats__item">
+					<Layers class="hub-stats__icon" aria-hidden="true" />
+					<span>{formatSummary || '-'}</span>
+				</p>
+			</div>
 		</div>
-	</div>
 
-	{#if localEnabled}
-		<LocalFilesBand />
-	{/if}
+		{#if localEnabled}
+			<LocalFilesBand />
+		{/if}
 
-	<div class="flex justify-center pt-2">
-		<Button variant="caps" size="sm" icon={ArrowUp} onclick={scrollToTop}>Back to top</Button>
-	</div>
-{/if}
+		<div class="flex justify-center pt-2">
+			<Button variant="caps" size="sm" icon={ArrowUp} onclick={scrollToTop}>Back to top</Button>
+		</div>
+	{/snippet}
+</QueryBoundary>
 
 <style>
 	.hub-stats {

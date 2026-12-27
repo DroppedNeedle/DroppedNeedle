@@ -84,7 +84,7 @@
 		</div>
 	{:else if playlists.length === 0}
 		<Card variant="bordered" class="py-6 text-center">
-			<ListMusic class="mx-auto h-10 w-10 text-base-content/25" />
+			<ListMusic class="mx-auto h-10 w-10 text-muted" aria-hidden="true" />
 			<h2 class="mt-3 text-lg font-semibold">No playlists found</h2>
 			<p class="mx-auto mt-1 max-w-lg text-sm text-muted">
 				{collection?.own_account

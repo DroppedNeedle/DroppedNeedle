@@ -204,7 +204,7 @@
 	{:else}
 		<QueryBoundary {query} what="the guest link">
 			{#snippet loading()}
-				<div class="flex flex-col gap-3 py-2" role="status" aria-label="Loading guest link">
+				<div class="flex flex-col gap-3 py-2">
 					<span class="skeleton h-4 w-3/4"></span>
 					<span class="skeleton h-4 w-1/2"></span>
 				</div>

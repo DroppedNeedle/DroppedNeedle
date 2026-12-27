@@ -152,7 +152,7 @@
 				{#if warnings.length > 0}
 					<Card variant="bordered" padding="sm" class="border-warning/40 bg-warning/5">
 						<p class="font-mono text-xs font-semibold uppercase text-warning">Warnings</p>
-						<ul class="mt-1.5 list-disc space-y-1 pl-4 text-xs text-base-content/85">
+						<ul class="mt-1.5 list-disc space-y-1 pl-4 text-xs text-base-content">
 							{#each warnings as warning, idx (`${idx}:${warning}`)}
 								<li>{warning}</li>
 							{/each}

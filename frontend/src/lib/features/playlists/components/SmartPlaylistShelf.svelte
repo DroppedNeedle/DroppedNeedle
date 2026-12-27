@@ -98,7 +98,7 @@
 	</SectionHead>
 	<QueryBoundary query={lists} what="your smart playlists">
 		{#snippet loading()}
-			<div class="pl-smart-rows" role="status" aria-label="Loading smart playlists">
+			<div class="pl-smart-rows">
 				<PlaylistRowSkeleton />
 				<PlaylistRowSkeleton />
 			</div>

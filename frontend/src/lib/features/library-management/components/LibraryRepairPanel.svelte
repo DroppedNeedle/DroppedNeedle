@@ -4,6 +4,8 @@
 	import Card from '$lib/ui/Card.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
+	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
+	import ServiceErrorState from '$lib/ui/ServiceErrorState.svelte';
 	import Tabs from '$lib/ui/Tabs.svelte';
 	import OperationJobStrip from './OperationJobStrip.svelte';
 	import {
@@ -137,83 +139,92 @@
 		<Button variant="outline" size="sm" onclick={openStart}>Check existing matches</Button>
 	</div>
 
-	{#if repairsQuery.isLoading}
-		<div class="border-t border-base-content/10 p-4"><div class="skeleton h-12"></div></div>
-	{:else if repairs.length > 0}
-		<div class="divide-y divide-base-content/10 border-t border-base-content/10">
-			{#each visibleRepairs as repair (repair.id)}
-				<div class="grid gap-3 p-4 sm:grid-cols-[1fr_auto] sm:items-center">
-					<div>
-						<div class="flex flex-wrap items-center gap-2">
-							<strong>Identity recheck</strong>
-							<span class="badge badge-ghost badge-sm">{visibleState(repair)}</span>
-						</div>
-						<p class="mt-1 text-sm text-muted">
-							{repair.completed_count.toLocaleString()} of {repair.expected_work_count.toLocaleString()}
-							checked · {repair.failed_count.toLocaleString()} failed · {repair.skipped_count.toLocaleString()}
-							stale
-						</p>
-						{#if repair.repair_summary}
-							<p class="mt-1 text-xs text-muted">
-								{repair.repair_summary.estimated_apply_changes.toLocaleString()} safe to detach · {repair.repair_summary.remaining_identities.toLocaleString()}
-								identities remain
+	<QueryBoundary query={repairsQuery} what="repair checks">
+		{#snippet loading()}
+			<div class="border-t border-base-content/10 p-4"><div class="skeleton h-12"></div></div>
+		{/snippet}
+		{#snippet failed(error, retry)}
+			<div class="border-t border-base-content/10 p-4">
+				<ServiceErrorState {error} what="repair checks" onretry={retry} />
+			</div>
+		{/snippet}
+		{#if repairs.length > 0}
+			<div class="divide-y divide-base-content/10 border-t border-base-content/10">
+				{#each visibleRepairs as repair (repair.id)}
+					<div class="grid gap-3 p-4 sm:grid-cols-[1fr_auto] sm:items-center">
+						<div>
+							<div class="flex flex-wrap items-center gap-2">
+								<strong>Identity recheck</strong>
+								<span class="badge badge-ghost badge-sm">{visibleState(repair)}</span>
+							</div>
+							<p class="mt-1 text-sm text-muted">
+								{repair.completed_count.toLocaleString()} of {repair.expected_work_count.toLocaleString()}
+								checked · {repair.failed_count.toLocaleString()} failed · {repair.skipped_count.toLocaleString()}
+								stale
 							</p>
+							{#if repair.repair_summary}
+								<p class="mt-1 text-xs text-muted">
+									{repair.repair_summary.estimated_apply_changes.toLocaleString()} safe to detach ·
+									{repair.repair_summary.remaining_identities.toLocaleString()}
+									identities remain
+								</p>
+							{/if}
+						</div>
+						<OperationJobStrip
+							class="justify-end"
+							size="xs"
+							status={repair.state}
+							controlRequest={repair.control_request}
+							onpause={() =>
+								pause
+									.mutateAsync({ jobId: repair.id, expectedRevision: repair.row_revision })
+									.catch(() => undefined)}
+							onresume={() =>
+								resume
+									.mutateAsync({ jobId: repair.id, expectedRevision: repair.row_revision })
+									.catch(() => undefined)}
+							onstop={() =>
+								stop
+									.mutateAsync({ jobId: repair.id, expectedRevision: repair.row_revision })
+									.catch(() => undefined)}
+						>
+							{#if repair.repair_summary}<Button
+									variant="outline"
+									size="xs"
+									onclick={() => openReport(repair)}
+								>
+									View report
+								</Button>{/if}
+							{#if repair.state === 'ready' && repair.repair_summary?.estimated_apply_changes}<Button
+									variant="warning"
+									size="xs"
+									onclick={() => openApply(repair)}
+								>
+									Apply safe repairs...
+								</Button>{/if}
+						</OperationJobStrip>
+						{#if repair.state === 'succeeded' && repair.repair_summary?.estimated_apply_changes}
+							<a
+								class="text-sm link link-primary sm:col-span-2 sm:justify-self-end"
+								href={withBasePath('/library/review?view=unmatched')}
+							>
+								Review detached albums
+							</a>
 						{/if}
 					</div>
-					<OperationJobStrip
-						class="justify-end"
-						size="xs"
-						status={repair.state}
-						controlRequest={repair.control_request}
-						onpause={() =>
-							pause
-								.mutateAsync({ jobId: repair.id, expectedRevision: repair.row_revision })
-								.catch(() => undefined)}
-						onresume={() =>
-							resume
-								.mutateAsync({ jobId: repair.id, expectedRevision: repair.row_revision })
-								.catch(() => undefined)}
-						onstop={() =>
-							stop
-								.mutateAsync({ jobId: repair.id, expectedRevision: repair.row_revision })
-								.catch(() => undefined)}
-					>
-						{#if repair.repair_summary}<Button
-								variant="outline"
-								size="xs"
-								onclick={() => openReport(repair)}
-							>
-								View report
-							</Button>{/if}
-						{#if repair.state === 'ready' && repair.repair_summary?.estimated_apply_changes}<Button
-								variant="warning"
-								size="xs"
-								onclick={() => openApply(repair)}
-							>
-								Apply safe repairs...
-							</Button>{/if}
-					</OperationJobStrip>
-					{#if repair.state === 'succeeded' && repair.repair_summary?.estimated_apply_changes}
-						<a
-							class="text-sm link link-primary sm:col-span-2 sm:justify-self-end"
-							href={withBasePath('/library/review?view=unmatched')}
-						>
-							Review detached albums
-						</a>
-					{/if}
-				</div>
-			{/each}
-			{#if olderRepairCount > 0}
-				<div class="flex justify-center p-2">
-					<Button variant="ghost" size="xs" onclick={() => (showOlder = !showOlder)}>
-						{showOlder
-							? `Show latest ${DEFAULT_VISIBLE_REPAIRS}`
-							: `Show ${olderRepairCount} older ${olderRepairCount === 1 ? 'check' : 'checks'}`}
-					</Button>
-				</div>
-			{/if}
-		</div>
-	{/if}
+				{/each}
+				{#if olderRepairCount > 0}
+					<div class="flex justify-center p-2">
+						<Button variant="ghost" size="xs" onclick={() => (showOlder = !showOlder)}>
+							{showOlder
+								? `Show latest ${DEFAULT_VISIBLE_REPAIRS}`
+								: `Show ${olderRepairCount} older ${olderRepairCount === 1 ? 'check' : 'checks'}`}
+						</Button>
+					</div>
+				{/if}
+			</div>
+		{/if}
+	</QueryBoundary>
 
 	{#if selected?.repair_summary}
 		<section class="border-t border-base-content/10 p-4" aria-labelledby="repair-report-title">
@@ -272,15 +283,20 @@
 				scroll
 				class="mt-3"
 			>
-				{#if findingsQuery.isLoading}<div
-						class="skeleton mt-3 h-24"
-					></div>{:else if findingsQuery.isError}<div class="alert alert-error mt-3 text-sm">
-						Could not load the repair findings.
-					</div>{:else if findings.length === 0}<p
-						class="mt-3 rounded-box bg-base-100/50 p-4 text-sm text-muted"
-					>
-						No findings in this result.
-					</p>{:else}<div
+				<QueryBoundary
+					query={findingsQuery}
+					what="the repair findings"
+					isEmpty={() => findings.length === 0}
+				>
+					{#snippet loading()}
+						<div class="skeleton mt-3 h-24"></div>
+					{/snippet}
+					{#snippet empty()}
+						<p class="mt-3 rounded-box bg-base-100/50 p-4 text-sm text-muted">
+							No findings in this result.
+						</p>
+					{/snippet}
+					<div
 						class="mt-3 divide-y divide-base-content/10 rounded-box border border-base-content/10"
 					>
 						{#each findings as finding (finding.id)}<article
@@ -319,7 +335,8 @@
 									{finding.review_id ? 'Open evidence' : 'Open local album'}
 								</Button>
 							</article>{/each}
-					</div>{/if}
+					</div>
+				</QueryBoundary>
 				{#if findingsQuery.hasNextPage}<Button
 						variant="ghost"
 						size="sm"
@@ -374,9 +391,9 @@
 			</span>
 		</label>
 		{#if scopeMode === 'selected'}
-			<div class="ml-4 space-y-1 border-l border-base-content/15 pl-3">
+			<div class="ml-4 space-y-1 border-l border-line pl-3">
 				{#each roots as root (root.id)}
-					<label class="flex items-center gap-2 py-1 text-sm" class:opacity-50={!root.available}>
+					<label class="flex items-center gap-2 py-1 text-sm" class:text-muted={!root.available}>
 						<input
 							type="checkbox"
 							class="checkbox checkbox-sm"

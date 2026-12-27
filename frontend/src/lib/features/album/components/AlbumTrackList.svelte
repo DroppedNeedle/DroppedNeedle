@@ -418,7 +418,7 @@
 						</div>
 					{/if}
 					<div class="order-6 hidden w-16 shrink-0 text-right text-sm tabular-nums sm:block">
-						{localTrack && localTrack.size_bytes > 0 ? formatBytes(localTrack.size_bytes) : '—'}
+						{localTrack && localTrack.size_bytes > 0 ? formatBytes(localTrack.size_bytes) : '-'}
 					</div>
 
 					{#if !video && (youtubeEnabled || showPreview || showJellyfinBtn || showLocalBtn || showNavidromeBtn || showPlexBtn || showRequest || showTrackDownload || heldMeta || showUpgrade)}

@@ -42,7 +42,7 @@
 	{/if}
 	<QueryBoundary {query} what="Your Jam">
 		{#snippet loading()}
-			<div class="flex flex-col gap-3 px-4 pt-1" role="status" aria-label="Loading your Jam">
+			<div class="flex flex-col gap-3 px-4 pt-1">
 				<span class="skeleton h-4 w-56"></span>
 				<span class="mt-1 flex gap-2">
 					<span class="skeleton h-5 w-28 rounded-full"></span>

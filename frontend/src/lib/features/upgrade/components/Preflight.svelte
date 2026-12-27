@@ -203,7 +203,7 @@
 	pending={fresh.isPending}
 	onconfirm={() => fresh.mutateAsync()}
 >
-	<ul class="list-disc space-y-1 pl-5 text-sm text-base-content/80">
+	<ul class="list-disc space-y-1 pl-5 text-sm text-base-content">
 		<li>Users, playlists, requests and history won't come across.</li>
 		<li>Your music files aren't touched.</li>
 		<li>v2's data is kept, so you can still go back.</li>
