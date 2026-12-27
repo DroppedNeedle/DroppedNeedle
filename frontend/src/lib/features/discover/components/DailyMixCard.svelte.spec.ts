@@ -82,4 +82,38 @@ describe('DailyMixCard.svelte', () => {
 		await open();
 		await expect.element(page.getByText('Found by sound')).not.toBeInTheDocument();
 	});
+
+	it('toggles aria-expanded without tilt wash, legacy badges, or focus ring overrides', async () => {
+		fakeApi({});
+		await renderWithQuery(DailyMixCard, {
+			mix: mix([track('One', 'artist'), track('Two', 'new')], 1, 1)
+		});
+		const trigger = page.getByRole('button', { name: /Circa Survive, La Dispute and more/ });
+		await expect.element(trigger).toHaveAttribute('aria-expanded', 'false');
+
+		const collectClasses = (root: Element): string => {
+			const out: string[] = [];
+			const visit = (el: Element) => {
+				const cls = el.getAttribute('class');
+				if (cls) out.push(cls);
+				for (const child of el.children) visit(child);
+			};
+			visit(root);
+			return out.join(' ');
+		};
+
+		const el = trigger.element();
+		expect(collectClasses(el)).not.toMatch(
+			/backdrop-blur|badge-success|focus-visible:ring-|line-clamp/
+		);
+		expect(el.getAttribute('style') ?? '').not.toContain('--tilt-transform');
+		expect(el.getAttribute('class') ?? '').toContain('border-edge');
+
+		await trigger.click();
+		await expect.element(trigger).toHaveAttribute('aria-expanded', 'true');
+		expect(trigger.element().getAttribute('class') ?? '').toContain('border-action-edge');
+
+		await trigger.click();
+		await expect.element(trigger).toHaveAttribute('aria-expanded', 'false');
+	});
 });
