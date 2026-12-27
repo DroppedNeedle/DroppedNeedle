@@ -3894,7 +3894,7 @@ const SECRET_MASK_ALLOWED: &[Place] = &[
         "ConfigStore indexer and plugin mask resolvers enforcing TargetOrigin::check_masked_keep",
     ),
     place(
-        "auth/src/users/services.rs",
+        "auth/src/users/services/recovery_and_links.rs",
         "per-user Last.fm key pair pinned to fixed host ws.audioscrobbler.com (no caller-supplied target URL)",
     ),
     place(

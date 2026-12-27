@@ -206,7 +206,7 @@ const HTTP: Rule = Rule {
     ],
     allowed: &[
         Allow {
-            path: "providers/src/executor.rs",
+            path: "providers/src/executor/mod.rs",
             shapes: &["client", "factory"],
             why: "the production wire, the one place a provider request meets reqwest and the \
                   kernel's HTTP clients",
