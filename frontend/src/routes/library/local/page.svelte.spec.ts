@@ -135,3 +135,49 @@ it('sits still between mixes and loads the next one every 35 seconds, a failed o
 	await expect.element(lyricsBtn).toHaveAttribute('aria-expanded', 'false');
 	await expect.element(lyricsBtn).toHaveFocus();
 });
+
+it('links unmatched local album tiles and local artists to their local routes', async () => {
+	vi.useRealTimers();
+	fakeApi({
+		'GET /api/v3/library/recently-added': {
+			items: [
+				{
+					id: 'local-album-42',
+					title: 'Basement Tape',
+					artist_id: 'local-artist-7',
+					artist_name: 'Unmatched Band',
+					artist_mbid: null,
+					release_group_mbid: null,
+					guess_contradicted: false,
+					year: 1999,
+					track_count: 6,
+					total_size_bytes: 40_000_000,
+					format: 'flac',
+					cover_available: false,
+					art_missing: true,
+					date_added: 1_700_000_000
+				}
+			],
+			total: 1,
+			next_cursor: null
+		} as unknown as RouteData<'GET /api/v3/library/recently-added'>,
+		'GET /api/v3/library/albums': {
+			items: [],
+			total: 0,
+			next_cursor: null
+		} as unknown as RouteData<'GET /api/v3/library/albums'>,
+		'GET /api/v3/library/decades': { items: [] },
+		'GET /api/v3/library/stats': LOADING,
+		'GET /api/v3/me/section-prefs': LOADING,
+		'GET /api/v3/library/suggestions': { items: [] }
+	});
+
+	await renderWithQuery(Page, {});
+
+	await expect
+		.element(page.getByRole('link', { name: 'Basement Tape' }))
+		.toHaveAttribute('href', '/album/local-album-42');
+	await expect
+		.element(page.getByRole('link', { name: 'Unmatched Band' }))
+		.toHaveAttribute('href', '/artist/local-artist-7');
+});

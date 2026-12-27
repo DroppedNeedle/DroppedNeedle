@@ -562,9 +562,6 @@
 	</div>
 {/if}
 
-<DegradedBanner />
-<VersionOverlays bind:updateAvailable={versionUpdateAvailable} />
-
 <div class="drawer md:drawer-open" data-part={part('shell')}>
 	<input
 		id="main-drawer"
@@ -584,6 +581,8 @@
 		class:droppedneedle-pane-mode={isSettingsPane}
 	>
 		<TopBar onsearch={() => (searchOpen = true)} />
+		<DegradedBanner />
+		<VersionOverlays bind:updateAvailable={versionUpdateAvailable} />
 		<LibraryActivityStrip />
 
 		<div

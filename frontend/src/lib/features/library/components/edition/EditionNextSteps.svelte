@@ -187,10 +187,10 @@
 					<span>
 						Tags and file names are written. {#if authStore.isAdmin}Undo that from <a
 								class="link"
-								href={withBasePath('/library/management/history')}
+								href={withBasePath('/library/management?tab=activity')}
 							>
-								History
-							</a>.{:else}An admin can undo that from History.{/if}
+								Activity
+							</a>.{:else}An admin can undo that from Activity.{/if}
 					</span>
 				{:else}
 					<span>{tagsSentence(tags)}</span>

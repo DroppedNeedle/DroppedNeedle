@@ -281,6 +281,15 @@
 		color: var(--dn-muted);
 		opacity: 1;
 	}
+	:where(.select)::picker(select) {
+		background-color: var(--color-base-200);
+		border: 1px solid var(--dn-edge);
+		border-radius: var(--radius-field);
+		color: var(--color-base-content);
+	}
+	:where(.select) option:is(:hover, :focus-visible) {
+		background-color: var(--color-neutral);
+	}
 
 	/* a form row's label reads as the field's name */
 	:where(.fieldset-legend) {
@@ -499,13 +508,14 @@
 		--input-color: color-mix(in oklab, var(--color-base-content) 70%, transparent);
 		background-color: transparent;
 	}
-	/* daisyUI's open list takes the select's background, so a toolbar
-	   select's would be see-through over the page (Chromium's base-select) */
-	.dn-toolbar :where(.select)::picker(select) {
-		background-color: var(--color-base-200);
-	}
 	.dn-toolbar :where(.input, .select):is(:focus, :focus-within) {
 		--input-color: var(--dn-focus);
+	}
+	@media (max-width: 639px) {
+		.dn-stack-fact + .dn-stack-fact::before {
+			content: '·' / '';
+			margin-right: 0.5rem;
+		}
 	}
 
 	:where(.modal-box) {
@@ -626,6 +636,16 @@
 	   stops half a box short at each end, where the dot does, and the box's
 	   clear part reaches over the times beside it. */
 	@media (pointer: coarse) {
+		.dn-toggle-bare {
+			min-width: 2.75rem;
+			min-height: 2.75rem;
+		}
+		.dn-toggle-leading {
+			min-height: 2.75rem;
+		}
+		.dn-toggle-row {
+			min-height: 2.75rem;
+		}
 		.dn-range-seek {
 			--rail: linear-gradient(to right, var(--dn-title) var(--fill), var(--dn-line) var(--fill))
 				center / calc(100% - 2.75rem) 4px no-repeat;

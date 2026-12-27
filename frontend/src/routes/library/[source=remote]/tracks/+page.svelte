@@ -223,7 +223,7 @@
 							<th scope="col" class="hidden md:table-cell">Artist</th>
 							<th scope="col" class="hidden lg:table-cell">Album</th>
 							<th scope="col" class="w-16 text-right hidden sm:table-cell"></th>
-							<th scope="col" class="w-12 text-right hidden sm:table-cell"></th>
+							<th scope="col" class="w-12 text-right"></th>
 						</tr>
 					</thead>
 					<tbody>
@@ -298,9 +298,9 @@
 										{formatDurationSec(track.duration_secs ?? 0)}
 									</span>
 								</td>
-								<td class="text-right hidden sm:table-cell">
+								<td class="text-right">
 									<div
-										class="flex items-center justify-end gap-1 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 transition-opacity"
+										class="flex items-center justify-end gap-1 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(pointer:coarse)]:[&_summary]:size-11 transition-opacity"
 									>
 										<ContextMenu items={getTrackMenuItems(track)} position="end" size="xs" />
 									</div>

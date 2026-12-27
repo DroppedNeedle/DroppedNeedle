@@ -25,6 +25,7 @@
 	import { withBasePath } from '$lib/utils/basePath';
 	import { createUuid } from '$lib/utils/uuid';
 	import Button from '$lib/ui/Button.svelte';
+	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import Input from '$lib/ui/Input.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
@@ -51,6 +52,7 @@
 	let advancedSearch = $state('');
 	let seededTrackRevision: number | null = null;
 	let localError = $state('');
+	let confirmDiscardOpen = $state(false);
 
 	let mixedUndoOpen = $state(false);
 	let mixedUndoTarget = $state<{ jobId: string; revision: number } | null>(null);
@@ -107,6 +109,26 @@
 	const selectionCount = $derived(
 		mode === 'reset_canonical' ? resetFields.length : changedFields.length
 	);
+	const hasChanges = $derived(changedFields.length > 0 || resetFields.length > 0);
+
+	function requestClose() {
+		if (pending) return;
+		if (hasChanges) {
+			confirmDiscardOpen = true;
+			return;
+		}
+		open = false;
+	}
+
+	function discardAndClose() {
+		confirmDiscardOpen = false;
+		drafts = { ...originals };
+		resetFields = [];
+		mode = 'save_override';
+		advancedSearch = '';
+		localError = '';
+		open = false;
+	}
 
 	$effect(() => {
 		if (!context || context.track_revision === seededTrackRevision) return;
@@ -291,6 +313,7 @@
 	description="Changes write to the audio file. You can undo them from Activity."
 	focusTitle
 	dismissible={!pending}
+	onrequestclose={requestClose}
 >
 	<div class="p-4 md:h-full md:overflow-y-auto md:p-6">
 		<QueryBoundary query={contextQuery} what="the file's current metadata">
@@ -469,7 +492,7 @@
 				Using {context?.profile_name ?? 'your library'} format compatibility rules.
 			</p>
 			<div class="ml-auto flex gap-2">
-				<Button variant="ghost" disabled={pending} onclick={() => (open = false)}>Cancel</Button>
+				<Button variant="ghost" disabled={pending} onclick={requestClose}>Cancel</Button>
 				<Button
 					variant="warning"
 					loading={pending}
@@ -483,6 +506,16 @@
 		</div>
 	{/snippet}
 </Modal>
+
+<ConfirmDialog
+	bind:open={confirmDiscardOpen}
+	title="Discard unsaved tag edits?"
+	message="Your unsaved changes to this track's tags will be lost."
+	confirmLabel="Discard"
+	cancelLabel="Keep editing"
+	tone="danger"
+	onconfirm={discardAndClose}
+/>
 
 <MixedUndoSheet
 	bind:open={mixedUndoOpen}

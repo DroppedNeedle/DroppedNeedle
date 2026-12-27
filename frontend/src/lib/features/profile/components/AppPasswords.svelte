@@ -119,8 +119,8 @@
 {/if}
 
 {#if passwordsQuery.data && passwordsQuery.data.length > 0}
-	<div class="overflow-x-auto">
-		<table class="ca-table table table-sm">
+	<div class="overflow-x-auto max-sm:overflow-visible">
+		<table class="ca-table ap-table table table-sm">
 			<thead>
 				<tr>
 					<th>Name</th>
@@ -133,14 +133,21 @@
 			<tbody>
 				{#each passwordsQuery.data as pw (pw.id)}
 					<tr>
-						<td class="font-semibold">{pw.name}</td>
-						<td class="font-mono text-xs">{formatDate(pw.created_at)}</td>
-						<td class="font-mono text-xs">{formatDate(pw.last_used_at)}</td>
-						<td>{pw.last_client ?? '-'}</td>
-						<td class="text-right">
+						<td class="ap-name font-semibold">{pw.name}</td>
+						<td class="ap-fact dn-stack-fact font-mono text-xs tabular-nums">
+							<span class="sm:hidden">Created&nbsp;</span>{formatDate(pw.created_at)}
+						</td>
+						<td class="ap-fact dn-stack-fact font-mono text-xs tabular-nums">
+							<span class="sm:hidden">Last used&nbsp;</span>{formatDate(pw.last_used_at)}
+						</td>
+						<td class="ap-fact dn-stack-fact text-xs sm:text-sm">
+							<span class="sm:hidden">Client&nbsp;</span>{pw.last_client ?? '-'}
+						</td>
+						<td class="ap-actions text-right max-sm:text-left">
 							<Button
 								variant="outline"
 								size="xs"
+								class="max-sm:min-h-11 [@media(pointer:coarse)]:min-h-11"
 								icon={Trash2}
 								aria-label={`Revoke ${pw.name}`}
 								onclick={() => (pendingRevoke = pw)}
@@ -242,3 +249,43 @@
 	pending={revoke.isPending}
 	onconfirm={confirmRevoke}
 />
+
+<style>
+	/* A phone stacks each app-password: name, facts line, then Revoke. */
+	@media (max-width: 639px) {
+		.ap-table thead {
+			display: none;
+		}
+		.ap-table,
+		.ap-table tbody {
+			display: block;
+		}
+		.ap-table tr {
+			display: flex;
+			flex-wrap: wrap;
+			align-items: baseline;
+			column-gap: 0.5rem;
+			row-gap: 0.375rem;
+			padding: 0.75rem 0;
+			border-bottom: 1px solid var(--dn-line);
+		}
+		.ap-table tr:last-child {
+			border-bottom: 0;
+		}
+		.ap-table td {
+			display: block;
+			padding: 0;
+			border: 0;
+		}
+		.ap-table .ap-name {
+			flex-basis: 100%;
+		}
+		.ap-table .ap-fact {
+			color: var(--dn-muted);
+		}
+		.ap-table .ap-actions {
+			flex-basis: 100%;
+			padding-top: 0.25rem;
+		}
+	}
+</style>

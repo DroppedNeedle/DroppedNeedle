@@ -240,6 +240,12 @@ textarea {
 	bottom: calc(var(--ms-bottom-nav-offset) + var(--ms-player-clearance) + 0.5rem);
 }
 
+@media (max-width: 639px) {
+	:root {
+		--ms-player-tabs-height: 2.75rem;
+	}
+}
+
 @media (max-width: 420px) {
 	:root {
 		--ms-bottom-nav-height: 4.4rem;

@@ -300,4 +300,27 @@ describe('TagEditor.svelte', () => {
 		await expect.element(page.getByText(/Tags cannot be edited for this file/)).toBeVisible();
 		await expect.element(page.getByRole('button', { name: /Save changes/ })).toBeDisabled();
 	});
+
+	it('confirms before discarding unsaved tag edits on close', async () => {
+		serve();
+		await renderWithQuery(TagEditor, { track, open: true });
+		await page.getByRole('textbox', { name: /Title/ }).fill('Airbag (Unsaved)');
+
+		await page.getByRole('button', { name: 'Cancel' }).click();
+		await expect
+			.element(page.getByRole('heading', { name: 'Discard unsaved tag edits?' }))
+			.toBeVisible();
+
+		await page.getByRole('button', { name: 'Keep editing' }).click();
+		await expect.element(page.getByRole('heading', { name: 'Edit tags for Airbag' })).toBeVisible();
+		await expect
+			.element(page.getByRole('textbox', { name: /Title/ }))
+			.toHaveValue('Airbag (Unsaved)');
+
+		await page.getByRole('button', { name: 'Cancel' }).click();
+		await page.getByRole('button', { name: 'Discard', exact: true }).click();
+		await expect
+			.element(page.getByRole('heading', { name: 'Edit tags for Airbag' }))
+			.not.toBeInTheDocument();
+	});
 });

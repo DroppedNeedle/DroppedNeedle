@@ -81,18 +81,18 @@
 									<td class="sl-name max-w-48 truncate font-semibold" title={shareTitle(share)}>
 										{shareTitle(share)}
 									</td>
-									<td class="sl-fact font-mono text-xs">
+									<td class="sl-fact dn-stack-fact font-mono text-xs tabular-nums">
 										{share.song_count}<span class="sm:hidden">
 											{songWord(share.song_count)}
 										</span>
 									</td>
-									<td class="sl-fact font-mono text-xs">
+									<td class="sl-fact dn-stack-fact font-mono text-xs tabular-nums">
 										<span class="sm:hidden">Made&nbsp;</span>{formatShareDate(share.created_at)}
 									</td>
-									<td class="sl-fact font-mono text-xs">
+									<td class="sl-fact dn-stack-fact font-mono text-xs tabular-nums">
 										<span class="sm:hidden">Until&nbsp;</span>{formatShareDate(share.expires_at)}
 									</td>
-									<td class="sl-fact font-mono text-xs">
+									<td class="sl-fact dn-stack-fact font-mono text-xs tabular-nums">
 										{share.visit_count}<span class="sm:hidden">&nbsp;opened</span>
 									</td>
 									<td class="sl-actions">
@@ -100,7 +100,7 @@
 											<Button
 												variant="outline"
 												size="xs"
-												class="max-sm:min-h-11"
+												class="max-sm:min-h-11 [@media(pointer:coarse)]:min-h-11"
 												icon={sheet ? Share2 : Copy}
 												aria-label={`${sheet ? 'Send' : 'Copy'} the link to ${shareTitle(share)}`}
 												onclick={() =>
@@ -113,7 +113,7 @@
 											<Button
 												variant="danger-outline"
 												size="xs"
-												class="max-sm:min-h-11"
+												class="max-sm:min-h-11 [@media(pointer:coarse)]:min-h-11"
 												icon={Trash2}
 												aria-label={`Delete the link to ${shareTitle(share)}`}
 												onclick={() => (pendingDelete = share)}
@@ -184,10 +184,6 @@
 		}
 		.sl-table .sl-fact {
 			color: var(--dn-muted);
-		}
-		.sl-table .sl-fact + .sl-fact::before {
-			content: '·' / '';
-			margin-right: 0.5rem;
 		}
 		.sl-table .sl-actions {
 			flex-basis: 100%;

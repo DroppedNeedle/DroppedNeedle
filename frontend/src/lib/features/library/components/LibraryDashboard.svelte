@@ -106,6 +106,7 @@
 		border-radius: 0.625rem;
 		font-family: var(--font-mono);
 		font-size: 0.9375rem;
+		font-variant-numeric: tabular-nums;
 		letter-spacing: 0.1em;
 		text-transform: uppercase;
 	}
@@ -130,27 +131,31 @@
 		background-color: color-mix(in oklab, var(--color-base-content) 55%, transparent);
 	}
 
-	/* Phone: three columns in the one bar, the words wrapping in each */
+	/* Phone: 2-column wrapping grid at 0.75rem with formats across row 2 */
 	@media (max-width: 639px) {
 		.hub-stats {
 			display: grid;
-			grid-template-columns: 1fr auto 1fr auto 1.2fr;
-			gap: 0.5rem;
-			padding: 0.5rem 0.625rem;
-			font-size: 0.625rem;
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+			gap: 0.625rem 0.75rem;
+			padding: 0.75rem 0.875rem;
+			font-size: 0.75rem;
 			letter-spacing: 0.06em;
-			line-height: 1.3;
+			line-height: 1.35;
 		}
 		.hub-stats__item {
 			gap: 0.5rem;
+		}
+		.hub-stats__item:last-of-type {
+			grid-column: 1 / -1;
+			padding-top: 0.5rem;
+			border-top: 1px solid var(--dn-line);
 		}
 		.hub-stats :global(.hub-stats__icon) {
 			width: 1rem;
 			height: 1rem;
 		}
 		.hub-stats__rule {
-			height: 1.75rem;
-			margin-inline: 0.25rem;
+			display: none;
 		}
 	}
 </style>

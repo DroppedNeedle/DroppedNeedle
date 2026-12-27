@@ -118,13 +118,12 @@
 	bind:open={reportOpen}
 	title="Playlist imported"
 	description="What the file's entries became"
-	icon={Upload}
 	size="lg"
 	closeButton
 >
 	{#if report}
-		<div class="flex flex-col gap-4">
-			<p class="text-sm">
+		<div class="flex min-w-0 flex-col gap-4">
+			<p class="text-sm break-words">
 				<strong>{report.matched}</strong>
 				{report.matched === 1 ? 'track' : 'tracks'} added to
 				<strong>{report.name}</strong>.
@@ -146,9 +145,9 @@
 				<div class="scrollbar-hide max-h-[min(50vh,22rem)] overflow-y-auto">
 					<ul class="flex flex-col divide-y divide-line">
 						{#each report.unmatched.slice(0, SHOWN_UNMATCHED) as row, i (i)}
-							<li class="flex flex-col gap-0.5 py-2 text-sm">
-								<span class="font-semibold">{row.title || 'Untitled'}</span>
-								<span class="text-xs text-muted">
+							<li class="flex min-w-0 flex-col gap-0.5 py-2 text-sm">
+								<span class="font-semibold break-words">{row.title || 'Untitled'}</span>
+								<span class="text-xs text-muted break-words">
 									{row.artist ? `${row.artist} - ` : ''}{REASONS[row.reason]}
 								</span>
 							</li>

@@ -209,7 +209,9 @@ export const navItems: NavItem[] = [
 			group: 'requests',
 			active: (path, tab) => within('/requests')(path) && tab !== 'approvals'
 		},
-		more: { active: within('/requests') }
+		more: {
+			active: (path, tab) => within('/requests')(path) && tab !== 'approvals'
+		}
 	},
 	{
 		id: 'library-management',
@@ -232,7 +234,9 @@ export const navItems: NavItem[] = [
 			group: 'admin',
 			active: (path, tab) => within('/requests')(path) && tab === 'approvals'
 		},
-		more: { active: within('/requests') }
+		more: {
+			active: (path, tab) => within('/requests')(path) && tab === 'approvals'
+		}
 	},
 	{
 		id: 'review',
@@ -284,6 +288,6 @@ export function navHref(item: NavItem, updateAvailable: boolean): string {
 }
 
 /** The More tab highlights on any path the sheet holds, whoever is viewing. */
-export function isMoreActive(path: string): boolean {
-	return navItems.some((item) => item.more?.active(path));
+export function isMoreActive(path: string, tab?: string | null): boolean {
+	return navItems.some((item) => item.more?.active(path, tab));
 }

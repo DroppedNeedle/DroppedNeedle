@@ -280,7 +280,7 @@
 		}
 	}
 
-	@media (max-width: 379px) {
+	@media (max-width: 479px) {
 		.pf-head__deck :global(.pf-head__ticket) {
 			display: none;
 		}

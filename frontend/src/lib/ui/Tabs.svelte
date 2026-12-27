@@ -74,6 +74,19 @@
 	};
 	const tabLooks = { box: 'tab', border: 'tab', caps: 'dn-tab-caps', folder: 'dn-tab-folder' };
 	let row = $state<HTMLDivElement | null>(null);
+	let fadeLeft = $state(false);
+	let fadeRight = $state(false);
+
+	function updateEdgeFade(): void {
+		if (!scroll || !row) {
+			fadeLeft = false;
+			fadeRight = false;
+			return;
+		}
+		const maxScroll = Math.max(0, row.scrollWidth - row.clientWidth);
+		fadeLeft = row.scrollLeft > 2;
+		fadeRight = maxScroll - row.scrollLeft > 2;
+	}
 
 	$effect(() => {
 		// Track selected tab AND tab labels/counts so late-loading counts that
@@ -81,14 +94,24 @@
 		const activeId = tabId(selected);
 		const layoutKey = tabs.map((tab) => `${tab.id}:${tab.label}:${tab.count ?? ''}`).join('|');
 		void layoutKey;
-		if (!scroll || !row) return;
+		if (!scroll || !row) {
+			fadeLeft = false;
+			fadeRight = false;
+			return;
+		}
 
 		const container = row;
 		const reveal = (): void => {
 			const activeEl = container.querySelector<HTMLElement>(`#${CSS.escape(activeId)}`);
-			if (!activeEl) return;
+			if (!activeEl) {
+				updateEdgeFade();
+				return;
+			}
 			const maxScroll = Math.max(0, container.scrollWidth - container.clientWidth);
-			if (maxScroll <= 0) return;
+			if (maxScroll <= 0) {
+				updateEdgeFade();
+				return;
+			}
 			const containerRect = container.getBoundingClientRect();
 			const tabRect = activeEl.getBoundingClientRect();
 			const room = containerRect.width - tabRect.width;
@@ -97,6 +120,7 @@
 					const delta = tabRect.left - containerRect.left;
 					container.scrollLeft = Math.min(maxScroll, Math.max(0, container.scrollLeft + delta));
 				}
+				updateEdgeFade();
 				return;
 			}
 			// Keep at least 48px of the neighbouring tab in view so mouse users can
@@ -110,13 +134,19 @@
 				const delta = containerRect.left + gutter - tabRect.left;
 				container.scrollLeft = Math.max(0, container.scrollLeft - delta);
 			}
+			updateEdgeFade();
 		};
 
 		reveal();
-		if (typeof requestAnimationFrame === 'function') {
-			const frame = requestAnimationFrame(reveal);
-			return () => cancelAnimationFrame(frame);
-		}
+		const observer =
+			typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateEdgeFade) : null;
+		observer?.observe(container);
+		const frame =
+			typeof requestAnimationFrame === 'function' ? requestAnimationFrame(reveal) : null;
+		return () => {
+			observer?.disconnect();
+			if (frame !== null) cancelAnimationFrame(frame);
+		};
 	});
 
 	function move(event: KeyboardEvent): void {
@@ -154,6 +184,9 @@
 		class="{looks[look]} {!aside && className.includes('w-full') ? '' : 'w-fit'} max-w-full {scroll
 			? 'dn-tabs-scroll flex-nowrap overflow-x-auto'
 			: 'flex-wrap'} {aside ? '' : className}"
+		class:dn-tabs-fade-left={fadeLeft}
+		class:dn-tabs-fade-right={fadeRight}
+		onscroll={scroll ? updateEdgeFade : undefined}
 		onkeydown={move}
 	>
 		{#each tabs as tab, at (tab.id)}
@@ -207,6 +240,30 @@
 	.dn-tabs-scroll > [role='tab'] {
 		flex-shrink: 0;
 		white-space: nowrap;
+	}
+	.dn-tabs-scroll.dn-tabs-fade-right {
+		mask-image: linear-gradient(to right, black calc(100% - 2rem), transparent);
+		-webkit-mask-image: linear-gradient(to right, black calc(100% - 2rem), transparent);
+	}
+	.dn-tabs-scroll.dn-tabs-fade-left {
+		mask-image: linear-gradient(to left, black calc(100% - 2rem), transparent);
+		-webkit-mask-image: linear-gradient(to left, black calc(100% - 2rem), transparent);
+	}
+	.dn-tabs-scroll.dn-tabs-fade-left.dn-tabs-fade-right {
+		mask-image: linear-gradient(
+			to right,
+			transparent,
+			black 2rem,
+			black calc(100% - 2rem),
+			transparent
+		);
+		-webkit-mask-image: linear-gradient(
+			to right,
+			transparent,
+			black 2rem,
+			black calc(100% - 2rem),
+			transparent
+		);
 	}
 	.dn-tabs-caps {
 		display: flex;
@@ -286,6 +343,13 @@
 	}
 	:global(:is([data-theme='light'], [data-theme='midnight'])) .dn-tab-folder.tab-active {
 		border-bottom-color: var(--dn-paper-white);
+	}
+	@media (prefers-contrast: more), (forced-colors: active) {
+		.dn-tabs-scroll.dn-tabs-fade-left,
+		.dn-tabs-scroll.dn-tabs-fade-right {
+			mask-image: none;
+			-webkit-mask-image: none;
+		}
 	}
 	@media (forced-colors: active) {
 		.dn-tab-caps.tab-active {

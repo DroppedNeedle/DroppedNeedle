@@ -1,17 +1,9 @@
 <!--
 	The player bar: a bordered panel along the bottom of every signed-in page
-	while a track is loaded. Left, what is playing, with its heart and stars;
-	middle, skip by rating, the transport (shuffle, previous, play, next,
-	repeat) and the seek bar; right (medium width and up), the buttons that
-	open the drawer on its Queue, Lyrics and Sound tabs, the volume and
-	where the track comes from. "Close player" is a tab on the bar's top
-	edge. Phones get the seek bar along the top, the cover, the names, the
-	heart and previous, play and next, and a queue tab beside "Close player"
-	that opens the drawer (its own tabs hold the lyrics and the sound
-	settings). While a station plays (not on a phone), the track's reason,
-	the "Found by sound" mark on a track found by sound, More like
-	this and Not this for a library track, and Keep for one the library lacks,
-	which asks for its album at once.
+	while a track is loaded. Left: what is playing, heart, stars; middle: skip
+	by rating, transport and seek bar; right (md+): drawer buttons, volume and
+	source. Phones get seek on top, separated Queue and Close roof tabs, and
+	station steering inside PlayerDrawer.
 -->
 <script lang="ts">
 	import { settingsHref } from '$lib/features/settings/state/settingsPages';
@@ -1036,10 +1028,21 @@
 	}
 
 	@media (width < 40rem) {
+		.dn-player__tabs {
+			left: 0.75rem;
+			right: 0.75rem;
+			justify-content: space-between;
+			pointer-events: none;
+		}
+		.dn-player__tabs :global(.dn-player__tab) {
+			min-width: 2.75rem;
+			min-height: 2.75rem;
+			margin-left: 0;
+			pointer-events: auto;
+		}
 		.dn-player__grid {
 			padding-top: 1.5rem;
 		}
-		/* The bar's top row: the seek bar, or a note in its place when nothing plays to seek in. */
 		.dn-player__seek,
 		.dn-player__note {
 			position: absolute;
@@ -1056,6 +1059,12 @@
 	}
 
 	@media (width >= 40rem) {
+		.dn-player__tabs {
+			gap: 0.5rem;
+		}
+		.dn-player__tabs > :global(* + *) {
+			margin-left: 0;
+		}
 		.dn-player__grid {
 			gap: 0.75rem;
 			padding: 0 0.75rem;
@@ -1066,9 +1075,7 @@
 		}
 	}
 
-	/* On touch, Play (52.8px) + seek (28px) leave ~1.6px over Play with a gap.
-	   Pulling 4px of the seek bar's bottom transparent touch padding gives Play
-	   4.6px of air without growing the 88px bar or shrinking any touch target. */
+	/* Pull 4px of touch seek padding so Play clears the top without growing the 88px bar. */
 	@media (width >= 40rem) and (pointer: coarse) {
 		.dn-player__transport {
 			gap: 0;

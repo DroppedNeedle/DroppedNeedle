@@ -1,5 +1,6 @@
 <!-- The phone's More sheet: the destinations from `navItems` the bottom bar has no room for. -->
 <script lang="ts">
+	import { page } from '$app/state';
 	import Modal from '$lib/ui/Modal.svelte';
 	import NavIcon from './NavIcon.svelte';
 	import NavItemBadge from './NavItemBadge.svelte';
@@ -23,12 +24,13 @@
 				item.more && canSee(item, viewer) && (!item.service || services.hasEntry(item.service))
 		)
 	);
+	const tab = $derived(page.url.searchParams.get('tab'));
 </script>
 
 <Modal bind:open title="More" size="sm" bottomSheet closeButton>
 	<ul class="dn-more menu -mx-4 -mt-2 w-auto gap-0.5">
 		{#each items as item (item.id)}
-			{@const active = item.more?.active(currentPath) ?? false}
+			{@const active = item.more?.active(currentPath, tab) ?? false}
 			<li>
 				<a
 					href={navHref(item, updateAvailable)}

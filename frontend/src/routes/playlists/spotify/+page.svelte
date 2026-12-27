@@ -216,7 +216,7 @@
 					alt={tile.title}
 					size="full"
 					requestSize={250}
-					rounded="lg"
+					rounded="full"
 					artMissing
 					className="h-full w-full"
 				/>
@@ -406,7 +406,12 @@
 			<div class="dn-list-grid">
 				{#if liked}
 					{@const isImporting = importing === LIKED}
-					<MediaTile title="Liked Songs">
+					<MediaTile
+						title="Liked Songs"
+						href={liked.imported_playlist_id
+							? withBasePath(`/playlists/${liked.imported_playlist_id}`)
+							: undefined}
+					>
 						{#snippet art()}
 							<AlbumImage
 								customUrl={null}
@@ -441,7 +446,7 @@
 							{:else if liked.imported_playlist_id}
 								<div class="sp-cover-actions">
 									<Button
-										variant="primary"
+										variant="neutral"
 										size="display-sm"
 										href={withBasePath(`/playlists/${liked.imported_playlist_id}`)}
 									>
@@ -519,7 +524,12 @@
 				{#each playlistList as playlist (playlist.id)}
 					{@const isImporting = importing === playlist.id}
 					{@const alreadyImported = !!playlist.imported_playlist_id}
-					<MediaTile title={playlist.name}>
+					<MediaTile
+						title={playlist.name}
+						href={playlist.imported_playlist_id
+							? withBasePath(`/playlists/${playlist.imported_playlist_id}`)
+							: undefined}
+					>
 						{#snippet art()}
 							<AlbumImage
 								customUrl={playlist.cover_url ?? null}
@@ -542,7 +552,7 @@
 								{/if}
 								<div class="sp-cover-actions">
 									<Button
-										variant="primary"
+										variant="neutral"
 										size="display-sm"
 										href={withBasePath(`/playlists/${playlist.imported_playlist_id}`)}
 									>
@@ -766,11 +776,20 @@
 	}
 
 	@media (hover: none) {
+		.sp-cover-actions {
+			inset: auto 0 0 0;
+			padding: 0.5rem;
+			border-radius: 0 0 0.5rem 0.5rem;
+			background: linear-gradient(transparent, rgb(0 0 0 / 0.78) 28%);
+			opacity: 1;
+		}
 		.sp-cover-actions--import {
 			inset: auto 0.5rem 0.5rem auto;
+			padding: 0;
 			width: 2.75rem;
 			height: 2.75rem;
 			border-radius: 9999px;
+			background: rgb(0 0 0 / 0.62);
 			opacity: 1;
 		}
 		.sp-cover-actions--import .sp-import-label {

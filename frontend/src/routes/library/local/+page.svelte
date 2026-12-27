@@ -1,7 +1,9 @@
 <script lang="ts">
-	import { settingsHref } from '$lib/features/settings/state/settingsPages';
+	import { settingsPath } from '$lib/features/settings/state/settingsPages';
 	import { onMount, onDestroy } from 'svelte';
 	import { browser } from '$app/environment';
+	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import { queueMenuItems } from '$lib/features/player/state/queueMenu';
 	import { soundTrackMenuItems } from '$lib/features/sound/state/soundMenu';
@@ -10,8 +12,7 @@
 	import { setQueueMutationToastsSuppressed } from '$lib/features/player/state/playerUtils';
 	import { deckFocus } from '$lib/features/player/state/deckFocus.svelte';
 	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
-	import { withBasePath } from '$lib/utils/basePath';
-	import { libraryAlbumHref } from '$lib/utils/entityRoutes';
+	import { artistHref, libraryAlbumHref, localArtistHref } from '$lib/utils/entityRoutes';
 	import { count, formatBytes } from '$lib/utils/formatting';
 	import type { CrateTrack } from '$lib/features/library/queries/types';
 	import type { QueueItem } from '$lib/features/player/playback/types';
@@ -25,7 +26,9 @@
 	} from '$lib/features/player/state/playerDrawer.svelte';
 	import SearchCard from '$lib/features/library/components/local/SearchCard.svelte';
 	import HorizontalCarousel from '$lib/ui/HorizontalCarousel.svelte';
+	import EmptyState from '$lib/ui/EmptyState.svelte';
 	import SectionHead from '$lib/ui/SectionHead.svelte';
+	import ServiceErrorState from '$lib/ui/ServiceErrorState.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import MediaTile from '$lib/media/MediaTile.svelte';
@@ -50,9 +53,6 @@
 	} from '$lib/features/library/queries/LocalV3Adapters';
 	import { ChevronDown, Play } from 'lucide-svelte';
 	import LocalFilesIcon from '$lib/media/icons/LocalFilesIcon.svelte';
-
-	const MBID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-	const isMbid = (id?: string | null): id is string => !!id && MBID_RE.test(id);
 
 	let reducedMotion = $state(false);
 	playerDrawer.roomMounted = true;
@@ -129,7 +129,25 @@
 	const decadesQuery = getLocalDecadesV3Query();
 	const statsQuery = getLocalStatsV3Query();
 
-	let openDecade = $state<number | null>(null);
+	function parseDecade(raw: string | null): number | null {
+		if (!raw) return null;
+		const parsed = Number(raw);
+		return Number.isInteger(parsed) && parsed >= 1900 && parsed <= 2100 ? parsed : null;
+	}
+
+	let openDecade = $derived(parseDecade(page.url.searchParams.get('decade')));
+
+	function toggleDecade(decade: number) {
+		const next = openDecade === decade ? null : decade;
+		openDecade = next;
+		const url = new URL(page.url);
+		if (next === null) url.searchParams.delete('decade');
+		else url.searchParams.set('decade', String(next));
+		if (url.href !== page.url.href) {
+			void goto(url, { replaceState: true, noScroll: true, keepFocus: true });
+		}
+	}
+
 	const shelfQuery = getLocalAlbumsV3Query(
 		() => ({ limit: 50, sort: 'name', order: 'asc', decade: openDecade ?? undefined }),
 		() => openDecade !== null
@@ -155,9 +173,17 @@
 		return { ...shelf, albums: shelfAlbums };
 	});
 
+	const shelvesLoading = $derived(
+		recentQuery.isLoading || rediscoverQuery.isLoading || decadesQuery.isLoading
+	);
+	const shelvesError = $derived(
+		recentQuery.isError || rediscoverQuery.isError || decadesQuery.isError
+			? (recentQuery.error ?? rediscoverQuery.error ?? decadesQuery.error)
+			: null
+	);
+
 	const crateTracks = $derived((suggestionsQuery.data?.items ?? []).map(suggestionToCrateTrack));
 
-	const isPlaying = $derived(playerStore.isPlaying);
 	const upcomingCount = $derived(playerStore.upcomingQueueLength);
 
 	// measured because the deck is content-sized, so a fixed rem value can't track it
@@ -367,8 +393,6 @@
 		playerDrawer.roomMounted = false;
 		if (!playerDrawer.hosted) playerDrawer.open = false;
 	});
-
-	const dimmed = $derived(isPlaying && deckFocus.inView && !reducedMotion);
 </script>
 
 <svelte:head><title>Listening Room - DroppedNeedle</title></svelte:head>
@@ -424,9 +448,7 @@
 		</div>
 	</div>
 
-	<div
-		class="mt-12 space-y-12 transition-opacity duration-700 {dimmed ? 'opacity-60' : 'opacity-100'}"
-	>
+	<div class="mt-12 space-y-12">
 		{#snippet shelf(title: string, albums: AlbumCardV3[])}
 			{#if albums.length}
 				<section>
@@ -441,6 +463,11 @@
 		{/snippet}
 
 		{#snippet albumTile(album: AlbumCardV3)}
+			{@const artistUrl = album.artist_mbid
+				? artistHref(album.artist_mbid)
+				: album.artist_id
+					? localArtistHref(album.artist_id)
+					: undefined}
 			<div
 				class="w-36 shrink-0 sm:w-40 lg:w-44"
 				draggable="true"
@@ -452,11 +479,7 @@
 					close: () => (albumMenu = null)
 				}}
 			>
-				<MediaTile
-					title={album.title}
-					href={isMbid(album.release_group_mbid) ? libraryAlbumHref(album) : undefined}
-					class="w-full"
-				>
+				<MediaTile title={album.title} href={libraryAlbumHref(album)} class="w-full">
 					{#snippet art()}
 						<AlbumImage
 							customUrl={albumCoverUrl(album)}
@@ -478,8 +501,8 @@
 						/>
 					{/snippet}
 				</MediaTile>
-				{#if isMbid(album.artist_mbid)}
-					<a href={withBasePath(`/artist/${album.artist_mbid}`)} class="tile-artist">
+				{#if artistUrl}
+					<a href={artistUrl} class="tile-artist">
 						{album.artist_name}
 					</a>
 				{:else}
@@ -501,7 +524,7 @@
 							type="button"
 							class="decade-card"
 							class:is-open={active}
-							onclick={() => (openDecade = active ? null : shelfData.decade)}
+							onclick={() => toggleDecade(shelfData.decade)}
 							aria-expanded={active}
 							title="Browse {shelfData.label}"
 						>
@@ -558,25 +581,28 @@
 			</section>
 		{/if}
 
-		{#if !recentAlbums.length && !rediscoverAlbums.length && !decades.length && !recentQuery.isLoading}
-			<div class="flex flex-col items-center gap-3 py-16 text-center">
-				<LocalFilesIcon class="size-12 text-muted" />
-				<div>
-					<p class="font-semibold">No local music yet</p>
-					<p class="text-sm text-muted">
-						{#if authStore.isAdmin}
-							Add a music folder in <a
-								href={settingsHref('library-folders')}
-								class="link link-accent"
-							>
-								Settings &rarr; Library
-							</a>, then run a scan.
-						{:else}
-							Ask an admin to add a music folder.
-						{/if}
-					</p>
-				</div>
-			</div>
+		{#if !recentAlbums.length && !rediscoverAlbums.length && !decades.length && !shelvesLoading}
+			{#if shelvesError}
+				<ServiceErrorState
+					error={shelvesError}
+					what="your local library"
+					onretry={() => {
+						void recentQuery.refetch();
+						void rediscoverQuery.refetch();
+						void decadesQuery.refetch();
+					}}
+				/>
+			{:else}
+				<EmptyState
+					icon={LocalFilesIcon}
+					title="No local music yet"
+					description={authStore.isAdmin
+						? 'Add a music folder in Settings, then run a scan.'
+						: 'Ask an admin to add a music folder.'}
+					ctaLabel={authStore.isAdmin ? 'Open Library settings' : undefined}
+					ctaHref={authStore.isAdmin ? settingsPath('library-folders') : undefined}
+				/>
+			{/if}
 		{/if}
 	</div>
 </div>
@@ -654,7 +680,7 @@
 	}
 	.decade-card:hover {
 		border-color: var(--dn-edge);
-		translate: 0 -2px;
+		translate: 0 -1px;
 	}
 	.decade-card:focus-visible {
 		outline: 2px solid var(--dn-focus);

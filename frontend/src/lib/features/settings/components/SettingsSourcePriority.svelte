@@ -158,7 +158,7 @@
 				>
 					<button
 						type="button"
-						class="cursor-grab text-muted hover:text-base-content"
+						class="inline-grid cursor-grab place-items-center text-muted hover:text-base-content [@media(pointer:coarse)]:size-11"
 						aria-label={`Reorder ${meta.label}`}
 						draggable="true"
 						ondragstart={() => (dragSource = source)}
@@ -191,6 +191,7 @@
 							icon={ChevronUp}
 							size="xs"
 							shape="square"
+							class="[@media(pointer:coarse)]:size-11"
 							disabled={index === 0}
 							onclick={() => move(order, index, -1)}
 						/>
@@ -199,6 +200,7 @@
 							icon={ChevronDown}
 							size="xs"
 							shape="square"
+							class="[@media(pointer:coarse)]:size-11"
 							disabled={index === order.length - 1}
 							onclick={() => move(order, index, 1)}
 						/>

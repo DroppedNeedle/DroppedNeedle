@@ -17,7 +17,7 @@
 	} from '$lib/features/player/playback/queueHelpers';
 	import { formatBytes, formatDurationSec } from '$lib/utils/formatting';
 	import type { TrackView } from '$lib/features/library/queries/types';
-	import { artistHref } from '$lib/utils/entityRoutes';
+	import { artistHref, localArtistHref } from '$lib/utils/entityRoutes';
 	import ContextMenu, { type MenuItem } from '$lib/ui/ContextMenu.svelte';
 
 	interface Props {
@@ -127,12 +127,20 @@
 					>
 						{track.title}
 					</p>
-					<a
-						href={artistHref(track.artist_mbid ?? track.artist_id ?? '')}
-						class="text-xs text-muted hover:underline"
-					>
-						{track.artist_name || 'Unknown artist'}
-					</a>
+					{#if track.artist_mbid || track.artist_id}
+						<a
+							href={track.artist_mbid
+								? artistHref(track.artist_mbid)
+								: localArtistHref(track.artist_id!)}
+							class="text-xs text-muted hover:underline"
+						>
+							{track.artist_name || 'Unknown artist'}
+						</a>
+					{:else}
+						<span class="block text-xs text-muted">
+							{track.artist_name || 'Unknown artist'}
+						</span>
+					{/if}
 					{#if notes?.get(track.id)}
 						<p class="text-xs text-info">{notes.get(track.id)}</p>
 					{/if}
@@ -149,7 +157,7 @@
 					variant={isCurrentlyPlaying ? 'primary' : 'ghost'}
 					size="xs"
 					icon={Play}
-					class="order-7 shrink-0 [&_.lucide-play]:fill-current"
+					class="order-7 shrink-0 [@media(pointer:coarse)]:min-h-11 [&_.lucide-play]:fill-current"
 					aria-label={`Play ${track.title}`}
 					disabled={!playable}
 					onclick={() =>
@@ -165,7 +173,7 @@
 					<LocalFilesIcon class="h-4 w-4" />
 				</Button>
 				{#if getTrackMenuItems}
-					<div class="order-7">
+					<div class="order-7 [@media(pointer:coarse)]:[&_summary]:size-11">
 						<ContextMenu
 							items={[
 								...getTrackMenuItems(track),
@@ -184,7 +192,7 @@
 					size="xs"
 					icon={opened.has(track.id) ? ChevronUp : ChevronDown}
 					label={opened.has(track.id) ? 'Hide file details' : 'Show file details'}
-					class="order-8 shrink-0"
+					class="order-8 shrink-0 [@media(pointer:coarse)]:size-11"
 					aria-expanded={opened.has(track.id)}
 					onclick={() => toggle(track.id)}
 				/>

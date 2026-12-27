@@ -45,6 +45,7 @@
 		caret
 		align="end"
 		padding="none"
+		buttonClass="[@media(pointer:coarse)]:min-h-11"
 		labelClass="max-sm:sr-only"
 		class="shrink-0"
 	>
@@ -54,7 +55,7 @@
 					<li>
 						<button
 							type="button"
-							class="flex items-center gap-2 text-sm"
+							class="flex items-center gap-2 text-sm [@media(pointer:coarse)]:min-h-11"
 							style:color={getSourceColor(source)}
 							onclick={(e) => {
 								e.stopPropagation();

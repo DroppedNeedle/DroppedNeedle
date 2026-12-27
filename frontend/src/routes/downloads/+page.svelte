@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { settingsPagePath } from '$lib/features/settings/state/settingsPages';
-	import { onMount } from 'svelte';
+	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
 
 	import { Download, PackageOpen } from 'lucide-svelte';
 
@@ -37,7 +38,9 @@
 	const held = $derived(dedupeById(heldPages.flatMap((page) => page.items)));
 	const heldTotal = $derived(heldPages[0]?.total ?? held.length);
 
-	let activeTab = $state<Tab>('queue');
+	const activeTab = $derived<Tab>(
+		page.url.searchParams.get('tab') === 'import' ? 'import' : 'queue'
+	);
 	let showAllImports = $state(false);
 
 	const tabs: TabItem<Tab>[] = [
@@ -45,11 +48,14 @@
 		{ id: 'import', label: 'Import', icon: PackageOpen }
 	];
 
-	onMount(() => {
-		if (new URLSearchParams(window.location.search).get('tab') === 'import') {
-			activeTab = 'import';
+	function switchTab(id: Tab) {
+		const url = new URL(page.url);
+		if (id === 'import') url.searchParams.set('tab', 'import');
+		else url.searchParams.delete('tab');
+		if (url.href !== page.url.href) {
+			void goto(url, { replaceState: true, noScroll: true, keepFocus: true });
 		}
-	});
+	}
 </script>
 
 <svelte:head>
@@ -116,7 +122,7 @@
 			<Tabs
 				{tabs}
 				selected={activeTab}
-				onselect={(id) => (activeTab = id)}
+				onselect={switchTab}
 				label="Downloads"
 				idPrefix="downloads"
 				look="caps"

@@ -109,7 +109,7 @@
 					<h2 class="yr-story__ticket-title">{STORY_NAME} {year}</h2>
 					<p class="yr-story__label">DroppedNeedle</p>
 					{#if ticket.soFar}
-						<p class="yr-story__label">So far</p>
+						<p class="yr-story__label whitespace-nowrap">So far</p>
 					{/if}
 					{#if ticket.listens}
 						<p class="yr-story__label">With ListenBrainz</p>
@@ -135,7 +135,10 @@
 					{/each}
 				</div>
 			{/if}
-			<div class="yr-story__ticket-stats">
+			<div
+				class="yr-story__ticket-stats"
+				class:yr-story__ticket-stats--four={ticketCells.length === 4}
+			>
 				<ReceiptStrip flat cells={ticketCells} label="Your year in numbers" />
 			</div>
 			<div class="yr-story__ticket-foot" aria-hidden="true">
@@ -226,3 +229,18 @@
 		{/if}
 	{/if}
 </div>
+
+<style>
+	/* Four stats balance into a 2x2 grid instead of 3 + 1 orphan. */
+	.yr-story__ticket-stats--four :global(.dn-rstrip.is-flat .dn-rstrip__cells) {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+	.yr-story__ticket-stats--four
+		:global(.dn-rstrip.is-flat .dn-rstrip__cell:nth-child(3n + 1)::before) {
+		content: '';
+	}
+	.yr-story__ticket-stats--four
+		:global(.dn-rstrip.is-flat .dn-rstrip__cell:nth-child(odd)::before) {
+		content: none;
+	}
+</style>

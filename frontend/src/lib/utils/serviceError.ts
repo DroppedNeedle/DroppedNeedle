@@ -1,9 +1,16 @@
 import { ApiError, splitErrorRef, TransportError } from '$lib/api/errors';
+import { authStore } from '$lib/stores/authStore.svelte';
 
 /** How a page explains a failed read: one plain reason and what to do. */
 export interface ServiceErrorView {
 	kind:
-		'not_configured' | 'not_available' | 'provider_down' | 'rate_limited' | 'offline' | 'failed';
+		| 'not_configured'
+		| 'not_available'
+		| 'provider_down'
+		| 'rate_limited'
+		| 'disk_full'
+		| 'offline'
+		| 'failed';
 	title: string;
 	message: string;
 	/** Retrying right away can help (network blips, server errors). */
@@ -117,10 +124,27 @@ export function describeServiceError(error: unknown, what: string): ServiceError
 				canRetry: true
 			};
 		}
+		if (error.status === 507 || error.code === 'DISK_FULL') {
+			return {
+				kind: 'disk_full',
+				title: 'Server storage is full',
+				message:
+					serverMessage || `${what} couldn't finish because the server has run out of storage.`,
+				canRetry: false
+			};
+		}
 		if (
 			error.status === 409 &&
 			(error.code === 'NOT_CONFIGURED' || error.code === 'PROVIDER_NOT_CONFIGURED')
 		) {
+			if (!authStore.isAdmin) {
+				return {
+					kind: 'not_configured',
+					title: 'Not set up yet',
+					message: 'Ask an admin to connect this service.',
+					canRetry: false
+				};
+			}
 			return {
 				kind: 'not_configured',
 				title: 'Not set up yet',

@@ -160,7 +160,7 @@
 						</tr>
 					</thead>
 					<tbody>
-						{#each detail.tracks as track, i (track.id)}
+						{#each detail.tracks as track, i (`${track.id}-${i}`)}
 							<tr class="hover:bg-base-200/50">
 								<td class="text-muted">{i + 1}</td>
 								<td class="font-medium">{track.title}</td>

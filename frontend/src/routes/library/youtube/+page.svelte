@@ -236,29 +236,23 @@
 								<YouTubeIcon class="h-3 w-3" />
 							</div>
 						</div>
-						<div class="absolute top-2 right-2 flex items-start gap-1">
+						<div class="absolute top-2 right-2 z-30 flex items-start gap-1">
 							{#if link.video_id}
 								<div class="badge badge-sm badge-info">Full Video</div>
 							{/if}
 							{#if link.track_count > 0}
 								<div class="badge badge-sm badge-accent">{link.track_count} tracks</div>
 							{/if}
-						</div>
-						<div class="absolute top-1 right-1 z-30">
-							<div
-								class="opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 transition-opacity"
-							>
-								<ContextMenu
-									items={getCardMenuItems(link)}
-									position="end"
-									size="sm"
-									triggerVariant="neutral"
-								/>
-							</div>
+							<ContextMenu
+								items={getCardMenuItems(link)}
+								position="end"
+								size="xs"
+								triggerVariant="neutral"
+							/>
 						</div>
 
 						<div
-							class="absolute bottom-2 right-2 flex items-center gap-1.5 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 transition-opacity z-20"
+							class="absolute bottom-2 right-2 flex items-center gap-1.5 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity z-20"
 						>
 							<IconButton
 								variant="neutral"

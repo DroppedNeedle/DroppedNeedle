@@ -23,15 +23,22 @@
 
 {#if hasDegradation}
 	<div
-		class="fixed top-0 left-0 right-0 z-[115] flex items-center justify-center pointer-events-none"
+		class="shrink-0 border-b border-edge bg-base-200 px-4 py-2 text-sm sm:px-6 lg:px-8"
+		role="status"
 	>
-		<div
-			class="alert alert-warning shadow-lg mx-auto mt-2 max-w-xl pointer-events-auto text-sm gap-2 py-2"
-			role="status"
-		>
-			<TriangleAlert class="h-4 w-4 shrink-0" />
-			<span>{sourceLabel} {verb} unavailable, so some results may be missing</span>
-			<IconButton size="xs" icon={X} label="Dismiss" onclick={() => (dismissed = true)} />
+		<div class="mx-auto flex max-w-7xl items-center gap-2.5">
+			<TriangleAlert class="h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+			<span class="min-w-0 flex-1">
+				{sourceLabel}
+				{verb} unavailable, so some results may be missing
+			</span>
+			<IconButton
+				size="xs"
+				class="[@media(pointer:coarse)]:size-11"
+				icon={X}
+				label="Dismiss"
+				onclick={() => (dismissed = true)}
+			/>
 		</div>
 	</div>
 {/if}

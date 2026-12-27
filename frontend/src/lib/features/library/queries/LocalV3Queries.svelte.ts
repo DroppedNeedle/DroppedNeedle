@@ -23,6 +23,7 @@ export type AlbumCardV3 = Pick<
 	AlbumView,
 	| 'id'
 	| 'title'
+	| 'artist_id'
 	| 'artist_name'
 	| 'artist_mbid'
 	| 'release_group_mbid'
@@ -40,6 +41,7 @@ function toCard(album: AlbumView): AlbumCardV3 {
 	return {
 		id: album.id,
 		title: album.title,
+		artist_id: album.artist_id,
 		artist_name: album.artist_name,
 		artist_mbid: album.artist_mbid,
 		release_group_mbid: album.release_group_mbid,
