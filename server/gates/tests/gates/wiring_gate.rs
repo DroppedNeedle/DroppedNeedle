@@ -252,27 +252,27 @@ const LATE_ALLOWED: &[(&str, &str, &str)] = &[
         "a streamed audio body, there only for a stream answer",
     ),
     (
-        "kernel/src/db/backup.rs",
-        "progress",
-        "a caller's progress report for one backup",
-    ),
-    (
-        "kernel/src/db/backup.rs",
-        "progress",
-        "the same report, passed on to the staging step",
-    ),
-    (
-        "kernel/src/db/backup.rs",
+        "kernel/src/db/backup/io.rs",
         "progress",
         "the same report, passed on to the page copy",
     ),
     (
-        "kernel/src/db/writer.rs",
+        "kernel/src/db/backup/mod.rs",
+        "progress",
+        "a caller's progress report for one backup",
+    ),
+    (
+        "kernel/src/db/backup/mod.rs",
+        "progress",
+        "the same report, passed on to the staging step",
+    ),
+    (
+        "kernel/src/db/writer/scheduler.rs",
         "connection",
         "the write connection while no turn holds it, taken by each turn and closed at shutdown",
     ),
     (
-        "kernel/src/db/writer.rs",
+        "kernel/src/db/writer/scheduler.rs",
         "connection",
         "the connection a turn holds, put back when the turn drops",
     ),

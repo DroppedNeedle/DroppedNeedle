@@ -61,8 +61,6 @@ const RUST_MONOLITH_ALLOWLIST: &[&str] = &[
     "catalog/src/search/service.rs",
     "compat/src/subsonic/library.rs",
     "compat/src/subsonic/store.rs",
-    "kernel/src/db/backup.rs",
-    "kernel/src/db/writer.rs",
     "library/src/contrib/service.rs",
     "library/src/http/edition.rs",
     "library/src/identify/artist_links.rs",
@@ -94,12 +92,8 @@ const RUST_MONOLITH_ALLOWLIST: &[&str] = &[
     "plugins/src/process.rs",
     "providers/src/executor.rs",
     "providers/src/listenbrainz.rs",
-    "src/cards/validate.rs",
     "src/layouts/validate.rs",
-    "src/settings/handlers.rs",
     "tool/src/import/validate.rs",
-    "tool/src/main.rs",
-    "tool/src/tooling/upgrade.rs",
 ];
 
 /// Stage-1 path-only allowlist of existing frontend production files exceeding
