@@ -509,6 +509,31 @@ pub fn bundle_items(
     rows.collect()
 }
 
+/// Planned files for a batch of bundle ordinals in `job_id`, grouped by
+/// `bundle_ordinal` in ascending `ordinal` order.
+pub fn bundle_items_for_ordinals(
+    conn: &Connection,
+    job_id: &str,
+    ordinals: &[i64],
+) -> rusqlite::Result<HashMap<i64, Vec<PlannedItem>>> {
+    const CHUNK: usize = 500;
+    let mut out: HashMap<i64, Vec<PlannedItem>> = HashMap::new();
+    if ordinals.is_empty() {
+        return Ok(out);
+    }
+    let mut statement =
+        conn.prepare_cached(crate::management::sql::BUNDLE_ITEMS_FOR_ORDINALS.text())?;
+    for chunk in ordinals.chunks(CHUNK) {
+        let ordinals_json = serde_json::to_string(chunk)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        for row in statement.query_map(params![job_id, ordinals_json], map_item)? {
+            let item = row?;
+            out.entry(item.bundle_ordinal).or_default().push(item);
+        }
+    }
+    Ok(out)
+}
+
 /// Unfiltered album-bundle counts per review bucket for a preview job.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PreviewBucketCounts {
@@ -739,17 +764,27 @@ pub fn blocked_live_albums(conn: &Connection, job_id: &str) -> rusqlite::Result<
     rows.collect()
 }
 
-/// True when `album_id` is live, has an accepted match or unflagged custom
-/// edition, is not excluded, is not taken over, and has no non-deferred queue error.
-pub fn album_clean_confirmed(conn: &Connection, album_id: &str) -> rusqlite::Result<bool> {
-    conn.prepare_cached(sql::ALBUM_CLEAN_CONFIRMED.text())?
-        .query_row(params![album_id], |row| row.get(0))
-}
-
-/// True when `album_id` currently has an active `SOURCES_DEFERRED` automatic retry row.
-pub fn album_has_deferred_retry(conn: &Connection, album_id: &str) -> rusqlite::Result<bool> {
-    conn.prepare_cached(sql::ALBUM_HAS_DEFERRED_RETRY.text())?
-        .query_row(params![album_id], |row| row.get(0))
+/// Clean confirmed Direct Organize candidates among `album_ids`, mapping
+/// each surviving `album_id` to whether it has a `SOURCES_DEFERRED` retry row.
+pub fn albums_clean_confirmed(
+    conn: &Connection,
+    album_ids: &[String],
+) -> rusqlite::Result<HashMap<String, bool>> {
+    const CHUNK: usize = 500;
+    let mut out = HashMap::new();
+    if album_ids.is_empty() {
+        return Ok(out);
+    }
+    let mut stmt = conn.prepare_cached(sql::ALBUM_CLEAN_CONFIRMED_BATCH.text())?;
+    for chunk in album_ids.chunks(CHUNK) {
+        let ids_json = serde_json::to_string(chunk)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        for row in stmt.query_map(params![ids_json], sql::CleanConfirmedRow::read)? {
+            let row = row?;
+            out.insert(row.album_id, row.has_deferred_retry);
+        }
+    }
+    Ok(out)
 }
 
 /// Find the bundle ordinal of `album_id` inside preview `job_id`.
@@ -969,7 +1004,7 @@ pub fn writable_bundles(
     conn: &Connection,
     job_id: &str,
 ) -> rusqlite::Result<Vec<(i64, String, i64)>> {
-    let mut statement = conn.prepare(crate::management::sql::WRITABLE_BUNDLES.text())?;
+    let mut statement = conn.prepare_cached(crate::management::sql::WRITABLE_BUNDLES.text())?;
     let rows = statement.query_map(params![job_id], WritableBundle::read)?;
     rows.map(|row| row.map(|row| (row.bundle_ordinal, row.local_album_id, row.album_revision)))
         .collect()
@@ -1137,7 +1172,7 @@ pub fn set_mode(tx: &Transaction<'_>, job_id: &str, mode: &str) -> rusqlite::Res
 
 /// The album bundles a job planned.
 pub fn bundle_ordinals(conn: &Connection, job_id: &str) -> rusqlite::Result<Vec<i64>> {
-    let mut statement = conn.prepare(crate::management::sql::BUNDLE_ORDINALS.text())?;
+    let mut statement = conn.prepare_cached(crate::management::sql::BUNDLE_ORDINALS.text())?;
     let rows = statement.query_map(params![job_id], |row| row.get(0))?;
     rows.collect()
 }
@@ -1341,7 +1376,7 @@ pub fn live_undos(
     job_id: &str,
     now: f64,
 ) -> rusqlite::Result<Vec<(OperationState, ManagementPhase)>> {
-    let mut statement = conn.prepare(crate::management::sql::LIVE_UNDOS.text())?;
+    let mut statement = conn.prepare_cached(crate::management::sql::LIVE_UNDOS.text())?;
     let rows = statement.query_map(
         params![
             job_id,
@@ -1363,7 +1398,7 @@ pub fn undone_ordinals(
     conn: &Connection,
     job_id: &str,
 ) -> rusqlite::Result<std::collections::HashSet<i64>> {
-    let mut statement = conn.prepare(crate::management::sql::UNDONE_ORDINALS.text())?;
+    let mut statement = conn.prepare_cached(crate::management::sql::UNDONE_ORDINALS.text())?;
     let rows = statement.query_map(params![job_id, WorkState::Succeeded], |row| row.get(0))?;
     rows.collect()
 }
@@ -1372,7 +1407,7 @@ pub fn undone_ordinals(
 /// An album whose publish recovery finished after the job stopped (a
 /// crash, then a stop) counts too: its bundle committed.
 pub fn applied_bundles(conn: &Connection, job_id: &str) -> rusqlite::Result<Vec<(i64, String)>> {
-    let mut statement = conn.prepare(sql::APPLIED_BUNDLES.text())?;
+    let mut statement = conn.prepare_cached(sql::APPLIED_BUNDLES.text())?;
     let rows = statement.query_map(params![job_id, WorkState::Succeeded], AppliedBundle::read)?;
     rows.map(|row| row.map(|row| (row.ordinal, row.bundle_id)))
         .collect()
@@ -1460,7 +1495,7 @@ pub fn history(
         .cursor
         .clone()
         .map_or((None, None), |(at, id)| (Some(at), Some(id)));
-    let mut statement = conn.prepare(crate::management::sql::HISTORY.text())?;
+    let mut statement = conn.prepare_cached(crate::management::sql::HISTORY.text())?;
     let mut rows = statement.query(params![
         KIND,
         filter.origin,
@@ -1905,16 +1940,219 @@ pub fn edit_override_revisions(
     ordinal: i64,
 ) -> rusqlite::Result<std::collections::HashMap<String, (u64, u64)>> {
     let raw: Option<String> = conn
-        .query_row(
-            crate::management::sql::EDIT_OVERRIDE_REVISIONS.text(),
-            params![job_id, ordinal],
-            |row| row.get(0),
-        )
+        .prepare_cached(crate::management::sql::EDIT_OVERRIDE_REVISIONS.text())?
+        .query_row(params![job_id, ordinal], |row| row.get(0))
         .optional()?
         .flatten();
     Ok(raw
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default())
+}
+
+/// Per-bundle-ordinal map from track id to `(before_revision, after_revision)`
+/// recorded by tag-edit work items.
+pub(super) type BundleEditOverrideRevisions = HashMap<i64, HashMap<String, (u64, u64)>>;
+
+/// Batched override revision maps recorded by tag-edit work items for `job_id`
+/// across `ordinals`.
+pub(super) fn edit_override_revisions_for_ordinals(
+    conn: &Connection,
+    job_id: &str,
+    ordinals: &[i64],
+) -> rusqlite::Result<BundleEditOverrideRevisions> {
+    const CHUNK: usize = 500;
+    let mut out = HashMap::new();
+    if ordinals.is_empty() {
+        return Ok(out);
+    }
+    let mut stmt =
+        conn.prepare_cached(crate::management::sql::EDIT_OVERRIDE_REVISIONS_FOR_ORDINALS.text())?;
+    for chunk in ordinals.chunks(CHUNK) {
+        let ordinals_json = serde_json::to_string(chunk)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        for row in stmt.query_map(
+            params![job_id, ordinals_json],
+            sql::OrdinalOverrideRevisionsRow::read,
+        )? {
+            let row = row?;
+            if let Some(parsed) = row
+                .raw
+                .and_then(|raw| serde_json::from_str::<HashMap<String, (u64, u64)>>(&raw).ok())
+            {
+                out.insert(row.ordinal, parsed);
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone)]
+struct OverrideEntry {
+    id: String,
+    field_name: String,
+    mode: String,
+    value_json: String,
+    row_revision: i64,
+}
+
+/// Preloaded album- and track-level tag overrides for a batch of albums and
+/// tracks. Produces byte-identical [`super::planner::Overrides`] (fields and
+/// seal revision) to [`super::planner::overrides`] in O(1) per track.
+#[derive(Debug, Clone, Default)]
+pub struct OverridesBatch {
+    album_rows: HashMap<String, Vec<OverrideEntry>>,
+    track_rows: HashMap<String, Vec<OverrideEntry>>,
+}
+
+impl OverridesBatch {
+    /// Materialize [`super::planner::Overrides`] for `(album_id, track_id)`.
+    pub fn for_track(&self, album_id: &str, track_id: &str) -> super::planner::Overrides {
+        let mut fields = Vec::new();
+        let mut fingerprint = String::new();
+        for entry in self
+            .album_rows
+            .get(album_id)
+            .into_iter()
+            .flatten()
+            .chain(self.track_rows.get(track_id).into_iter().flatten())
+        {
+            fingerprint.push_str(&format!("{}:{};", entry.id, entry.row_revision));
+            if let Some(field) = super::profile::tag_field(&entry.field_name) {
+                fields.push((
+                    field,
+                    entry.mode.clone(),
+                    parse_override_values(&entry.value_json),
+                ));
+            }
+        }
+        super::planner::Overrides {
+            fields,
+            revision: if fingerprint.is_empty() {
+                0
+            } else {
+                super::profile::seal_revision(&fingerprint)
+            },
+        }
+    }
+
+    /// The seal revision of `(album_id, track_id)` without allocating decoded
+    /// tag fields.
+    pub fn revision_for(&self, album_id: &str, track_id: &str) -> u64 {
+        let mut fingerprint = String::new();
+        for entry in self
+            .album_rows
+            .get(album_id)
+            .into_iter()
+            .flatten()
+            .chain(self.track_rows.get(track_id).into_iter().flatten())
+        {
+            fingerprint.push_str(&format!("{}:{};", entry.id, entry.row_revision));
+        }
+        if fingerprint.is_empty() {
+            0
+        } else {
+            super::profile::seal_revision(&fingerprint)
+        }
+    }
+}
+
+fn parse_override_values(json: &str) -> Vec<String> {
+    match serde_json::from_str::<serde_json::Value>(json) {
+        Ok(serde_json::Value::Array(values)) => values
+            .into_iter()
+            .map(|value| match value {
+                serde_json::Value::String(text) => text,
+                other => other.to_string(),
+            })
+            .collect(),
+        Ok(serde_json::Value::Null) | Err(_) => Vec::new(),
+        Ok(serde_json::Value::String(text)) => vec![text],
+        Ok(other) => vec![other.to_string()],
+    }
+}
+
+/// Batch-load album-level and track-level tag overrides for `album_ids` and
+/// `track_ids` in 500-ID `json_each` chunks using `prepare_cached`.
+///
+/// Album rows are ordered by `(field_name, id)` and track rows by
+/// `(field_name, id)`, so concatenating album rows then track rows reproduces
+/// `OVERRIDES`'s `ORDER BY subject_kind ('album' < 'track'), field_name, id`.
+pub fn load_overrides_for_albums(
+    conn: &Connection,
+    album_ids: &[String],
+    track_ids: &[String],
+) -> rusqlite::Result<OverridesBatch> {
+    const CHUNK: usize = 500;
+    let mut batch = OverridesBatch::default();
+
+    let mut unique_albums: Vec<&str> = album_ids.iter().map(String::as_str).collect();
+    unique_albums.sort_unstable();
+    unique_albums.dedup();
+    if !unique_albums.is_empty() {
+        let mut stmt = conn.prepare_cached(sql::ALBUM_OVERRIDES_FOR_ALBUMS.text())?;
+        for chunk in unique_albums.chunks(CHUNK) {
+            let ids_json = serde_json::to_string(chunk)
+                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+            for row in stmt.query_map(
+                params![ids_json, Option::<&str>::None],
+                sql::AlbumOverrideBatchRow::read,
+            )? {
+                let row = row?;
+                batch
+                    .album_rows
+                    .entry(row.local_album_id)
+                    .or_default()
+                    .push(OverrideEntry {
+                        id: row.id,
+                        field_name: row.field_name,
+                        mode: row.mode.as_str().to_owned(),
+                        value_json: row.value_json,
+                        row_revision: row.row_revision,
+                    });
+            }
+        }
+    }
+
+    let mut unique_tracks: Vec<&str> = track_ids.iter().map(String::as_str).collect();
+    unique_tracks.sort_unstable();
+    unique_tracks.dedup();
+    if !unique_tracks.is_empty() {
+        let mut stmt = conn.prepare_cached(sql::TRACK_OVERRIDES_FOR_TRACKS.text())?;
+        for chunk in unique_tracks.chunks(CHUNK) {
+            let ids_json = serde_json::to_string(chunk)
+                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+            for row in stmt.query_map(params![ids_json], sql::TrackOverrideByIdRow::read)? {
+                let row = row?;
+                batch
+                    .track_rows
+                    .entry(row.local_track_id)
+                    .or_default()
+                    .push(OverrideEntry {
+                        id: row.id,
+                        field_name: row.field_name,
+                        mode: row.mode.as_str().to_owned(),
+                        value_json: row.value_json,
+                        row_revision: row.row_revision,
+                    });
+            }
+        }
+    }
+
+    Ok(batch)
+}
+
+/// Load [`super::planner::Overrides`] for every track in `track_ids` belonging
+/// to `album_id` in one batched snapshot, returning entries in `track_ids` order.
+pub fn load_overrides_for_album(
+    conn: &Connection,
+    album_id: &str,
+    track_ids: &[String],
+) -> rusqlite::Result<Vec<super::planner::Overrides>> {
+    let batch = load_overrides_for_albums(conn, &[album_id.to_owned()], track_ids)?;
+    Ok(track_ids
+        .iter()
+        .map(|track_id| batch.for_track(album_id, track_id))
+        .collect())
 }
 
 /// Put the kept values back the way they were before a tag edit for `album_id`,
@@ -2052,4 +2290,86 @@ pub fn lookup_track_at_path(
         |row| row.get(0),
     )
     .optional()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use droppedneedle_kernel::db::{Db, DbError, Lane};
+
+    #[test]
+    fn load_overrides_for_albums_matches_planner_overrides_byte_for_byte() {
+        let dir =
+            droppedneedle_kernel::test_support::ScratchDir::new("mgmt-overrides-parity").unwrap();
+        let path = dir.path().join("app.db");
+        droppedneedle_kernel::test_support::template::copy_to(&path).unwrap();
+        let db = Db::open_for_tests(&path).unwrap();
+
+        db.write_blocking(Lane::Foreground, "test.seed_overrides", |tx| {
+            tx.execute_batch(
+                "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+                   VALUES ('ar1', 'Artist', 'artist', 'person', 1, 1);
+                 INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+                   album_artist_id, grouping_source, created_at, updated_at)
+                   VALUES
+                     ('al1', 'r1', 'g1', 'Album 1', 'album 1', 'ar1', 'automatic', 1, 1),
+                     ('al2', 'r1', 'g2', 'Album 2', 'album 2', 'ar1', 'automatic', 1, 1);
+                 INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path,
+                   path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+                   album_title, album_title_folded, file_format, ingest_source, imported_at,
+                   membership_source, availability)
+                   VALUES
+                     ('t1', 'al1', 'r1', '/m/1.flac', '1.flac', 'h1', 10, 1, 'sr1', 'S1', 's1',
+                      'Album 1', 'album 1', 'flac', 'scan', 1, 'automatic', 'indexed'),
+                     ('t2', 'al1', 'r1', '/m/2.flac', '2.flac', 'h2', 10, 1, 'sr2', 'S2', 's2',
+                      'Album 1', 'album 1', 'flac', 'scan', 1, 'automatic', 'missing'),
+                     ('t3', 'al2', 'r1', '/m/3.flac', '3.flac', 'h3', 10, 1, 'sr3', 'S3', 's3',
+                      'Album 2', 'album 2', 'flac', 'scan', 1, 'automatic', 'indexed');
+                 INSERT INTO library_management_overrides
+                   (id, subject_kind, local_album_id, local_track_id, field_name, value_json,
+                    mode, reason, subject_revision, row_revision, created_at, updated_at)
+                   VALUES
+                     ('ov-a2', 'album', 'al1', NULL, 'genre', '[\"Shoegaze\",\"Dream Pop\"]',
+                      'replace', 'tag_editor', 1, 3, 10, 10),
+                     ('ov-a1', 'album', 'al1', NULL, 'year', '\"1994\"',
+                      'preserve', 'tag_editor', 1, 2, 10, 10),
+                     ('ov-t1', 'track', NULL, 't1', 'title', '\"Override Title\"',
+                      'replace', 'tag_editor', 1, 5, 10, 10),
+                     ('ov-t2', 'track', NULL, 't2', 'genre', '[]',
+                      'clear', 'tag_editor', 1, 7, 10, 10);",
+            )?;
+            Ok::<_, DbError>(())
+        })
+        .unwrap();
+
+        db.read_blocking("test.compare_overrides", |conn| {
+            let album_ids = vec!["al1".to_owned(), "al2".to_owned(), "al1".to_owned()];
+            let track_ids = vec![
+                "t1".to_owned(),
+                "t2".to_owned(),
+                "t3".to_owned(),
+                "t1".to_owned(),
+            ];
+            let batch = load_overrides_for_albums(conn, &album_ids, &track_ids)?;
+            for (album_id, track_id) in [("al1", "t1"), ("al1", "t2"), ("al2", "t3")] {
+                let single = super::super::planner::overrides(conn, album_id, track_id)?;
+                let batched = batch.for_track(album_id, track_id);
+                assert_eq!(
+                    batched.fields, single.fields,
+                    "{album_id}/{track_id} fields"
+                );
+                assert_eq!(
+                    batched.revision, single.revision,
+                    "{album_id}/{track_id} revision"
+                );
+                assert_eq!(
+                    batch.revision_for(album_id, track_id),
+                    single.revision,
+                    "{album_id}/{track_id} revision_for"
+                );
+            }
+            Ok::<_, DbError>(())
+        })
+        .unwrap();
+    }
 }

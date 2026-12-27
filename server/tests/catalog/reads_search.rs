@@ -3205,3 +3205,150 @@ async fn links_to_services_switched_off_send_nothing() {
     assert_eq!(body["link"], "unreadable", "{body}");
     assert!(wire.sent().is_empty(), "{:?}", wire.sent().len());
 }
+
+#[tokio::test]
+async fn search_json_each_parity_for_recordings_multi_word_albums_and_short_words() {
+    let wire = Arc::new(ScriptedWire::new());
+    let (app_db, _dir) = crate::common::migrated_file("reads-search-json-each-parity");
+    app_db
+        .connect()
+        .execute_batch(
+            "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+               VALUES ('ar1', 'Solar Drift', 'solar drift', 'person', 1, 1);
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+               album_artist_id, album_artist_name, album_artist_name_folded,
+               grouping_source, has_indexed_track, indexed_track_count, created_at, updated_at)
+               VALUES
+                 ('al1', 'r1', 'g1', 'Midnight Velvet', 'midnight velvet', 'ar1',
+                  'Solar Drift', 'solar drift', 'automatic', 1, 2, 1, 1),
+                 ('al2', 'r1', 'g2', 'Midnight Sun', 'midnight sun', 'ar1',
+                  'Solar Drift', 'solar drift', 'automatic', 1, 1, 2, 2);
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path,
+               path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+               album_title, album_title_folded, artist_name, artist_name_folded,
+               embedded_recording_mbid, file_format, ingest_source, imported_at, membership_source)
+               VALUES
+                 ('t1', 'al1', 'r1', '/m/1.flac', '1.flac', 'h1', 10, 1, 'sr1',
+                  'Echoes in to Night', 'echoes in to night', 'Midnight Velvet', 'midnight velvet',
+                  'Solar Drift', 'solar drift', NULL, 'flac', 'scan', 1, 'automatic'),
+                 ('t2', 'al1', 'r1', '/m/2.flac', '2.flac', 'h2', 10, 1, 'sr2',
+                  'Velvet Static', 'velvet static', 'Midnight Velvet', 'midnight velvet',
+                  'Solar Drift', 'solar drift', 'BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBB2', 'flac', 'scan', 2, 'automatic'),
+                 ('t3', 'al2', 'r1', '/m/3.flac', '3.flac', 'h3', 10, 1, 'sr3',
+                  'Echoes Only', 'echoes only', 'Midnight Sun', 'midnight sun',
+                  'Solar Drift', 'solar drift', NULL, 'flac', 'scan', 3, 'automatic');
+             INSERT INTO local_track_external_identities
+               (local_track_id, provider, recording_mbid, decision_source, selected_at)
+               VALUES ('t1', 'musicbrainz', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1', 'automatic', 1);",
+        )
+        .unwrap();
+
+    let (app, _held) = app_on(
+        app_db,
+        Arc::new(droppedneedle_catalog::test_support::UnconfiguredEnrichment),
+        Some(wire.clone()),
+    )
+    .await;
+
+    // 1. ALBUM_HITS multi-word AND across title + artist (library scope -> local SQL only).
+    let (status, _, bytes) = call(
+        app.clone(),
+        Method::GET,
+        &format!(
+            "/api/v3/search?{}&scope=library&buckets=albums",
+            urlencode_query("solar velvet")
+        ),
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let body = json(&bytes);
+    let album_ids: Vec<&str> = body["albums"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a["id"].as_str())
+        .collect();
+    assert_eq!(album_ids, vec!["al1"], "multi-word ALBUM_HITS: {body}");
+
+    // 2. SONG_HITS_WORDS with 0 short words, 1 short word ('in'), and 2 short words ('in' + 'to').
+    for (query, expected_ids) in [
+        ("echoes", vec!["t1", "t3"]),
+        ("echoes in", vec!["t1"]),
+        ("echoes in to", vec!["t1"]),
+    ] {
+        let (status, _, bytes) = call(
+            app.clone(),
+            Method::GET,
+            &format!(
+                "/api/v3/search?{}&scope=library&buckets=tracks",
+                urlencode_query(query)
+            ),
+            Some(TEST_TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let body = json(&bytes);
+        let mut track_ids: Vec<&str> = body["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["id"].as_str())
+            .collect();
+        track_ids.sort_unstable();
+        assert_eq!(track_ids, expected_ids, "query={query:?}: {body}");
+    }
+
+    // 3. SONG_HITS_BY_RECORDING joins both identity-matched t1 and embedded-MBID t2.
+    wire.answer(
+        &format!("{MUSICBRAINZ}/recording"),
+        200,
+        &[],
+        search_answer(
+            "recordings",
+            vec![
+                recording_hit(
+                    "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+                    "Echoes in to Night",
+                    "Solar Drift",
+                    100,
+                    &[("rel-1", "Midnight Velvet", "Official", "rg-1")],
+                ),
+                recording_hit(
+                    "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2",
+                    "Velvet Static",
+                    "Solar Drift",
+                    95,
+                    &[("rel-2", "Midnight Velvet", "Official", "rg-2")],
+                ),
+            ],
+        ),
+    );
+    let (status, _, bytes) = call(
+        app,
+        Method::GET,
+        &format!(
+            "/api/v3/search?{}&buckets=tracks",
+            urlencode_query("nonexistentlocaltitlexyz")
+        ),
+        Some(TEST_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let body = json(&bytes);
+    let mut joined_ids: Vec<&str> = body["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["id"].as_str())
+        .collect();
+    joined_ids.sort_unstable();
+    assert_eq!(
+        joined_ids,
+        vec!["t1", "t2"],
+        "SONG_HITS_BY_RECORDING must resolve both external-identity and embedded recording MBIDs: {body}"
+    );
+}

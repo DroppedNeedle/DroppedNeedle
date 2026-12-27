@@ -185,7 +185,7 @@ impl FollowStore {
         self.db
             .read("follows.list", move |conn| {
                 let rows = conn
-                    .prepare(sql::FOLLOWS.text())?
+                    .prepare_cached(sql::FOLLOWS.text())?
                     .query_map(params![user_id], follow_from_row)?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 Ok(rows)

@@ -87,22 +87,38 @@ droppedneedle_kernel::sql! {
                        analysed_at = excluded.analysed_at, \
                        tags_indexed_version = excluded.tags_indexed_version \
                        RETURNING rowid";
-    /// Drop every row of another analysis version than `?1`, once every
-    /// indexed track under the library folders `?2` (a JSON array of root
-    /// ids) has a row at `?1` (for any bytes): until then the old rows keep
-    /// answering. A removed folder's tracks, still indexed, do not count.
-    pub(super) DROP_OLD_VERSIONS = "DELETE FROM library_sound_analyses \
-                                    WHERE analysis_version <> ?1 AND NOT EXISTS \
-                                    (SELECT 1 FROM local_tracks t \
-                                    WHERE t.availability = 'indexed' \
-                                    AND t.root_id IN (SELECT value FROM json_each(?2)) \
-                                    AND NOT EXISTS \
-                                    (SELECT 1 FROM library_sound_analyses s \
-                                    WHERE s.local_track_id = t.id AND s.analysis_version = ?1))";
-    /// Drop materialized curated tags for versions other than `?1`. Called only
-    /// inside the same transaction when [`DROP_OLD_VERSIONS`] dropped > 0 rows.
-    pub(super) DROP_OLD_TAG_VERSIONS = "DELETE FROM library_track_sound_tags \
-                                        WHERE analysis_version <> ?1";
+    /// Whether any indexed track under the library folders `?2` (a JSON array
+    /// of root ids) lacks a sound analysis row at version `?1` (for any
+    /// bytes). Checked on `read_long` before draining older analysis versions.
+    /// A removed folder's tracks, still indexed, do not count.
+    pub(super) HAS_UNCOVERED_INDEXED = "SELECT EXISTS ( \
+                                        SELECT 1 FROM local_tracks t \
+                                        WHERE t.availability = 'indexed' \
+                                        AND t.root_id IN (SELECT value FROM json_each(?2)) \
+                                        AND NOT EXISTS ( \
+                                        SELECT 1 FROM library_sound_analyses s \
+                                        WHERE s.local_track_id = t.id AND s.analysis_version = ?1))";
+    /// Drop up to 500 sound analysis rows at exact old analysis version `?1`.
+    pub(super) DROP_OLD_ANALYSES_CHUNK = "DELETE FROM library_sound_analyses \
+                                          WHERE rowid IN ( \
+                                          SELECT rowid FROM library_sound_analyses \
+                                          WHERE analysis_version = ?1 LIMIT 500)";
+    /// Newest analysis version other than `?1` still present in
+    /// `library_track_sound_tags`, or `?1` when none remain. Two covering
+    /// seeks on `idx_library_track_sound_tags_lookup`.
+    pub(super) OLD_TAG_VERSION = "SELECT COALESCE(MAX(ver), ?1) FROM ( \
+                                  SELECT MAX(analysis_version) AS ver \
+                                  FROM library_track_sound_tags WHERE analysis_version < ?1 \
+                                  UNION ALL \
+                                  SELECT MAX(analysis_version) AS ver \
+                                  FROM library_track_sound_tags WHERE analysis_version > ?1)";
+    /// Drop up to 500 materialized curated sound tags at exact old analysis
+    /// version `?1` (`WITHOUT ROWID` safe).
+    pub(super) DROP_OLD_TAG_VERSIONS_CHUNK = "DELETE FROM library_track_sound_tags \
+                                              WHERE (local_track_id, analysis_version, tag_slug) IN ( \
+                                              SELECT local_track_id, analysis_version, tag_slug \
+                                              FROM library_track_sound_tags \
+                                              WHERE analysis_version = ?1 LIMIT 500)";
     /// Delete materialized curated tags for track `?1` at analysis version `?2`.
     pub(super) DELETE_TRACK_TAGS = "DELETE FROM library_track_sound_tags \
                                     WHERE local_track_id = ?1 AND analysis_version = ?2";

@@ -269,7 +269,7 @@ impl SyncStore {
         self.db
             .write(Lane::Foreground, "spotify_sync.wake_unlinked", move |tx| {
                 let woken: Vec<String> = tx
-                    .prepare(sql::WAKE_UNLINKED.text())?
+                    .prepare_cached(sql::WAKE_UNLINKED.text())?
                     .query_map(params![user_id, now], |row| row.get(0))?
                     .collect::<rusqlite::Result<_>>()?;
                 for playlist_id in &woken {
@@ -285,7 +285,7 @@ impl SyncStore {
         self.db
             .read("spotify_sync.due", move |conn| {
                 Ok(conn
-                    .prepare(sql::DUE.text())?
+                    .prepare_cached(sql::DUE.text())?
                     .query_map(params![now], |row| row.get(0))?
                     .collect::<rusqlite::Result<_>>()?)
             })
@@ -378,7 +378,7 @@ impl SyncStore {
         self.db
             .read("spotify_sync.synced_sources", move |conn| {
                 Ok(conn
-                    .prepare(sql::SYNCED_SOURCES.text())?
+                    .prepare_cached(sql::SYNCED_SOURCES.text())?
                     .query_map(params![user_id], |row| row.get(0))?
                     .collect::<rusqlite::Result<_>>()?)
             })

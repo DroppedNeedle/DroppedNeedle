@@ -292,39 +292,156 @@ impl Users {
     }
 
     /// Delete a user, refusing the last admin and users that library
-    /// history still names. Cascades to providers, tokens, codes, app
-    /// passwords, connections, Discover's per-user rows and discovery
-    /// batches via their foreign keys.
+    /// history still names. Immediately revokes all credentials and
+    /// tombstones the account in a tiny foreground transaction, drains large
+    /// child tables in bounded background chunks (preserving `request_history`
+    /// rows by nulling `user_id`/`reviewed_by_id`), then deletes `auth_users`
+    /// so smaller owned tables cascade cleanly.
     pub async fn delete(&self, id: &str) -> Result<UserDeletion, StoreError> {
-        let id = id.to_owned();
+        let lock_id = id.to_owned();
+        let lockout = self
+            .db
+            .lane()
+            .write(Lane::Foreground, "auth.users.delete.lockout", move |tx| {
+                if let Some(rejection) = check_deletable(tx, &lock_id)? {
+                    return Ok(rejection);
+                }
+                tx.prepare_cached(sql::REVOKE_LIVE_USER_SESSIONS.text())
+                    .map_err(op_error)?
+                    .execute(rusqlite::params![lock_id])
+                    .map_err(op_error)?;
+                tx.prepare_cached(sql::REVOKE_USER_API_KEYS.text())
+                    .map_err(op_error)?
+                    .execute(rusqlite::params![lock_id])
+                    .map_err(op_error)?;
+                tx.prepare_cached(sql::REVOKE_ALL_USER_APP_PASSWORDS.text())
+                    .map_err(op_error)?
+                    .execute(rusqlite::params![lock_id])
+                    .map_err(op_error)?;
+                tx.prepare_cached(sql::DELETE_USER_RECOVERY_CODE.text())
+                    .map_err(op_error)?
+                    .execute(rusqlite::params![lock_id])
+                    .map_err(op_error)?;
+                tx.prepare_cached(sql::DELETE_USER_PROVIDERS.text())
+                    .map_err(op_error)?
+                    .execute(rusqlite::params![lock_id])
+                    .map_err(op_error)?;
+                tx.prepare_cached(sql::LOCK_OUT_USER_FOR_DELETE.text())
+                    .map_err(op_error)?
+                    .execute(rusqlite::params![lock_id])
+                    .map_err(op_error)?;
+                Ok(UserDeletion::Deleted)
+            })
+            .await
+            .map_err(store_error)?;
+        if lockout != UserDeletion::Deleted {
+            return Ok(lockout);
+        }
+
+        const DRAIN_STEPS: [(&str, Statement, usize); 11] = [
+            (
+                "auth.users.delete.imported_listens",
+                sql::DRAIN_USER_IMPORTED_LISTENS_CHUNK,
+                500,
+            ),
+            (
+                "auth.users.delete.playback_events",
+                sql::DRAIN_USER_PLAYBACK_EVENTS_CHUNK,
+                500,
+            ),
+            (
+                "auth.users.delete.play_history",
+                sql::DRAIN_USER_PLAY_HISTORY_CHUNK,
+                250,
+            ),
+            (
+                "auth.users.delete.download_tasks",
+                sql::DRAIN_USER_DOWNLOAD_TASKS_CHUNK,
+                500,
+            ),
+            (
+                "auth.users.delete.favorites",
+                sql::DRAIN_USER_FAVORITES_CHUNK,
+                500,
+            ),
+            (
+                "auth.users.delete.play_marks",
+                sql::DRAIN_USER_PLAY_MARKS_CHUNK,
+                500,
+            ),
+            (
+                "auth.users.delete.known_release_groups",
+                sql::DRAIN_USER_KNOWN_RELEASE_GROUPS_CHUNK,
+                500,
+            ),
+            (
+                "auth.users.delete.discover_paths",
+                sql::DRAIN_USER_DISCOVER_CANDIDATE_PATHS_CHUNK,
+                500,
+            ),
+            (
+                "auth.users.delete.discover_candidates",
+                sql::DRAIN_USER_DISCOVER_CANDIDATES_CHUNK,
+                500,
+            ),
+            (
+                "auth.users.delete.request_history_user",
+                sql::NULL_REQUEST_HISTORY_USER_CHUNK,
+                500,
+            ),
+            (
+                "auth.users.delete.request_history_reviewer",
+                sql::NULL_REQUEST_HISTORY_REVIEWER_CHUNK,
+                500,
+            ),
+        ];
+        for (op, statement, limit) in DRAIN_STEPS {
+            self.drain_user_rows(op, statement, id, limit).await?;
+        }
+
+        let delete_id = id.to_owned();
         self.db
             .lane()
             .write(Lane::Foreground, "auth.users.delete", move |tx| {
-                let Some(current) = role_of(tx, &id)? else {
-                    return Ok(UserDeletion::NotFound);
-                };
-                if current.is_admin() && admin_count(tx)? <= 1 {
-                    return Ok(UserDeletion::LastAdmin);
+                if let Some(rejection) = check_deletable(tx, &delete_id)? {
+                    return Ok(rejection);
                 }
-                let mut holders = Vec::new();
-                for (statement, label) in RESTRICTING_HISTORY {
-                    let found: Option<i64> = tx
-                        .query_row(statement.text(), rusqlite::params![id], |row| row.get(0))
-                        .optional()
-                        .map_err(op_error)?;
-                    if found.is_some() {
-                        holders.push(label);
-                    }
-                }
-                if !holders.is_empty() {
-                    return Ok(UserDeletion::Referenced(holders));
-                }
-                tx.execute(sql::DELETE_USER.text(), rusqlite::params![id])
+                tx.prepare_cached(sql::DELETE_USER.text())
+                    .map_err(op_error)?
+                    .execute(rusqlite::params![delete_id])
                     .map_err(op_error)?;
                 Ok(UserDeletion::Deleted)
             })
             .await
             .map_err(store_error)
+    }
+
+    /// Execute one bounded chunked delete/update statement against `id` on the
+    /// background lane until fewer than `limit` rows are affected.
+    async fn drain_user_rows(
+        &self,
+        op: &'static str,
+        statement: Statement,
+        id: &str,
+        limit: usize,
+    ) -> Result<(), StoreError> {
+        loop {
+            let user_id = id.to_owned();
+            let affected = self
+                .db
+                .lane()
+                .write(Lane::Background, op, move |tx| {
+                    tx.prepare_cached(statement.text())
+                        .map_err(op_error)?
+                        .execute(rusqlite::params![user_id])
+                        .map_err(op_error)
+                })
+                .await
+                .map_err(store_error)?;
+            if affected < limit {
+                return Ok(());
+            }
+        }
     }
 
     /// One page of users (creation order, id tiebreak) plus the total count.
@@ -887,4 +1004,31 @@ fn admin_count(tx: &Transaction<'_>) -> Result<i64, WriteError> {
         |row| row.get(0),
     )
     .map_err(op_error)
+}
+
+/// Validate that account `id` exists, is not the last admin, and is not named
+/// by restricting library history. Returns `Some(rejection)` to refuse deletion.
+fn check_deletable(tx: &Transaction<'_>, id: &str) -> Result<Option<UserDeletion>, WriteError> {
+    let Some(current) = role_of(tx, id)? else {
+        return Ok(Some(UserDeletion::NotFound));
+    };
+    if current.is_admin() && admin_count(tx)? <= 1 {
+        return Ok(Some(UserDeletion::LastAdmin));
+    }
+    let mut holders = Vec::new();
+    for (statement, label) in RESTRICTING_HISTORY {
+        let found: Option<i64> = tx
+            .prepare_cached(statement.text())
+            .map_err(op_error)?
+            .query_row(rusqlite::params![id], |row| row.get(0))
+            .optional()
+            .map_err(op_error)?;
+        if found.is_some() {
+            holders.push(label);
+        }
+    }
+    if !holders.is_empty() {
+        return Ok(Some(UserDeletion::Referenced(holders)));
+    }
+    Ok(None)
 }

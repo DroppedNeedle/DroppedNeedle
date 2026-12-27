@@ -79,7 +79,7 @@ impl SqliteScanStore {
     /// Every folder currently held back by the mass-missing guard.
     pub fn list_held_scopes(&self) -> Result<Vec<HeldScopeRecord>, ScanStoreError> {
         self.read("scan_held_scopes", |conn| {
-            let mut stmt = conn.prepare(sql::LIST_HELD_SCOPES.text())?;
+            let mut stmt = conn.prepare_cached(sql::LIST_HELD_SCOPES.text())?;
             let rows = stmt
                 .query_map([], |row| {
                     let row = sql::HeldScopeRow::read(row)?;
@@ -105,7 +105,7 @@ impl SqliteScanStore {
         run_id: &str,
     ) -> Result<std::collections::BTreeSet<(String, String)>, ScanStoreError> {
         self.read_long(stop, "scan_confirmed_scopes", |conn| {
-            let mut stmt = conn.prepare(sql::CONFIRMED_SCOPES.text())?;
+            let mut stmt = conn.prepare_cached(sql::CONFIRMED_SCOPES.text())?;
             let rows = stmt
                 .query_map(params![run_id], |row| {
                     let row = sql::ConfirmedScopeRow::read(row)?;
@@ -145,7 +145,7 @@ impl SqliteScanStore {
         self.read_long(stop, "scan_current_runs", |conn| {
             let mut runs = current_runs(conn)?;
             let owing = conn
-                .prepare(sql::RUNS_OWING_END_PASSES.text())?
+                .prepare_cached(sql::RUNS_OWING_END_PASSES.text())?
                 .query_map([], map_run)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             runs.extend(owing);
@@ -165,7 +165,7 @@ impl SqliteScanStore {
             None => (None, None),
         };
         self.read("scan_history", |conn| {
-            let mut stmt = conn.prepare(crate::scan::sql::LIST_HISTORY.text())?;
+            let mut stmt = conn.prepare_cached(crate::scan::sql::LIST_HISTORY.text())?;
             let runs = stmt
                 .query_map(
                     params![
@@ -182,7 +182,8 @@ impl SqliteScanStore {
 
     pub fn latest_filesystem_terminal(&self) -> Result<Option<ScanRun>, ScanStoreError> {
         let rows = self.read("scan_latest_terminal", |conn| {
-            let mut stmt = conn.prepare(crate::scan::sql::LATEST_FILESYSTEM_TERMINAL.text())?;
+            let mut stmt =
+                conn.prepare_cached(crate::scan::sql::LATEST_FILESYSTEM_TERMINAL.text())?;
             let runs = stmt
                 .query_map([], map_run)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -287,7 +288,7 @@ impl SqliteScanStore {
 
     pub fn failures(&self, run_id: &str) -> Result<Vec<ScanFailureRecord>, ScanStoreError> {
         self.read("scan_failures", |conn| {
-            let mut stmt = conn.prepare(sql::RUN_FAILURES.text())?;
+            let mut stmt = conn.prepare_cached(sql::RUN_FAILURES.text())?;
             let rows = stmt
                 .query_map(params![run_id], map_failure)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -306,7 +307,7 @@ impl SqliteScanStore {
     ) -> Result<(Vec<ScanFailureRecord>, Option<i64>), ScanStoreError> {
         let limit = limit.max(1);
         let mut rows = self.read("scan_failures_page", |conn| {
-            let mut stmt = conn.prepare(sql::RUN_FAILURES_PAGE.text())?;
+            let mut stmt = conn.prepare_cached(sql::RUN_FAILURES_PAGE.text())?;
             let rows = stmt
                 .query_map(params![run_id, after, (limit + 1) as i64], |row| {
                     let row = sql::FailurePageRow::read(row)?;
@@ -362,7 +363,7 @@ impl SqliteScanStore {
     pub fn recover(&self, stop: &RunStop, now: f64) -> Result<Vec<ScanRun>, ScanStoreError> {
         self.write(stop, Lane::Background, "scan_recover", |tx| {
             settle_all(tx, sql::RUNS_PAUSING_OR_STOPPING, now)?;
-            let mut stmt = tx.prepare(crate::scan::sql::RECOVER.text())?;
+            let mut stmt = tx.prepare_cached(crate::scan::sql::RECOVER.text())?;
             let runs = stmt
                 .query_map([], map_run)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -405,7 +406,7 @@ impl SqliteScanStore {
         let owed: Vec<(String, String, f64, i64, Option<f64>)> =
             self.read_long(stop, "scan_end_owed", |conn| {
                 let rows = conn
-                    .prepare(sql::OWED_END_PASSES.text())?
+                    .prepare_cached(sql::OWED_END_PASSES.text())?
                     .query_map([], |row| {
                         let row = sql::OwedEndPass::read(row)?;
                         Ok((
@@ -972,7 +973,7 @@ impl SqliteScanStore {
             };
             let (moves, rows) = self.read_long(stop, "scan_cleanup_rows", |conn| {
                 let rowids = |statement: Statement| -> rusqlite::Result<Vec<i64>> {
-                    conn.prepare(statement.text())?
+                    conn.prepare_cached(statement.text())?
                         .query_map(params![target], |row| row.get(0))?
                         .collect()
                 };
@@ -994,7 +995,7 @@ impl SqliteScanStore {
         }
         let pruned: Vec<String> = self.read_long(stop, "scan_history_prune", |conn| {
             let ids = conn
-                .prepare(sql::PRUNED_RUNS.text())?
+                .prepare_cached(sql::PRUNED_RUNS.text())?
                 .query_map(params![HISTORY_KEPT as i64], |row| row.get(0))?
                 .collect::<rusqlite::Result<Vec<String>>>()?;
             Ok(ids)
@@ -1071,7 +1072,7 @@ pub(super) fn delete_rowids(
 
 /// The active and queued runs, the active one first.
 fn current_runs(conn: &Connection) -> Result<Vec<ScanRun>, ScanStoreError> {
-    let mut stmt = conn.prepare(crate::scan::sql::CURRENT_RUNS.text())?;
+    let mut stmt = conn.prepare_cached(crate::scan::sql::CURRENT_RUNS.text())?;
     let runs = stmt
         .query_map([], map_run)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1099,7 +1100,7 @@ fn run_with_scopes(
 fn prune_compat_orphans(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
     let bookmarks = conn.execute(crate::scan::sql::DROP_ORPHAN_BOOKMARKS.text(), [])?;
     let users: Vec<String> = conn
-        .prepare(crate::scan::sql::USERS_WITH_ORPHAN_QUEUE_ITEMS.text())?
+        .prepare_cached(crate::scan::sql::USERS_WITH_ORPHAN_QUEUE_ITEMS.text())?
         .query_map([], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     for user in &users {
@@ -1112,7 +1113,7 @@ fn prune_compat_orphans(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
             .optional()?
             .flatten();
         let items: Vec<(i64, String, bool)> = conn
-            .prepare(crate::scan::sql::QUEUE_ITEMS_OF_USER.text())?
+            .prepare_cached(crate::scan::sql::QUEUE_ITEMS_OF_USER.text())?
             .query_map(params![user], |row| {
                 let row = crate::scan::sql::QueueItem::read(row)?;
                 Ok((row.item_index, row.file_id, row.gone))
@@ -1181,7 +1182,7 @@ fn settle_all(
     now: f64,
 ) -> Result<Vec<ScanRun>, ScanStoreError> {
     let ids: Vec<String> = tx
-        .prepare(runs.text())?
+        .prepare_cached(runs.text())?
         .query_map([], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     ids.iter()
@@ -1261,7 +1262,7 @@ fn request_run_inner(
     run_id: &str,
     requested_at: f64,
 ) -> rusqlite::Result<ScanRequestResult> {
-    let mut stmt = conn.prepare(crate::scan::sql::OPEN_RUN_TO_JOIN.text())?;
+    let mut stmt = conn.prepare_cached(crate::scan::sql::OPEN_RUN_TO_JOIN.text())?;
     let current: Vec<ScanRun> = stmt
         .query_map([], map_run)?
         .collect::<rusqlite::Result<Vec<_>>>()?;

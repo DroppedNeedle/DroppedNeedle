@@ -321,7 +321,7 @@ pub(super) fn album_tracks(
     conn: &rusqlite::Connection,
 ) -> rusqlite::Result<Vec<(String, String, Vec<TrackFile>)>> {
     let mut albums: Vec<(String, String, Vec<TrackFile>)> = Vec::new();
-    let mut tracks = conn.prepare(crate::scan::sql::ALBUM_TRACKS.text())?;
+    let mut tracks = conn.prepare_cached(crate::scan::sql::ALBUM_TRACKS.text())?;
     let mut rows = tracks.query([])?;
     while let Some(row) = rows.next()? {
         let row = crate::scan::sql::AlbumTrackFile::read(row)?;
@@ -658,7 +658,7 @@ fn sweep_snapshot(conn: &rusqlite::Connection) -> rusqlite::Result<Snapshot> {
         albums: album_tracks(conn)?,
         ..Snapshot::default()
     };
-    let mut current = conn.prepare(crate::scan::sql::ALL_ARTWORK.text())?;
+    let mut current = conn.prepare_cached(crate::scan::sql::ALL_ARTWORK.text())?;
     let mut rows = current.query([])?;
     while let Some(row) = rows.next()? {
         let row = crate::scan::sql::ArtworkRow::read(row)?;
@@ -671,13 +671,13 @@ fn sweep_snapshot(conn: &rusqlite::Connection) -> rusqlite::Result<Snapshot> {
             },
         );
     }
-    let mut checks = conn.prepare(crate::scan::sql::ALL_ARTWORK_CHECKS.text())?;
+    let mut checks = conn.prepare_cached(crate::scan::sql::ALL_ARTWORK_CHECKS.text())?;
     let mut rows = checks.query([])?;
     while let Some(row) = rows.next()? {
         let row = crate::scan::sql::AlbumCheck::read(row)?;
         snapshot.checks.insert(row.local_album_id, row.signature);
     }
-    let mut checks = conn.prepare(crate::scan::sql::ALL_LYRICS_CHECKS.text())?;
+    let mut checks = conn.prepare_cached(crate::scan::sql::ALL_LYRICS_CHECKS.text())?;
     let mut rows = checks.query([])?;
     while let Some(row) = rows.next()? {
         let row = crate::scan::sql::AlbumCheck::read(row)?;

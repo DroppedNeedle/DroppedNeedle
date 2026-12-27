@@ -493,7 +493,7 @@ pub(crate) fn open_review(
 }
 
 fn album_tracks(tx: &Transaction<'_>, album_id: &str) -> rusqlite::Result<Vec<String>> {
-    tx.prepare(crate::corrections::sql::ALBUM_TRACKS.text())?
+    tx.prepare_cached(crate::corrections::sql::ALBUM_TRACKS.text())?
         .query_map(params![album_id], |row| row.get(0))?
         .collect()
 }

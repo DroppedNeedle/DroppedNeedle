@@ -777,7 +777,7 @@ fn exclude(
     now: f64,
 ) -> Result<(), OperationError> {
     let changed: Vec<String> = tx
-        .prepare(crate::reviews::sql::EXCLUDE_TRACK.text())?
+        .prepare_cached(crate::reviews::sql::EXCLUDE_TRACK.text())?
         .query_map(params![album_id, crate::clock::ms(now)], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     for track_id in &changed {

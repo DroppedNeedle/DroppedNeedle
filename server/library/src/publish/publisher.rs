@@ -761,7 +761,7 @@ pub(crate) fn copy_folder(
     disc: u32,
 ) -> rusqlite::Result<Option<(String, String)>> {
     let rows: Vec<(String, String, i64)> = conn
-        .prepare(crate::publish::sql::COPY_FOLDER.text())?
+        .prepare_cached(crate::publish::sql::COPY_FOLDER.text())?
         .query_map(rusqlite::params![album_id], |row| {
             let row = crate::publish::sql::CopyFolderRow::read(row)?;
             Ok((row.root_id, row.relative_path, row.disc_number))

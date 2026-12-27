@@ -27,7 +27,6 @@
 
 use std::time::Duration;
 
-use droppedneedle_kernel::db::statement::ListLen;
 use droppedneedle_kernel::db::{Db, DbError};
 use rusqlite::params;
 use rusqlite::types::Value;
@@ -734,27 +733,30 @@ impl SearchService {
         if wanted.is_empty() {
             return Ok((Vec::new(), None));
         }
-        let mut binds: Vec<Value> = [
+        let wanted_json = serde_json::to_string(&wanted).unwrap_or_else(|_| "[]".to_owned());
+        let (exact, prefix, contains) = (
             folded.to_owned(),
             like_prefix(folded),
             like_contains(folded),
-        ]
-        .into_iter()
-        .map(Value::Text)
-        .collect();
-        for _ in 0..3 {
-            binds.extend(wanted.iter().cloned().map(Value::Text));
-        }
-        binds.extend([Value::Integer(i64::from(MAX_LOCAL_JOIN)), Value::Integer(0)]);
-        let text = sql::song_hits_by_recording(ListLen::new(wanted.len()));
+        );
         let view = view.cloned();
         let (rows, all_yours) = self
             .db
             .read("search.track_copies", move |conn| {
                 let all_yours = places::check_everything(conn, view.as_ref())?;
                 let rows = conn
-                    .prepare(&text)?
-                    .query_map(rusqlite::params_from_iter(binds), sql::SongHit::read)?
+                    .prepare_cached(sql::SONG_HITS_BY_RECORDING.text())?
+                    .query_map(
+                        params![
+                            exact,
+                            prefix,
+                            contains,
+                            wanted_json,
+                            i64::from(MAX_LOCAL_JOIN),
+                            0i64
+                        ],
+                        sql::SongHit::read,
+                    )?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 Ok::<_, DbError>((rows, all_yours))
             })
@@ -785,7 +787,7 @@ impl SearchService {
             .read("search.artists", move |conn| {
                 let all_yours = places::check_everything(conn, view.as_ref())?;
                 let rows = conn
-                    .prepare(sql::ARTIST_HITS.text())?
+                    .prepare_cached(sql::ARTIST_HITS.text())?
                     .query_map(
                         params![contains, exact, prefix, limit, offset],
                         sql::ArtistHit::read,
@@ -831,26 +833,26 @@ impl SearchService {
         view: Option<&LibraryView>,
     ) -> Result<(Vec<SearchResultItem>, Option<bool>), DbError> {
         let words = album_words(folded);
-        let mut binds: Vec<Value> = words
-            .iter()
-            .flat_map(|word| [like_contains(word), like_contains(word)])
-            .map(Value::Text)
-            .collect();
-        binds.extend([
-            Value::Text(folded.to_owned()),
-            Value::Text(like_prefix(folded)),
-            Value::Integer(i64::from(limit)),
-            Value::Integer(i64::from(offset)),
-        ]);
-        let text = sql::album_hits(ListLen::new(words.len()));
+        let patterns: Vec<String> = words.iter().map(|word| like_contains(word)).collect();
+        let words_json = serde_json::to_string(&patterns).unwrap_or_else(|_| "[]".to_owned());
+        let (exact, prefix) = (folded.to_owned(), like_prefix(folded));
         let view = view.cloned();
         let (rows, all_yours) = self
             .db
             .read("search.albums", move |conn| {
                 let all_yours = places::check_everything(conn, view.as_ref())?;
                 let rows = conn
-                    .prepare(&text)?
-                    .query_map(rusqlite::params_from_iter(binds), sql::AlbumHit::read)?
+                    .prepare_cached(sql::ALBUM_HITS.text())?
+                    .query_map(
+                        params![
+                            words_json,
+                            exact,
+                            prefix,
+                            i64::from(limit),
+                            i64::from(offset)
+                        ],
+                        sql::AlbumHit::read,
+                    )?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 Ok::<_, DbError>((rows, all_yours))
             })
@@ -919,7 +921,7 @@ async fn song_hits_with_view(
         .read("search.tracks", move |conn| {
             let all_yours = places::check_everything(conn, view.as_ref())?;
             let rows = conn
-                .prepare(&text)?
+                .prepare_cached(&text)?
                 .query_map(rusqlite::params_from_iter(binds), sql::SongHit::read)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok::<_, DbError>((rows, all_yours))
@@ -991,8 +993,10 @@ pub(crate) fn song_query(folded: &str, limit: u32, offset: u32) -> (String, Vec<
     .collect();
     let text = match crate::local::sqlite::TextSearch::parse(folded) {
         Some(search) => {
-            binds.extend(search.binds().into_iter().map(Value::Text));
-            sql::song_hits_words(ListLen::new(search.short_words.len()))
+            let short_json =
+                serde_json::to_string(&search.short_words).unwrap_or_else(|_| "[]".to_owned());
+            binds.extend([Value::Text(search.fts), Value::Text(short_json)]);
+            sql::SONG_HITS_WORDS.text().to_owned()
         }
         None => {
             binds.extend([

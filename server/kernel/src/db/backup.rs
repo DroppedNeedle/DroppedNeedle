@@ -1217,7 +1217,7 @@ fn named_in(connection: &Connection) -> Result<Vec<String>, DbError> {
     if tables < 2 {
         return Ok(Vec::new());
     }
-    let mut stmt = connection.prepare(sql::UNDO_NAMED_IN_FOLDER.text())?;
+    let mut stmt = connection.prepare_cached(sql::UNDO_NAMED_IN_FOLDER.text())?;
     let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
     Ok(rows.collect::<Result<_, _>>()?)
 }

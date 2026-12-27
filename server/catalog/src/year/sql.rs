@@ -234,12 +234,13 @@ droppedneedle_kernel::sql! {
     pub(super) HISTORY_BEFORE = "SELECT EXISTS (SELECT 1 FROM library_play_history h \
          WHERE " + COUNTED + ") OR EXISTS (SELECT 1 FROM media_imported_listens l \
          WHERE l.user_id = ?1 AND l.listened_at < ?3)";
-    /// Whether one of the person `?1`'s imported listens before `?3` names
-    /// the artist id `?2` (lowercase, as the import keeps it), through the
-    /// index over person and artist.
-    pub(super) HEARD_BEFORE = "SELECT EXISTS (SELECT 1 FROM media_imported_listens \
+    /// Which lowercase artist MBIDs in JSON array `?1` appear in one of person
+    /// `?2`'s imported listens before `?3`, using `idx_media_imported_listens_user_artist`
+    /// with short-circuiting `EXISTS` per artist.
+    pub(super) HEARD_BEFORE_BATCH = "SELECT q.value AS artist_mbid FROM json_each(?1) q \
+         WHERE EXISTS (SELECT 1 FROM media_imported_listens \
          INDEXED BY idx_media_imported_listens_user_artist \
-         WHERE user_id = ?1 AND artist_mbid = ?2 AND listened_at < ?3)";
+         WHERE user_id = ?2 AND artist_mbid = q.value AND listened_at < ?3)";
 
     /// The genres of the counted plays, grouped by spelling so Rust can fold
     /// case, accents and punctuation while picking the most played display
@@ -262,22 +263,36 @@ droppedneedle_kernel::sql! {
         genre: String,
         plays: i64,
     }
-    /// Genre tags carried by one library track `?1`.
-    pub(super) TRACK_GENRES = "SELECT name FROM local_track_genres WHERE local_track_id = ?1";
-    /// Learned genres for one artist MBID `?1` (lowercase).
-    pub(super) ARTIST_GENRES = "SELECT genre FROM catalog_artist_genres WHERE artist_mbid = ?1";
+    /// Genre tags carried by library tracks in JSON array `?1`.
+    pub(super) TRACK_GENRES_BATCH = "SELECT g.local_track_id, g.name \
+         FROM json_each(?1) q \
+         CROSS JOIN local_track_genres g ON g.local_track_id = q.value";
+    pub(super) row TrackGenreRow for [TRACK_GENRES_BATCH] {
+        local_track_id: String,
+        name: String,
+    }
+    /// Learned genres for lowercase artist MBIDs in JSON array `?1`.
+    pub(super) ARTIST_GENRES_BATCH = "SELECT g.artist_mbid, g.genre \
+         FROM json_each(?1) q \
+         CROSS JOIN catalog_artist_genres g ON g.artist_mbid = q.value";
+    pub(super) row ArtistGenreRow for [ARTIST_GENRES_BATCH] {
+        artist_mbid: String,
+        genre: String,
+    }
 
-    /// One album's artist name and what its cover hangs on: art of its own
-    /// and its release group.
-    pub(super) ALBUM_DETAIL = "SELECT COALESCE(an.display_name, a.album_artist_name, '') \
-         AS artist_name, COALESCE(w.source IN ('folder', 'embedded'), 0) AS cover_available, \
-         ae.release_group_mbid AS release_group_mbid FROM local_albums a \
+    /// Artist name, cover status, and release group for albums in JSON array `?1`.
+    pub(super) ALBUM_DETAILS_BATCH = "SELECT a.id AS album_id, \
+         COALESCE(an.display_name, a.album_artist_name, '') AS artist_name, \
+         COALESCE(w.source IN ('folder', 'embedded'), 0) AS cover_available, \
+         ae.release_group_mbid AS release_group_mbid \
+         FROM json_each(?1) q \
+         CROSS JOIN local_albums a ON a.id = q.value \
          LEFT JOIN local_artists an ON an.id = a.album_artist_id \
          LEFT JOIN local_album_external_identities ae \
            ON ae.local_album_id = a.id AND " + (musicbrainz!("ae")) + " \
-         LEFT JOIN local_album_artwork w ON w.local_album_id = a.id \
-         WHERE a.id = ?1";
-    pub(crate) row AlbumDetail for [ALBUM_DETAIL] {
+         LEFT JOIN local_album_artwork w ON w.local_album_id = a.id";
+    pub(super) row AlbumDetailRow for [ALBUM_DETAILS_BATCH] {
+        album_id: String,
         artist_name: String,
         cover_available: bool,
         release_group_mbid: Option<String>,

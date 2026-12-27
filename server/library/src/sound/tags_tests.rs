@@ -275,23 +275,19 @@ fn backfill_and_carry_forward_keep_stat_revision_parity() {
         vec![("t2".into(), "electronic".into(), "sr2".into())]
     );
 
-    // 7. DROP_OLD_VERSIONS guard: while t2 lacks new_ver, dropped == 0 so old tags stay.
-    db.write_blocking(Lane::Foreground, "test.drop_incomplete", |tx| {
+    // 7. HAS_UNCOVERED_INDEXED guard: while t2 lacks new_ver, old rows and tags stay.
+    db.read_blocking("test.uncovered_incomplete", |conn| {
         let roots = "[\"r1\"]";
-        let dropped_incomplete = tx
-            .prepare_cached(sql::DROP_OLD_VERSIONS.text())?
-            .execute(params![new_ver, roots])?;
-        assert_eq!(dropped_incomplete, 0);
-        if dropped_incomplete > 0 {
-            tx.prepare_cached(sql::DROP_OLD_TAG_VERSIONS.text())?
-                .execute(params![new_ver])?;
-        }
+        let uncovered: bool = conn
+            .prepare_cached(sql::HAS_UNCOVERED_INDEXED.text())?
+            .query_row(params![new_ver, roots], |row| row.get(0))?;
+        assert!(uncovered);
         Ok::<_, DbError>(())
     })
     .unwrap();
     assert_eq!(tag_rows(old_ver).len(), 1);
 
-    // Once t2 is covered at new_ver, DROP_OLD_VERSIONS drops old rows and old tags go too.
+    // Once t2 is covered at new_ver, HAS_UNCOVERED_INDEXED is false and chunked drains clear old rows & tags.
     db.write_blocking(Lane::Foreground, "test.drop_complete", |tx| {
         let roots = "[\"r1\"]";
         tx.execute(
@@ -302,12 +298,20 @@ fn backfill_and_carry_forward_keep_stat_revision_parity() {
             params![new_ver, vec_bytes, t2_tags],
         )?;
         assert_eq!(backfill_batch(tx, new_ver, 500)?, 1);
-        let dropped_complete = tx
-            .prepare_cached(sql::DROP_OLD_VERSIONS.text())?
-            .execute(params![new_ver, roots])?;
-        assert!(dropped_complete > 0);
-        tx.prepare_cached(sql::DROP_OLD_TAG_VERSIONS.text())?
-            .execute(params![new_ver])?;
+        let uncovered: bool = tx
+            .prepare_cached(sql::HAS_UNCOVERED_INDEXED.text())?
+            .query_row(params![new_ver, roots], |row| row.get(0))?;
+        assert!(!uncovered);
+        let dropped_analyses = tx
+            .prepare_cached(sql::DROP_OLD_ANALYSES_CHUNK.text())?
+            .execute(params![old_ver])?;
+        assert!(dropped_analyses > 0);
+        let old_tag_ver: i64 = tx
+            .prepare_cached(sql::OLD_TAG_VERSION.text())?
+            .query_row(params![new_ver], |row| row.get(0))?;
+        assert_eq!(old_tag_ver, old_ver);
+        tx.prepare_cached(sql::DROP_OLD_TAG_VERSIONS_CHUNK.text())?
+            .execute(params![old_tag_ver])?;
         Ok::<_, DbError>(())
     })
     .unwrap();

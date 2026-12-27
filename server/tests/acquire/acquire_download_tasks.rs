@@ -3947,3 +3947,129 @@ async fn clear_history_and_purge_album_recheck_state_races_by_pk() {
         "resumed task keeps its preserved files"
     );
 }
+
+#[tokio::test]
+async fn clear_history_chunks_over_500_settled_rows_and_idle_retention_skips_writer_lane() {
+    use droppedneedle_acquire::flows::retention::prune_operational_history;
+
+    let db = AcquireDb::scratch().unwrap();
+    db.add_user("u-ada", "Ada", "user").await.unwrap();
+    let journal = Arc::new(Journal::new(db.clone(), quiet_ticks()));
+    let now = now_f64();
+    let now_ms = (now * 1000.0).round() as i64;
+
+    // 1. Idle acquire retention sweep with 0 candidates must not touch the writer lane.
+    let commits_idle = *db.db().commits().borrow();
+    let ret = prune_operational_history(&db, now as i64).await.unwrap();
+    assert_eq!(ret.orphaned_download_attempts, 0);
+    assert_eq!(ret.new_release_feed, 0);
+    assert_eq!(ret.drop_import_jobs, 0);
+    assert_eq!(
+        *db.db().commits().borrow(),
+        commits_idle,
+        "idle acquire retention must advance Db::commits() by 0"
+    );
+
+    // 2. Seed 1,150 settled tasks + 1 held task + 1 retryable failure.
+    const SETTLED: usize = 1_150;
+    db.write("test.seed_clear_1150", move |tx| {
+        let mut ins = tx.prepare(
+            "INSERT INTO download_tasks
+               (id, user_id, download_type, release_group_mbid, artist_name, album_title,
+                status, retry_count, created_at, updated_at, completed_at)
+             VALUES (?1, 'u-ada', 'album', ?2, 'Artist', 'Album', ?3, ?4, ?5, ?5, ?5)",
+        )?;
+        for i in 0..SETTLED {
+            let status = match i % 3 {
+                0 => "completed",
+                1 => "cancelled",
+                _ => "failed",
+            };
+            let retries = if status == "failed" { 99 } else { 0 };
+            ins.execute(rusqlite::params![
+                format!("t-settled-{i:04}"),
+                format!("rg-s-{i:04}"),
+                status,
+                retries,
+                now_ms - 10_000,
+            ])?;
+        }
+        ins.execute(rusqlite::params![
+            "t-held",
+            "rg-held",
+            "completed",
+            0,
+            now_ms - 5_000
+        ])?;
+        ins.execute(rusqlite::params![
+            "t-retry",
+            "rg-retry",
+            "failed",
+            0,
+            now_ms - 5_000
+        ])?;
+        tx.execute_batch(&format!(
+            "INSERT INTO acquire_held_entries (id, user_id, origin, group_key, release_group_mbid,
+               state, created_at, expires_at)
+               VALUES (77, 'u-ada', 'download', 'album:rg-held', 'rg-held', 'held', {now_ms}, {exp});
+             INSERT INTO acquire_held_files (entry_id, root, path, original_name, source, reason,
+               state, created_at, source_task_id)
+               VALUES (77, 'held', '01.flac', '01.flac', 'soulseek', 'weak_match', 'held', {now_ms}, 't-held');",
+            exp = now_ms + 60_000,
+        ))?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    let commits_before = *db.db().commits().borrow();
+    let (status, body) = send(&journal, post("/api/v3/downloads/clear", USER)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["cleared"], SETTLED as i64, "{body}");
+    let commits_used = *db.db().commits().borrow() - commits_before;
+    assert!(
+        commits_used >= 3,
+        "clearing 1,150 settled rows must span >= 3 bounded 500-row chunks, got {commits_used}"
+    );
+
+    let (total_rows, hidden_rows, held_cleared, retry_cleared): (
+        i64,
+        i64,
+        Option<i64>,
+        Option<i64>,
+    ) = db
+        .db()
+        .read("test.verify_clear_1150", |conn| {
+            Ok::<_, droppedneedle_kernel::db::DbError>((
+                conn.query_row("SELECT COUNT(*) FROM download_tasks", [], |r| r.get(0))?,
+                conn.query_row(
+                    "SELECT COUNT(*) FROM download_tasks WHERE cleared_at IS NOT NULL",
+                    [],
+                    |r| r.get(0),
+                )?,
+                conn.query_row(
+                    "SELECT cleared_at FROM download_tasks WHERE id = 't-held'",
+                    [],
+                    |r| r.get(0),
+                )?,
+                conn.query_row(
+                    "SELECT cleared_at FROM download_tasks WHERE id = 't-retry'",
+                    [],
+                    |r| r.get(0),
+                )?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        total_rows,
+        (SETTLED + 2) as i64,
+        "clear must never delete download_tasks rows"
+    );
+    assert_eq!(hidden_rows, SETTLED as i64);
+    assert!(held_cleared.is_none(), "held task must remain unhidden");
+    assert!(
+        retry_cleared.is_none(),
+        "retryable task must remain unhidden"
+    );
+}

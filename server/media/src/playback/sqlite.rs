@@ -200,15 +200,27 @@ impl PlaybackStore {
         }
     }
 
-    /// Remove every playback event of `user_id` in one write; the count
-    /// removed.
+    /// Remove every playback event of `user_id` in bounded 500-row background
+    /// chunks; returns the total count removed.
     pub async fn forget_events(&self, user_id: &str) -> Result<usize, DbError> {
-        let user_id = user_id.to_owned();
-        self.db
-            .write(Lane::Foreground, "playback-events-forget", move |tx| {
-                Ok::<_, DbError>(tx.execute(sql::FORGET_EVENTS.text(), [user_id])?)
-            })
-            .await
+        const CHUNK_LIMIT: usize = 500;
+        let mut total = 0usize;
+        loop {
+            let user_id = user_id.to_owned();
+            let deleted = self
+                .db
+                .write(Lane::Background, "playback-events-forget", move |tx| {
+                    Ok::<_, DbError>(
+                        tx.prepare_cached(sql::FORGET_EVENTS_CHUNK.text())?
+                            .execute([user_id])?,
+                    )
+                })
+                .await?;
+            total += deleted;
+            if deleted < CHUNK_LIMIT {
+                return Ok(total);
+            }
+        }
     }
 
     /// One stored play by id; `None` when it is gone.

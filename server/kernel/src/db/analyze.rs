@@ -315,7 +315,7 @@ impl AnalyzeService {
         let rows = self
             .db
             .read("db.analyze.units", |connection| {
-                let mut statement = connection.prepare(sql::ANALYZE_UNITS.text())?;
+                let mut statement = connection.prepare_cached(sql::ANALYZE_UNITS.text())?;
                 let rows = statement
                     .query_map([], sql::AnalyzeUnit::read)?
                     .collect::<Result<Vec<_>, _>>()?;

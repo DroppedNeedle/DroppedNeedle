@@ -141,7 +141,7 @@ impl LocalArtwork {
                     return Ok::<_, DbError>(None);
                 };
                 let rows = conn
-                    .prepare(sql::ART_OF_ALBUM.text())?
+                    .prepare_cached(sql::ART_OF_ALBUM.text())?
                     .query_map(params![&id], sql::ArtColumns::read)?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 Ok(Some((release_group_mbid, rows)))
@@ -164,7 +164,7 @@ impl LocalArtwork {
             .db
             .read("album cover identities", move |conn| {
                 let row = conn
-                    .prepare(sql::ALBUM_COVER_IDENTITIES.text())?
+                    .prepare_cached(sql::ALBUM_COVER_IDENTITIES.text())?
                     .query_row(params![id], sql::AlbumCoverIdentityRow::read)
                     .optional()?;
                 Ok::<_, DbError>(row)
@@ -232,7 +232,7 @@ impl LocalArtwork {
             .db
             .read(name, move |conn| {
                 let rows = conn
-                    .prepare(statement.text())?
+                    .prepare_cached(statement.text())?
                     .query_map(params![value], sql::ArtColumns::read)?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 Ok::<_, DbError>(rows)

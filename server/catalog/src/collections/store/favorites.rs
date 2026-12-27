@@ -64,7 +64,7 @@ impl FavoriteStore {
         self.db
             .read("favorites.list", move |conn| {
                 let rows = conn
-                    .prepare(sql::FAVORITES.text())?
+                    .prepare_cached(sql::FAVORITES.text())?
                     .query_map(params![user_id, kind], |row| {
                         let row = sql::FavoriteColumns::read(row)?;
                         Ok(FavoriteRow {
@@ -131,8 +131,8 @@ impl FavoriteStore {
         self.db
             .write("favorites.apply", move |tx| {
                 if add {
-                    let mut favorite = tx.prepare(sql::ADD_FAVORITE.text())?;
-                    let mut named = tx.prepare(sql::NAME_FAVORITE.text())?;
+                    let mut favorite = tx.prepare_cached(sql::ADD_FAVORITE.text())?;
+                    let mut named = tx.prepare_cached(sql::NAME_FAVORITE.text())?;
                     for (kind, id, name) in &targets {
                         favorite.execute(params![user_id, kind, id, now])?;
                         if let Some(name) = name {
@@ -142,8 +142,8 @@ impl FavoriteStore {
                 } else {
                     // Names go first: the cascade needs foreign keys on,
                     // and this keeps the rows clean either way.
-                    let mut unnamed = tx.prepare(sql::UNNAME_FAVORITE.text())?;
-                    let mut stmt = tx.prepare(sql::REMOVE_FAVORITE.text())?;
+                    let mut unnamed = tx.prepare_cached(sql::UNNAME_FAVORITE.text())?;
+                    let mut stmt = tx.prepare_cached(sql::REMOVE_FAVORITE.text())?;
                     for (kind, id, _) in &targets {
                         unnamed.execute(params![user_id, kind, id])?;
                         stmt.execute(params![user_id, kind, id])?;

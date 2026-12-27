@@ -333,6 +333,16 @@ droppedneedle_kernel::sql! {
          disc_number, file_format, bit_rate, sample_rate, bit_depth FROM local_tracks \
          WHERE local_album_id = ?1 AND availability = 'indexed' \
          ORDER BY disc_number, track_number, relative_path";
+    /// Batched indexed tracks for album ids in JSON array `?1` (grouped and
+    /// sorted in Rust by `(disc_number, track_number, relative_path)` so
+    /// SQLite uses zero temp B-tree).
+    pub(super) TRACKS_FOR_ALBUMS = "SELECT t.local_album_id, t.id, t.root_id, t.relative_path, \
+         t.title, t.artist_name, t.album_title, t.track_number, t.disc_number, \
+         t.file_format, t.bit_rate, t.sample_rate, t.bit_depth \
+         FROM json_each(?1) a \
+         CROSS JOIN local_tracks t INDEXED BY idx_local_tracks_album_order \
+           ON t.local_album_id = a.value \
+         WHERE +t.availability = 'indexed'";
     pub(super) INSERT_JOB = "INSERT INTO library_management_job_snapshots (job_id, mode, origin, phase, \
          selection_json, profile_revision, settings_revision, naming_revision, policy_revision, \
          catalog_revision, profile_snapshot_json, preview_created_at, preview_expires_at, \
@@ -497,6 +507,13 @@ droppedneedle_kernel::sql! {
          ) FROM library_management_job_snapshots js WHERE js.job_id = ?1";
     pub(super) EDIT_OVERRIDE_REVISIONS = "SELECT json_extract(result_json, '$.override_revisions') FROM library_operation_work \
              WHERE job_id = ?1 AND ordinal = ?2";
+    /// Batched tag-edit override revision maps for job `?1` and bundle ordinals
+    /// in JSON array `?2`.
+    pub(super) EDIT_OVERRIDE_REVISIONS_FOR_ORDINALS = "SELECT w.ordinal, \
+         json_extract(w.result_json, '$.override_revisions') AS raw \
+         FROM json_each(?2) o \
+         CROSS JOIN library_operation_work w ON w.job_id = ?1 AND w.ordinal = o.value \
+         WHERE json_valid(w.result_json)";
     pub(super) TRACK_TO_EDIT = "SELECT t.id AS track_id, t.local_album_id AS album_id, t.root_id, t.relative_path, \
                  t.row_revision AS track_revision, a.row_revision AS album_revision FROM local_tracks t JOIN local_albums a ON a.id = t.local_album_id \
                  WHERE t.id = ?1 AND t.availability = 'indexed'";
@@ -504,8 +521,12 @@ droppedneedle_kernel::sql! {
                  FROM library_management_overrides \
                  WHERE (subject_kind = 'album' AND local_album_id = ?1) \
                  OR (subject_kind = 'track' AND local_track_id = ?2)";
-    pub(super) STATE_REVISIONS = "SELECT s.local_track_id, s.row_revision FROM library_track_management_state s \
-         JOIN local_tracks t ON t.id = s.local_track_id WHERE t.local_album_id = ?1";
+    /// Batched management state revisions for all tracks of album ids in JSON array `?1`.
+    pub(super) STATE_REVISIONS_FOR_ALBUMS = "SELECT t.local_album_id, s.local_track_id, s.row_revision \
+         FROM json_each(?1) a \
+         CROSS JOIN local_tracks t INDEXED BY idx_local_tracks_album_order \
+           ON t.local_album_id = a.value \
+         JOIN library_track_management_state s ON s.local_track_id = t.id";
     pub(super) CHANGED_OUTSIDE = "SELECT row_revision FROM library_track_management_state \
                  WHERE local_track_id = ?1";
     pub(super) ACCEPT_WRITTEN_HASH = "UPDATE library_track_management_state SET written_sha256 = ?2, \
@@ -653,6 +674,13 @@ droppedneedle_kernel::sql! {
     pub(super) BUNDLE_ITEMS = "SELECT " + ITEM_COLUMNS + " FROM library_management_plan_items i \
          LEFT JOIN local_albums a ON a.id = i.local_album_id \
          WHERE i.job_id = ?1 AND i.bundle_ordinal = ?2 ORDER BY i.ordinal";
+    /// Batched plan items for job `?1` across bundle ordinals in JSON array `?2`.
+    pub(super) BUNDLE_ITEMS_FOR_ORDINALS = "SELECT " + ITEM_COLUMNS + " \
+         FROM json_each(?2) o \
+         CROSS JOIN library_management_plan_items i \
+           ON i.job_id = ?1 AND i.bundle_ordinal = o.value \
+         LEFT JOIN local_albums a ON a.id = i.local_album_id \
+         ORDER BY i.bundle_ordinal, i.ordinal";
     pub(super) HISTORY = "SELECT " + SNAPSHOT_COLUMNS + " FROM library_management_job_snapshots s \
          JOIN library_operation_jobs j ON j.id = s.job_id WHERE j.kind = ?1 \
          AND (?2 IS NULL OR s.origin = ?2) AND (?3 IS NULL OR s.target_root_id = ?3 \
@@ -1182,25 +1210,24 @@ droppedneedle_kernel::sql! {
           AND p.local_album_id IS NOT NULL \
           AND " + (owned_album!("a")) + " \
         ORDER BY p.bundle_ordinal";
-    /// Whether album `?1` is a clean confirmed candidate for Direct Organize:
-    /// live, accepted MusicBrainz release or unflagged custom edition, not
-    /// excluded, not taken over, and without a non-deferred automatic queue error.
-    pub(super) ALBUM_CLEAN_CONFIRMED = "SELECT EXISTS ( \
-        SELECT 1 FROM local_albums a \
+    /// Batched Direct Organize eligibility for album ids in JSON array `?1`:
+    /// returns every clean confirmed album together with whether it has a
+    /// scheduled `SOURCES_DEFERRED` retry row.
+    pub(super) ALBUM_CLEAN_CONFIRMED_BATCH = "SELECT a.id AS album_id, \
+        EXISTS ( \
+            SELECT 1 FROM library_management_automatic_queue q \
+            WHERE q.local_album_id = a.id AND q.last_reason_code = 'SOURCES_DEFERRED' \
+        ) AS has_deferred_retry \
+        FROM json_each(?1) req \
+        CROSS JOIN local_albums a ON a.id = req.value \
         LEFT JOIN local_album_external_identities e ON e.local_album_id = a.id AND e.provider = 'musicbrainz' \
         LEFT JOIN library_custom_edition_active c ON c.local_album_id = a.id \
-        WHERE a.id = ?1 AND " + (owned_album!("a")) + " \
+        WHERE " + (owned_album!("a")) + " \
           AND ((e.local_album_id IS NOT NULL AND " + (accepted!("e")) + ") \
                OR (c.manifest_id IS NOT NULL AND NOT " + (match_flagged!("a.id")) + ")) \
           AND NOT EXISTS (SELECT 1 FROM library_management_exclusions ex WHERE ex.local_album_id = a.id) \
           AND NOT EXISTS (SELECT 1 FROM library_album_takeovers tk WHERE tk.local_album_id = a.id AND tk.handed_back_at IS NULL) \
-          AND NOT EXISTS (SELECT 1 FROM library_management_automatic_queue q WHERE q.local_album_id = a.id AND q.last_reason_code IS NOT NULL AND q.last_reason_code <> 'SOURCES_DEFERRED') \
-    )";
-    /// Whether album `?1` currently has a scheduled `SOURCES_DEFERRED` retry row.
-    pub(super) ALBUM_HAS_DEFERRED_RETRY = "SELECT EXISTS ( \
-        SELECT 1 FROM library_management_automatic_queue q \
-        WHERE q.local_album_id = ?1 AND q.last_reason_code = 'SOURCES_DEFERRED' \
-    )";
+          AND NOT EXISTS (SELECT 1 FROM library_management_automatic_queue q WHERE q.local_album_id = a.id AND q.last_reason_code IS NOT NULL AND q.last_reason_code <> 'SOURCES_DEFERRED')";
     /// Find the bundle ordinal for album `?2` inside preview `?1`.
     pub(super) FIND_ALBUM_BUNDLE = "SELECT MIN(bundle_ordinal) FROM library_management_plan_items \
         WHERE job_id = ?1 AND local_album_id = ?2";
@@ -1357,6 +1384,13 @@ droppedneedle_kernel::sql! {
           ON o.local_album_id = a.value AND o.subject_kind = 'album' \
         WHERE (?2 IS NULL OR o.field_name = ?2) \
         ORDER BY o.local_album_id, o.field_name, o.id";
+    /// Batched track-level overrides for explicit track ids in JSON array `?1`
+    /// (includes non-indexed/moved tracks needed by undo and baseline restore).
+    pub(super) TRACK_OVERRIDES_FOR_TRACKS = "SELECT o.local_track_id, o.id, o.field_name, o.mode, o.value_json, o.row_revision \
+        FROM json_each(?1) t \
+        CROSS JOIN library_management_overrides o \
+          ON o.local_track_id = t.value AND o.subject_kind = 'track' \
+        ORDER BY o.local_track_id, o.field_name, o.id";
     /// Batched track-level overrides for album ids in JSON array `?1` (optionally filtered to field `?2`).
     pub(super) ALBUM_TRACK_OVERRIDES_FOR_ALBUMS = "SELECT t.local_album_id, o.local_track_id, o.id, o.field_name, o.mode, o.value_json, o.row_revision \
         FROM json_each(?1) a \
@@ -1589,7 +1623,8 @@ droppedneedle_kernel::sql! {
         row_revision: i64,
         value_json: String,
     }
-    pub(super) row StateRevision for [STATE_REVISIONS] {
+    pub(super) row StateRevision for [STATE_REVISIONS_FOR_ALBUMS] {
+        local_album_id: String,
         local_track_id: String,
         row_revision: i64,
     }
@@ -1642,6 +1677,7 @@ droppedneedle_kernel::sql! {
         ITEMS_PAGE,
         FAILED_ITEMS_PAGE,
         BUNDLE_ITEMS,
+        BUNDLE_ITEMS_FOR_ORDINALS,
         OTHER_WRITABLE_BUNDLE_ITEMS,
         APPLIED_BUNDLE_ITEMS,
     ] {
@@ -1880,6 +1916,37 @@ droppedneedle_kernel::sql! {
         file_format: String,
         genre_position: Option<i64>,
         genre_name: Option<String>,
+    }
+    pub(super) row AlbumTrackRow for [TRACKS_FOR_ALBUMS] {
+        local_album_id: String,
+        id: String,
+        root_id: String,
+        relative_path: String,
+        title: String,
+        artist_name: Option<String>,
+        album_title: String,
+        track_number: i64,
+        disc_number: i64,
+        file_format: String,
+        bit_rate: Option<i64>,
+        sample_rate: Option<i64>,
+        bit_depth: Option<i64>,
+    }
+    pub(super) row CleanConfirmedRow for [ALBUM_CLEAN_CONFIRMED_BATCH] {
+        album_id: String,
+        has_deferred_retry: bool,
+    }
+    pub(super) row OrdinalOverrideRevisionsRow for [EDIT_OVERRIDE_REVISIONS_FOR_ORDINALS] {
+        ordinal: i64,
+        raw: Option<String>,
+    }
+    pub(super) row TrackOverrideByIdRow for [TRACK_OVERRIDES_FOR_TRACKS] {
+        local_track_id: String,
+        id: String,
+        field_name: String,
+        mode: OverrideMode,
+        value_json: String,
+        row_revision: i64,
     }
     pub(super) row ActivationPreflightAlbumRow for [ACTIVATION_PREFLIGHT_ALBUMS] {
         id: String,

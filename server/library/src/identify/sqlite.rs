@@ -1460,7 +1460,8 @@ fn rewrite_document(
     };
     let payload_sha = hex_sha256(payload.as_bytes());
     let mut rows: Vec<DocumentCopy> = {
-        let mut statement = tx.prepare(crate::identify::sql::DOCUMENTS_WITH_PAYLOAD.text())?;
+        let mut statement =
+            tx.prepare_cached(crate::identify::sql::DOCUMENTS_WITH_PAYLOAD.text())?;
         statement
             .query_map(params![PROVIDER, RELEASE_KIND, old_sha], DocumentCopy::read)?
             .collect::<rusqlite::Result<_>>()?
@@ -1753,7 +1754,7 @@ impl SqliteIdentifyStore {
 
     pub fn jobs_for_album(&self, local_album_id: &str) -> Result<Vec<IdentifyJob>, StoreError> {
         self.db.read_blocking("identify.jobs_for_album", |conn| {
-            let mut stmt = conn.prepare(crate::identify::sql::JOBS_FOR_ALBUM.text())?;
+            let mut stmt = conn.prepare_cached(crate::identify::sql::JOBS_FOR_ALBUM.text())?;
             let rows = stmt.query_map(params![local_album_id], map_job)?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })

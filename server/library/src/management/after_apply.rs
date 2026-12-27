@@ -95,11 +95,27 @@ impl Management {
                         now,
                     )?)
                 })?;
+            let album_ids: Vec<String> = items.iter().map(|item| item.album_id.clone()).collect();
+            let track_ids: Vec<String> = items
+                .iter()
+                .filter_map(|item| item.desired.plan.as_ref().map(|plan| plan.track_id.clone()))
+                .collect();
+            let overrides = self
+                .parts
+                .db
+                .read_blocking("management.override_revisions", |conn| {
+                    Ok::<_, ManagementError>(store::load_overrides_for_albums(
+                        conn, &album_ids, &track_ids,
+                    )?)
+                })
+                .ok();
             let revisions: serde_json::Map<String, serde_json::Value> = items
                 .iter()
                 .filter_map(|item| {
                     let plan = item.desired.plan.as_ref()?;
-                    let after = self.override_revision(&item.album_id, &plan.track_id);
+                    let after = overrides.as_ref().map_or(u64::MAX, |batch| {
+                        batch.revision_for(&item.album_id, &plan.track_id)
+                    });
                     Some((
                         plan.track_id.clone(),
                         serde_json::json!([after, plan.override_revision]),
@@ -206,6 +222,29 @@ impl Management {
                     found: Option<String>,
                     sources_deferred: bool,
                 }
+                let mark_album_ids: Vec<String> =
+                    items.iter().map(|item| item.album_id.clone()).collect();
+                let mark_track_ids: Vec<String> = items
+                    .iter()
+                    .filter_map(|item| {
+                        item.desired
+                            .plan
+                            .as_ref()
+                            .map(|plan| plan.track_id.clone())
+                            .or_else(|| item.track_id.clone())
+                    })
+                    .collect();
+                let mark_overrides = self
+                    .parts
+                    .db
+                    .read_blocking("management.override_revisions", |conn| {
+                        Ok::<_, ManagementError>(store::load_overrides_for_albums(
+                            conn,
+                            &mark_album_ids,
+                            &mark_track_ids,
+                        )?)
+                    })
+                    .ok();
                 let mut marks: Vec<Mark> = Vec::new();
                 for item in written {
                     let Some(track_id) = item.track_id.clone() else {
@@ -303,7 +342,9 @@ impl Management {
                             )
                         };
                     marks.push(Mark {
-                        override_revision: self.override_revision(&item.album_id, &track_id),
+                        override_revision: mark_overrides.as_ref().map_or(u64::MAX, |batch| {
+                            batch.revision_for(&item.album_id, &track_id)
+                        }),
                         album_id: item.album_id.clone(),
                         profile_id,
                         profile_revision,

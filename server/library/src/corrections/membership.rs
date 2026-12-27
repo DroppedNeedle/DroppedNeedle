@@ -242,7 +242,7 @@ pub(super) fn album_track_ids(
     tx: &Transaction<'_>,
     album_id: &str,
 ) -> rusqlite::Result<Vec<String>> {
-    tx.prepare(crate::corrections::sql::ALBUM_TRACK_IDS.text())?
+    tx.prepare_cached(crate::corrections::sql::ALBUM_TRACK_IDS.text())?
         .query_map(params![album_id], |row| row.get(0))?
         .collect()
 }

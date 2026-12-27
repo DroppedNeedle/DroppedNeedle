@@ -175,7 +175,17 @@ impl Management {
             }
             let track_ids: Vec<String> = tracks.iter().map(|track| track.id.clone()).collect();
             let album_id = scope.album_id.clone();
-            let override_of = |track_id: &str| self.override_revision(&album_id, track_id);
+            let overrides =
+                self.parts
+                    .db
+                    .read_blocking("management.restore_overrides", |conn| {
+                        Ok::<_, ManagementError>(super::store::load_overrides_for_albums(
+                            conn,
+                            std::slice::from_ref(&album_id),
+                            &track_ids,
+                        )?)
+                    })?;
+            let override_of = |track_id: &str| overrides.revision_for(&album_id, track_id);
             let files = self
                 .parts
                 .publishing
@@ -561,7 +571,7 @@ pub(crate) fn sweep_unreferenced_management_blobs(
 fn baseline_blob_sizes(
     conn: &rusqlite::Connection,
 ) -> rusqlite::Result<Vec<(String, Option<i64>)>> {
-    let mut stmt = conn.prepare(crate::management::sql::BASELINE_BLOB_SIZES.text())?;
+    let mut stmt = conn.prepare_cached(crate::management::sql::BASELINE_BLOB_SIZES.text())?;
     let rows = stmt.query_map([], BlobSize::read)?;
     rows.map(|row| row.map(|row| (row.sha256, row.size)))
         .collect()

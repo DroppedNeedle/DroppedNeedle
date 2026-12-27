@@ -98,7 +98,7 @@ impl ConcertsStore {
     pub async fn followed_artists(&self) -> Result<Vec<SweepArtist>, StoreError> {
         self.read("concerts followed artists", |conn| {
             let artists = conn
-                .prepare(sql::FOLLOWED_ARTISTS.text())?
+                .prepare_cached(sql::FOLLOWED_ARTISTS.text())?
                 .query_map([], sql::FollowedArtist::read)?
                 .map(|row| {
                     row.map(|row| SweepArtist {
@@ -119,7 +119,7 @@ impl ConcertsStore {
     pub async fn library_artists(&self) -> Result<Vec<SweepArtist>, StoreError> {
         self.read("concerts library artists", |conn| {
             let artists = conn
-                .prepare(sql::LIBRARY_ARTISTS.text())?
+                .prepare_cached(sql::LIBRARY_ARTISTS.text())?
                 .query_map([], sql::LibraryArtist::read)?
                 .map(|row| {
                     row.map(|row| SweepArtist {
@@ -143,7 +143,7 @@ impl ConcertsStore {
     ) -> Result<HashMap<String, i64>, StoreError> {
         self.read("concerts cursor ages", move |conn| {
             let ages = conn
-                .prepare(sql::CURSOR_AGES.text())?
+                .prepare_cached(sql::CURSOR_AGES.text())?
                 .query_map(params![source], sql::CursorAge::read)?
                 .map(|row| row.map(|row| (row.artist_mbid_lower, row.last_checked_at.0)))
                 .collect::<rusqlite::Result<HashMap<_, _>>>()?;
@@ -157,7 +157,7 @@ impl ConcertsStore {
         let artist = artist_mbid_lower.to_owned();
         self.read("concerts followers", move |conn| {
             let users = conn
-                .prepare(sql::FOLLOWERS.text())?
+                .prepare_cached(sql::FOLLOWERS.text())?
                 .query_map(params![artist], |row| row.get(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(users)
@@ -189,7 +189,7 @@ impl ConcertsStore {
                 return Ok(None);
             };
             let ids = conn
-                .prepare(sql::RESOLUTION_IDS.text())?
+                .prepare_cached(sql::RESOLUTION_IDS.text())?
                 .query_map(params![source, artist], |row| row.get(0))?
                 .collect::<rusqlite::Result<Vec<String>>>()?;
             Ok(Some((
@@ -243,7 +243,7 @@ impl ConcertsStore {
         let rows = self
             .read("concerts artist events", move |conn| {
                 let rows = conn
-                    .prepare(sql::ARTIST_EVENTS.text())?
+                    .prepare_cached(sql::ARTIST_EVENTS.text())?
                     .query_map(params![artist], sql::FeedColumns::read)?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 Ok(rows)
@@ -351,7 +351,7 @@ impl ConcertsStore {
             .read("concerts list", move |conn| {
                 let rows = match &user_id {
                     Some(user_id) => conn
-                        .prepare(sql::FOLLOWED_FEED.text())?
+                        .prepare_cached(sql::FOLLOWED_FEED.text())?
                         .query_map(params![user_id, min_local_date], sql::FeedColumns::read)?
                         .collect::<rusqlite::Result<Vec<_>>>()?,
                     None => mine_rows(
@@ -375,7 +375,7 @@ impl ConcertsStore {
         let user_id = user_id.to_owned();
         self.read("concerts cities", move |conn| {
             let cities = conn
-                .prepare(sql::CITIES.text())?
+                .prepare_cached(sql::CITIES.text())?
                 .query_map(params![user_id], sql::CityColumns::read)?
                 .map(|row| {
                     row.map(|row| EventCity {

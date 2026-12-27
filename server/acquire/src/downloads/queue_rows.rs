@@ -491,9 +491,10 @@ impl DownloadStore<'_> {
     /// Write-phase hiding for Clear history: re-checks each candidate in
     /// `candidates` by primary key against held files and `policy` (catching
     /// any held file or retry state change between the read phase and this
-    /// write turn) and hides surviving settled tasks at `now`. Nothing is
-    /// deleted: `HIDE_TASK` stamps `cleared_at` only while `cleared_at IS NULL`
-    /// and the status is still settled.
+    /// write turn) and hides surviving settled tasks at `now` in set-based
+    /// `json_each` batches. Nothing is deleted: `HIDE_TASKS_BATCH` stamps
+    /// `cleared_at` only while `cleared_at IS NULL` and the status is still
+    /// settled.
     pub fn hide_cleared_candidates(
         &self,
         candidates: &[String],
@@ -509,11 +510,21 @@ impl DownloadStore<'_> {
             stays.extend(rows.asks_holding(chunk)?);
             stays.extend(self.auto_retrying_in(chunk, policy)?);
         }
-        let mut hide = self.conn.prepare_cached(sql::HIDE_TASK.text())?;
+        let hide_ids: Vec<&str> = candidates
+            .iter()
+            .filter(|id| !stays.contains(*id))
+            .map(String::as_str)
+            .collect();
+        if hide_ids.is_empty() {
+            return Ok(0);
+        }
+        let mut hide = self.conn.prepare_cached(sql::HIDE_TASKS_BATCH.text())?;
         let now_ms = ms(now);
-        let mut hidden = 0;
-        for task_id in candidates.iter().filter(|id| !stays.contains(*id)) {
-            hidden += hide.execute(params![task_id, now_ms])? as i64;
+        let mut hidden = 0i64;
+        for chunk in hide_ids.chunks(HELD_CHECK_CHUNK) {
+            let ids_json = serde_json::to_string(chunk)
+                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+            hidden += hide.execute(params![ids_json, now_ms])? as i64;
         }
         Ok(hidden)
     }

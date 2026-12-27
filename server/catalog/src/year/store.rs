@@ -1,6 +1,6 @@
 //! The year in review's reads, on the long read pool.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use droppedneedle_kernel::db::fold::fold_text;
 use droppedneedle_kernel::db::time::Millis;
@@ -8,7 +8,17 @@ use jiff::tz::TimeZone;
 use rusqlite::{Connection, OptionalExtension as _, params};
 
 use super::review::{self, ArtistKey, Lists, NEW_TOP, PlayedArtist, Worked, order};
-use super::sql::{self, AlbumDetail, FirstPlay, PlayArtist, TitledTrack, YearGenre, YearPlay};
+use super::sql::{
+    self, AlbumDetailRow, ArtistGenreRow, FirstPlay, PlayArtist, TitledTrack, TrackGenreRow,
+    YearGenre, YearPlay,
+};
+
+/// One album's artist name, cover availability, and MusicBrainz release group.
+pub(crate) struct AlbumDetail {
+    pub artist_name: String,
+    pub cover_available: bool,
+    pub release_group_mbid: Option<String>,
+}
 
 /// The most distinct titles one [`sql::TITLED_TRACKS`] read asks about.
 const TITLES_PER_READ: usize = 500;
@@ -127,7 +137,7 @@ pub fn read_year(
     let new_artists = new_artists(conn, user_id, span, lists)?;
     let albums = album_details(conn, lists)?;
     let mut genres: Vec<YearGenre> = conn
-        .prepare(sql::YEAR_GENRES.text())?
+        .prepare_cached(sql::YEAR_GENRES.text())?
         .query_map(
             params![user_id, Millis(span.start), Millis(span.end)],
             YearGenre::read,
@@ -150,7 +160,7 @@ pub fn read_year(
 /// The plays a year counts: every play of `user_id`'s in `span`, oldest
 /// first. The one list the review is worked out from.
 fn year_plays(conn: &Connection, user_id: &str, span: Span) -> rusqlite::Result<Vec<YearPlay>> {
-    conn.prepare(sql::YEAR_PLAYS.text())?
+    conn.prepare_cached(sql::YEAR_PLAYS.text())?
         .query_map(
             params![user_id, Millis(span.start), Millis(span.end)],
             YearPlay::read,
@@ -163,7 +173,7 @@ fn year_plays(conn: &Connection, user_id: &str, span: Span) -> rusqlite::Result<
 /// by title and artist ([`link_by_title`]).
 fn year_listens(conn: &Connection, user_id: &str, span: Span) -> rusqlite::Result<Vec<YearPlay>> {
     let mut listens: Vec<YearPlay> = conn
-        .prepare(sql::YEAR_LISTENS.text())?
+        .prepare_cached(sql::YEAR_LISTENS.text())?
         .query_map(
             params![user_id, Millis(span.start), Millis(span.end)],
             YearPlay::read,
@@ -199,7 +209,7 @@ fn link_by_title(conn: &Connection, listens: &mut [YearPlay]) -> rusqlite::Resul
         .collect();
     // Each title's tracks in link order, each track as its rows, one per credit.
     let mut titled: HashMap<String, Vec<Vec<TitledTrack>>> = HashMap::new();
-    let mut statement = conn.prepare(sql::TITLED_TRACKS.text())?;
+    let mut statement = conn.prepare_cached(sql::TITLED_TRACKS.text())?;
     for chunk in titles.chunks(TITLES_PER_READ) {
         let asked = serde_json::Value::from(chunk).to_string();
         for row in statement.query_map(params![asked], TitledTrack::read)? {
@@ -282,41 +292,71 @@ fn append_listen_genres(
     listens: &[(Option<String>, Option<String>)],
     out: &mut Vec<YearGenre>,
 ) -> rusqlite::Result<()> {
-    let mut track_stmt = conn.prepare(sql::TRACK_GENRES.text())?;
-    let mut artist_stmt = conn.prepare(sql::ARTIST_GENRES.text())?;
-    let mut track_cache: HashMap<&str, Vec<String>> = HashMap::new();
-    let mut artist_cache: HashMap<&str, Vec<String>> = HashMap::new();
-    let mut counts: HashMap<String, i64> = HashMap::new();
-
-    for (track_id, artist_mbid) in listens {
-        let mut matched_track = false;
-        if let Some(tid) = track_id.as_deref() {
-            let names = match track_cache.get(tid) {
-                Some(cached) => cached,
-                None => {
-                    let loaded: Vec<String> = track_stmt
-                        .query_map(params![tid], |row| row.get(0))?
-                        .collect::<rusqlite::Result<_>>()?;
-                    track_cache.entry(tid).or_insert(loaded)
-                }
-            };
-            if !names.is_empty() {
-                matched_track = true;
-                for name in names {
-                    *counts.entry(name.clone()).or_default() += 1;
-                }
+    const CHUNK: usize = 500;
+    let unique_tracks: Vec<&str> = listens
+        .iter()
+        .filter_map(|(track_id, _)| track_id.as_deref())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut track_genres: HashMap<String, Vec<String>> = HashMap::new();
+    if !unique_tracks.is_empty() {
+        let mut track_stmt = conn.prepare_cached(sql::TRACK_GENRES_BATCH.text())?;
+        for chunk in unique_tracks.chunks(CHUNK) {
+            let ids_json = serde_json::Value::from(chunk).to_string();
+            for row in track_stmt.query_map(params![ids_json], TrackGenreRow::read)? {
+                let row = row?;
+                track_genres
+                    .entry(row.local_track_id)
+                    .or_default()
+                    .push(row.name);
             }
         }
-        if !matched_track && let Some(mbid) = artist_mbid.as_deref().filter(|s| !s.is_empty()) {
-            let names = match artist_cache.get(mbid) {
-                Some(cached) => cached,
-                None => {
-                    let loaded: Vec<String> = artist_stmt
-                        .query_map(params![mbid], |row| row.get(0))?
-                        .collect::<rusqlite::Result<_>>()?;
-                    artist_cache.entry(mbid).or_insert(loaded)
-                }
-            };
+    }
+
+    let unmatched_artists: Vec<&str> = listens
+        .iter()
+        .filter(|(track_id, _)| {
+            track_id
+                .as_deref()
+                .and_then(|tid| track_genres.get(tid))
+                .is_none_or(Vec::is_empty)
+        })
+        .filter_map(|(_, artist_mbid)| artist_mbid.as_deref().filter(|s| !s.is_empty()))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut artist_genres: HashMap<String, Vec<String>> = HashMap::new();
+    if !unmatched_artists.is_empty() {
+        let mut artist_stmt = conn.prepare_cached(sql::ARTIST_GENRES_BATCH.text())?;
+        for chunk in unmatched_artists.chunks(CHUNK) {
+            let ids_json = serde_json::Value::from(chunk).to_string();
+            for row in artist_stmt.query_map(params![ids_json], ArtistGenreRow::read)? {
+                let row = row?;
+                artist_genres
+                    .entry(row.artist_mbid)
+                    .or_default()
+                    .push(row.genre);
+            }
+        }
+    }
+
+    let mut counts: HashMap<String, i64> = HashMap::new();
+    for (track_id, artist_mbid) in listens {
+        let mut matched_track = false;
+        if let Some(tid) = track_id.as_deref()
+            && let Some(names) = track_genres.get(tid)
+            && !names.is_empty()
+        {
+            matched_track = true;
+            for name in names {
+                *counts.entry(name.clone()).or_default() += 1;
+            }
+        }
+        if !matched_track
+            && let Some(mbid) = artist_mbid.as_deref().filter(|s| !s.is_empty())
+            && let Some(names) = artist_genres.get(mbid)
+        {
             for name in names {
                 *counts.entry(name.clone()).or_default() += 1;
             }
@@ -345,35 +385,56 @@ fn new_artists(
     span: Span,
     lists: &Lists,
 ) -> rusqlite::Result<Option<NewArtists>> {
+    const CHUNK: usize = 500;
     let earliest = Millis(i64::MIN);
-    let before: bool = conn.query_row(
-        sql::HISTORY_BEFORE.text(),
-        params![user_id, earliest, Millis(span.start)],
-        |row| row.get(0),
-    )?;
+    let before: bool = conn
+        .prepare_cached(sql::HISTORY_BEFORE.text())?
+        .query_row(params![user_id, earliest, Millis(span.start)], |row| {
+            row.get(0)
+        })?;
     if !before {
         return Ok(None);
     }
     let firsts: Vec<FirstPlay> = conn
-        .prepare(sql::FIRST_PLAYS.text())?
+        .prepare_cached(sql::FIRST_PLAYS.text())?
         .query_map(
             params![user_id, earliest, Millis(span.end), Millis(span.start)],
             FirstPlay::read,
         )?
         .collect::<rusqlite::Result<_>>()?;
-    let mut heard = conn.prepare(sql::HEARD_BEFORE.text())?;
+    let candidate_mbids: Vec<&str> = firsts
+        .iter()
+        .filter_map(|first| {
+            lists
+                .library_artists
+                .get(&first.artist_id)
+                .and_then(|artist| artist.mbid.as_deref())
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut heard_before: HashSet<String> = HashSet::new();
+    if !candidate_mbids.is_empty() {
+        let mut heard = conn.prepare_cached(sql::HEARD_BEFORE_BATCH.text())?;
+        for chunk in candidate_mbids.chunks(CHUNK) {
+            let ids_json = serde_json::Value::from(chunk).to_string();
+            for row in heard.query_map(params![ids_json, user_id, Millis(span.start)], |row| {
+                row.get::<_, String>(0)
+            })? {
+                heard_before.insert(row?);
+            }
+        }
+    }
     let mut met = Vec::new();
     for first in firsts {
         // Placeholder rows are not in the year's artists.
         let Some(artist) = lists.library_artists.get(&first.artist_id) else {
             continue;
         };
-        if let Some(mbid) = artist.mbid.as_deref() {
-            let listened: bool =
-                heard.query_row(params![user_id, mbid, Millis(span.start)], |row| row.get(0))?;
-            if listened {
-                continue;
-            }
+        if let Some(mbid) = artist.mbid.as_deref()
+            && heard_before.contains(mbid)
+        {
+            continue;
         }
         met.push((artist.clone(), first.first_at.0));
     }
@@ -398,7 +459,8 @@ fn album_details(
     conn: &Connection,
     lists: &Lists,
 ) -> rusqlite::Result<HashMap<String, AlbumDetail>> {
-    let ids: BTreeSet<&str> = lists
+    const CHUNK: usize = 500;
+    let ids: Vec<&str> = lists
         .albums
         .iter()
         .map(|album| album.key.as_str())
@@ -409,15 +471,26 @@ fn album_details(
                 .iter()
                 .filter_map(|song| song.album_id.as_deref()),
         )
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .collect();
-    let mut detail = conn.prepare(sql::ALBUM_DETAIL.text())?;
     let mut found = HashMap::new();
-    for id in ids {
-        if let Some(row) = detail
-            .query_row(params![id], AlbumDetail::read)
-            .optional()?
-        {
-            found.insert(id.to_owned(), row);
+    if ids.is_empty() {
+        return Ok(found);
+    }
+    let mut detail = conn.prepare_cached(sql::ALBUM_DETAILS_BATCH.text())?;
+    for chunk in ids.chunks(CHUNK) {
+        let ids_json = serde_json::Value::from(chunk).to_string();
+        for row in detail.query_map(params![ids_json], AlbumDetailRow::read)? {
+            let row = row?;
+            found.insert(
+                row.album_id,
+                AlbumDetail {
+                    artist_name: row.artist_name,
+                    cover_available: row.cover_available,
+                    release_group_mbid: row.release_group_mbid,
+                },
+            );
         }
     }
     Ok(found)
@@ -477,7 +550,7 @@ pub fn read_years(
             }
         }
     } else {
-        let mut statement = conn.prepare(sql::PLAY_ARTISTS.text())?;
+        let mut statement = conn.prepare_cached(sql::PLAY_ARTISTS.text())?;
         let rows = statement.query_map(
             params![user_id, Millis(i64::MIN), Millis(end)],
             PlayArtist::read,

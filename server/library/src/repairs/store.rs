@@ -429,7 +429,7 @@ pub struct IdentifiedPage {
 /// The next [`IDENTIFIED_PAGE`] finished identification jobs after
 /// `after`, oldest first.
 pub fn identified_after(conn: &Connection, after: &Watermark) -> rusqlite::Result<IdentifiedPage> {
-    let mut stmt = conn.prepare(crate::repairs::sql::IDENTIFIED_AFTER.text())?;
+    let mut stmt = conn.prepare_cached(crate::repairs::sql::IDENTIFIED_AFTER.text())?;
     let rows = stmt
         .query_map(
             params![after.at_ms, after.job_id, IDENTIFIED_PAGE as i64],
@@ -454,7 +454,7 @@ pub fn identified_after(conn: &Connection, after: &Watermark) -> rusqlite::Resul
     // An identification may have accepted the copy a hidden album's marks
     // wait for, so each cleanup also looks at every such album.
     if page.last.is_some() {
-        let mut stmt = conn.prepare(crate::repairs::sql::MARKS_CANDIDATES.text())?;
+        let mut stmt = conn.prepare_cached(crate::repairs::sql::MARKS_CANDIDATES.text())?;
         let marked = stmt
             .query_map([], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -521,7 +521,7 @@ pub const TRACK_ID_BACKFILL_KEY: &str = "track-id-elsewhere:v1:backfill";
 /// an album a person decided: a chosen or imported identity, a match taken
 /// off, or a review a person settled.
 pub fn track_id_backfill_albums(conn: &Connection) -> rusqlite::Result<Vec<String>> {
-    let mut stmt = conn.prepare(crate::repairs::sql::TRACK_ID_BACKFILL_ALBUMS.text())?;
+    let mut stmt = conn.prepare_cached(crate::repairs::sql::TRACK_ID_BACKFILL_ALBUMS.text())?;
     stmt.query_map(params![PROVIDER], |row| row.get(0))?
         .collect()
 }
@@ -535,7 +535,7 @@ pub const GROUP_ONLY_BACKFILL_KEY: &str = "group-only-edition:v1:backfill";
 /// album a person decided: a chosen or imported match, a custom edition,
 /// or a review a person settled.
 pub fn group_only_backfill_albums(conn: &Connection) -> rusqlite::Result<Vec<String>> {
-    let mut stmt = conn.prepare(crate::repairs::sql::GROUP_ONLY_BACKFILL_ALBUMS.text())?;
+    let mut stmt = conn.prepare_cached(crate::repairs::sql::GROUP_ONLY_BACKFILL_ALBUMS.text())?;
     stmt.query_map(params![PROVIDER], |row| row.get(0))?
         .collect()
 }
@@ -548,7 +548,8 @@ pub const CARRIED_GROUP_ONLY_BACKFILL_KEY: &str = "carried-group-only-edition:v1
 /// edition and may still be given one (`CARRIED_EDITION_OPEN`), with
 /// every indexed file in a folder identified automatically.
 pub fn carried_group_only_backfill_albums(conn: &Connection) -> rusqlite::Result<Vec<String>> {
-    let mut stmt = conn.prepare(crate::repairs::sql::CARRIED_GROUP_ONLY_BACKFILL_ALBUMS.text())?;
+    let mut stmt =
+        conn.prepare_cached(crate::repairs::sql::CARRIED_GROUP_ONLY_BACKFILL_ALBUMS.text())?;
     stmt.query_map(params![PROVIDER], |row| row.get(0))?
         .collect()
 }
@@ -563,11 +564,11 @@ pub const OLDER_CONFIRMATIONS_BACKFILL_KEY: &str = "older-confirmations:v1:backf
 /// an album a person decided, detached or settled a review of, a custom
 /// edition, or one with a file in a folder not identified automatically.
 pub fn older_confirmation_albums(conn: &Connection) -> rusqlite::Result<Vec<String>> {
-    let mut stmt = conn.prepare(crate::repairs::sql::CONFIRMED_ALBUMS_WITH_GROUP.text())?;
+    let mut stmt = conn.prepare_cached(crate::repairs::sql::CONFIRMED_ALBUMS_WITH_GROUP.text())?;
     let confirmed: Vec<ConfirmedAlbum> = stmt
         .query_map(params![PROVIDER], ConfirmedAlbum::read)?
         .collect::<rusqlite::Result<_>>()?;
-    let mut files = conn.prepare(crate::repairs::sql::OLDER_CONFIRMATION_ALBUMS.text())?;
+    let mut files = conn.prepare_cached(crate::repairs::sql::OLDER_CONFIRMATION_ALBUMS.text())?;
     let mut albums = Vec::new();
     for album in confirmed {
         let tagged: Vec<Option<String>> = files
@@ -613,7 +614,7 @@ impl Backfill {
 /// start or after a scan) asks again. Settled once a look saw at least one
 /// such album and none of them waited, whether or not one moved.
 pub fn edition_id_albums(conn: &Connection) -> rusqlite::Result<Backfill> {
-    let mut stmt = conn.prepare(crate::repairs::sql::EDITION_ID_ALBUMS.text())?;
+    let mut stmt = conn.prepare_cached(crate::repairs::sql::EDITION_ID_ALBUMS.text())?;
     let confirmed: Vec<EditionCandidate> = stmt
         .query_map(
             params![PROVIDER, RELEASE_DOCUMENT_MISSING],
@@ -621,7 +622,7 @@ pub fn edition_id_albums(conn: &Connection) -> rusqlite::Result<Backfill> {
         )?
         .collect::<rusqlite::Result<_>>()?;
     let candidates = confirmed.len();
-    let mut files = conn.prepare(crate::repairs::sql::ALBUM_EDITION_TAGS.text())?;
+    let mut files = conn.prepare_cached(crate::repairs::sql::ALBUM_EDITION_TAGS.text())?;
     let mut albums = Vec::new();
     let mut waiting = 0usize;
     for album in confirmed {
@@ -742,7 +743,7 @@ pub fn history(
     before: Option<(f64, String)>,
 ) -> rusqlite::Result<Vec<(String, Result<RepairSnapshot, Unreadable>)>> {
     let (created, id) = before.unzip();
-    let mut stmt = conn.prepare(crate::repairs::sql::HISTORY.text())?;
+    let mut stmt = conn.prepare_cached(crate::repairs::sql::HISTORY.text())?;
     stmt.query_map(
         params![
             purpose,
@@ -972,7 +973,7 @@ pub fn end(
 
 fn summarize(conn: &Connection, job_id: &str, snap: &RepairSnapshot) -> rusqlite::Result<Summary> {
     let mut summary = Summary::new(snap.purpose, snap.target_matcher_version.clone());
-    let mut stmt = conn.prepare(crate::repairs::sql::FINDING_COUNTS.text())?;
+    let mut stmt = conn.prepare_cached(crate::repairs::sql::FINDING_COUNTS.text())?;
     let mut rows = stmt.query(params![job_id])?;
     while let Some(row) = rows.next()? {
         let row = FindingCount::read(row)?;
@@ -983,7 +984,7 @@ fn summarize(conn: &Connection, job_id: &str, snap: &RepairSnapshot) -> rusqlite
         *summary.counts_by_reason.entry(row.reason_code).or_default() += row.finding_count;
         summary.total_identities += row.finding_count;
     }
-    let mut stmt = conn.prepare(crate::repairs::sql::FINDING_ALBUMS_BY_ROOT.text())?;
+    let mut stmt = conn.prepare_cached(crate::repairs::sql::FINDING_ALBUMS_BY_ROOT.text())?;
     summary.album_counts_by_root = stmt
         .query_map(params![job_id], |row| {
             let row = RootAlbumCount::read(row)?;
@@ -1194,7 +1195,7 @@ pub fn findings_page(
     for item in &mut items {
         item.automatic_undo = live_automatic_edition_undo(conn, &item.local_album_id)?;
     }
-    let mut stmt = conn.prepare(crate::repairs::sql::CURRENT_FINDING_COUNTS.text())?;
+    let mut stmt = conn.prepare_cached(crate::repairs::sql::CURRENT_FINDING_COUNTS.text())?;
     let current_counts_by_finding = stmt
         .query_map(params![job_id], |row| {
             let row = CurrentFindingCount::read(row)?;

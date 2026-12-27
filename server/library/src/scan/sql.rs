@@ -1174,6 +1174,16 @@ droppedneedle_kernel::sql! {
     pub(super) ALBUM_HOLDS_NEW_FILES = "SELECT EXISTS (SELECT 1 FROM local_tracks t \
          CROSS JOIN library_scan_held_scopes h \
          WHERE t.local_album_id = ?1 AND " + (held!("t", "h")) + ")";
+    /// Whether any library folder is currently held back by the scan.
+    pub(super) HAS_HELD_SCOPES = "SELECT EXISTS (SELECT 1 FROM library_scan_held_scopes)";
+    /// Subset of album ids in JSON array `?1` with at least one scanned file
+    /// sitting in a held folder first indexed after the hold began.
+    pub(super) ALBUMS_HOLDING_NEW_FILES = "SELECT DISTINCT t.local_album_id \
+         FROM json_each(?1) a \
+         CROSS JOIN local_tracks t INDEXED BY idx_local_tracks_album_order \
+           ON t.local_album_id = a.value \
+         CROSS JOIN library_scan_held_scopes h \
+         WHERE " + (held!("t", "h"));
     /// Mounts under scope `?2` of root `?1` with no file under them in run `?3`'s inventory, with how many indexed tracks the run walked past.
     pub(super) EMPTY_MOUNTS = "SELECT relative_path, indexed FROM (SELECT m.relative_path, \
                (SELECT COUNT(*) FROM local_tracks t WHERE t.root_id = m.root_id \

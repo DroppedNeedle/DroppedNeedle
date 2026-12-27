@@ -46,6 +46,7 @@ fn seeded_search(
         config.live(),
         Arc::clone(&changes),
         Arc::clone(&full_reloads),
+        Arc::default(),
     );
     (dir, db, config, changes, full_reloads, search)
 }
@@ -251,6 +252,7 @@ async fn full_reloads_seqlock_reloads_after_odd_precommit_straddle() {
         config.live(),
         Arc::clone(&changes),
         Arc::clone(&full_reloads),
+        Arc::default(),
     );
     let vec0 = unit_vec_bytes(0);
     let vec1 = unit_vec_bytes(1);

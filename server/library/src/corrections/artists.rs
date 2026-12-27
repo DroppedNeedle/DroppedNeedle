@@ -285,7 +285,7 @@ pub(super) fn retire_artist(
         .converged_mark()
         .map_or(Value::Null, |mark| Value::Text(mark.to_owned()));
     for statement in moves {
-        let mut stmt = tx.prepare(statement.text())?;
+        let mut stmt = tx.prepare_cached(statement.text())?;
         let values = [
             Value::Text(artist.to_owned()),
             Value::Text(survivor.to_owned()),

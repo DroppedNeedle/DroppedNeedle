@@ -239,23 +239,26 @@ impl DownloadQueue {
         if candidates.is_empty() {
             return Ok(0);
         }
+        let use_background = candidates.len() > HELD_CHECK_CHUNK;
         let clock = self.journal.db().clock().clone();
         let mut cleared = 0;
         for chunk in candidates.chunks(HELD_CHECK_CHUNK) {
             let chunk_ids = chunk.to_vec();
             let chunk_policy = policy.clone();
             let chunk_clock = clock.clone();
-            cleared += self
-                .journal
-                .run_foreground("downloads.clear", move |store| {
-                    store.hide_cleared_candidates(
-                        &chunk_ids,
-                        &chunk_policy,
-                        crate::db::unix_secs_f64(chunk_clock.as_ref()),
-                    )
-                })
-                .await
-                .map_err(unavailable)?;
+            let write = move |store: &super::store::DownloadStore<'_>| {
+                store.hide_cleared_candidates(
+                    &chunk_ids,
+                    &chunk_policy,
+                    crate::db::unix_secs_f64(chunk_clock.as_ref()),
+                )
+            };
+            cleared += if use_background {
+                self.journal.run("downloads.clear", write).await
+            } else {
+                self.journal.run_foreground("downloads.clear", write).await
+            }
+            .map_err(unavailable)?;
         }
         if cleared > 0 {
             tracing::info!(user_id = %viewer.user_id, cleared, "downloads hidden by clear");

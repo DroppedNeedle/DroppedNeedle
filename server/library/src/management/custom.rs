@@ -218,7 +218,8 @@ pub fn active(conn: &Connection, album_id: &str) -> rusqlite::Result<Option<Rele
         return Ok(None);
     };
     let album: serde_json::Value = serde_json::from_str(&album_json).unwrap_or_default();
-    let mut statement = conn.prepare(crate::management::sql::CUSTOM_EDITION_TRACKS.text())?;
+    let mut statement =
+        conn.prepare_cached(crate::management::sql::CUSTOM_EDITION_TRACKS.text())?;
     let rows = statement.query_map(params![manifest_id], CustomTrack::read)?;
     let mut tracks = Vec::new();
     for (index, row) in rows.enumerate() {
@@ -258,7 +259,8 @@ pub fn active(conn: &Connection, album_id: &str) -> rusqlite::Result<Option<Rele
     // The manifest must still be exactly the album's files.
     let mut sealed: Vec<&str> = tracks.iter().map(|track| track.id.as_str()).collect();
     sealed.sort_unstable();
-    let mut statement = conn.prepare(crate::management::sql::ALBUM_INDEXED_TRACK_IDS.text())?;
+    let mut statement =
+        conn.prepare_cached(crate::management::sql::ALBUM_INDEXED_TRACK_IDS.text())?;
     let current: Vec<String> = statement
         .query_map(params![album_id], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;

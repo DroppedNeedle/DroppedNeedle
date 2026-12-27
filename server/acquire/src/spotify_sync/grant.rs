@@ -78,7 +78,7 @@ impl SyncStore {
         self.db()
             .read("spotify_sync.grants", move |conn| {
                 Ok(conn
-                    .prepare(sql::GRANTS.text())?
+                    .prepare_cached(sql::GRANTS.text())?
                     .query_map(params![state], sql::GrantColumns::read)?
                     .map(|row| row.map(PlaylistSyncApprovalItem::from))
                     .collect::<rusqlite::Result<_>>()?)

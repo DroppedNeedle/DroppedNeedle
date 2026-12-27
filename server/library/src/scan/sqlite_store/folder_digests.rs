@@ -20,7 +20,7 @@ impl SqliteScanStore {
         root_id: &str,
     ) -> Result<HashMap<String, FolderDigest>, ScanStoreError> {
         self.read_long(&RunStop::never(), "scan_folder_digests", |conn| {
-            let mut stmt = conn.prepare(crate::scan::sql::FOLDER_DIGESTS.text())?;
+            let mut stmt = conn.prepare_cached(crate::scan::sql::FOLDER_DIGESTS.text())?;
             let rows = stmt
                 .query_map(params![root_id], |row| {
                     let row = crate::scan::sql::FolderDigestRow::read(row)?;

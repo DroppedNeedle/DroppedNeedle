@@ -79,7 +79,7 @@ const TRACK_WALKS: &[&str] = &[
     "droppedneedle_library::loudness::sql::DUE",
     "droppedneedle_library::sound::sql::DUE",
     "droppedneedle_library::sound::sql::ANY_DUE",
-    "droppedneedle_library::sound::sql::DROP_OLD_VERSIONS",
+    "droppedneedle_library::sound::sql::HAS_UNCOVERED_INDEXED",
     "droppedneedle_library::sound::sql::COVERAGE",
     "droppedneedle_catalog::local::sql::TRACK_PAGE_LIKE",
     "droppedneedle_catalog::local::sql::TRACK_PAGE_WORDS",
@@ -1041,6 +1041,150 @@ fn hot_queries_and_writer_lane_plans_hold_with_and_without_stat1() {
                 .all(|(_, d)| !d.contains("SCAN download_tasks") && !d.contains("SCAN t")),
             "{phase}: RETRYABLE_IN must not scan download_tasks: {retryable_in:?}"
         );
+
+        // 6. Chunked sound cutover drains, set-based clear_history, snapshot
+        //    TOCTOU delete, search json_each by recording, and batched Year
+        //    heard-before lookup must stay indexed in both stat1 modes.
+        let drop_analyses = plan_of(
+            &app,
+            statements
+                .get("droppedneedle_library::sound::sql::DROP_OLD_ANALYSES_CHUNK")
+                .expect("DROP_OLD_ANALYSES_CHUNK registered"),
+        );
+        assert!(
+            drop_analyses.iter().any(|(_, d)| d
+                .contains("SEARCH library_sound_analyses USING INTEGER PRIMARY KEY (rowid=?)")),
+            "{phase}: DROP_OLD_ANALYSES_CHUNK must delete by rowid PK: {drop_analyses:?}"
+        );
+        assert!(
+            drop_analyses.iter().any(|(_, d)| {
+                d.contains("COVERING INDEX idx_library_sound_analyses_serving (analysis_version=?)")
+            }),
+            "{phase}: DROP_OLD_ANALYSES_CHUNK subquery must seek idx_library_sound_analyses_serving: {drop_analyses:?}"
+        );
+
+        let drop_tags = plan_of(
+            &app,
+            statements
+                .get("droppedneedle_library::sound::sql::DROP_OLD_TAG_VERSIONS_CHUNK")
+                .expect("DROP_OLD_TAG_VERSIONS_CHUNK registered"),
+        );
+        assert!(
+            drop_tags.iter().any(|(_, d)| {
+                d.contains(
+                    "COVERING INDEX idx_library_track_sound_tags_lookup (analysis_version=?)",
+                )
+            }),
+            "{phase}: DROP_OLD_TAG_VERSIONS_CHUNK subquery must seek idx_library_track_sound_tags_lookup: {drop_tags:?}"
+        );
+        assert!(
+            drop_tags
+                .iter()
+                .all(|(_, d)| !d.contains("SCAN library_track_sound_tags")),
+            "{phase}: DROP_OLD_TAG_VERSIONS_CHUNK must not scan library_track_sound_tags: {drop_tags:?}"
+        );
+
+        let hide_batch = plan_of(
+            &app,
+            statements
+                .get("droppedneedle_acquire::downloads::sql::HIDE_TASKS_BATCH")
+                .expect("HIDE_TASKS_BATCH registered"),
+        );
+        assert!(
+            hide_batch.iter().any(|(_, d)| {
+                d.contains(
+                    "SEARCH download_tasks USING INDEX sqlite_autoindex_download_tasks_1 (id=?)",
+                )
+            }),
+            "{phase}: HIDE_TASKS_BATCH must seek download_tasks by PK: {hide_batch:?}"
+        );
+        assert!(
+            hide_batch
+                .iter()
+                .all(|(_, d)| !d.contains("idx_download_tasks_status")),
+            "{phase}: HIDE_TASKS_BATCH must not walk idx_download_tasks_status: {hide_batch:?}"
+        );
+
+        let delete_snaps = plan_of(
+            &app,
+            statements
+                .get("droppedneedle_library::sql::DELETE_EXPIRED_METADATA_SNAPSHOTS_BY_ROWIDS")
+                .expect("DELETE_EXPIRED_METADATA_SNAPSHOTS_BY_ROWIDS registered"),
+        );
+        assert!(
+            delete_snaps.iter().any(|(_, d)| {
+                d.contains("SEARCH library_management_metadata_snapshots USING INTEGER PRIMARY KEY (rowid=?)")
+            }),
+            "{phase}: DELETE_EXPIRED_METADATA_SNAPSHOTS_BY_ROWIDS must seek outer by rowid: {delete_snaps:?}"
+        );
+        assert!(
+            delete_snaps
+                .iter()
+                .any(|(_, d)| d.contains("idx_local_album_identity_release_lower")),
+            "{phase}: DELETE_EXPIRED_METADATA_SNAPSHOTS_BY_ROWIDS must seek idx_local_album_identity_release_lower: {delete_snaps:?}"
+        );
+        assert!(
+            delete_snaps
+                .iter()
+                .any(|(_, d)| { d.contains("SEARCH ns USING INTEGER PRIMARY KEY (rowid>?)") }),
+            "{phase}: DELETE_EXPIRED_METADATA_SNAPSHOTS_BY_ROWIDS must seek ns by rowid>?: {delete_snaps:?}"
+        );
+
+        let sibling_snaps = plan_of(
+            &app,
+            statements
+                .get("droppedneedle_library::sql::METADATA_SNAPSHOT_SIBLING_ENTITIES")
+                .expect("METADATA_SNAPSHOT_SIBLING_ENTITIES registered"),
+        );
+        assert!(
+            sibling_snaps.iter().any(|(_, d)| {
+                d.contains(
+                    "COVERING INDEX sqlite_autoindex_library_management_metadata_snapshots_2 (provider=? AND entity_kind=?)",
+                )
+            }),
+            "{phase}: METADATA_SNAPSHOT_SIBLING_ENTITIES must walk covering unique index once: {sibling_snaps:?}"
+        );
+
+        let by_recording = plan_of(
+            &app,
+            statements
+                .get("droppedneedle_catalog::search::sql::SONG_HITS_BY_RECORDING")
+                .expect("SONG_HITS_BY_RECORDING registered"),
+        );
+        assert!(
+            by_recording
+                .iter()
+                .any(|(_, d)| d.contains("idx_local_track_identity_recording_lower")),
+            "{phase}: SONG_HITS_BY_RECORDING must seek idx_local_track_identity_recording_lower: {by_recording:?}"
+        );
+        assert!(
+            by_recording
+                .iter()
+                .any(|(_, d)| d.contains("idx_local_tracks_recording_lower")),
+            "{phase}: SONG_HITS_BY_RECORDING must seek idx_local_tracks_recording_lower: {by_recording:?}"
+        );
+        assert!(
+            by_recording
+                .iter()
+                .all(|(_, d)| !d.contains("SCAN cb") && !d.contains("SCAN local_albums")),
+            "{phase}: SONG_HITS_BY_RECORDING must not scan local_albums: {by_recording:?}"
+        );
+
+        let heard_before = plan_of(
+            &app,
+            statements
+                .get("droppedneedle_catalog::year::sql::HEARD_BEFORE_BATCH")
+                .expect("HEARD_BEFORE_BATCH registered"),
+        );
+        assert!(
+            heard_before.iter().any(|(_, d)| {
+                d.contains("SEARCH media_imported_listens")
+                    && d.contains(
+                        "idx_media_imported_listens_user_artist (user_id=? AND artist_mbid=?)",
+                    )
+            }),
+            "{phase}: HEARD_BEFORE_BATCH must seek idx_media_imported_listens_user_artist: {heard_before:?}"
+        );
     };
 
     check_all("without sqlite_stat1");
@@ -1050,7 +1194,9 @@ fn hot_queries_and_writer_lane_plans_hold_with_and_without_stat1() {
          DELETE FROM sqlite_stat1 WHERE tbl IN ( \
            'local_tracks', 'local_albums', 'local_track_artists', \
            'local_artist_external_identities', 'library_sound_analyses', \
-           'library_scan_unjudged_tracks', 'download_tasks', 'catalog_track_format_stats' \
+           'library_track_sound_tags', 'library_scan_unjudged_tracks', \
+           'download_tasks', 'catalog_track_format_stats', \
+           'library_management_metadata_snapshots', 'media_imported_listens' \
          ); \
          INSERT INTO sqlite_stat1 VALUES \
            ('catalog_track_format_stats', NULL, '8'), \
@@ -1060,6 +1206,7 @@ fn hot_queries_and_writer_lane_plans_hold_with_and_without_stat1() {
            ('local_tracks', 'idx_local_tracks_recent', '100000 95000 1 1'), \
            ('local_tracks', 'idx_local_tracks_id_availability_album', '100000 1 1 1'), \
            ('local_tracks', 'idx_local_tracks_album_availability', '100000 10 10'), \
+           ('local_tracks', 'idx_local_tracks_recording_lower', '80000 1'), \
            ('local_albums', 'sqlite_autoindex_local_albums_1', '10000 1'), \
            ('local_albums', 'idx_local_albums_artist_id', '10000 5'), \
            ('local_track_artists', 'idx_local_track_artists_reverse', '100000 50 1'), \
@@ -1067,11 +1214,14 @@ fn hot_queries_and_writer_lane_plans_hold_with_and_without_stat1() {
            ('local_artist_external_identities', 'idx_local_artist_identity_provider_lower', '3000 1'), \
            ('library_sound_analyses', 'idx_library_sound_analyses_serving', '100000 100000 99000 1'), \
            ('library_sound_analyses', 'idx_library_sound_analyses_failed', '1000 1000 1 1'), \
+           ('library_track_sound_tags', 'idx_library_track_sound_tags_lookup', '300000 300000 10000 1 1'), \
            ('library_scan_unjudged_tracks', NULL, '25'), \
            ('download_tasks', 'sqlite_autoindex_download_tasks_1', '50000 1'), \
            ('download_tasks', 'idx_download_tasks_status_created', '50000 12500 1'), \
            ('download_tasks', 'idx_download_tasks_shown', '120 1'), \
-           ('download_tasks', 'idx_download_tasks_ask', '50000 25000 25000 2 2 1'); \
+           ('download_tasks', 'idx_download_tasks_ask', '50000 25000 25000 2 2 1'), \
+           ('library_management_metadata_snapshots', 'idx_management_metadata_provider_kind_expiry', '50000 50000 50000 1 1'), \
+           ('media_imported_listens', 'idx_media_imported_listens_user_artist', '100000 50000 10 1'); \
          ANALYZE sqlite_schema;",
     )
     .expect("skewed 100k stat1 loads");

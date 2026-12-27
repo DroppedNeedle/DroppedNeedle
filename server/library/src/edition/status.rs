@@ -371,7 +371,7 @@ pub fn waiting_albums(
         params![state],
         |row| row.get(0),
     )?;
-    let mut stmt = conn.prepare(crate::edition::sql::WAITING_ALBUM_PAGE.text())?;
+    let mut stmt = conn.prepare_cached(crate::edition::sql::WAITING_ALBUM_PAGE.text())?;
     let rows = stmt
         .query_map(
             params![state, PROVIDER, limit, offset],
@@ -433,7 +433,7 @@ fn looks_wrong_albums(
         |row| row.get(0),
     )?;
     let flagged = conn
-        .prepare(crate::edition::sql::LOOKS_WRONG_PAGE.text())?
+        .prepare_cached(crate::edition::sql::LOOKS_WRONG_PAGE.text())?
         .query_map(params![limit, offset], LooksWrongAlbumRow::read)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut albums = Vec::with_capacity(flagged.len());

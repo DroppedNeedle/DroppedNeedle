@@ -73,134 +73,265 @@ droppedneedle_kernel::sql! {
     pub(super) DROP_ROOT_MOUNTS = "DELETE FROM library_scan_mounts WHERE root_id = ?1";
     /// Drop cached folder digests for removed root `?1`.
     pub(super) DROP_ROOT_FOLDER_DIGESTS = "DELETE FROM library_folder_digests WHERE root_id = ?1";
-    /// Up to 500 terminal publish journal rows belonging to bundles created
-    /// before `?1` where the entire bundle is settled (`cleaned` or
-    /// `compensated`), contains no plugin-added/take-back rows (`add`/`delete`,
-    /// whose take-back undo does not expire), has no unexpired undo snapshot
-    /// at `?2`, no un-expired recycle-bin replacement on any row of the bundle,
-    /// and no generated-output record.
-    pub(super) PRUNE_PUBLISH_JOURNAL_CHUNK = "DELETE FROM library_publish_journal \
-         WHERE id IN ( \
-           SELECT j.id FROM library_publish_journal j \
-           JOIN library_publish_operations o ON o.bundle_id = j.bundle_id \
-           WHERE j.state IN ('cleaned', 'compensated') \
-             AND o.created_at < ?1 \
-             AND NOT EXISTS ( \
-               SELECT 1 FROM library_publish_journal j2 \
-               WHERE j2.bundle_id = j.bundle_id \
-                 AND (j2.state NOT IN ('cleaned', 'compensated') \
-                      OR j2.kind IN ('add', 'delete')) \
-             ) \
-             AND NOT EXISTS ( \
-               SELECT 1 FROM library_publish_snapshots s \
-               WHERE s.bundle_id = j.bundle_id AND s.expires_at > ?2 \
-             ) \
-             AND NOT EXISTS ( \
-               SELECT 1 FROM library_publish_journal j3 \
-               JOIN library_publish_replacements r ON r.journal_id = j3.id \
-               WHERE j3.bundle_id = j.bundle_id \
-                 AND r.recycled_at IS NOT NULL AND r.expired_at IS NULL \
-             ) \
-             AND NOT EXISTS ( \
-               SELECT 1 FROM library_publish_outputs p \
-               WHERE p.journal_id = j.id \
-             ) \
-           LIMIT 500 \
-         )";
-    /// Up to 500 publish operations created before `?1` that have no remaining
-    /// journal rows, undo snapshots, operation blob references, or generated
-    /// output records.
-    pub(super) PRUNE_PUBLISH_OPERATIONS_CHUNK = "DELETE FROM library_publish_operations \
-         WHERE bundle_id IN ( \
-           SELECT o.bundle_id FROM library_publish_operations o \
-           WHERE o.created_at < ?1 \
-             AND NOT EXISTS ( \
-               SELECT 1 FROM library_publish_journal j WHERE j.bundle_id = o.bundle_id \
-             ) \
-             AND NOT EXISTS ( \
-               SELECT 1 FROM library_publish_snapshots s WHERE s.bundle_id = o.bundle_id \
-             ) \
-             AND NOT EXISTS ( \
-               SELECT 1 FROM library_publish_blob_refs r \
-               WHERE r.owner_kind = 'operation' AND r.owner_id = o.bundle_id \
-             ) \
-             AND NOT EXISTS ( \
-               SELECT 1 FROM library_publish_outputs p WHERE p.bundle_id = o.bundle_id \
-             ) \
-           LIMIT 500 \
-         )";
-    /// Up to 500 terminal operation jobs finished before `?1` that are not
-    /// referenced by a catalog action, track management state, unconsumed
-    /// automatic edition undo, an unresolved publish bundle, or an unexpired
-    /// publish undo snapshot at `?2`. Child work, snapshot, plan-item, repair,
-    /// and idempotency rows cascade.
-    pub(super) PRUNE_OPERATION_JOBS_CHUNK = "DELETE FROM library_operation_jobs \
-         WHERE id IN ( \
-           SELECT j.id FROM library_operation_jobs j \
-           WHERE j.state IN ('succeeded', 'failed', 'cancelled', 'stopped') \
-             AND COALESCE(j.terminal_at, j.updated_at, j.created_at) < ?1 \
-             AND NOT EXISTS ( \
-               SELECT 1 FROM library_catalog_actions a WHERE a.operation_job_id = j.id \
-             ) \
-             AND NOT EXISTS ( \
-               SELECT 1 FROM library_track_management_state m WHERE m.last_operation_job_id = j.id \
-             ) \
-             AND NOT EXISTS ( \
-               SELECT 1 FROM library_automatic_edition_undo u \
-               WHERE u.job_id = j.id AND u.consumed_at IS NULL \
-             ) \
-             AND NOT EXISTS ( \
-               SELECT 1 FROM library_operation_work w \
-               JOIN library_publish_journal pj ON pj.bundle_id = w.bundle_id \
-               WHERE w.job_id = j.id \
-                 AND pj.state NOT IN ('cleaned', 'compensated') \
-             ) \
-             AND NOT EXISTS ( \
-               SELECT 1 FROM library_operation_work w \
-               JOIN library_publish_snapshots s ON s.bundle_id = w.bundle_id \
-               WHERE w.job_id = j.id AND s.expires_at > ?2 \
-             ) \
-           LIMIT 500 \
-         )";
-    /// Up to 500 identification attempts completed before `?1` that no current
-    /// album, artist, or track external identity row references.
-    pub(super) PRUNE_IDENTIFICATION_ATTEMPTS_CHUNK = "DELETE FROM library_identification_attempts \
-         WHERE id IN ( \
-           SELECT a.id FROM library_identification_attempts a \
-           WHERE a.completed_at < ?1 \
-             AND NOT EXISTS ( \
-               SELECT 1 FROM local_album_external_identities e WHERE e.attempt_id = a.id \
-             ) \
-             AND NOT EXISTS ( \
-               SELECT 1 FROM local_artist_external_identities e WHERE e.attempt_id = a.id \
-             ) \
-             AND NOT EXISTS ( \
-               SELECT 1 FROM local_track_external_identities e WHERE e.attempt_id = a.id \
-             ) \
-           LIMIT 500 \
-         )";
-    /// Up to 100 expired metadata snapshots for `(provider = ?1, entity_kind = ?2)`
-    /// with `expires_at < ?3` whose payload hash is not shared with any snapshot
-    /// named by an album external identity or a pending (`?4`) identify review.
-    pub(super) PRUNE_EXPIRED_METADATA_SNAPSHOTS_CHUNK = "DELETE FROM library_management_metadata_snapshots \
-         WHERE rowid IN ( \
-           SELECT rowid FROM library_management_metadata_snapshots \
-           WHERE provider = ?1 AND entity_kind = ?2 AND expires_at < ?3 \
-             AND payload_sha256 NOT IN ( \
-               SELECT kept.payload_sha256 \
-               FROM library_management_metadata_snapshots AS kept \
-               WHERE kept.provider = ?1 AND kept.entity_kind = ?2 \
-                 AND kept.entity_id IN ( \
-                   SELECT lower(release_mbid) FROM local_album_external_identities \
-                   WHERE lower(release_mbid) IS NOT NULL \
-                   UNION \
-                   SELECT lower(json_extract(candidate.value, '$.release_mbid')) \
-                   FROM library_identify_reviews, json_each(candidates_json) AS candidate \
-                   WHERE state = ?4 AND json_extract(candidate.value, '$.release_mbid') IS NOT NULL \
+    /// Up to 500 terminal publish journal ids belonging to bundles created
+    /// before `?1` eligible for pruning at `?2`, pre-read on `read_long`.
+    pub(super) PUBLISH_JOURNAL_CANDIDATES = "SELECT j.id FROM library_publish_journal j \
+         JOIN library_publish_operations o ON o.bundle_id = j.bundle_id \
+         WHERE j.state IN ('cleaned', 'compensated') \
+           AND o.created_at < ?1 \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM library_publish_journal j2 \
+             WHERE j2.bundle_id = j.bundle_id \
+               AND (j2.state NOT IN ('cleaned', 'compensated') \
+                    OR j2.kind IN ('add', 'delete')) \
+           ) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM library_publish_snapshots s \
+             WHERE s.bundle_id = j.bundle_id AND s.expires_at > ?2 \
+           ) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM library_publish_journal j3 \
+             CROSS JOIN library_publish_replacements r ON r.journal_id = j3.id \
+             WHERE j3.bundle_id = j.bundle_id \
+               AND r.recycled_at IS NOT NULL AND r.expired_at IS NULL \
+           ) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM library_publish_outputs p \
+             WHERE p.journal_id = j.id \
+           ) \
+         LIMIT 500";
+    /// Delete pre-read publish journal rows (`?1`, JSON array of ids),
+    /// re-verifying bundle age (`?2`), settled state, undo snapshots (`?3`),
+    /// recycle-bin replacements, and outputs by primary key.
+    pub(super) DELETE_PUBLISH_JOURNAL_BY_IDS = "DELETE FROM library_publish_journal \
+         WHERE id IN (SELECT value FROM json_each(?1)) \
+           AND +state IN ('cleaned', 'compensated') \
+           AND EXISTS ( \
+             SELECT 1 FROM library_publish_operations o \
+             WHERE o.bundle_id = library_publish_journal.bundle_id AND o.created_at < ?2 \
+           ) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM library_publish_journal j2 \
+             WHERE j2.bundle_id = library_publish_journal.bundle_id \
+               AND (j2.state NOT IN ('cleaned', 'compensated') \
+                    OR j2.kind IN ('add', 'delete')) \
+           ) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM library_publish_snapshots s \
+             WHERE s.bundle_id = library_publish_journal.bundle_id AND s.expires_at > ?3 \
+           ) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM library_publish_journal j3 \
+             CROSS JOIN library_publish_replacements r ON r.journal_id = j3.id \
+             WHERE j3.bundle_id = library_publish_journal.bundle_id \
+               AND r.recycled_at IS NOT NULL AND r.expired_at IS NULL \
+           ) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM library_publish_outputs p \
+             WHERE p.journal_id = library_publish_journal.id \
+           )";
+    /// Up to 500 publish operation bundle ids created before `?1` with no
+    /// remaining journal, snapshot, blob ref, or output rows, pre-read on `read_long`.
+    pub(super) PUBLISH_OPERATIONS_CANDIDATES = "SELECT o.bundle_id FROM library_publish_operations o \
+         WHERE o.created_at < ?1 \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM library_publish_journal j WHERE j.bundle_id = o.bundle_id \
+           ) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM library_publish_snapshots s WHERE s.bundle_id = o.bundle_id \
+           ) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM library_publish_blob_refs r \
+             WHERE r.owner_kind = 'operation' AND r.owner_id = o.bundle_id \
+           ) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM library_publish_outputs p WHERE p.bundle_id = o.bundle_id \
+           ) \
+         LIMIT 500";
+    /// Delete pre-read publish operations (`?1`, JSON array of bundle ids),
+    /// re-verifying age (`?2`) and child absence by primary key.
+    pub(super) DELETE_PUBLISH_OPERATIONS_BY_IDS = "DELETE FROM library_publish_operations \
+         WHERE bundle_id IN (SELECT value FROM json_each(?1)) \
+           AND +created_at < ?2 \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM library_publish_journal j \
+             WHERE j.bundle_id = library_publish_operations.bundle_id \
+           ) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM library_publish_snapshots s \
+             WHERE s.bundle_id = library_publish_operations.bundle_id \
+           ) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM library_publish_blob_refs r \
+             WHERE r.owner_kind = 'operation' AND r.owner_id = library_publish_operations.bundle_id \
+           ) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM library_publish_outputs p \
+             WHERE p.bundle_id = library_publish_operations.bundle_id \
+           )";
+    /// Up to 500 terminal operation job ids finished before `?1` eligible for
+    /// pruning at `?2`, pre-read on `read_long`.
+    pub(super) OPERATION_JOBS_CANDIDATES = "SELECT j.id FROM library_operation_jobs j \
+         WHERE j.state IN ('succeeded', 'failed', 'cancelled', 'stopped') \
+           AND COALESCE(j.terminal_at, j.updated_at, j.created_at) < ?1 \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM library_catalog_actions a WHERE a.operation_job_id = j.id \
+           ) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM library_track_management_state m WHERE m.last_operation_job_id = j.id \
+           ) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM library_automatic_edition_undo u \
+             WHERE u.job_id = j.id AND u.consumed_at IS NULL \
+           ) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM library_operation_work w \
+             JOIN library_publish_journal pj ON pj.bundle_id = w.bundle_id \
+             WHERE w.job_id = j.id \
+               AND pj.state NOT IN ('cleaned', 'compensated') \
+           ) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM library_operation_work w \
+             JOIN library_publish_snapshots s ON s.bundle_id = w.bundle_id \
+             WHERE w.job_id = j.id AND s.expires_at > ?2 \
+           ) \
+         LIMIT 500";
+    /// Delete pre-read terminal operation jobs (`?1`, JSON array of job ids),
+    /// re-verifying terminal state, age (`?2`), and all undo/action references
+    /// (`?3`) by primary key.
+    pub(super) DELETE_OPERATION_JOBS_BY_IDS = "DELETE FROM library_operation_jobs \
+         WHERE id IN (SELECT value FROM json_each(?1)) \
+           AND +state IN ('succeeded', 'failed', 'cancelled', 'stopped') \
+           AND COALESCE(terminal_at, updated_at, created_at) < ?2 \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM library_catalog_actions a WHERE a.operation_job_id = library_operation_jobs.id \
+           ) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM library_track_management_state m \
+             WHERE m.last_operation_job_id = library_operation_jobs.id \
+           ) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM library_automatic_edition_undo u \
+             WHERE u.job_id = library_operation_jobs.id AND u.consumed_at IS NULL \
+           ) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM library_operation_work w \
+             JOIN library_publish_journal pj ON pj.bundle_id = w.bundle_id \
+             WHERE w.job_id = library_operation_jobs.id \
+               AND pj.state NOT IN ('cleaned', 'compensated') \
+           ) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM library_operation_work w \
+             JOIN library_publish_snapshots s ON s.bundle_id = w.bundle_id \
+             WHERE w.job_id = library_operation_jobs.id AND s.expires_at > ?3 \
+           )";
+    /// Up to 500 identification attempt ids completed before `?1` that no
+    /// current external identity row references, pre-read on `read_long`.
+    pub(super) IDENTIFICATION_ATTEMPTS_CANDIDATES = "SELECT a.id FROM library_identification_attempts a \
+         WHERE a.completed_at < ?1 \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM local_album_external_identities e WHERE e.attempt_id = a.id \
+           ) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM local_artist_external_identities e WHERE e.attempt_id = a.id \
+           ) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM local_track_external_identities e WHERE e.attempt_id = a.id \
+           ) \
+         LIMIT 500";
+    /// Delete pre-read identification attempt ids (`?1`, JSON array),
+    /// re-verifying age (`?2`) and identity references by primary key.
+    pub(super) DELETE_IDENTIFICATION_ATTEMPTS_BY_IDS = "DELETE FROM library_identification_attempts \
+         WHERE id IN (SELECT value FROM json_each(?1)) \
+           AND +completed_at < ?2 \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM local_album_external_identities e \
+             WHERE e.attempt_id = library_identification_attempts.id \
+           ) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM local_artist_external_identities e \
+             WHERE e.attempt_id = library_identification_attempts.id \
+           ) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM local_track_external_identities e \
+             WHERE e.attempt_id = library_identification_attempts.id \
+           )";
+    /// Highest rowid in `library_management_metadata_snapshots` at the start
+    /// of a retention sweep, used to guard against newly inserted snapshots
+    /// sharing a candidate's `payload_sha256`.
+    pub(super) METADATA_SNAPSHOT_MAX_ROWID = "SELECT COALESCE(MAX(rowid), 0) \
+         FROM library_management_metadata_snapshots";
+    /// Expired metadata snapshot `(rowid, payload_sha256)` candidates for
+    /// `(provider = ?1, entity_kind = ?2)` with `expires_at < ?3` whose
+    /// payload hash is not shared with any snapshot referenced by an album
+    /// external identity or pending (`?4`) identify review. Uses covering
+    /// index `idx_management_metadata_provider_kind_expiry` and computes
+    /// `kept_hashes` once per sweep on `read_long`.
+    pub(super) EXPIRED_METADATA_SNAPSHOT_CANDIDATES = "WITH kept_entities AS ( \
+           SELECT lower(release_mbid) AS entity_id \
+           FROM local_album_external_identities \
+           WHERE lower(release_mbid) IS NOT NULL \
+           UNION \
+           SELECT lower(json_extract(candidate.value, '$.release_mbid')) AS entity_id \
+           FROM library_identify_reviews, json_each(candidates_json) AS candidate \
+           WHERE state = ?4 AND json_extract(candidate.value, '$.release_mbid') IS NOT NULL \
+         ), \
+         kept_hashes AS ( \
+           SELECT DISTINCT kept.payload_sha256 \
+           FROM kept_entities ke \
+           CROSS JOIN library_management_metadata_snapshots kept \
+             ON kept.provider = ?1 AND kept.entity_kind = ?2 AND kept.entity_id = ke.entity_id \
+         ) \
+         SELECT m.rowid AS rowid, m.payload_sha256 AS payload_sha256 \
+         FROM library_management_metadata_snapshots m \
+         WHERE m.provider = ?1 AND m.entity_kind = ?2 AND m.expires_at < ?3 \
+           AND m.payload_sha256 NOT IN (SELECT payload_sha256 FROM kept_hashes)";
+    pub(super) row ExpiredSnapshotCandidate for [EXPIRED_METADATA_SNAPSHOT_CANDIDATES] {
+        rowid: i64,
+        payload_sha256: String,
+    }
+    /// All `(payload_sha256, entity_id)` pairs at `rowid <= ?3` for
+    /// `(provider, entity_kind)`, walked once on `read_long` via the covering
+    /// unique index only when expired candidates exist and filtered in Rust
+    /// against candidate hashes so TOCTOU re-checks catch concurrent
+    /// references to merged-ID siblings.
+    pub(super) METADATA_SNAPSHOT_SIBLING_ENTITIES = "SELECT payload_sha256, entity_id \
+         FROM library_management_metadata_snapshots \
+         WHERE provider = ?1 AND entity_kind = ?2 \
+           AND rowid <= ?3";
+    pub(super) row SnapshotSiblingEntity for [METADATA_SNAPSHOT_SIBLING_ENTITIES] {
+        payload_sha256: String,
+        entity_id: String,
+    }
+    /// Delete up to 100 pre-read expired metadata snapshots by `rowid` (`?1`,
+    /// JSON array), re-verifying provider (`?2`), entity_kind (`?3`), expiry
+    /// (`?4`), sibling references (`?6` JSON array of `[sha256, lower_entity_id]`,
+    /// pending review state `?5`), and absence of any newly inserted snapshot
+    /// (`rowid > ?7`) sharing `payload_sha256`.
+    pub(super) DELETE_EXPIRED_METADATA_SNAPSHOTS_BY_ROWIDS = "DELETE FROM library_management_metadata_snapshots \
+         WHERE rowid IN (SELECT value FROM json_each(?1)) \
+           AND +provider = ?2 AND +entity_kind = ?3 AND +expires_at < ?4 \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM json_each(?6) sib \
+             WHERE json_extract(sib.value, '$[0]') = library_management_metadata_snapshots.payload_sha256 \
+               AND ( \
+                 EXISTS ( \
+                   SELECT 1 FROM local_album_external_identities e \
+                   WHERE lower(e.release_mbid) = json_extract(sib.value, '$[1]') \
                  ) \
-             ) \
-           LIMIT 100 \
-         )";
+                 OR EXISTS ( \
+                   SELECT 1 FROM library_identify_reviews r, json_each(r.candidates_json) c \
+                   WHERE r.state = ?5 \
+                     AND lower(json_extract(c.value, '$.release_mbid')) = json_extract(sib.value, '$[1]') \
+                 ) \
+               ) \
+           ) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM library_management_metadata_snapshots ns \
+             WHERE ns.rowid > ?7 \
+               AND +ns.provider = ?2 AND +ns.entity_kind = ?3 \
+               AND +ns.payload_sha256 = library_management_metadata_snapshots.payload_sha256 \
+           )";
 }
 
 /// `?,?,?` for an `IN` list of `len` values.

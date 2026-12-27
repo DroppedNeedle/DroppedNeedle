@@ -24,7 +24,7 @@ pub(crate) fn job_after(conn: &Connection, job_id: &str) -> Result<OperationJob,
 
 /// The first work results of a job, and whether more exist.
 pub fn work_results(conn: &Connection, job_id: &str) -> rusqlite::Result<(Vec<WorkResult>, bool)> {
-    let mut stmt = conn.prepare(crate::jobs::sql::WORK_RESULTS.text())?;
+    let mut stmt = conn.prepare_cached(crate::jobs::sql::WORK_RESULTS.text())?;
     let rows = stmt.query_map(
         params![job_id, (RESULTS_SHOWN + 1) as i64],
         WorkResultRow::read,

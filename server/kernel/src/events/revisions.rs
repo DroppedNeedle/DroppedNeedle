@@ -39,7 +39,7 @@ fn read_revisions(conn: &Connection) -> Result<BTreeMap<String, u64>, DbError> {
         .iter()
         .map(|stream| ((*stream).to_owned(), 0))
         .collect();
-    let mut statement = conn.prepare(sql::STREAM_REVISIONS.text())?;
+    let mut statement = conn.prepare_cached(sql::STREAM_REVISIONS.text())?;
     let rows = statement.query_map([], sql::StreamRevision::read)?;
     for row in rows {
         let sql::StreamRevision { stream_kind, value } = row?;

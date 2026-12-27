@@ -1136,7 +1136,7 @@ impl LocalCatalog {
     /// playlist.
     pub(crate) async fn track_identities(&self) -> Result<Vec<sql::ImportTrack>, StoreError> {
         self.read_long("player.track_identities", |conn| {
-            conn.prepare(sql::IMPORT_TRACKS.text())?
+            conn.prepare_cached(sql::IMPORT_TRACKS.text())?
                 .query_map([], sql::ImportTrack::read)?
                 .collect::<rusqlite::Result<_>>()
         })

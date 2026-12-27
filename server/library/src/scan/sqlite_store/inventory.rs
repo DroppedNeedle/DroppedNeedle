@@ -181,7 +181,7 @@ impl SqliteScanStore {
     ) -> Result<(), ScanStoreError> {
         let stale: Vec<i64> = self.read_long(stop, "scan_stale_inventory", |conn| {
             let rows = conn
-                .prepare(sql::STALE_INVENTORY_ROWIDS.text())?
+                .prepare_cached(sql::STALE_INVENTORY_ROWIDS.text())?
                 .query_map(params![run_id], |row| row.get(0))?
                 .collect::<rusqlite::Result<Vec<i64>>>()?;
             Ok(rows)

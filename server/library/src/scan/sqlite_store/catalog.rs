@@ -491,7 +491,7 @@ impl SqliteScanStore {
         scope_relative_path: &str,
     ) -> Result<Vec<(String, bool)>, ScanStoreError> {
         self.read_long(stop, "scan_missing_paths", |conn| {
-            let mut stmt = conn.prepare(crate::scan::sql::MISSING_CATALOG_PATHS.text())?;
+            let mut stmt = conn.prepare_cached(crate::scan::sql::MISSING_CATALOG_PATHS.text())?;
             let rows = stmt
                 .query_map(params![root_id, scope_relative_path, run_id], |row| {
                     let row = crate::scan::sql::MissingCatalogPath::read(row)?;
@@ -656,7 +656,7 @@ fn load_catalog_map(
     conn: &Connection,
     root_id: &str,
 ) -> rusqlite::Result<HashMap<String, CatalogEntry>> {
-    let mut stmt = conn.prepare(crate::scan::sql::LOAD_CATALOG_MAP.text())?;
+    let mut stmt = conn.prepare_cached(crate::scan::sql::LOAD_CATALOG_MAP.text())?;
     let rows = stmt.query_map(params![root_id], |row| {
         let row = crate::scan::sql::CatalogRow::read(row)?;
         Ok((

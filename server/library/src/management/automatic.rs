@@ -713,7 +713,7 @@ impl Management {
             .db
             .read_blocking("management.automatic_skipped", |conn| {
                 let mut statement =
-                    conn.prepare(crate::management::sql::AUTOMATIC_SKIPPED.text())?;
+                    conn.prepare_cached(crate::management::sql::AUTOMATIC_SKIPPED.text())?;
                 let rows = statement
                     .query_map(params![limit.clamp(1, 200), IDENTIFYING], SkippedRow::read)?;
                 Ok(rows
@@ -1216,14 +1216,15 @@ impl Management {
         // planned again. No key, or a key AcoustID refuses, goes ahead.
         // The answer is kept a while, so the plan reuses it.
         if let Some(sandbox) = sandbox.as_ref() {
-            let saved = files
-                .iter()
-                .map(|file| {
-                    self.parts.db.read_blocking("management.overrides", |conn| {
-                        Ok(planner::overrides(conn, album_id, &file.id)?)
-                    })
-                })
-                .collect::<Result<Vec<_>, ManagementError>>()?;
+            let track_ids: Vec<String> = files.iter().map(|file| file.id.clone()).collect();
+            let saved = self
+                .parts
+                .db
+                .read_blocking("management.overrides", |conn| {
+                    Ok::<_, ManagementError>(store::load_overrides_for_album(
+                        conn, album_id, &track_ids,
+                    )?)
+                })?;
             let subjects: Vec<planner::AcoustIdSubject<'_>> = files
                 .iter()
                 .zip(&saved)

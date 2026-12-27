@@ -69,32 +69,49 @@ droppedneedle_kernel::sql! {
     /// The oldest admin.
     pub(crate) OLDEST_ADMIN = "SELECT id FROM auth_users WHERE role = 'admin' \
          ORDER BY created_at, id LIMIT 1";
-    /// Up to 500 follow new-release feed rows discovered before `?1` (unix ms).
-    pub(crate) PRUNE_NEW_RELEASE_FEED_CHUNK = "DELETE FROM acquire_new_release_feed \
-         WHERE release_group_mbid_lower IN ( \
-           SELECT release_group_mbid_lower FROM acquire_new_release_feed \
-           WHERE discovered_at < ?1 \
-           LIMIT 500 \
-         )";
-    /// Up to 500 terminal drop-import jobs created before `?1` (unix ms) whose
-    /// items are all settled and not referenced by an open held entry. Child
+    /// Up to 500 follow new-release feed ids discovered before `?1` (unix ms),
+    /// pre-read on `read_long` before taking the writer lane.
+    pub(crate) NEW_RELEASE_FEED_CANDIDATES = "SELECT release_group_mbid_lower \
+         FROM acquire_new_release_feed \
+         WHERE discovered_at < ?1 \
+         LIMIT 500";
+    /// Delete pre-read new-release feed rows (`?1`, JSON array of primary keys),
+    /// re-verifying `discovered_at < ?2` by primary key.
+    pub(crate) DELETE_NEW_RELEASE_FEED_BY_IDS = "DELETE FROM acquire_new_release_feed \
+         WHERE release_group_mbid_lower IN (SELECT value FROM json_each(?1)) \
+           AND +discovered_at < ?2";
+    /// Up to 500 terminal drop-import job ids created before `?1` (unix ms)
+    /// whose items are all settled and not referenced by an open held entry,
+    /// pre-read on `read_long`.
+    pub(crate) DROP_IMPORT_JOB_CANDIDATES = "SELECT j.id FROM drop_import_jobs j \
+         WHERE j.status IN ('completed', 'failed') \
+           AND j.created_at < ?1 \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM drop_import_items i \
+             WHERE i.job_id = j.id \
+               AND (i.status IN ('processing', 'needs_review') \
+                    OR EXISTS ( \
+                      SELECT 1 FROM acquire_held_entries e \
+                      WHERE e.drop_item_id = i.id AND e.state IN ('held', 'placing') \
+                    )) \
+           ) \
+         LIMIT 500";
+    /// Delete pre-read drop-import job ids (`?1`, JSON array), re-verifying
+    /// status, age (`?2`), and settled/unheld items by primary key. Child
     /// `drop_import_items` rows cascade.
-    pub(crate) PRUNE_DROP_IMPORT_JOBS_CHUNK = "DELETE FROM drop_import_jobs \
-         WHERE id IN ( \
-           SELECT j.id FROM drop_import_jobs j \
-           WHERE j.status IN ('completed', 'failed') \
-             AND j.created_at < ?1 \
-             AND NOT EXISTS ( \
-               SELECT 1 FROM drop_import_items i \
-               WHERE i.job_id = j.id \
-                 AND (i.status IN ('processing', 'needs_review') \
-                      OR EXISTS ( \
-                        SELECT 1 FROM acquire_held_entries e \
-                        WHERE e.drop_item_id = i.id AND e.state IN ('held', 'placing') \
-                      )) \
-             ) \
-           LIMIT 500 \
-         )";
+    pub(crate) DELETE_DROP_IMPORT_JOBS_BY_IDS = "DELETE FROM drop_import_jobs \
+         WHERE id IN (SELECT value FROM json_each(?1)) \
+           AND +status IN ('completed', 'failed') \
+           AND +created_at < ?2 \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM drop_import_items i \
+             WHERE i.job_id = drop_import_jobs.id \
+               AND (i.status IN ('processing', 'needs_review') \
+                    OR EXISTS ( \
+                      SELECT 1 FROM acquire_held_entries e \
+                      WHERE e.drop_item_id = i.id AND e.state IN ('held', 'placing') \
+                    )) \
+           )";
 
     pub(crate) row CutoffUnmetRow for [CUTOFF_UNMET] {
         group_mbid: String,

@@ -80,20 +80,44 @@ pub fn has_record(conn: &Connection, track_id: &str) -> rusqlite::Result<bool> {
 }
 
 /// Each track's management state revision, for the tracks of `albums`
-/// that have a state row.
+/// that have a state row, batched in 500-album `json_each` chunks.
 pub(crate) fn state_revisions(
     conn: &Connection,
     albums: &[String],
 ) -> rusqlite::Result<std::collections::HashMap<String, i64>> {
-    let mut statement = conn.prepare(crate::management::sql::STATE_REVISIONS.text())?;
-    let mut revisions = std::collections::HashMap::new();
-    for album in albums {
-        for row in statement.query_map(params![album], StateRevision::read)? {
+    let by_album = state_revisions_by_album(conn, albums)?;
+    Ok(by_album.into_values().flatten().collect())
+}
+
+/// Each track's management state revision grouped by `local_album_id` for
+/// `albums`, batched in 500-album `json_each` chunks.
+pub(crate) fn state_revisions_by_album(
+    conn: &Connection,
+    albums: &[String],
+) -> rusqlite::Result<std::collections::HashMap<String, std::collections::HashMap<String, i64>>> {
+    const CHUNK: usize = 500;
+    let mut by_album: std::collections::HashMap<String, std::collections::HashMap<String, i64>> =
+        std::collections::HashMap::new();
+    if albums.is_empty() {
+        return Ok(by_album);
+    }
+    let mut unique: Vec<&str> = albums.iter().map(String::as_str).collect();
+    unique.sort_unstable();
+    unique.dedup();
+    let mut statement =
+        conn.prepare_cached(crate::management::sql::STATE_REVISIONS_FOR_ALBUMS.text())?;
+    for chunk in unique.chunks(CHUNK) {
+        let ids_json = serde_json::to_string(chunk)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        for row in statement.query_map(params![ids_json], StateRevision::read)? {
             let row = row?;
-            revisions.insert(row.local_track_id, row.row_revision);
+            by_album
+                .entry(row.local_album_id)
+                .or_default()
+                .insert(row.local_track_id, row.row_revision);
         }
     }
-    Ok(revisions)
+    Ok(by_album)
 }
 
 /// The files of a finished plan that were changed since the app wrote
@@ -360,7 +384,7 @@ pub(crate) fn copy_mark(tx: &Transaction<'_>, from: &str, to: &str) -> rusqlite:
 /// Returns how many albums were stamped. Reads no file.
 pub(crate) fn stamp_all(tx: &Transaction<'_>, actor: &str, now: f64) -> rusqlite::Result<usize> {
     let albums: Vec<String> = tx
-        .prepare(crate::management::sql::STAMP_ALL.text())?
+        .prepare_cached(crate::management::sql::STAMP_ALL.text())?
         .query_map(params![crate::clock::ms(now)], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     for album_id in &albums {
@@ -481,7 +505,7 @@ pub(crate) fn hand_back(
                 return Ok(None);
             }
             let mut statement =
-                conn.prepare(crate::management::sql::ALBUM_INDEXED_TRACK_PLACES.text())?;
+                conn.prepare_cached(crate::management::sql::ALBUM_INDEXED_TRACK_PLACES.text())?;
             let rows = statement.query_map(params![album_id], TrackPlace::read)?;
             Ok::<_, ManagementError>(Some(
                 rows.map(|row| row.map(|row| (row.id, row.root_id, row.relative_path)))
@@ -614,7 +638,7 @@ pub fn waiting(conn: &Connection, limit: i64) -> rusqlite::Result<Waiting> {
         [],
         TakeoverCounts::read,
     )?;
-    let mut statement = conn.prepare(crate::management::sql::WAITING_TAKEOVERS.text())?;
+    let mut statement = conn.prepare_cached(crate::management::sql::WAITING_TAKEOVERS.text())?;
     let rows = statement.query_map(params![limit], WaitingTakeover::read)?;
     Ok(Waiting {
         albums: rows

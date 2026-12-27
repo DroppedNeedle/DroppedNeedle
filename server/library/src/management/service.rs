@@ -7,9 +7,10 @@
 //! lane. Identify store methods take their own turn on the database, so
 //! they are never called inside a write here.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use droppedneedle_kernel::db::Lane;
+use droppedneedle_kernel::db::{CancelFlag, Lane};
 
 use super::enrich::LiveSources;
 use super::fill_in::{self, Filled};
@@ -2061,82 +2062,182 @@ impl Management {
         let mut applied_scripts = AppliedScripts::default();
         let mut candidate_ids: Vec<String> = Vec::new();
         let filter_disabled_tracks = selection.kind == SelectionKind::Roots;
+        const DIRECT_ORGANIZE_CHUNK: usize = 250;
 
-        for scope in all_scopes {
+        for scope_chunk in all_scopes.chunks(DIRECT_ORGANIZE_CHUNK) {
             if candidate_ids.len() >= cap {
                 break;
             }
-            let (clean, has_deferred_retry, tracks) =
-                self.parts
-                    .db
-                    .read_blocking("management.direct_organize_candidate", |conn| {
-                        let clean = store::album_clean_confirmed(conn, &scope.album_id)?
-                            && !crate::scan::sqlite_store::holds_new_files(conn, &scope.album_id)?;
-                        if !clean {
-                            return Ok::<_, ManagementError>((false, false, Vec::new()));
-                        }
-                        let has_deferred_retry =
-                            store::album_has_deferred_retry(conn, &scope.album_id)?;
-                        let tracks = selection::tracks(conn, &scope)?;
-                        Ok((true, has_deferred_retry, tracks))
-                    })?;
-            if !clean || tracks.is_empty() {
+            let chunk_album_ids: Vec<String> =
+                scope_chunk.iter().map(|s| s.album_id.clone()).collect();
+            let (clean_map, held_set, tracks_by_album) = self.parts.db.read_long(
+                "management.direct_organize_candidates",
+                &CancelFlag::never(),
+                |conn| {
+                    let clean_map = store::albums_clean_confirmed(conn, &chunk_album_ids)?;
+                    let clean_ids: Vec<String> = clean_map.keys().cloned().collect();
+                    let held_set =
+                        crate::scan::sqlite_store::albums_holding_new_files(conn, &clean_ids)?;
+                    let surviving_ids: Vec<String> = clean_ids
+                        .into_iter()
+                        .filter(|id| !held_set.contains(id))
+                        .collect();
+                    let tracks_by_album = selection::tracks_for_albums(conn, &surviving_ids)?;
+                    Ok::<_, ManagementError>((clean_map, held_set, tracks_by_album))
+                },
+            )?;
+            let mut eligible: Vec<(&selection::AlbumScope, bool, Vec<selection::CatalogTrack>)> =
+                Vec::new();
+            for scope in scope_chunk {
+                let Some(&has_deferred_retry) = clean_map.get(&scope.album_id) else {
+                    continue;
+                };
+                if held_set.contains(&scope.album_id) {
+                    continue;
+                }
+                let mut tracks = tracks_by_album
+                    .get(&scope.album_id)
+                    .cloned()
+                    .unwrap_or_default();
+                if let Some(picked) = &scope.track_ids {
+                    tracks.retain(|track| picked.contains(&track.id));
+                }
+                if tracks.is_empty() {
+                    continue;
+                }
+                if filter_disabled_tracks
+                    && tracks
+                        .iter()
+                        .any(|track| !profile::root_assignment(&stored, &track.root_id).enabled)
+                {
+                    continue;
+                }
+                let disallowed_policy = tracks.iter().any(|track| {
+                    registry.resolve(&track.root_id).is_none_or(|root| {
+                        matches!(
+                            root.policy_for(&root.path.join(&track.relative_path)),
+                            crate::scan::models::EffectivePolicy::Excluded
+                                | crate::scan::models::EffectivePolicy::LocalMetadata
+                        )
+                    })
+                });
+                if disallowed_policy {
+                    continue;
+                }
+                eligible.push((scope, has_deferred_retry, tracks));
+            }
+            if eligible.is_empty() {
                 continue;
             }
-            if filter_disabled_tracks
-                && tracks
-                    .iter()
-                    .any(|track| !profile::root_assignment(&stored, &track.root_id).enabled)
-            {
-                continue;
-            }
-            let disallowed_policy = tracks.iter().any(|track| {
-                registry.resolve(&track.root_id).is_none_or(|root| {
-                    matches!(
-                        root.policy_for(&root.path.join(&track.relative_path)),
-                        crate::scan::models::EffectivePolicy::Excluded
-                            | crate::scan::models::EffectivePolicy::LocalMetadata
-                    )
-                })
-            });
-            if disallowed_policy {
-                continue;
-            }
-            let at: Vec<FileAt<'_>> = tracks
+            let eligible_album_ids: Vec<String> = eligible
                 .iter()
-                .map(|track| FileAt {
-                    track_id: &track.id,
-                    root_id: &track.root_id,
-                    relative_path: &track.relative_path,
-                })
+                .map(|(scope, _, _)| scope.album_id.clone())
                 .collect();
-            let album_pins = root_org_pins
-                .get(&tracks[0].root_id)
-                .unwrap_or(&default_org_pins)
-                .as_pins(request.target_root_id.as_deref());
-            if self.already_organized(
-                &scope.album_id,
-                &at,
-                &album_pins,
-                &sandbox,
-                &mut applied_scripts,
-            )? {
-                continue;
-            }
-            if has_deferred_retry
-                && self
-                    .organized_but_for_sources_cached(
-                        &scope.album_id,
+            let eligible_track_ids: Vec<String> = eligible
+                .iter()
+                .flat_map(|(_, _, tracks)| tracks.iter().map(|t| t.id.clone()))
+                .collect();
+            let preloaded: Vec<(
+                Option<organized::PreloadedOrganized>,
+                Option<organized::PreloadedOrganized>,
+            )> = self.parts.db.read_long(
+                "management.direct_organize_organized",
+                &CancelFlag::never(),
+                |conn| {
+                    let chunk_overrides = store::load_overrides_for_albums(
+                        conn,
+                        &eligible_album_ids,
+                        &eligible_track_ids,
+                    )?;
+                    let mut out = Vec::with_capacity(eligible.len());
+                    for (scope, has_deferred_retry, tracks) in &eligible {
+                        let at: Vec<FileAt<'_>> = tracks
+                            .iter()
+                            .map(|track| FileAt {
+                                track_id: &track.id,
+                                root_id: &track.root_id,
+                                relative_path: &track.relative_path,
+                            })
+                            .collect();
+                        let album_pins = root_org_pins
+                            .get(&tracks[0].root_id)
+                            .unwrap_or(&default_org_pins)
+                            .as_pins(request.target_root_id.as_deref());
+                        let succeeded = organized::read_organized_on(
+                            conn,
+                            &scope.album_id,
+                            &at,
+                            &album_pins,
+                            &chunk_overrides,
+                            &mut applied_scripts,
+                            store::TrackState::last_run_succeeded,
+                        )?;
+                        let wrote = if *has_deferred_retry && succeeded.is_none() {
+                            organized::read_organized_on(
+                                conn,
+                                &scope.album_id,
+                                &at,
+                                &album_pins,
+                                &chunk_overrides,
+                                &mut applied_scripts,
+                                store::TrackState::last_run_wrote,
+                            )?
+                        } else {
+                            None
+                        };
+                        out.push((succeeded, wrote));
+                    }
+                    Ok::<_, ManagementError>(out)
+                },
+            )?;
+            for ((scope, has_deferred_retry, tracks), (succeeded, wrote)) in
+                eligible.into_iter().zip(preloaded)
+            {
+                if candidate_ids.len() >= cap {
+                    break;
+                }
+                let at: Vec<FileAt<'_>> = tracks
+                    .iter()
+                    .map(|track| FileAt {
+                        track_id: &track.id,
+                        root_id: &track.root_id,
+                        relative_path: &track.relative_path,
+                    })
+                    .collect();
+                let album_pins = root_org_pins
+                    .get(&tracks[0].root_id)
+                    .unwrap_or(&default_org_pins)
+                    .as_pins(request.target_root_id.as_deref());
+                if succeeded.as_ref().is_some_and(|snap| {
+                    organized::eval_organized(
                         &at,
+                        snap,
                         &album_pins,
                         &sandbox,
-                        &mut applied_scripts,
-                    )?
+                        &applied_scripts,
+                        store::TrackState::last_run_succeeded,
+                    )
                     .is_some()
-            {
-                continue;
+                }) {
+                    continue;
+                }
+                if has_deferred_retry
+                    && wrote.as_ref().is_some_and(|snap| {
+                        organized::eval_organized(
+                            &at,
+                            snap,
+                            &album_pins,
+                            &sandbox,
+                            &applied_scripts,
+                            store::TrackState::last_run_wrote,
+                        )
+                        .is_some()
+                    })
+                {
+                    continue;
+                }
+                candidate_ids.push(scope.album_id.clone());
             }
-            candidate_ids.push(scope.album_id);
         }
 
         if candidate_ids.is_empty() {
@@ -2478,112 +2579,138 @@ impl Management {
         let mut clean_bundles = Vec::new();
         let mut blocked_bundles = Vec::new();
         let mut all_items = Vec::new();
+        const UNDO_CHUNK: usize = 250;
         let mut summary = Summary::default();
         let mut next_ordinal = 0i64;
 
-        for (bundle_ordinal, bundle_id) in &remaining {
-            let source_items =
-                self.parts
-                    .db
-                    .read_blocking("management.direct_undo_bundle_items", |conn| {
-                        Ok::<_, ManagementError>(store::bundle_items(
+        for bundle_chunk in remaining.chunks(UNDO_CHUNK) {
+            let chunk_ordinals: Vec<i64> = bundle_chunk.iter().map(|(ord, _)| *ord).collect();
+            let (mut items_by_ordinal, mut saved_by_ordinal, chunk_overrides) =
+                self.parts.db.read_long(
+                    "management.direct_undo_bundles",
+                    &CancelFlag::never(),
+                    |conn| {
+                        let items_by_ordinal =
+                            store::bundle_items_for_ordinals(conn, job_id, &chunk_ordinals)?;
+                        let saved_by_ordinal = store::edit_override_revisions_for_ordinals(
                             conn,
                             job_id,
-                            *bundle_ordinal,
-                        )?)
-                    })?;
-            let Some(first) = source_items.first().cloned() else {
-                let reason = reasons::undo_nothing();
-                blocked_bundles.push(UndoBlockedBundle {
-                    bundle_ordinal: *bundle_ordinal,
-                    local_album_id: String::new(),
-                    album_title: format!("Bundle {bundle_ordinal}"),
-                    artist_name: None,
-                    reason_code: reason.code,
-                    reason_detail: reason.message,
-                });
-                continue;
-            };
-            let items = self.plan_undo_bundle(
-                job_id,
-                bundle_id,
-                *bundle_ordinal,
-                next_ordinal,
-                &first,
-                &source_items,
-            )?;
-            let meta = self
-                .parts
-                .db
-                .read_blocking("management.direct_undo_album_meta", |conn| {
-                    Ok::<_, ManagementError>(store::album_display_meta(conn, &first.album_id)?)
-                })?;
-            let album_title = meta
-                .as_ref()
-                .map(|m| m.title.clone())
-                .or_else(|| first.facts.catalog_album_title.clone())
-                .unwrap_or_else(|| first.album_id.clone());
-            let artist_name = meta
-                .and_then(|m| m.album_artist_name)
-                .or_else(|| first.facts.catalog_artist_name.clone());
-
-            // In direct undo, ANY non-writable item (external edit, collision,
-            // identity changed, or UNDO_COPY_MISSING) blocks the bundle — never
-            // silently skip.
-            let blocking_item = items
-                .iter()
-                .find(|item| {
-                    !item.eligibility.writes()
-                        && item
-                            .reason()
-                            .is_none_or(|reason| reason.code != "BUNDLE_BLOCKED")
-                })
-                .or_else(|| items.iter().find(|item| !item.eligibility.writes()));
-            let has_writable_plan = items
-                .iter()
-                .any(|item| item.eligibility.writes() && item.desired.plan.is_some());
-
-            if let Some(blocker) = blocking_item {
-                let (reason_code, reason_detail) = blocker
-                    .reason()
-                    .map(|reason| (reason.code.clone(), reason.message.clone()))
-                    .unwrap_or_else(|| {
-                        (
-                            "UNDO_BLOCKED".to_owned(),
-                            "One or more files in this album cannot be undone cleanly.".to_owned(),
-                        )
+                            &chunk_ordinals,
+                        )?;
+                        let album_ids: Vec<String> = items_by_ordinal
+                            .values()
+                            .filter_map(|items| items.first().map(|i| i.album_id.clone()))
+                            .collect();
+                        let track_ids: Vec<String> = items_by_ordinal
+                            .values()
+                            .flat_map(|items| items.iter().filter_map(|i| i.track_id.clone()))
+                            .collect();
+                        let overrides =
+                            store::load_overrides_for_albums(conn, &album_ids, &track_ids)?;
+                        Ok::<_, ManagementError>((items_by_ordinal, saved_by_ordinal, overrides))
+                    },
+                )?;
+            for (bundle_ordinal, bundle_id) in bundle_chunk {
+                let source_items = items_by_ordinal.remove(bundle_ordinal).unwrap_or_default();
+                let Some(first) = source_items.first().cloned() else {
+                    let reason = reasons::undo_nothing();
+                    blocked_bundles.push(UndoBlockedBundle {
+                        bundle_ordinal: *bundle_ordinal,
+                        local_album_id: String::new(),
+                        album_title: format!("Bundle {bundle_ordinal}"),
+                        artist_name: None,
+                        reason_code: reason.code,
+                        reason_detail: reason.message,
                     });
-                blocked_bundles.push(UndoBlockedBundle {
-                    bundle_ordinal: *bundle_ordinal,
-                    local_album_id: first.album_id.clone(),
-                    album_title,
-                    artist_name,
-                    reason_code,
-                    reason_detail,
-                });
-            } else if !has_writable_plan {
-                let reason = reasons::undo_nothing();
-                blocked_bundles.push(UndoBlockedBundle {
-                    bundle_ordinal: *bundle_ordinal,
-                    local_album_id: first.album_id.clone(),
-                    album_title,
-                    artist_name,
-                    reason_code: reason.code,
-                    reason_detail: reason.message,
-                });
-            } else {
-                clean_bundles.push(UndoCleanBundle {
-                    bundle_ordinal: *bundle_ordinal,
-                    local_album_id: first.album_id.clone(),
-                    album_title,
-                    artist_name,
-                });
-                next_ordinal += items.len() as i64;
-                summary.bundle_count += 1;
-                for item in &items {
-                    summary.count(item);
+                    continue;
+                };
+                let saved = saved_by_ordinal.remove(bundle_ordinal).unwrap_or_default();
+                let items = self.plan_undo_bundle(
+                    bundle_id,
+                    *bundle_ordinal,
+                    next_ordinal,
+                    &first,
+                    &source_items,
+                    &saved,
+                    &chunk_overrides,
+                )?;
+                let meta =
+                    self.parts
+                        .db
+                        .read_blocking("management.direct_undo_album_meta", |conn| {
+                            Ok::<_, ManagementError>(store::album_display_meta(
+                                conn,
+                                &first.album_id,
+                            )?)
+                        })?;
+                let album_title = meta
+                    .as_ref()
+                    .map(|m| m.title.clone())
+                    .or_else(|| first.facts.catalog_album_title.clone())
+                    .unwrap_or_else(|| first.album_id.clone());
+                let artist_name = meta
+                    .and_then(|m| m.album_artist_name)
+                    .or_else(|| first.facts.catalog_artist_name.clone());
+
+                // In direct undo, ANY non-writable item (external edit, collision,
+                // identity changed, or UNDO_COPY_MISSING) blocks the bundle - never
+                // silently skip.
+                let blocking_item = items
+                    .iter()
+                    .find(|item| {
+                        !item.eligibility.writes()
+                            && item
+                                .reason()
+                                .is_none_or(|reason| reason.code != "BUNDLE_BLOCKED")
+                    })
+                    .or_else(|| items.iter().find(|item| !item.eligibility.writes()));
+                let has_writable_plan = items
+                    .iter()
+                    .any(|item| item.eligibility.writes() && item.desired.plan.is_some());
+
+                if let Some(blocker) = blocking_item {
+                    let (reason_code, reason_detail) = blocker
+                        .reason()
+                        .map(|reason| (reason.code.clone(), reason.message.clone()))
+                        .unwrap_or_else(|| {
+                            (
+                                "UNDO_BLOCKED".to_owned(),
+                                "One or more files in this album cannot be undone cleanly."
+                                    .to_owned(),
+                            )
+                        });
+                    blocked_bundles.push(UndoBlockedBundle {
+                        bundle_ordinal: *bundle_ordinal,
+                        local_album_id: first.album_id.clone(),
+                        album_title,
+                        artist_name,
+                        reason_code,
+                        reason_detail,
+                    });
+                } else if !has_writable_plan {
+                    let reason = reasons::undo_nothing();
+                    blocked_bundles.push(UndoBlockedBundle {
+                        bundle_ordinal: *bundle_ordinal,
+                        local_album_id: first.album_id.clone(),
+                        album_title,
+                        artist_name,
+                        reason_code: reason.code,
+                        reason_detail: reason.message,
+                    });
+                } else {
+                    clean_bundles.push(UndoCleanBundle {
+                        bundle_ordinal: *bundle_ordinal,
+                        local_album_id: first.album_id.clone(),
+                        album_title,
+                        artist_name,
+                    });
+                    next_ordinal += items.len() as i64;
+                    summary.bundle_count += 1;
+                    for item in &items {
+                        summary.count(item);
+                    }
+                    all_items.extend(items);
                 }
-                all_items.extend(items);
             }
         }
 
@@ -3800,57 +3927,159 @@ impl Management {
                     .any(|track| !profile::root_assignment(stored, &track.root_id).enabled)
             })
         };
-        for (bundle_ordinal, scope) in albums.iter().enumerate() {
-            let mut tracks = self
-                .parts
-                .db
-                .read_blocking("management.preview_tracks", |conn| {
-                    selection::tracks(conn, scope)
-                })?;
-            if tracks.is_empty() || has_disabled_track(&tracks) {
-                planned_albums += 1;
-                if planned_albums - flushed_albums >= PROGRESS_ALBUM_BATCH
-                    || last_progress_flush.elapsed() >= PROGRESS_INTERVAL
-                {
-                    self.flush_planning_progress(
-                        &snapshot.job.id,
-                        worker,
-                        planned_albums,
-                        &summary,
-                    )?;
-                    flushed_albums = planned_albums;
-                    last_progress_flush = std::time::Instant::now();
+        const PREVIEW_CHUNK: usize = 250;
+        let capture_before_plan =
+            !is_activation_dry_run && !is_tag_edit && (skip_organized || intent.direct_apply);
+        let held = ctx.wide && person;
+        for (chunk_idx, scope_chunk) in albums.chunks(PREVIEW_CHUNK).enumerate() {
+            let chunk_base = chunk_idx * PREVIEW_CHUNK;
+            let chunk_album_ids: Vec<String> =
+                scope_chunk.iter().map(|s| s.album_id.clone()).collect();
+            let tracks_by_album = self.parts.db.read_long(
+                "management.preview_tracks",
+                &CancelFlag::never(),
+                |conn| selection::tracks_for_albums(conn, &chunk_album_ids),
+            )?;
+
+            let mut resolved: Vec<(
+                usize,
+                &selection::AlbumScope,
+                Option<selection::AlbumScope>,
+                Vec<selection::CatalogTrack>,
+            )> = Vec::with_capacity(scope_chunk.len());
+            for (offset, scope) in scope_chunk.iter().enumerate() {
+                let bundle_ordinal = chunk_base + offset;
+                let all_album_tracks = tracks_by_album
+                    .get(&scope.album_id)
+                    .cloned()
+                    .unwrap_or_default();
+                let mut tracks = all_album_tracks.clone();
+                if let Some(picked) = &scope.track_ids {
+                    tracks.retain(|track| picked.contains(&track.id));
                 }
-                continue;
-            }
-            let album_root_id = tracks[0].root_id.clone();
-            let album_pinned = pinned.for_root(&album_root_id);
-            let album_scripts = root_scripts.get(&album_root_id).unwrap_or(&default_scripts);
-            let album_org_pins = root_org_pins
-                .get(&album_root_id)
-                .unwrap_or(&default_org_pins)
-                .as_pins(snapshot.target_root_id.as_deref());
-            // Files that move take their whole album along, so an album is
-            // never split between its old and new folder. An album-wide tag
-            // edit changes every file of the album too.
-            let album_organizes = album_pinned.profile.organization.rename_enabled
-                || album_pinned.profile.organization.move_enabled
-                || snapshot.target_root_id.is_some()
-                || album_tag_edit;
-            let expanded_scope;
-            let effective_scope = if album_organizes && scope.track_ids.is_some() {
-                expanded_scope = selection::AlbumScope {
-                    album_id: scope.album_id.clone(),
-                    album_revision: scope.album_revision,
-                    track_ids: None,
-                };
-                tracks = self
-                    .parts
-                    .db
-                    .read_blocking("management.preview_tracks_expanded", |conn| {
-                        selection::tracks(conn, &expanded_scope)
-                    })?;
                 if tracks.is_empty() || has_disabled_track(&tracks) {
+                    resolved.push((bundle_ordinal, scope, None, Vec::new()));
+                    continue;
+                }
+                let album_root_id = &tracks[0].root_id;
+                let album_pinned = pinned.for_root(album_root_id);
+                let album_organizes = album_pinned.profile.organization.rename_enabled
+                    || album_pinned.profile.organization.move_enabled
+                    || snapshot.target_root_id.is_some()
+                    || album_tag_edit;
+                if album_organizes && scope.track_ids.is_some() {
+                    if all_album_tracks.is_empty() || has_disabled_track(&all_album_tracks) {
+                        resolved.push((bundle_ordinal, scope, None, Vec::new()));
+                        continue;
+                    }
+                    let expanded = selection::AlbumScope {
+                        album_id: scope.album_id.clone(),
+                        album_revision: scope.album_revision,
+                        track_ids: None,
+                    };
+                    resolved.push((bundle_ordinal, scope, Some(expanded), all_album_tracks));
+                } else {
+                    resolved.push((bundle_ordinal, scope, None, tracks));
+                }
+            }
+
+            let active_album_ids: Vec<String> = resolved
+                .iter()
+                .filter(|(_, _, _, tracks)| !tracks.is_empty())
+                .map(|(_, scope, expanded, _)| expanded.as_ref().unwrap_or(scope).album_id.clone())
+                .collect();
+            let active_track_ids: Vec<String> = resolved
+                .iter()
+                .flat_map(|(_, _, _, tracks)| tracks.iter().map(|t| t.id.clone()))
+                .collect();
+
+            type PreviewPreload = (
+                Option<organized::PreloadedOrganized>,
+                Option<organized::PreloadedBeforePlan>,
+            );
+            let (mut state_revs_by_album, preloaded_org): (
+                HashMap<String, HashMap<String, i64>>,
+                Vec<PreviewPreload>,
+            ) = if (skip_organized || capture_before_plan || held) && !active_album_ids.is_empty() {
+                self.parts.db.read_long(
+                    "management.preview_organized",
+                    &CancelFlag::never(),
+                    |conn| {
+                        let chunk_overrides = if skip_organized || capture_before_plan {
+                            store::load_overrides_for_albums(
+                                conn,
+                                &active_album_ids,
+                                &active_track_ids,
+                            )?
+                        } else {
+                            store::OverridesBatch::default()
+                        };
+                        let state_revs = if capture_before_plan || held {
+                            takeover::state_revisions_by_album(conn, &active_album_ids)?
+                        } else {
+                            HashMap::new()
+                        };
+                        let mut out = Vec::with_capacity(resolved.len());
+                        for (_, scope, expanded, tracks) in &resolved {
+                            if tracks.is_empty() {
+                                out.push((None, None));
+                                continue;
+                            }
+                            let eff = expanded.as_ref().unwrap_or(scope);
+                            let at: Vec<FileAt<'_>> = tracks
+                                .iter()
+                                .map(|track| FileAt {
+                                    track_id: &track.id,
+                                    root_id: &track.root_id,
+                                    relative_path: &track.relative_path,
+                                })
+                                .collect();
+                            let album_org_pins = root_org_pins
+                                .get(&tracks[0].root_id)
+                                .unwrap_or(&default_org_pins)
+                                .as_pins(snapshot.target_root_id.as_deref());
+                            let org = if skip_organized {
+                                organized::read_organized_on(
+                                    conn,
+                                    &eff.album_id,
+                                    &at,
+                                    &album_org_pins,
+                                    &chunk_overrides,
+                                    &mut applied_scripts,
+                                    store::TrackState::last_run_succeeded,
+                                )?
+                            } else {
+                                None
+                            };
+                            let before = if capture_before_plan {
+                                let states =
+                                    state_revs.get(&eff.album_id).cloned().unwrap_or_default();
+                                Some(organized::read_before_plan_on(
+                                    conn,
+                                    &eff.album_id,
+                                    &at,
+                                    &chunk_overrides,
+                                    states,
+                                )?)
+                            } else {
+                                None
+                            };
+                            out.push((org, before));
+                        }
+                        Ok::<_, ManagementError>((state_revs, out))
+                    },
+                )?
+            } else {
+                (
+                    HashMap::new(),
+                    resolved.iter().map(|_| (None, None)).collect(),
+                )
+            };
+
+            for ((bundle_ordinal, scope, expanded, tracks), (org_snap, preloaded_before)) in
+                resolved.into_iter().zip(preloaded_org)
+            {
+                if tracks.is_empty() {
                     planned_albums += 1;
                     if planned_albums - flushed_albums >= PROGRESS_ALBUM_BATCH
                         || last_progress_flush.elapsed() >= PROGRESS_INTERVAL
@@ -3866,28 +4095,35 @@ impl Management {
                     }
                     continue;
                 }
-                &expanded_scope
-            } else {
-                scope
-            };
-            let at: Vec<FileAt<'_>> = tracks
-                .iter()
-                .map(|track| FileAt {
-                    track_id: &track.id,
-                    root_id: &track.root_id,
-                    relative_path: &track.relative_path,
-                })
-                .collect();
-            let capture_before_plan =
-                !is_activation_dry_run && !is_tag_edit && (skip_organized || intent.direct_apply);
-            let before_plan = if skip_organized {
-                if self.already_organized(
-                    &effective_scope.album_id,
-                    &at,
-                    &album_org_pins,
-                    &sandbox,
-                    &mut applied_scripts,
-                )? {
+                let effective_scope = expanded.as_ref().unwrap_or(scope);
+                let album_root_id = tracks[0].root_id.clone();
+                let album_pinned = pinned.for_root(&album_root_id);
+                let album_scripts = root_scripts.get(&album_root_id).unwrap_or(&default_scripts);
+                let album_org_pins = root_org_pins
+                    .get(&album_root_id)
+                    .unwrap_or(&default_org_pins)
+                    .as_pins(snapshot.target_root_id.as_deref());
+                let at: Vec<FileAt<'_>> = tracks
+                    .iter()
+                    .map(|track| FileAt {
+                        track_id: &track.id,
+                        root_id: &track.root_id,
+                        relative_path: &track.relative_path,
+                    })
+                    .collect();
+                if skip_organized
+                    && org_snap.as_ref().is_some_and(|snap| {
+                        organized::eval_organized(
+                            &at,
+                            snap,
+                            &album_org_pins,
+                            &sandbox,
+                            &applied_scripts,
+                            store::TrackState::last_run_succeeded,
+                        )
+                        .is_some()
+                    })
+                {
                     summary.organized_album_count += 1;
                     summary.organized_file_count += tracks.len() as i64;
                     planned_albums += 1;
@@ -3913,150 +4149,143 @@ impl Management {
                     }
                     continue;
                 }
-                capture_before_plan
-                    .then(|| self.before_plan(&effective_scope.album_id, &at, &sandbox))
-                    .transpose()?
-            } else if capture_before_plan {
-                Some(self.before_plan(&effective_scope.album_id, &at, &sandbox)?)
-            } else {
-                None
-            };
-            let held = ctx.wide && person;
-            let before = if held {
-                self.parts
-                    .db
-                    .read_blocking("management.plan_preview_state_revisions", |conn| {
-                        Ok::<_, ManagementError>(takeover::state_revisions(
-                            conn,
-                            std::slice::from_ref(&effective_scope.album_id),
-                        )?)
-                    })?
-            } else {
-                Default::default()
-            };
-            ctx.pinned = album_pinned;
-            ctx.scripts = album_scripts;
-            let mut items = planner::plan_album(
-                &ctx,
-                effective_scope,
-                &tracks,
-                bundle_ordinal as i64,
-                ordinal,
-                person,
-                intent.edition.as_ref(),
-            )?;
-            if is_tag_edit
-                && intent.tag_edit.as_ref().is_some_and(|edit| {
-                    edit.mode == TagEditMode::ResetCanonical
-                        && edit.fields.iter().any(|field| field.field_name == "genre")
-                })
-                && items.iter().any(|item| {
-                    item.eligibility.writes()
-                        && item
-                            .diff
-                            .deferred_sources
-                            .iter()
-                            .any(|source| source == "listenbrainz")
-                })
-            {
-                let reason = ItemReason {
-                    code: "SOURCES_DEFERRED".to_owned(),
-                    message: "ListenBrainz genres could not be loaded right now, so the saved genre override was kept."
-                        .to_owned(),
-                    action: "Try again shortly or turn off ListenBrainz in your genre sources."
-                        .to_owned(),
+                let before_plan = preloaded_before
+                    .map(|preloaded| organized::finish_before_plan(preloaded, &at, &sandbox));
+                let before = if held {
+                    before_plan
+                        .as_ref()
+                        .map(|bp| bp.states.clone())
+                        .unwrap_or_else(|| {
+                            state_revs_by_album
+                                .remove(&effective_scope.album_id)
+                                .unwrap_or_default()
+                        })
+                } else {
+                    Default::default()
                 };
-                for item in &mut items {
-                    if item.eligibility.writes() {
-                        item.block(reason.clone());
+                ctx.pinned = album_pinned;
+                ctx.scripts = album_scripts;
+                let mut items = planner::plan_album(
+                    &ctx,
+                    effective_scope,
+                    &tracks,
+                    bundle_ordinal as i64,
+                    ordinal,
+                    person,
+                    intent.edition.as_ref(),
+                )?;
+                if is_tag_edit
+                    && intent.tag_edit.as_ref().is_some_and(|edit| {
+                        edit.mode == TagEditMode::ResetCanonical
+                            && edit.fields.iter().any(|field| field.field_name == "genre")
+                    })
+                    && items.iter().any(|item| {
+                        item.eligibility.writes()
+                            && item
+                                .diff
+                                .deferred_sources
+                                .iter()
+                                .any(|source| source == "listenbrainz")
+                    })
+                {
+                    let reason = ItemReason {
+                        code: "SOURCES_DEFERRED".to_owned(),
+                        message: "ListenBrainz genres could not be loaded right now, so the saved genre override was kept."
+                            .to_owned(),
+                        action: "Try again shortly or turn off ListenBrainz in your genre sources."
+                            .to_owned(),
+                    };
+                    for item in &mut items {
+                        if item.eligibility.writes() {
+                            item.block(reason.clone());
+                        }
                     }
                 }
-            }
-            if held {
-                self.hold_changed(
-                    &effective_scope.album_id,
-                    &snapshot.job.id,
+                if held {
+                    self.hold_changed(
+                        &effective_scope.album_id,
+                        &snapshot.job.id,
+                        &mut items,
+                        &before,
+                    )?;
+                }
+                planner::resolve_preview_collisions(
+                    &mut claimed,
+                    &album_pinned.profile.artwork.local_file_patterns,
                     &mut items,
-                    &before,
-                )?;
-            }
-            planner::resolve_preview_collisions(
-                &mut claimed,
-                &album_pinned.profile.artwork.local_file_patterns,
-                &mut items,
-            );
-            claimed.seed_bundle(&album_pinned.profile.artwork.local_file_patterns, &items);
-            // An album this plan leaves exactly as it is counts as organized
-            // from now on, so files already right (organized before, by v2
-            // or by another tool) are read once, not by every wide preview.
-            // Unconfirmed activation dry runs preview proposed settings and
-            // must never mark albums organized.
-            if !is_activation_dry_run
-                && !is_tag_edit
-                && let Some(before_plan) = &before_plan
-            {
-                let record_mode = if intent.direct_apply {
-                    RecordMode::DirectApply
-                } else if intent.stale_rules_only {
-                    RecordMode::Review
-                } else {
-                    RecordMode::Preview
-                };
-                let recorded = self.record_organized(
-                    &effective_scope.album_id,
-                    &at,
-                    &items,
-                    before_plan,
-                    &album_org_pins,
-                    &snapshot.job.id,
-                    &sandbox,
-                    record_mode,
-                )?;
-                if !recorded {
-                    self.advance_folder_artwork_hash(
+                );
+                claimed.seed_bundle(&album_pinned.profile.artwork.local_file_patterns, &items);
+                // An album this plan leaves exactly as it is counts as organized
+                // from now on, so files already right (organized before, by v2
+                // or by another tool) are read once, not by every wide preview.
+                // Unconfirmed activation dry runs preview proposed settings and
+                // must never mark albums organized.
+                if !is_activation_dry_run
+                    && !is_tag_edit
+                    && let Some(before_plan) = &before_plan
+                {
+                    let record_mode = if intent.direct_apply {
+                        RecordMode::DirectApply
+                    } else if intent.stale_rules_only {
+                        RecordMode::Review
+                    } else {
+                        RecordMode::Preview
+                    };
+                    let recorded = self.record_organized(
                         &effective_scope.album_id,
                         &at,
                         &items,
                         before_plan,
                         &album_org_pins,
+                        &snapshot.job.id,
+                        &sandbox,
+                        record_mode,
                     )?;
-                }
-            }
-            ordinal += items.len() as i64;
-            summary.bundle_count += 1;
-            let has_deferred = !items
-                .iter()
-                .any(|item| matches!(item.eligibility, Eligibility::Blocked | Eligibility::Stale))
-                && items
-                    .iter()
-                    .any(|item| !item.diff.deferred_sources.is_empty());
-            match classify_album_bucket(&items) {
-                AlbumBucket::Ready => summary.ready_bundle_count += 1,
-                AlbumBucket::NeedsCall => summary.needs_call_bundle_count += 1,
-                AlbumBucket::Organized => {
-                    summary.organized_bundle_count += 1;
-                    if has_deferred {
-                        summary.deferred_no_change_bundle_count += 1;
+                    if !recorded {
+                        self.advance_folder_artwork_hash(
+                            &effective_scope.album_id,
+                            &at,
+                            &items,
+                            before_plan,
+                            &album_org_pins,
+                        )?;
                     }
                 }
-            }
-            if has_deferred {
-                summary.deferred_bundle_count += 1;
-            }
-            for item in &items {
-                summary.count(item);
-            }
-            planned_albums += 1;
-            let should_flush = planned_albums == total_albums
-                || planned_albums - flushed_albums >= PROGRESS_ALBUM_BATCH
-                || last_progress_flush.elapsed() >= PROGRESS_INTERVAL;
-            let progress = should_flush.then_some((planned_albums, &summary));
-            if !self.keep_items_with_progress(snapshot, worker, &items, progress)? {
-                return Ok(None);
-            }
-            if should_flush {
-                flushed_albums = planned_albums;
-                last_progress_flush = std::time::Instant::now();
+                ordinal += items.len() as i64;
+                summary.bundle_count += 1;
+                let has_deferred = !items.iter().any(|item| {
+                    matches!(item.eligibility, Eligibility::Blocked | Eligibility::Stale)
+                }) && items
+                    .iter()
+                    .any(|item| !item.diff.deferred_sources.is_empty());
+                match classify_album_bucket(&items) {
+                    AlbumBucket::Ready => summary.ready_bundle_count += 1,
+                    AlbumBucket::NeedsCall => summary.needs_call_bundle_count += 1,
+                    AlbumBucket::Organized => {
+                        summary.organized_bundle_count += 1;
+                        if has_deferred {
+                            summary.deferred_no_change_bundle_count += 1;
+                        }
+                    }
+                }
+                if has_deferred {
+                    summary.deferred_bundle_count += 1;
+                }
+                for item in &items {
+                    summary.count(item);
+                }
+                planned_albums += 1;
+                let should_flush = planned_albums == total_albums
+                    || planned_albums - flushed_albums >= PROGRESS_ALBUM_BATCH
+                    || last_progress_flush.elapsed() >= PROGRESS_INTERVAL;
+                let progress = should_flush.then_some((planned_albums, &summary));
+                if !self.keep_items_with_progress(snapshot, worker, &items, progress)? {
+                    return Ok(None);
+                }
+                if should_flush {
+                    flushed_albums = planned_albums;
+                    last_progress_flush = std::time::Instant::now();
+                }
             }
         }
         if flushed_albums < planned_albums {
@@ -4155,37 +4384,56 @@ impl Management {
                     .is_none_or(|wanted| wanted.contains(ordinal))
             })
             .collect();
+        const UNDO_CHUNK: usize = 250;
         let mut summary = Summary::default();
         let mut ordinal = 0;
-        for (bundle_ordinal, bundle_id) in bundles {
-            let source_items =
-                self.parts
-                    .db
-                    .read_blocking("management.undo_bundle_items", |conn| {
-                        Ok::<_, ManagementError>(store::bundle_items(
-                            conn,
-                            &source_id,
-                            bundle_ordinal,
-                        )?)
-                    })?;
-            let Some(first) = source_items.first().cloned() else {
-                continue;
-            };
-            let items = self.plan_undo_bundle(
-                &source_id,
-                &bundle_id,
-                bundle_ordinal,
-                ordinal,
-                &first,
-                &source_items,
-            )?;
-            ordinal += items.len() as i64;
-            summary.bundle_count += 1;
-            for item in &items {
-                summary.count(item);
-            }
-            if !self.keep_items(snapshot, worker, &items)? {
-                return Ok(None);
+        for bundle_chunk in bundles.chunks(UNDO_CHUNK) {
+            let chunk_ordinals: Vec<i64> = bundle_chunk.iter().map(|(ord, _)| *ord).collect();
+            let (mut items_by_ordinal, mut saved_by_ordinal, chunk_overrides) = self
+                .parts
+                .db
+                .read_long("management.undo_bundles", &CancelFlag::never(), |conn| {
+                    let items_by_ordinal =
+                        store::bundle_items_for_ordinals(conn, &source_id, &chunk_ordinals)?;
+                    let saved_by_ordinal = store::edit_override_revisions_for_ordinals(
+                        conn,
+                        &source_id,
+                        &chunk_ordinals,
+                    )?;
+                    let album_ids: Vec<String> = items_by_ordinal
+                        .values()
+                        .filter_map(|items| items.first().map(|i| i.album_id.clone()))
+                        .collect();
+                    let track_ids: Vec<String> = items_by_ordinal
+                        .values()
+                        .flat_map(|items| items.iter().filter_map(|i| i.track_id.clone()))
+                        .collect();
+                    let overrides = store::load_overrides_for_albums(conn, &album_ids, &track_ids)?;
+                    Ok::<_, ManagementError>((items_by_ordinal, saved_by_ordinal, overrides))
+                })?;
+            for (bundle_ordinal, bundle_id) in bundle_chunk {
+                let source_items = items_by_ordinal.remove(bundle_ordinal).unwrap_or_default();
+                let Some(first) = source_items.first().cloned() else {
+                    continue;
+                };
+                let saved = saved_by_ordinal.remove(bundle_ordinal).unwrap_or_default();
+                let items = self.plan_undo_bundle(
+                    bundle_id,
+                    *bundle_ordinal,
+                    ordinal,
+                    &first,
+                    &source_items,
+                    &saved,
+                    &chunk_overrides,
+                )?;
+                ordinal += items.len() as i64;
+                summary.bundle_count += 1;
+                for item in &items {
+                    summary.count(item);
+                }
+                if !self.keep_items(snapshot, worker, &items)? {
+                    return Ok(None);
+                }
             }
         }
         summary.selected_item_count = Some(summary.item_count);
@@ -4193,17 +4441,25 @@ impl Management {
         Ok(Some(summary))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn plan_undo_bundle(
         &self,
-        source_job: &str,
         bundle_id: &str,
         bundle_ordinal: i64,
         first_ordinal: i64,
         first: &PlannedItem,
         source_items: &[PlannedItem],
+        saved: &std::collections::HashMap<String, (u64, u64)>,
+        overrides: &store::OverridesBatch,
     ) -> Result<Vec<PlannedItem>, ManagementError> {
         let album_id = first.album_id.clone();
-        let override_of = self.override_lookup(&album_id, Some((source_job, bundle_ordinal)))?;
+        let override_of = |track_id: &str| {
+            let live = overrides.revision_for(&album_id, track_id);
+            match saved.get(track_id) {
+                Some((after, before)) if *after == live => *before,
+                _ => live,
+            }
+        };
         let files = match self.parts.publishing.undo_files(bundle_id, &override_of) {
             Ok(files) => files,
             Err(crate::service::ServiceError::NotFound) => Default::default(),
@@ -4348,48 +4604,37 @@ impl Management {
         Ok(items)
     }
 
-    /// The override revision a write compares for each file of an album.
+    /// The override revision a write compares for each file of an album,
+    /// preloaded in one database snapshot for `track_ids` so the returned
+    /// closure performs O(1) map lookup with zero per-track DB round trips.
     /// For an undo of a tag edit, the overrides the edit itself saved do
     /// not count as a change: the file's revision then reads as it was
     /// before the edit, so the edit can be undone.
     pub(super) fn override_lookup<'a>(
         &'a self,
         album_id: &'a str,
+        track_ids: &[String],
         undoes: Option<(&str, i64)>,
     ) -> Result<impl Fn(&str) -> u64 + 'a, ManagementError> {
-        let saved = match undoes {
-            Some((job, ordinal)) => {
-                self.parts
-                    .db
-                    .read_blocking("management.override_lookup", |conn| {
-                        Ok::<_, ManagementError>(store::edit_override_revisions(
-                            conn, job, ordinal,
-                        )?)
-                    })?
-            }
-            None => Default::default(),
-        };
+        let (saved, overrides) =
+            self.parts
+                .db
+                .read_blocking("management.override_lookup", |conn| {
+                    let saved = match undoes {
+                        Some((job, ordinal)) => store::edit_override_revisions(conn, job, ordinal)?,
+                        None => Default::default(),
+                    };
+                    let overrides =
+                        store::load_overrides_for_albums(conn, &[album_id.to_owned()], track_ids)?;
+                    Ok::<_, ManagementError>((saved, overrides))
+                })?;
         Ok(move |track_id: &str| {
-            let live = self.override_revision(album_id, track_id);
+            let live = overrides.revision_for(album_id, track_id);
             match saved.get(track_id) {
                 Some((after, before)) if *after == live => *before,
                 _ => live,
             }
         })
-    }
-
-    /// The current revision of a file's saved tag overrides.
-    pub(super) fn override_revision(&self, album_id: &str, track_id: &str) -> u64 {
-        self.parts
-            .db
-            .read_blocking("management.override_revision", |conn| {
-                Ok::<_, ManagementError>(planner::overrides(conn, album_id, track_id)?)
-            })
-            .map(|overrides| overrides.revision)
-            .unwrap_or_else(|error| {
-                tracing::warn!(%error, track_id, "tag overrides unreadable; the file waits");
-                u64::MAX
-            })
     }
 
     /// Write the queued albums of an applying job one at a time. A scan
@@ -4979,8 +5224,12 @@ impl Management {
             }
             _ => None,
         };
+        let track_ids: Vec<String> = items
+            .iter()
+            .filter_map(|item| item.track_id.clone())
+            .collect();
         let override_of = self
-            .override_lookup(&album_id, undoes)
+            .override_lookup(&album_id, &track_ids, undoes)
             .map_err(|error| Refused::unread(error, &album_id, "tag edit override record"))?;
         let (profile_rev, naming_rev) = match root_pinned {
             Some(p)

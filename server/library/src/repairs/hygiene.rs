@@ -175,7 +175,7 @@ fn retire_empty_shell(
     if has_tracks {
         return Ok(None);
     }
-    let mut stmt = tx.prepare(crate::repairs::sql::SHELL_TARGET.text())?;
+    let mut stmt = tx.prepare_cached(crate::repairs::sql::SHELL_TARGET.text())?;
     let targets = stmt
         .query_map(
             params![
@@ -235,7 +235,7 @@ fn retire_empty_shell(
 }
 
 fn tracks(conn: &Connection, album_id: &str) -> rusqlite::Result<Vec<HygieneTrack>> {
-    let mut stmt = conn.prepare(crate::repairs::sql::TRACKS.text())?;
+    let mut stmt = conn.prepare_cached(crate::repairs::sql::TRACKS.text())?;
     stmt.query_map(params![album_id, PROVIDER], HygieneTrack::read)?
         .collect()
 }
@@ -294,7 +294,7 @@ fn fold_split_legacy_album(
     {
         return Ok(None);
     }
-    let mut stmt = tx.prepare(crate::repairs::sql::LEGACY_SPLIT_TARGET.text())?;
+    let mut stmt = tx.prepare_cached(crate::repairs::sql::LEGACY_SPLIT_TARGET.text())?;
     let targets = stmt
         .query_map(
             params![album.id, album.root_id, tag_title, tag_artist, embedded],
@@ -401,7 +401,7 @@ fn marks_follow_copy(
         return Ok(None);
     }
     let superseded = tx
-        .prepare(crate::repairs::sql::SUPERSEDED_RATINGS.text())?
+        .prepare_cached(crate::repairs::sql::SUPERSEDED_RATINGS.text())?
         .query_map(params![album.id, target], SupersededRating::read)?
         .map(|row| {
             row.map(|row| {
@@ -516,7 +516,7 @@ fn artist_from_tracks(
         return Ok(None);
     }
     let tracks = tx
-        .prepare(crate::repairs::sql::TRACK_ARTIST_TAGS.text())?
+        .prepare_cached(crate::repairs::sql::TRACK_ARTIST_TAGS.text())?
         .query_map(params![album.id], NamedTrack::read)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     if tracks.iter().any(|track| !track.album_artist_from_tag) {

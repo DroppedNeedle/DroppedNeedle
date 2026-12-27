@@ -31,7 +31,7 @@
 //! de-duplicates tracks by it.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -81,6 +81,9 @@ pub const SOUND_ANALYSIS_UNREADABLE: &str = "SOUND_ANALYSIS_UNREADABLE";
 const BATCH: usize = 10;
 /// Results held while the database is busy before a pass reads no more.
 const MOST_HELD: usize = 100;
+/// Maximum old-version analysis or curated-tag rows deleted per background
+/// writer turn during version cutover.
+const DRAIN_CHUNK: usize = 500;
 
 /// The analysis version sound reads currently answer from on `conn`: the
 /// newest older version while [`ANALYSIS_VERSION`] does not cover the library
@@ -89,6 +92,20 @@ const MOST_HELD: usize = 100;
 pub fn serving_version_on(conn: &rusqlite::Connection) -> rusqlite::Result<i64> {
     conn.prepare_cached(sql::SERVING_VERSION.text())?
         .query_row([ANALYSIS_VERSION], |row| row.get::<_, i64>(0))
+}
+
+/// The analysis version live sound reads answer from while a cutover drain
+/// may be in progress: flips immediately to [`ANALYSIS_VERSION`] once Phase 1
+/// starts draining old rows so concurrent readers never see a half-drained
+/// old version.
+pub(super) fn effective_serving_version(
+    draining_to_version: &AtomicI64,
+    conn: &rusqlite::Connection,
+) -> rusqlite::Result<i64> {
+    if draining_to_version.load(Ordering::Acquire) == ANALYSIS_VERSION {
+        return Ok(ANALYSIS_VERSION);
+    }
+    serving_version_on(conn)
 }
 
 /// Carry a track's sound analysis and materialized curated sound tags forward
@@ -224,6 +241,48 @@ impl Drop for FullReloadGuard {
     }
 }
 
+/// Guard pinning [`SoundAnalysis::draining_to_version`] to [`ANALYSIS_VERSION`]
+/// across the chunked Phase 1 drain. Before any old-version row is deleted,
+/// early exit or unwind resets the pin to `0`; once at least one chunk has
+/// been deleted (`keep_pinned`), early exit on error (e.g. `Busy`) or stop
+/// leaves the pin active so readers never fall back to a half-drained old
+/// version until Phase 1 finishes (`finish`).
+struct DrainingGuard {
+    target: Arc<AtomicI64>,
+    clear_on_drop: bool,
+}
+
+impl DrainingGuard {
+    fn new(target: Arc<AtomicI64>) -> Self {
+        Self {
+            target,
+            clear_on_drop: false,
+        }
+    }
+
+    fn arm(&mut self, version: i64) {
+        let prev = self.target.swap(version, Ordering::AcqRel);
+        self.clear_on_drop = prev != version;
+    }
+
+    fn keep_pinned(&mut self) {
+        self.clear_on_drop = false;
+    }
+
+    fn finish(&mut self) {
+        self.target.store(0, Ordering::Release);
+        self.clear_on_drop = false;
+    }
+}
+
+impl Drop for DrainingGuard {
+    fn drop(&mut self) {
+        if self.clear_on_drop {
+            self.target.store(0, Ordering::Release);
+        }
+    }
+}
+
 /// The sound analysis service: the loop's passes, its status and the
 /// reads the sound features use.
 #[derive(Clone)]
@@ -241,7 +300,11 @@ pub struct SoundAnalysis {
     /// drops: armed to odd before commit and settled to even after
     /// `write_blocking` returns so [`SoundSearch`] runs a full reload.
     full_reloads: Arc<AtomicU64>,
-    /// The search over what is analysed, which hears `changes` and `full_reloads`.
+    /// Set to [`ANALYSIS_VERSION`] while Phase 1 drains old `library_sound_analyses`
+    /// rows across chunks so live sound reads flip atomically to the new version.
+    draining_to_version: Arc<AtomicI64>,
+    /// The search over what is analysed, which hears `changes`, `full_reloads`,
+    /// and `draining_to_version`.
     search: SoundSearch,
 }
 
@@ -280,12 +343,14 @@ impl SoundAnalysis {
     ) -> Self {
         let changes: Arc<AtomicU64> = Arc::default();
         let full_reloads: Arc<AtomicU64> = Arc::default();
+        let draining_to_version: Arc<AtomicI64> = Arc::default();
         Self {
             search: SoundSearch::sharing(
                 db.clone(),
                 settings.clone(),
                 Arc::clone(&changes),
                 Arc::clone(&full_reloads),
+                Arc::clone(&draining_to_version),
             ),
             db,
             core,
@@ -296,6 +361,7 @@ impl SoundAnalysis {
             activity: Arc::default(),
             changes,
             full_reloads,
+            draining_to_version,
         }
     }
 
@@ -389,7 +455,7 @@ impl SoundAnalysis {
                 )));
             }
             if due.is_empty() {
-                self.finish_pass(&mut report, sweep, engine)?;
+                self.finish_pass(&mut report, sweep, engine, stop, heartbeat)?;
                 return Ok(report);
             }
             engine.ensure_loaded().map_err(SoundError::Failed)?;
@@ -432,6 +498,8 @@ impl SoundAnalysis {
         report: &mut PassReport,
         sweep: &mut Sweep,
         engine: &mut dyn SoundEngine,
+        stop: &dyn Fn() -> bool,
+        heartbeat: &dyn Fn(),
     ) -> Result<(), SoundError> {
         report.finished = true;
         engine.unload();
@@ -440,35 +508,110 @@ impl SoundAnalysis {
         })?;
         let library_reads = self.core.library.read().is_some();
         let named = self.core.live_registry().root_paths();
+        // Phase 0 + Phase 1: once every indexed track under configured roots
+        // has a row at `ANALYSIS_VERSION`, drain old `library_sound_analyses`
+        // rows in bounded 500-row background turns before touching old tags.
         // No folder named, or a library section that does not read (the
         // registry then keeps what it had, empty at boot), says nothing
         // about coverage: the old rows stay.
-        let dropped = if serving == ANALYSIS_VERSION || !library_reads || named.is_empty() {
-            0
-        } else {
+        let mut dropped = 0usize;
+        if serving != ANALYSIS_VERSION && library_reads && !named.is_empty() {
             let roots = self.configured_roots()?;
-            let mut full_reload = FullReloadGuard::new(Arc::clone(&self.full_reloads));
-            self.db
-                .write_blocking(Lane::Background, "library.sound_drop_old", |tx| {
-                    let dropped = tx
-                        .prepare_cached(sql::DROP_OLD_VERSIONS.text())?
-                        .execute(rusqlite::params![ANALYSIS_VERSION, roots])?;
-                    // Drop old curated tags only when old analysis rows were actually dropped.
-                    if dropped > 0 {
-                        tx.prepare_cached(sql::DROP_OLD_TAG_VERSIONS.text())?
-                            .execute(rusqlite::params![ANALYSIS_VERSION])?;
-                        full_reload.arm();
+            let uncovered =
+                self.db
+                    .read_long("library.sound_uncovered", &CancelFlag::never(), |conn| {
+                        conn.prepare_cached(sql::HAS_UNCOVERED_INDEXED.text())?
+                            .query_row(rusqlite::params![ANALYSIS_VERSION, roots], |row| {
+                                row.get::<_, bool>(0)
+                            })
+                            .map_err(SoundError::from)
+                    })?;
+            if !uncovered {
+                {
+                    let mut full_reload = FullReloadGuard::new(Arc::clone(&self.full_reloads));
+                    let mut draining = DrainingGuard::new(Arc::clone(&self.draining_to_version));
+                    full_reload.arm();
+                    draining.arm(ANALYSIS_VERSION);
+                    while !stop() {
+                        let old_ver = self.db.read_blocking("library.sound_serving", |conn| {
+                            serving_version_on(conn).map_err(SoundError::from)
+                        })?;
+                        if old_ver == ANALYSIS_VERSION {
+                            draining.finish();
+                            break;
+                        }
+                        while !stop() {
+                            let deleted = self.db.write_blocking(
+                                Lane::Background,
+                                "library.sound_drop_old",
+                                |tx| {
+                                    tx.prepare_cached(sql::DROP_OLD_ANALYSES_CHUNK.text())?
+                                        .execute([old_ver])
+                                        .map_err(SoundError::from)
+                                },
+                            )?;
+                            if deleted > 0 {
+                                dropped += deleted;
+                                draining.keep_pinned();
+                            }
+                            heartbeat();
+                            if deleted < DRAIN_CHUNK {
+                                break;
+                            }
+                        }
                     }
-                    Ok::<_, SoundError>(dropped)
-                })?
+                }
+                if dropped > 0 {
+                    self.changes.fetch_add(1, Ordering::AcqRel);
+                    tracing::info!(
+                        dropped,
+                        version = ANALYSIS_VERSION,
+                        "the new sound analysis covers the library; the old rows are dropped"
+                    );
+                }
+            }
+        }
+        // Phase 2: once `library_sound_analyses` serves `ANALYSIS_VERSION`,
+        // drain any old `library_track_sound_tags` rows in bounded 500-row
+        // chunks. Also runs when `serving == ANALYSIS_VERSION` on entry to
+        // heal orphaned old tags left by a crash after Phase 1, with zero
+        // writer locks when clean.
+        let serving_now = if serving == ANALYSIS_VERSION {
+            ANALYSIS_VERSION
+        } else {
+            self.db.read_blocking("library.sound_serving", |conn| {
+                serving_version_on(conn).map_err(SoundError::from)
+            })?
         };
-        if dropped > 0 {
-            self.changes.fetch_add(1, Ordering::AcqRel);
-            tracing::info!(
-                dropped,
-                version = ANALYSIS_VERSION,
-                "the new sound analysis covers the library; the old rows are dropped"
-            );
+        if serving_now == ANALYSIS_VERSION {
+            self.draining_to_version.store(0, Ordering::Release);
+            while !stop() {
+                let old_tag_ver =
+                    self.db
+                        .read_blocking("library.sound_old_tag_version", |conn| {
+                            conn.prepare_cached(sql::OLD_TAG_VERSION.text())?
+                                .query_row([ANALYSIS_VERSION], |row| row.get::<_, i64>(0))
+                                .map_err(SoundError::from)
+                        })?;
+                if old_tag_ver == ANALYSIS_VERSION {
+                    break;
+                }
+                while !stop() {
+                    let deleted = self.db.write_blocking(
+                        Lane::Background,
+                        "library.sound_drop_old_tags",
+                        |tx| {
+                            tx.prepare_cached(sql::DROP_OLD_TAG_VERSIONS_CHUNK.text())?
+                                .execute([old_tag_ver])
+                                .map_err(SoundError::from)
+                        },
+                    )?;
+                    heartbeat();
+                    if deleted < DRAIN_CHUNK {
+                        break;
+                    }
+                }
+            }
         }
         let present: HashSet<String> = present_roots(&self.core)
             .into_iter()
@@ -892,7 +1035,7 @@ impl SoundAnalysis {
             // The version and its rows must agree: a drop of the old rows
             // between two reads would leave the second empty.
             |conn| {
-                let version = serving_version_on(conn)?;
+                let version = effective_serving_version(&self.draining_to_version, conn)?;
                 let rows = conn
                     .prepare_cached(sql::VECTORS.text())?
                     .query_map([version], sql::Vector::read)?
@@ -915,7 +1058,7 @@ impl SoundAnalysis {
         }
         let row = self.db.read_blocking("library.sound_track", |conn| {
             // The version and the row must agree, as in `vectors`.
-            let version = serving_version_on(conn)?;
+            let version = effective_serving_version(&self.draining_to_version, conn)?;
             conn.prepare_cached(sql::TRACK_VECTOR.text())?
                 .query_map(rusqlite::params![version, track_id], sql::Vector::read)?
                 .next()

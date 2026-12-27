@@ -314,7 +314,7 @@ impl CollectionsPlaylistBridge {
         self.db
             .db()
             .read("spotify.playlist_refs", move |conn| {
-                conn.prepare(sql::SPOTIFY_SOURCE_REFS.text())?
+                conn.prepare_cached(sql::SPOTIFY_SOURCE_REFS.text())?
                     .query_map(params![user_id], |row| Ok((row.get(0)?, row.get(1)?)))?
                     .collect::<rusqlite::Result<_>>()
                     .map_err(DbError::from)

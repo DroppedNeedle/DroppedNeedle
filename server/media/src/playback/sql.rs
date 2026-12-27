@@ -76,8 +76,12 @@ droppedneedle_kernel::sql! {
           artist_name, source, client, started_at, ended_at, listened_ms, duration_ms, \
           ended_by, came_from, came_from_id, counted) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)";
-    /// Every playback event of one user.
-    pub(super) FORGET_EVENTS = "DELETE FROM media_playback_events WHERE user_id = ?1";
+    /// Up to 500 playback events of one user, seeking the covering user index
+    /// and deleting by integer rowid.
+    pub(super) FORGET_EVENTS_CHUNK = "DELETE FROM media_playback_events \
+         WHERE rowid IN ( \
+           SELECT rowid FROM media_playback_events WHERE user_id = ?1 LIMIT 500 \
+         )";
     /// Up to 500 playback events that ended before `?1` (unix ms).
     pub(super) PRUNE_OLD_EVENTS_CHUNK = "DELETE FROM media_playback_events \
          WHERE id IN (SELECT id FROM media_playback_events WHERE ended_at < ?1 LIMIT 500)";

@@ -210,12 +210,13 @@ impl Management {
                     .query_row([], |row| row.get::<_, Option<i64>>(0))?
                     .map(|ms| ms as f64 / 1000.0);
                 let mut states =
-                    conn.prepare(crate::management::sql::JOURNAL_COUNTS_BY_STATE.text())?;
+                    conn.prepare_cached(crate::management::sql::JOURNAL_COUNTS_BY_STATE.text())?;
                 for row in states.query_map([], JournalStateCount::read)? {
                     let row = row?;
                     diagnostics.state_counts.insert(row.state, row.total);
                 }
-                let mut bundles = conn.prepare(crate::management::sql::ATTENTION_BUNDLES.text())?;
+                let mut bundles =
+                    conn.prepare_cached(crate::management::sql::ATTENTION_BUNDLES.text())?;
                 for row in bundles.query_map(params![ATTENTION_LIST_MAX], attention_bundle)? {
                     diagnostics.needs_attention_bundles.push(row?);
                 }

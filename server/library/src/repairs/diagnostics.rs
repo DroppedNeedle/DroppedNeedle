@@ -79,7 +79,7 @@ pub fn export(conn: &Connection, run_id: &str) -> Result<(String, Vec<u8>), Oper
     if !valid_run_id(run_id) {
         return Err(OperationError::Invalid(reasons::RUN_ID_INVALID));
     }
-    let mut stmt = conn.prepare(crate::repairs::sql::EXPORT_RUN.text())?;
+    let mut stmt = conn.prepare_cached(crate::repairs::sql::EXPORT_RUN.text())?;
     let (run, _) = rows(
         &mut stmt,
         params![run_id],
@@ -89,9 +89,9 @@ pub fn export(conn: &Connection, run_id: &str) -> Result<(String, Vec<u8>), Oper
     let Some(run) = run.into_iter().next() else {
         return Err(OperationError::NotFound(reasons::RUN_NOT_FOUND));
     };
-    let mut stmt = conn.prepare(crate::repairs::sql::EXPORT_RUN_SCOPES.text())?;
+    let mut stmt = conn.prepare_cached(crate::repairs::sql::EXPORT_RUN_SCOPES.text())?;
     let (scopes, scopes_truncated) = rows(&mut stmt, params![run_id], MAX_ROWS, &[])?;
-    let mut stmt = conn.prepare(crate::repairs::sql::EXPORT_RUN_INVENTORY.text())?;
+    let mut stmt = conn.prepare_cached(crate::repairs::sql::EXPORT_RUN_INVENTORY.text())?;
     let (inventory, inventory_truncated) = rows(
         &mut stmt,
         params![run_id],
@@ -99,7 +99,7 @@ pub fn export(conn: &Connection, run_id: &str) -> Result<(String, Vec<u8>), Oper
         &[],
     )?;
     // The failure detail is error text, which the report leaves out.
-    let mut stmt = conn.prepare(crate::repairs::sql::EXPORT_RUN_FAILURES.text())?;
+    let mut stmt = conn.prepare_cached(crate::repairs::sql::EXPORT_RUN_FAILURES.text())?;
     let (failures, failures_truncated) = rows(&mut stmt, params![run_id], MAX_ROWS, &[])?;
     let identification: Option<Value> = conn
         .query_row(crate::repairs::sql::EXPORT_JOB_COUNTS.text(), [], |row| {

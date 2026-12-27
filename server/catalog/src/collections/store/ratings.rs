@@ -107,7 +107,7 @@ impl RatingStore {
                     return Ok(Vec::new());
                 };
                 let ids = if copies {
-                    tx.prepare(sql::COPY_IDS.text())?
+                    tx.prepare_cached(sql::COPY_IDS.text())?
                         .query_map([&recording], |row| row.get(0))?
                         .collect::<rusqlite::Result<Vec<String>>>()?
                 } else {
@@ -195,7 +195,7 @@ impl RatingStore {
         self.db
             .read("ratings.rated_ids", move |conn| {
                 let ids = conn
-                    .prepare(sql::RATED_IDS.text())?
+                    .prepare_cached(sql::RATED_IDS.text())?
                     .query_map(params![user_id, kind.as_str()], |row| row.get(0))?
                     .collect::<rusqlite::Result<Vec<String>>>()?;
                 Ok(ids)

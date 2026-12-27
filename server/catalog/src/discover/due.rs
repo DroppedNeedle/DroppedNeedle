@@ -341,7 +341,7 @@ impl Due {
             .db
             .write(Lane::Background, "discover.due.clock", move |tx| {
                 let users = tx
-                    .prepare(sql::PICK_USERS.text())?
+                    .prepare_cached(sql::PICK_USERS.text())?
                     .query_map([], |row| row.get::<_, String>(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 let mut queued = Vec::new();

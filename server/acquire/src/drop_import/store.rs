@@ -370,7 +370,7 @@ impl DropStore {
         let user_id = user_id.map(str::to_owned);
         self.read("drop_import.list_jobs", move |conn| {
             let jobs: Vec<JobRecord> = conn
-                .prepare(sql::LIST_JOBS.text())?
+                .prepare_cached(sql::LIST_JOBS.text())?
                 .query_map(params![user_id, limit], JobRecord::from_row)?
                 .collect::<Result<_, _>>()?;
             jobs.into_iter().map(|job| with_items(conn, job)).collect()
@@ -418,7 +418,7 @@ impl DropStore {
         self.db
             .write_background("drop_import.fail_stale", move |tx| {
                 let now = clock.now_ms();
-                let mut select = tx.prepare(sql::CUT_OFF_ITEMS.text())?;
+                let mut select = tx.prepare_cached(sql::CUT_OFF_ITEMS.text())?;
                 type Cut = (
                     i64,
                     String,
@@ -531,7 +531,7 @@ impl DropStore {
                 let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
                 let mut changed: Vec<(i64, i64)> = Vec::new();
                 {
-                    let mut statement = tx.prepare(sql::FOLDER_TAKEN.text())?;
+                    let mut statement = tx.prepare_cached(sql::FOLDER_TAKEN.text())?;
                     let rows =
                         statement.query_map(params![folder], |row| row.get::<_, String>(0))?;
                     for paths in rows {
@@ -540,7 +540,8 @@ impl DropStore {
                         );
                     }
                     type Held = (i64, i64, String, Option<i64>, Option<i64>, bool);
-                    let mut statement = tx.prepare(crate::held::sql::IMPORT_FOLDER_HELD.text())?;
+                    let mut statement =
+                        tx.prepare_cached(crate::held::sql::IMPORT_FOLDER_HELD.text())?;
                     let rows = statement.query_map(params![folder], |row| {
                         Ok::<Held, _>((
                             row.get(0)?,
@@ -609,7 +610,7 @@ impl DropStore {
     pub async fn folder_items(&self, folder: &str) -> Result<Vec<ItemRecord>, StoreError> {
         let folder = folder.to_owned();
         self.read("drop_import.folder_items", move |conn| {
-            conn.prepare(sql::FOLDER_PROCESSING.text())?
+            conn.prepare_cached(sql::FOLDER_PROCESSING.text())?
                 .query_map(params![folder], ItemRecord::from_row)?
                 .collect()
         })
@@ -621,7 +622,7 @@ impl DropStore {
     pub async fn folder_removals(&self, folder: &str) -> Result<Vec<ItemRecord>, StoreError> {
         let folder = folder.to_owned();
         self.read("drop_import.folder_removals", move |conn| {
-            conn.prepare(sql::FOLDER_REMOVALS.text())?
+            conn.prepare_cached(sql::FOLDER_REMOVALS.text())?
                 .query_map(params![folder], ItemRecord::from_row)?
                 .collect()
         })
@@ -715,7 +716,7 @@ impl DropStore {
     /// upload was being unpacked), with their staging folders.
     pub async fn processing_jobs_without_items(&self) -> Result<Vec<(String, String)>, StoreError> {
         self.read("drop_import.jobs_without_items", |conn| {
-            conn.prepare(sql::JOBS_WITHOUT_ITEMS.text())?
+            conn.prepare_cached(sql::JOBS_WITHOUT_ITEMS.text())?
                 .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
                 .collect()
         })
@@ -727,7 +728,7 @@ impl DropStore {
     /// entry of the held list.
     pub async fn staging_dirs(&self) -> Result<Vec<(String, bool)>, StoreError> {
         self.read("drop_import.staging_dirs", |conn| {
-            conn.prepare(sql::STAGING_DIRS.text())?
+            conn.prepare_cached(sql::STAGING_DIRS.text())?
                 .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
                 .collect()
         })

@@ -863,16 +863,27 @@ droppedneedle_kernel::sql! {
              WHERE release_group_mbid = ?1 \
                AND status IN ('completed', 'cancelled', 'partial', 'failed') \
                AND cleared_at IS NULL AND (?2 IS NULL OR user_id = ?2)";
-    /// Hide one settled task (`?1`) from the Downloads page at `?2`.
-    pub(super) HIDE_TASK = "UPDATE download_tasks SET cleared_at = ?2 \
-             WHERE id = ?1 AND cleared_at IS NULL \
-               AND status IN ('completed', 'cancelled', 'partial', 'failed')";
-    /// Delete up to 500 completed orphaned attempt rows in one background chunk.
-    pub(crate) PRUNE_ORPHANED_COMPLETE_ATTEMPTS_CHUNK = "DELETE FROM download_attempts \
-             WHERE id IN (SELECT id FROM download_attempts \
+    /// Hide one chunk of settled tasks (`?1`, JSON array of task ids) from
+    /// the Downloads page at `?2`. Unary `+` on `cleared_at` and `status`
+    /// keeps SQLite seeking `sqlite_autoindex_download_tasks_1 (id=?)` in both
+    /// `stat1` modes instead of walking `idx_download_tasks_status`.
+    pub(super) HIDE_TASKS_BATCH = "UPDATE download_tasks SET cleared_at = ?2 \
+             WHERE id IN (SELECT value FROM json_each(?1)) \
+               AND +cleared_at IS NULL \
+               AND +status IN ('completed', 'cancelled', 'partial', 'failed')";
+    /// Up to 500 completed orphaned attempt ids pre-read on `read_long`
+    /// before taking the writer lane.
+    pub(crate) ORPHANED_COMPLETE_ATTEMPT_CANDIDATES = "SELECT id FROM download_attempts \
              WHERE state = 'complete' \
                AND NOT EXISTS (SELECT 1 FROM download_tasks t WHERE t.id = download_attempts.task_id) \
-             LIMIT 500)";
+             LIMIT 500";
+    /// Delete pre-read orphaned complete download attempt ids (`?1`, JSON
+    /// array), re-verifying state and orphan predicate by primary key.
+    /// Unary `+state` keeps SQLite seeking `sqlite_autoindex_download_attempts_1`.
+    pub(crate) DELETE_ORPHANED_COMPLETE_ATTEMPTS_BY_IDS = "DELETE FROM download_attempts \
+             WHERE id IN (SELECT value FROM json_each(?1)) \
+               AND +state = 'complete' \
+               AND NOT EXISTS (SELECT 1 FROM download_tasks t WHERE t.id = download_attempts.task_id)";
     /// Look up the release group and group key of one quarantine row (`?1`).
     pub(super) QUARANTINE_GROUP_KEY = "SELECT release_group_mbid, (" + QUARANTINE_GROUP_KEY_EXPR + ") AS group_key \
              FROM download_quarantine WHERE id = ?1";

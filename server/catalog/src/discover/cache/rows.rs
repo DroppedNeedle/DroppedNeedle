@@ -110,7 +110,7 @@ pub(super) async fn of_kind(db: &Db, kind: PageKind) -> Result<Vec<StoredPage>, 
     let rows = db
         .read::<_, DbError, _>("discover.page_cache.of_kind", move |conn| {
             let rows = conn
-                .prepare(sql::SAVED_PAGES_OF_KIND.text())?
+                .prepare_cached(sql::SAVED_PAGES_OF_KIND.text())?
                 .query_map(
                     rusqlite::params![kind.as_str()],
                     sql::SavedPageColumns::read,

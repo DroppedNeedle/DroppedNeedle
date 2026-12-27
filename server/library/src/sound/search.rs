@@ -7,7 +7,7 @@
 //! append, or idle eviction after [`IDLE_EVICT`]).
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -60,6 +60,9 @@ pub struct SoundSearch {
     /// (odd before commit, even after `write_blocking` returns), forcing a full
     /// reload instead of a `rowid > prev_newest` incremental delta.
     full_reloads: Arc<AtomicU64>,
+    /// Set to [`ANALYSIS_VERSION`] while Phase 1 drains old `library_sound_analyses`
+    /// rows across chunks so live reloads read the new version atomically.
+    draining_to_version: Arc<AtomicI64>,
     /// Fast in-memory cache slot; never held across database reads.
     pub(crate) loaded: Arc<Mutex<Option<Loaded>>>,
     /// Serialises cold/incremental rebuilds without blocking cache reads or
@@ -74,22 +77,25 @@ impl SoundSearch {
     /// A search over `db`, answering while `settings` has the switch on.
     #[must_use]
     pub fn new(db: Db, settings: Live<SoundAnalysisSettings>) -> Self {
-        Self::sharing(db, settings, Arc::default(), Arc::default())
+        Self::sharing(db, settings, Arc::default(), Arc::default(), Arc::default())
     }
 
-    /// A search that hears the analysis loop's writes through `changes` and
-    /// in-place updates / drops through `full_reloads`.
+    /// A search that hears the analysis loop's writes through `changes`,
+    /// in-place updates / drops through `full_reloads`, and active cutover
+    /// drains through `draining_to_version`.
     pub(crate) fn sharing(
         db: Db,
         settings: Live<SoundAnalysisSettings>,
         changes: Arc<AtomicU64>,
         full_reloads: Arc<AtomicU64>,
+        draining_to_version: Arc<AtomicI64>,
     ) -> Self {
         Self {
             db,
             settings,
             changes,
             full_reloads,
+            draining_to_version,
             loaded: Arc::default(),
             load_lock: Arc::default(),
             map_lock: Arc::default(),
@@ -454,7 +460,8 @@ impl SoundSearch {
             let (version, delta) = self
                 .db
                 .read_blocking("library.sound_search_delta", |conn| {
-                    let version = super::serving_version_on(conn)?;
+                    let version =
+                        super::effective_serving_version(&self.draining_to_version, conn)?;
                     if version != prev_index.analysis_version() {
                         return Ok::<_, SoundError>((version, None));
                     }
@@ -507,7 +514,8 @@ impl SoundSearch {
                     &CancelFlag::never(),
                     // The version and its rows must agree, as in `vectors`.
                     |conn| {
-                        let version = super::serving_version_on(conn)?;
+                        let version =
+                            super::effective_serving_version(&self.draining_to_version, conn)?;
                         let mut index = SoundIndex::empty(version, 0);
                         let mut state = index.begin_append();
                         let mut stmt = conn.prepare_cached(sql::SEARCH_TRACKS.text())?;

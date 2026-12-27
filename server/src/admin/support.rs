@@ -658,8 +658,9 @@ impl Problems {
 async fn bundle_counts(db: &Db) -> BundleCounts {
     let mut counts = BundleCounts::default();
     match db
-        .read("support.library-counts", |conn| {
-            conn.query_row(sql::BUNDLE_COUNTS.text(), [], sql::BundleCountsRow::read)
+        .read_long_async("support.library-counts", |conn| {
+            conn.prepare_cached(sql::BUNDLE_COUNTS.text())?
+                .query_row([], sql::BundleCountsRow::read)
                 .map_err(DbError::from)
         })
         .await

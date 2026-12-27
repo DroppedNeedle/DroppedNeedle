@@ -33,7 +33,7 @@ use crate::jobs::{self, OperationState, WorkState};
 use crate::reidentify::candidates::evaluation;
 use crate::scan::watcher::WorkWakeups;
 use crate::wiring::ScanCoordinator;
-use droppedneedle_kernel::db::{Db, DbError, Lane};
+use droppedneedle_kernel::db::{CancelFlag, Db, DbError, Lane};
 use droppedneedle_kernel::ids::IdGenerator;
 use droppedneedle_kernel::jobs::CancellationToken;
 use droppedneedle_kernel::jobs::schedule::SplitMix64;
@@ -319,14 +319,16 @@ impl RepairWorker {
     /// one-time cleanup.
     fn queue_hygiene_after_identification(&self) -> Result<(), OperationError> {
         loop {
-            let (after, page) = self.db.read_blocking("repairs.identified_after", |conn| {
-                let after = match store::identified_watermark(conn)? {
-                    Ok(after) => after,
-                    Err(seed) => return Ok::<_, OperationError>((seed, None)),
-                };
-                let page = store::identified_after(conn, &after)?;
-                Ok((after, Some(page)))
-            })?;
+            let (after, page) =
+                self.db
+                    .read_long("repairs.identified_after", &CancelFlag::never(), |conn| {
+                        let after = match store::identified_watermark(conn)? {
+                            Ok(after) => after,
+                            Err(seed) => return Ok::<_, OperationError>((seed, None)),
+                        };
+                        let page = store::identified_after(conn, &after)?;
+                        Ok((after, Some(page)))
+                    })?;
             let Some(page) = page else {
                 return self.db.write_blocking(
                     Lane::Background,
@@ -506,18 +508,20 @@ impl RepairWorker {
         set: fn(&rusqlite::Connection) -> rusqlite::Result<store::Backfill>,
         message: &'static str,
     ) -> Result<(), OperationError> {
-        let (albums, settled) = self.db.read_blocking("repairs.backfill_albums", |conn| {
-            if store::queued(conn, key)? {
-                return Ok::<_, OperationError>((Vec::new(), false));
-            }
-            let found = set(conn)?;
-            let mut albums = Vec::new();
-            for album in found.albums {
-                let revision = album_input_revision(conn, &album)?;
-                albums.push((album, revision));
-            }
-            Ok((albums, found.settled))
-        })?;
+        let (albums, settled) =
+            self.db
+                .read_long("repairs.backfill_albums", &CancelFlag::never(), |conn| {
+                    if store::queued(conn, key)? {
+                        return Ok::<_, OperationError>((Vec::new(), false));
+                    }
+                    let found = set(conn)?;
+                    let mut albums = Vec::new();
+                    for album in found.albums {
+                        let revision = album_input_revision(conn, &album)?;
+                        albums.push((album, revision));
+                    }
+                    Ok((albums, found.settled))
+                })?;
         if albums.is_empty() && !settled {
             return Ok(());
         }
@@ -716,16 +720,18 @@ impl RepairWorker {
             .map_err(|error| OperationError::Store(error.to_string()))?;
         let now = self.clock.now_secs();
         let cutoff_ms = crate::clock::ms(now) - crate::clock::DAY_MS;
-        let candidates: Vec<String> =
-            self.db
-                .read_blocking("repairs.empty_duplicate_candidates", |conn| {
-                    let mut stmt =
-                        conn.prepare_cached(super::sql::EMPTY_DUPLICATE_CANDIDATES.text())?;
-                    let rows = stmt
-                        .query_map(params![&roots_json, cutoff_ms], |row| row.get(0))?
-                        .collect::<rusqlite::Result<Vec<String>>>()?;
-                    Ok::<_, OperationError>(rows)
-                })?;
+        let candidates: Vec<String> = self.db.read_long(
+            "repairs.empty_duplicate_candidates",
+            &CancelFlag::never(),
+            |conn| {
+                let mut stmt =
+                    conn.prepare_cached(super::sql::EMPTY_DUPLICATE_CANDIDATES.text())?;
+                let rows = stmt
+                    .query_map(params![&roots_json, cutoff_ms], |row| row.get(0))?
+                    .collect::<rusqlite::Result<Vec<String>>>()?;
+                Ok::<_, OperationError>(rows)
+            },
+        )?;
         for album_id in candidates {
             if self.must_yield() || self.scanning() {
                 break;

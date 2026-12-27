@@ -165,7 +165,7 @@ pub async fn converge(
         .db
         .read_long("ratings.share.recordings", move |conn| {
             let recordings = conn
-                .prepare(sql::RATED_RECORDINGS.text())?
+                .prepare_cached(sql::RATED_RECORDINGS.text())?
                 .query_map([&user], |row| row.get(0))?
                 .collect::<rusqlite::Result<Vec<String>>>()?;
             Ok(recordings)

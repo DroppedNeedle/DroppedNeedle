@@ -6155,13 +6155,13 @@ fn metadata_snapshots_expiry_index_upgrade_covers_prune_query(step: UpgradeStep<
         .find_map(|declared| match declared {
             Declared::Statement(one)
                 if one.name()
-                    == "droppedneedle_library::sql::PRUNE_EXPIRED_METADATA_SNAPSHOTS_CHUNK" =>
+                    == "droppedneedle_library::sql::EXPIRED_METADATA_SNAPSHOT_CANDIDATES" =>
             {
                 Some(one.text().to_owned())
             }
             _ => None,
         })
-        .expect("PRUNE_EXPIRED_METADATA_SNAPSHOTS_CHUNK must be registered");
+        .expect("EXPIRED_METADATA_SNAPSHOT_CANDIDATES must be registered");
 
     let mut plan_stmt = connection
         .prepare(&format!("EXPLAIN QUERY PLAN {prune_sql}"))

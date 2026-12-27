@@ -72,7 +72,7 @@ impl LibraryPolicyCatalog for SqliteLibraryPolicyCatalog {
             }
             let requested = requested_json(scopes);
             self.db
-                .read("settings.policy.scope_counts", move |conn| {
+                .read_long_async("settings.policy.scope_counts", move |conn| {
                     let mut counts = ScopeCounts::new();
                     let mut statement = conn.prepare_cached(sql::SCOPE_COUNTS.text())?;
                     for row in statement.query_map([requested], sql::ScopeCountRow::read)? {
@@ -97,7 +97,7 @@ impl LibraryPolicyCatalog for SqliteLibraryPolicyCatalog {
             let requested = requested_json(scopes);
             let totals = self
                 .db
-                .read("settings.policy.scope_totals", move |conn| {
+                .read_long_async("settings.policy.scope_totals", move |conn| {
                     conn.prepare_cached(sql::SCOPE_TOTALS.text())?
                         .query_row([requested], sql::ScopeTotalsRow::read)
                         .map_err(DbError::from)
@@ -128,7 +128,7 @@ impl LibraryPolicyCatalog for SqliteLibraryPolicyCatalog {
     fn catalog_roots<'a>(&'a self) -> BoxFuture<'a, Result<Vec<CatalogRoot>, String>> {
         Box::pin(async move {
             self.db
-                .read("settings.policy.catalog_roots", |conn| {
+                .read_long_async("settings.policy.catalog_roots", |conn| {
                     conn.prepare_cached(sql::CATALOG_ROOTS.text())?
                         .query_map([], |row| {
                             let row = sql::CatalogRootRow::read(row)?;

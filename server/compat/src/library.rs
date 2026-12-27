@@ -1172,7 +1172,7 @@ impl CompatLibrary {
             .db
             .read("compat.artist_art", move |conn| {
                 let found = conn
-                    .prepare(sql::ARTISTS_WITH_LOCAL_ART.text())?
+                    .prepare_cached(sql::ARTISTS_WITH_LOCAL_ART.text())?
                     .query_map([&ids], |row| row.get(0))?
                     .collect::<rusqlite::Result<HashSet<String>>>()?;
                 Ok(found)

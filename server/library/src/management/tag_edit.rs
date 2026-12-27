@@ -243,7 +243,8 @@ impl Management {
         self.parts
             .db
             .read_blocking("management.saved_overrides", |conn| {
-                let mut statement = conn.prepare(crate::management::sql::SAVED_OVERRIDES.text())?;
+                let mut statement =
+                    conn.prepare_cached(crate::management::sql::SAVED_OVERRIDES.text())?;
                 let rows = statement.query_map(
                     params![subject.album_id, subject.track_id],
                     SavedOverride::read,

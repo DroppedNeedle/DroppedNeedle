@@ -103,7 +103,7 @@ impl CompatShares {
                     params![user_id, description, now_ms, expires_at, kind],
                 )?;
                 let id = tx.last_insert_rowid();
-                let mut add = tx.prepare(sql::PUT_SHARE_TRACK.text())?;
+                let mut add = tx.prepare_cached(sql::PUT_SHARE_TRACK.text())?;
                 for (position, file_id) in file_ids.iter().enumerate() {
                     add.execute(params![id, position as i64, file_id])?;
                 }
@@ -130,7 +130,7 @@ impl CompatShares {
         self.db
             .read("compat.shares", move |conn| {
                 let rows = conn
-                    .prepare(sql::SHARES_OF.text())?
+                    .prepare_cached(sql::SHARES_OF.text())?
                     .query_map([&user_id], sql::ShareColumns::read)?
                     .map(|row| row.map(ShareRow::from))
                     .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -149,12 +149,12 @@ impl CompatShares {
         self.db
             .read("compat.shares.with_tracks", move |conn| {
                 let rows = conn
-                    .prepare(sql::SHARES_OF.text())?
+                    .prepare_cached(sql::SHARES_OF.text())?
                     .query_map([&user_id], sql::ShareColumns::read)?
                     .map(|row| row.map(ShareRow::from))
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 let mut tracks: HashMap<i64, Vec<String>> = HashMap::new();
-                let mut statement = conn.prepare(sql::SHARE_TRACKS_OF.text())?;
+                let mut statement = conn.prepare_cached(sql::SHARE_TRACKS_OF.text())?;
                 for track in statement.query_map([&user_id], sql::ShareTrackColumns::read)? {
                     let track = track?;
                     tracks
@@ -178,7 +178,7 @@ impl CompatShares {
         self.db
             .read("compat.share.tracks", move |conn| {
                 let rows = conn
-                    .prepare(sql::SHARE_TRACKS.text())?
+                    .prepare_cached(sql::SHARE_TRACKS.text())?
                     .query_map([id], |row| row.get(0))?
                     .collect::<rusqlite::Result<Vec<String>>>()?;
                 Ok(rows)
