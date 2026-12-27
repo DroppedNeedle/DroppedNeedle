@@ -689,15 +689,22 @@ fn crate_of(folder: &str) -> String {
     }
 }
 
-/// The crate folder of a `sql.rs` on disk and the module it must register
-/// as: `catalog/src/a/sql.rs` is `droppedneedle_catalog::a::sql`, and
+/// The crate folder of a `sql.rs` (or `sql/` module file) on disk and the
+/// module it must register as: `catalog/src/a/sql.rs` and
+/// `catalog/src/a/sql/mod.rs` are `droppedneedle_catalog::a::sql`, and
 /// `src/a/sql.rs` is `droppedneedle::a::sql`.
 fn module_of(path: &str) -> (&str, String) {
     let (folder, rest) = match path.strip_prefix("src/") {
         Some(rest) => (".", rest),
         None => path.split_once("/src/").expect("a source path"),
     };
-    let module = rest.trim_end_matches(".rs").replace('/', "::");
+    let module = if let Some((prefix, _)) = rest.split_once("/sql/") {
+        format!("{prefix}::sql").replace('/', "::")
+    } else if rest.starts_with("sql/") {
+        "sql".to_owned()
+    } else {
+        rest.trim_end_matches(".rs").replace('/', "::")
+    };
     (folder, format!("{}::{module}", crate_of(folder)))
 }
 
@@ -794,9 +801,9 @@ fn every_registered_statement_prepares() {
     let started = Instant::now();
     let mut wrong = Vec::new();
 
-    let mut on_disk = BTreeMap::new();
+    let mut on_disk: BTreeMap<String, (String, usize)> = BTreeMap::new();
     for source in workspace_sources() {
-        if !is_sql_file(&source.path) {
+        if !is_sql_file(&source.path) || source.is_unit_test_file() {
             continue;
         }
         let (folder, module) = module_of(&source.path);
@@ -806,7 +813,16 @@ fn every_registered_statement_prepares() {
                 source.path
             ));
         }
-        on_disk.insert(module, (source.path.clone(), declarations_in(&source.text)));
+        let count = declarations_in(&source.text);
+        on_disk
+            .entry(module)
+            .and_modify(|(path, written)| {
+                *written += count;
+                if source.path.ends_with("/sql/mod.rs") || source.path == "src/sql/mod.rs" {
+                    *path = source.path.clone();
+                }
+            })
+            .or_insert_with(|| (source.path.clone(), count));
     }
 
     let mut registered = BTreeMap::new();

@@ -265,9 +265,13 @@ fn block_end(lines: &[&str], start: usize) -> usize {
     lines.len() - 1
 }
 
-/// A `sql.rs` file, where an area's SQL text lives.
+/// A `sql.rs` file or a file inside a `sql/` module directory, where an area's
+/// SQL text lives.
 pub fn is_sql_file(path: &str) -> bool {
-    path.ends_with("/sql.rs") || path == "src/sql.rs"
+    path.ends_with("/sql.rs")
+        || path == "src/sql.rs"
+        || path.contains("/sql/")
+        || path.starts_with("src/sql/")
 }
 
 /// The code of a file with every string literal emptied, and each literal's

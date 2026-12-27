@@ -892,7 +892,7 @@ fn only_listed_code_moves_track_albums() {
     );
 }
 
-/// The library reads in `catalog/src/local/sql.rs` that answer for everyone
+/// The library reads in `catalog/src/local/sql/` that answer for everyone
 /// and take no view. Only `catalog::local` can name them (`pub(super)`);
 /// inside it, only the files in [`EVERYONES_READERS`] may.
 const EVERYONES_READS: &[&str] = &[
@@ -942,7 +942,7 @@ const EVERYONES_READS: &[&str] = &[
 /// where the reader's view narrows nothing.
 const EVERYONES_READERS: &[Place] = &[
     place(
-        "catalog/src/local/sqlite.rs",
+        "catalog/src/local/sqlite/",
         "the library lists, on their `ViewScope::Everything` branch",
     ),
     place(
@@ -965,7 +965,7 @@ const EVERYONES_READERS: &[Place] = &[
         "an album rule's count and letters over everything, the `ViewLead::Everything` arm",
     ),
     place(
-        "catalog/src/local/player.rs",
+        "catalog/src/local/player/tracks.rs",
         "the player apps' maintained totals, taken only where the caller's view narrows \
          nothing",
     ),
@@ -986,7 +986,7 @@ fn only_listed_code_reads_everyones_library() {
     let mut wrong = Vec::new();
     for source in workspace_sources() {
         if !source.path.starts_with("catalog/src/")
-            || source.path == "catalog/src/local/sql.rs"
+            || source.path.starts_with("catalog/src/local/sql/")
             || source.is_unit_test_file()
             || source.is_test_support_file()
         {
@@ -1389,10 +1389,14 @@ const TAG_GROUP_READS: IdentityRead = IdentityRead {
             "the Daily Mixes send an unidentified album's tag group, as the players do",
         ),
         (
-            "catalog/src/local/sql.rs",
-            3,
-            "player_album_ids sends an unidentified album's tag ids to player apps; \
-             ARTIST_SONGS keys owns_group! by a track's tag group to find the copy it plays",
+            "catalog/src/local/sql/mod.rs",
+            2,
+            "ARTIST_SONGS keys owns_group! by a track's tag group to find the copy it plays",
+        ),
+        (
+            "catalog/src/local/sql/player.rs",
+            1,
+            "player_album_ids sends an unidentified album's tag ids to player apps",
         ),
         (
             "acquire/src/landing/sql.rs",
