@@ -279,16 +279,20 @@ impl SoundSearch {
     }
 
     /// Drop the cached index if no search has used it for [`IDLE_EVICT`].
-    pub fn evict_if_idle(&self, now: Instant) -> bool {
+    /// Returns the remaining duration until eviction when an index stays
+    /// resident, or `None` when no index is loaded (already unloaded or just
+    /// evicted).
+    pub fn evict_if_idle(&self, now: Instant) -> Option<Duration> {
         let mut loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
-        let expired = loaded
-            .as_ref()
-            .is_some_and(|entry| now.saturating_duration_since(entry.last_used) >= IDLE_EVICT);
-        if expired {
+        let entry = loaded.as_ref()?;
+        let elapsed = now.saturating_duration_since(entry.last_used);
+        if elapsed >= IDLE_EVICT {
             *loaded = None;
             tracing::debug!("evicted idle sound search index from memory");
+            None
+        } else {
+            Some(IDLE_EVICT - elapsed)
         }
-        expired
     }
 
     /// Resolve a signed-in `person`'s [`AlbumAllow`] against `index`. Blocking.
@@ -516,7 +520,14 @@ impl SoundSearch {
                     |conn| {
                         let version =
                             super::effective_serving_version(&self.draining_to_version, conn)?;
-                        let mut index = SoundIndex::empty(version, 0);
+                        let count_i64: i64 = conn
+                            .prepare_cached(sql::SEARCH_TRACK_COUNT.text())?
+                            .query_row([version], |row| row.get(0))?;
+                        let count = usize::try_from(count_i64.max(0)).unwrap_or(0);
+                        if count == 0 {
+                            return Ok::<_, SoundError>((version, SoundIndex::empty(version, 0)));
+                        }
+                        let mut index = SoundIndex::empty(version, count);
                         let mut state = index.begin_append();
                         let mut stmt = conn.prepare_cached(sql::SEARCH_TRACKS.text())?;
                         let mut rows = stmt.query([version])?;

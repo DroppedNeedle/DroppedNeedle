@@ -11,7 +11,7 @@
 //! here changes the vectors: bump
 //! [`droppedneedle_library::sound::ANALYSIS_VERSION`] with it.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use realfft::num_complex::Complex;
 use realfft::{RealFftPlanner, RealToComplex};
@@ -142,17 +142,29 @@ impl Resample {
         })
     }
 
+    /// Input sample rate this resampler was constructed for.
+    #[must_use]
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
+
+    /// Reset filter state and counters so this resampler can be reused for
+    /// another track at the same input sample rate with bit-identical output.
+    pub fn reset(&mut self) {
+        if let Some(sinc) = self.sinc.as_mut() {
+            sinc.reset();
+        }
+        self.inbuf.clear();
+        if self.inbuf.capacity() < CHUNK * 2 {
+            self.inbuf.reserve(CHUNK * 2);
+        }
+        self.taken = 0;
+        self.given = 0;
+    }
+
     /// The samples this stream gives in all, as soxr gives them.
     fn wanted(&self) -> u64 {
         (self.taken * u64::from(RATE)).div_ceil(u64::from(self.rate))
-    }
-
-    /// Hand on the tail's `produced` samples, up to `cap` given in all.
-    fn give(&mut self, produced: usize, dst: &mut Vec<f32>, cap: u64) {
-        let room = usize::try_from(cap.saturating_sub(self.given)).unwrap_or(usize::MAX);
-        let slice = &self.out[0][..produced.min(room)];
-        self.given += slice.len() as u64;
-        dst.extend_from_slice(slice);
     }
 
     /// Feed `mono`; whatever 16 kHz samples are ready go on `dst`.
@@ -185,30 +197,30 @@ impl Resample {
     /// up to the length soxr gives.
     pub fn finish(&mut self, dst: &mut Vec<f32>) -> Result<(), FrontError> {
         let wanted = self.wanted();
-        if self.sinc.is_none() {
+        let Some(sinc) = self.sinc.as_mut() else {
             return Ok(());
-        }
-        let rest = std::mem::take(&mut self.inbuf);
+        };
         let mut first = true;
         // The tail comes out over a few calls; each gives a chunk or more.
         for _ in 0..64 {
             if self.given >= wanted {
                 break;
             }
-            let input: Option<&[&[f32]]> = if first && !rest.is_empty() {
-                Some(&[&rest[..]])
+            let input: Option<&[&[f32]]> = if first && !self.inbuf.is_empty() {
+                Some(&[self.inbuf.as_slice()])
             } else {
                 None
             };
             first = false;
-            let Some(sinc) = self.sinc.as_mut() else {
-                break;
-            };
             let (_, produced) = sinc
                 .process_partial_into_buffer(input, &mut self.out, None)
                 .map_err(|error| FrontError(error.to_string()))?;
-            self.give(produced, dst, wanted);
+            let room = usize::try_from(wanted.saturating_sub(self.given)).unwrap_or(usize::MAX);
+            let slice = &self.out[0][..produced.min(room)];
+            self.given += slice.len() as u64;
+            dst.extend_from_slice(slice);
         }
+        self.inbuf.clear();
         Ok(())
     }
 }
@@ -273,14 +285,36 @@ fn mel_bank() -> Vec<(usize, Vec<f32>)> {
         .collect()
 }
 
+/// Immutable FFT plan, periodic Hann window, and Slaney mel filter bank
+/// shared across every [`MelStream`] (~30 KB total).
+struct MelTables {
+    window: Vec<f64>,
+    bank: Vec<(usize, Vec<f32>)>,
+    fft: Arc<dyn RealToComplex<f64>>,
+}
+
+impl MelTables {
+    fn build() -> Self {
+        let fft = RealFftPlanner::<f64>::new().plan_fft_forward(N_FFT);
+        let window = (0..N_FFT)
+            .map(|at| 0.5 - 0.5 * (2.0 * std::f64::consts::PI * at as f64 / N_FFT as f64).cos())
+            .collect();
+        Self {
+            window,
+            bank: mel_bank(),
+            fft,
+        }
+    }
+}
+
+static MEL_TABLES: LazyLock<MelTables> = LazyLock::new(MelTables::build);
+
 /// 16 kHz samples in, log-mel patches out: a periodic Hann window, a
 /// 512-point FFT in f64, the power spectrum, the mel bands and the log,
 /// frame after frame, and a patch every 187 frames.
 pub struct MelStream {
     held: Vec<f32>,
-    window: Vec<f64>,
-    bank: Vec<(usize, Vec<f32>)>,
-    fft: Arc<dyn RealToComplex<f64>>,
+    tables: &'static MelTables,
     frame: Vec<f64>,
     spectrum: Vec<Complex<f64>>,
     power: Vec<f32>,
@@ -296,17 +330,12 @@ impl Default for MelStream {
 impl MelStream {
     #[must_use]
     pub fn new() -> Self {
-        let fft = RealFftPlanner::<f64>::new().plan_fft_forward(N_FFT);
-        let window = (0..N_FFT)
-            .map(|at| 0.5 - 0.5 * (2.0 * std::f64::consts::PI * at as f64 / N_FFT as f64).cos())
-            .collect();
+        let tables = &*MEL_TABLES;
         Self {
             held: Vec::with_capacity(CHUNK * 2),
-            window,
-            bank: mel_bank(),
-            frame: fft.make_input_vec(),
-            spectrum: fft.make_output_vec(),
-            fft,
+            frame: tables.fft.make_input_vec(),
+            spectrum: tables.fft.make_output_vec(),
+            tables,
             power: vec![0.0; N_FFT / 2 + 1],
             patch: Vec::with_capacity(PATCH_LEN),
         }
@@ -326,17 +355,18 @@ impl MelStream {
             for (slot, (sample, weight)) in self
                 .frame
                 .iter_mut()
-                .zip(self.held[at..at + N_FFT].iter().zip(&self.window))
+                .zip(self.held[at..at + N_FFT].iter().zip(&self.tables.window))
             {
                 *slot = f64::from(*sample) * weight;
             }
-            self.fft
+            self.tables
+                .fft
                 .process(&mut self.frame, &mut self.spectrum)
                 .map_err(|error| FrontError(error.to_string()))?;
             for (power, bin) in self.power.iter_mut().zip(&self.spectrum) {
                 *power = (bin.re * bin.re + bin.im * bin.im) as f32;
             }
-            for (first, weights) in &self.bank {
+            for (first, weights) in &self.tables.bank {
                 let energy: f32 = weights
                     .iter()
                     .zip(&self.power[*first..])
@@ -352,5 +382,72 @@ impl MelStream {
         }
         self.held.drain(..at);
         Ok(go_on)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sine_wave(rate: u32, seconds: usize, freq_hz: f32) -> Vec<f32> {
+        let len = rate as usize * seconds;
+        (0..len)
+            .map(|i| {
+                let t = i as f32 / rate as f32;
+                (2.0 * std::f32::consts::PI * freq_hz * t).sin() * 0.5
+            })
+            .collect()
+    }
+
+    fn run_resample(resampler: &mut Resample, samples: &[f32]) -> Vec<f32> {
+        let mut out = Vec::new();
+        for chunk in samples.chunks(1152) {
+            resampler.push(chunk, &mut out).unwrap();
+        }
+        resampler.finish(&mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn resample_reset_is_bit_identical_to_fresh_resampler_across_tracks() {
+        let wave_a = sine_wave(44_100, 4, 440.0);
+        let wave_b = sine_wave(44_100, 4, 880.0);
+
+        let mut fresh_b = Resample::new(44_100).unwrap();
+        let expected_b = run_resample(&mut fresh_b, &wave_b);
+
+        let mut reused = Resample::new(44_100).unwrap();
+        let _out_a = run_resample(&mut reused, &wave_a);
+        reused.reset();
+        let actual_b = run_resample(&mut reused, &wave_b);
+
+        assert_eq!(
+            actual_b.len(),
+            expected_b.len(),
+            "output length must match fresh resampler"
+        );
+        for (idx, (&a, &b)) in actual_b.iter().zip(expected_b.iter()).enumerate() {
+            assert_eq!(
+                a.to_bits(),
+                b.to_bits(),
+                "sample {idx} diverged after Resample::reset(): {a} vs {b}"
+            );
+        }
+
+        // Also verify 48 kHz rate reset parity.
+        let wave_48 = sine_wave(48_000, 3, 660.0);
+        let mut fresh_48 = Resample::new(48_000).unwrap();
+        let expected_48 = run_resample(&mut fresh_48, &wave_48);
+        let mut reused_48 = Resample::new(48_000).unwrap();
+        let _first_48 = run_resample(&mut reused_48, &sine_wave(48_000, 2, 330.0));
+        reused_48.reset();
+        let actual_48 = run_resample(&mut reused_48, &wave_48);
+        assert_eq!(actual_48.len(), expected_48.len());
+        assert!(
+            actual_48
+                .iter()
+                .zip(expected_48.iter())
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
     }
 }

@@ -344,6 +344,7 @@ const DOWNLOAD_TASK_WALKS: &[&str] = &[
 /// bounded by open work: the worker's queue and live view with their
 /// attempts, startup recovery, and the live-twin check.
 const DOWNLOAD_LIVE_TASK_READS: &[&str] = &[
+    "droppedneedle_acquire::downloads::sql::HAS_ACTIVE_OR_DUE_CLEANUP",
     "droppedneedle_acquire::downloads::sql::QUEUED_FOR_WORKER",
     "droppedneedle_acquire::downloads::sql::TASKS_IN",
     "droppedneedle_acquire::downloads::sql::ATTEMPTS_OF_TASKS_IN",

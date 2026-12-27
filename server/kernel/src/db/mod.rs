@@ -141,6 +141,16 @@ pub use writer::{
     open_connection,
 };
 
+/// Shared post-commit database wakeup topic names for [`Db::topic`] and
+/// [`notify_on_commit`].
+pub mod topics {
+    /// Fired on commit whenever the catalog revision moves.
+    pub const CATALOG: &str = "catalog";
+    /// Fired on commit whenever playlists, playlist tracks, or smart playlists
+    /// change.
+    pub const PLAYLISTS: &str = "playlists";
+}
+
 /// Read SQLite's `PRAGMA user_version` stamp from an open connection.
 pub fn read_user_version(conn: &rusqlite::Connection) -> rusqlite::Result<i64> {
     conn.query_row("PRAGMA user_version", [], |row| row.get(0))

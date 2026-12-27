@@ -342,11 +342,15 @@ fn sound_index_evicts_after_idle_ttl_and_reloads_cleanly() {
 
     let ttl = SoundSearch::idle_evict_ttl();
     let before = Instant::now() + ttl - Duration::from_secs(1);
-    assert!(!search.evict_if_idle(before));
+    assert!(
+        search
+            .evict_if_idle(before)
+            .is_some_and(|rem| rem <= Duration::from_secs(1))
+    );
     assert!(search.is_loaded());
 
     let after = Instant::now() + ttl + Duration::from_secs(1);
-    assert!(search.evict_if_idle(after));
+    assert!(search.evict_if_idle(after).is_none());
     assert!(!search.is_loaded());
 
     let reloaded = search.index().unwrap().expect("reloaded");

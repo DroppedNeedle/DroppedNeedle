@@ -68,6 +68,9 @@ pub fn artist_key(name: &str, sort_name: Option<&str>) -> String {
 /// ("Йода" and "Иода", "ガゼット" and "カセット").
 #[must_use]
 pub fn artist_name_key(name: &str) -> String {
+    if name.is_ascii() {
+        return droppedneedle_kernel::db::fold::fold_ascii_collapse(name);
+    }
     use unicode_normalization::UnicodeNormalization as _;
     let mut kept = String::with_capacity(name.len());
     let mut after_latin = false;
@@ -816,5 +819,53 @@ mod tests {
         ] {
             assert_ne!(artist_name_key(a), artist_name_key(b), "{a} / {b}");
         }
+    }
+
+    #[test]
+    fn artist_name_key_and_inventory_key_ascii_fast_paths_match_unicode() {
+        use unicode_normalization::UnicodeNormalization as _;
+
+        fn slow_artist_name_key(name: &str) -> String {
+            let mut kept = String::with_capacity(name.len());
+            let mut after_latin = false;
+            for ch in name.nfd() {
+                if ('\u{300}'..='\u{36f}').contains(&ch) {
+                    if !after_latin {
+                        kept.push(ch);
+                    }
+                    continue;
+                }
+                after_latin = is_latin_letter(ch);
+                kept.push(ch);
+            }
+            let composed: String = kept.nfc().collect();
+            caseless::default_case_fold_str(&composed)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        }
+
+        for byte in 0u8..=127 {
+            let ch = byte as char;
+            let sample = format!("  Foo{ch}{ch}Bar{ch} ");
+            assert_eq!(
+                artist_name_key(&sample),
+                slow_artist_name_key(&sample),
+                "byte 0x{byte:02X}"
+            );
+        }
+
+        let root = Path::new("/music");
+        let ascii_path = Path::new("/music/Artist/Album/01 - Track.flac");
+        assert_eq!(
+            crate::scan::walk::inventory_key(ascii_path, root),
+            "Artist/Album/01 - Track.flac"
+        );
+        let nfd_path = Path::new("/music/Beyonce\u{0301}/01.flac");
+        let nfc_path = Path::new("/music/Beyonc\u{00e9}/01.flac");
+        assert_eq!(
+            crate::scan::walk::inventory_key(nfd_path, root),
+            crate::scan::walk::inventory_key(nfc_path, root)
+        );
     }
 }

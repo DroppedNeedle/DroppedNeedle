@@ -249,6 +249,11 @@ droppedneedle_kernel::sql! {
          LEFT JOIN local_track_external_identities te ON te.local_track_id = t.id \
          AND te.provider = 'musicbrainz'"
     ));
+    /// Count of analysed rows at analysis version `?1`, read from covering
+    /// index `idx_library_sound_analyses_serving` to pre-size [`SoundIndex`]
+    /// before streaming [`SEARCH_TRACKS`] (avoids 64 MB -> 128 MB doubling).
+    pub(super) SEARCH_TRACK_COUNT = "SELECT COUNT(*) FROM library_sound_analyses \
+                                     WHERE analysis_version = ?1 AND outcome = 'analysed'";
     /// Every track with a sound at analysis version `?1` for its current
     /// bytes, with interned album/artist keys and compact metadata. Drives from
     /// `idx_library_sound_analyses_serving` with zero temp B-tree sort.

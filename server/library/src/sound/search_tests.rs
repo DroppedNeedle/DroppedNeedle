@@ -159,7 +159,13 @@ async fn status_counts_does_not_wake_evicted_index_or_bump_last_used() {
     );
 
     let loaded_at = search.loaded.lock().unwrap().as_ref().unwrap().last_used;
-    assert!(search.evict_if_idle(loaded_at + IDLE_EVICT + Duration::from_secs(1)));
+    let remaining = search.evict_if_idle(loaded_at + IDLE_EVICT - Duration::from_secs(5));
+    assert_eq!(remaining, Some(Duration::from_secs(5)));
+    assert!(
+        search
+            .evict_if_idle(loaded_at + IDLE_EVICT + Duration::from_secs(1))
+            .is_none()
+    );
     assert!(search.loaded.lock().unwrap().is_none());
 }
 

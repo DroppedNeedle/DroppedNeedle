@@ -307,9 +307,9 @@ async fn bridge_picks(
             .sound_search
             .query_index_for(caller, scope, move |idx, allow| {
                 idx.journey(&cur_owned, &next_owned, allow, hops + 2, &|t| {
-                    excl.contains(&t.track_id)
-                        || rested.contains(&t.track_id)
-                        || blocked.contains(&t.track_id)
+                    excl.contains(&*t.track_id)
+                        || rested.contains(&*t.track_id)
+                        || blocked.contains(&*t.track_id)
                 })
             })
             .await?
@@ -427,8 +427,8 @@ async fn freeze_picks(
             let mut scored: Vec<(f32, f32, usize)> = Vec::new();
             for (pos, track) in idx.tracks().iter().enumerate() {
                 if !allow.allows(track.album_idx)
-                    || excl.contains(&track.track_id)
-                    || track.track_id == anc_owned
+                    || excl.contains(&*track.track_id)
+                    || *track.track_id == *anc_owned
                     || skips_clone.is_rested(&track.track_id)
                     || track.same_song(cur_track)
                     || track.same_song(anc_track)
@@ -483,7 +483,7 @@ async fn freeze_picks(
                 .into_iter()
                 .map(|(_, d_anc, pos)| {
                     let t = &idx.tracks()[pos];
-                    (t.track_id.clone(), d_anc, t.artist_idx, pos)
+                    (t.track_id.to_string(), d_anc, t.artist_idx, pos)
                 })
                 .collect();
             (Arc::clone(idx), out)
@@ -606,9 +606,9 @@ async fn deep_cut_picks(
             for (pos, track) in idx.tracks().iter().enumerate() {
                 if !allow.allows(track.album_idx)
                     || track.album_idx == cur_track.album_idx
-                    || excl.contains(&track.track_id)
+                    || excl.contains(&*track.track_id)
                     || skips_clone.is_rested(&track.track_id)
-                    || skips_clone.demoted.contains_key(&track.track_id)
+                    || skips_clone.demoted.contains_key(&*track.track_id)
                     || track.same_song(cur_track)
                 {
                     continue;
@@ -657,7 +657,7 @@ async fn deep_cut_picks(
                 capped.sort_by(cmp);
                 capped
                     .into_iter()
-                    .map(|(dist, pos)| (idx.tracks()[pos].track_id.clone(), pos, dist))
+                    .map(|(dist, pos)| (idx.tracks()[pos].track_id.to_string(), pos, dist))
                     .collect()
             };
             (

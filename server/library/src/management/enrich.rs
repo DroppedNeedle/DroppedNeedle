@@ -982,9 +982,12 @@ pub fn render_cover(
             height,
         });
     }
-    let mut picture = ImageReader::with_format(Cursor::new(bytes), source)
-        .decode()
-        .ok()?;
+    const MAX_DECODE_ALLOC_BYTES: u64 = 160 * 1024 * 1024;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), source);
+    reader.limits(limits);
+    let mut picture = reader.decode().ok()?;
     if shrink {
         picture = picture.resize(limit, limit, FilterType::Lanczos3);
     }
@@ -992,7 +995,11 @@ pub fn render_cover(
     match target {
         ImageFormat::Jpeg => {
             let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90);
-            picture.to_rgb8().write_with_encoder(encoder).ok()?;
+            if let Some(rgb) = picture.as_rgb8() {
+                rgb.write_with_encoder(encoder).ok()?;
+            } else {
+                picture.to_rgb8().write_with_encoder(encoder).ok()?;
+            }
         }
         other => picture
             .to_rgba8()

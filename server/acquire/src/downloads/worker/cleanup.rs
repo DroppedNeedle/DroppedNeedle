@@ -21,11 +21,11 @@ const SIBLING_POSTPONE_SECONDS: f64 = 300.0;
 const KEPT_FILES_SECONDS: f64 = 90.0 * 86_400.0;
 
 /// Service health key of the cleanup warning.
-const CLEANUP_HEALTH_SERVICE: &str = "acquisition_cleanup";
+pub(super) const CLEANUP_HEALTH_SERVICE: &str = "acquisition_cleanup";
 
 /// How long the cleanup warning outlives the pass that reported it, so it
-/// lapses once the worker stops.
-const CLEANUP_HEALTH_TTL: Duration = Duration::from_secs(90);
+/// lapses once the worker stops (longer than the 10-minute idle ceiling).
+const CLEANUP_HEALTH_TTL: Duration = Duration::from_secs(720);
 
 impl DownloadWorker {
     /// Claim due cleanup rows and settle them: abort a cancelled task's
@@ -56,7 +56,7 @@ impl DownloadWorker {
     /// Show downloads whose source files keep failing to clear on service
     /// health, or clear the warning once none are left. A read failure
     /// leaves the entry as it is.
-    async fn report_cleanup_health(&self) {
+    pub(super) async fn report_cleanup_health(&self) {
         let Some(count) = self
             .read_step("downloads.cleanup_count", |store| {
                 store.cleanup_warning_count()

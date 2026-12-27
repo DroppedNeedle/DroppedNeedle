@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
-use axum::{Form, Json, Router, extract::Path, extract::Query, extract::State};
+use axum::{Json, Router, extract::Path, extract::Query, extract::State};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use droppedneedle_auth::federated::jellyfin_login::emby_auth_header;
@@ -214,8 +214,11 @@ fn oidc_router(mock: Arc<OidcMock>) -> Router {
     }
     async fn token(
         State(mock): State<Arc<OidcMock>>,
-        Form(form): Form<HashMap<String, String>>,
+        body: String,
     ) -> Result<Json<Value>, StatusCode> {
+        let form: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes())
+            .into_owned()
+            .collect();
         let ok = form.get("code").map(String::as_str) == Some(OIDC_CODE);
         mock.token_requests.lock().expect("log").push(form);
         if !ok {

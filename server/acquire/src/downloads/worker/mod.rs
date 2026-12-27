@@ -98,7 +98,10 @@ pub const DOWNLOAD_POLL_JOB: &str = "download-poll";
 pub const DOWNLOAD_LANDINGS_JOB: &str = "download-landings";
 
 /// Longest gap between passes when nothing wakes the worker.
-pub const WORKER_INTERVAL: Duration = Duration::from_secs(30);
+pub const WORKER_INTERVAL: Duration = Duration::from_secs(600);
+
+/// Gap between passes while tasks are active, queued, processing, or retrying.
+const ACTIVE_WORKER_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Gap between poll rounds while anything downloads.
 const LIVE_POLL_INTERVAL: Duration = Duration::from_secs(5);

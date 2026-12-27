@@ -6,6 +6,7 @@
 //! `Keep::Mine` libraries are never starved and `same_song` dedup stays intact.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use super::models::{
     ALBUM_CUT_OFF, CUT_OFF, Closeness, EMBEDDING, Neighbour, PER_ARTIST, SAME_SOUND,
@@ -35,7 +36,7 @@ fn sample_sort_key(track: &SoundTrack) -> (u16, u16, &str) {
         } else {
             track.track_number
         },
-        track.track_id.as_str(),
+        track.track_id.as_ref(),
     )
 }
 
@@ -52,7 +53,7 @@ pub struct SoundIndex {
     vectors: Vec<f32>,
     raw_tags: Vec<u8>,
     tracks: Vec<SoundTrack>,
-    at: HashMap<String, usize>,
+    at: HashMap<Arc<str>, usize>,
     artists: Vec<SoundArtist>,
     artist_at: HashMap<String, u32>,
     artist_token_at: HashMap<String, u32>,
@@ -182,7 +183,7 @@ impl SoundIndex {
     #[must_use]
     pub fn album_sample_track_id(&self, album_idx: u32) -> Option<&str> {
         let pos = self.albums.get(album_idx as usize)?.sample_track_pos? as usize;
-        self.tracks.get(pos).map(|t| t.track_id.as_str())
+        self.tracks.get(pos).map(|t| t.track_id.as_ref())
     }
 
     /// Ordered hit-share curated tags for `album_idx` matching `album_curated_mask`.
@@ -391,7 +392,7 @@ impl SoundIndex {
         let mut centre = vec![0.0f64; EMBEDDING];
         let mut counted = false;
         for (track_id, weight) in members {
-            let Some(at) = self.at.get(track_id) else {
+            let Some(at) = self.at.get(track_id.as_str()) else {
                 continue;
             };
             if !weight.is_normal() || *weight < 0.0 {
@@ -482,7 +483,7 @@ impl SoundIndex {
             *count += 1;
             kept.push(at);
             found.push(Neighbour {
-                track_id: track.track_id.clone(),
+                track_id: track.track_id.to_string(),
                 distance,
                 closeness: Closeness::of(distance),
                 shared_tags: seed_track.map_or_else(Vec::new, |seed| seed.shared_tags(track)),
@@ -701,7 +702,7 @@ impl SoundIndex {
         for (at, track) in self.tracks.iter().enumerate() {
             if !allow.allows(track.album_idx)
                 || (track.curated_mask & selected_mask) != selected_mask
-                || skip_rested.contains(&track.track_id)
+                || skip_rested.contains(&*track.track_id)
             {
                 continue;
             }
@@ -771,7 +772,7 @@ impl SoundIndex {
                 .map(|(tag, _)| tag)
                 .collect();
             out.push(TaggedTrackHit {
-                track_id: track.track_id.clone(),
+                track_id: track.track_id.to_string(),
                 score,
                 curated_tags,
             });

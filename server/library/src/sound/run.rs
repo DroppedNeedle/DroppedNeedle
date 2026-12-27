@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use droppedneedle_kernel::jobs::schedule::SplitMix64;
 use droppedneedle_kernel::jobs::{
-    AlreadyRunning, Next, Schedule, Supervisor, TickCtx, TickError, TickResult,
+    AlreadyRunning, Next, Schedule, Supervisor, TickCtx, TickError, TickResult, Wakeups,
 };
 use tokio::runtime::Handle;
 
@@ -17,16 +17,15 @@ use crate::scan::watcher::WorkWakeups;
 /// The loop's name on the supervisor, as the admin jobs view shows it.
 pub const SOUND_JOB: &str = "library-sound-analysis";
 
-/// How often the loop looks again when nothing wakes it: soon after the
-/// switch is turned on or a reason to wait goes. The loudness loop's
-/// wakeup (a scan that changed the catalog, a publish that rewrote files)
-/// wakes it too. Its first look waits a minute after boot.
-const EVERY: Duration = Duration::from_secs(30);
+/// Idle ceiling for the loop when caught up or off: wakes immediately on
+/// scan/publish wakeups or sound settings changes, and caps its next wait to
+/// the exact remaining `IDLE_EVICT` window whenever a search index is loaded.
+const DONE_RECHECK: Duration = Duration::from_secs(600);
+/// Shorter recheck cadence while an active pass is held back by a scan,
+/// transcode, loudness backlog, or missing library folder.
+const HELD_BACK_RECHECK: Duration = Duration::from_secs(30);
 const FIRST: Duration = Duration::from_secs(60);
 const JITTER: Duration = Duration::from_secs(5);
-/// A pass that found nothing to do is run again at most this often while
-/// nothing wakes the loop, for files that waited out a failed read.
-const DONE_RECHECK: Duration = Duration::from_secs(600);
 const BUSY_RETRY: Duration = Duration::from_secs(5);
 const BUSY_CAP: Duration = Duration::from_secs(300);
 /// Row code of a pass that failed.
@@ -45,10 +44,11 @@ pub fn spawn_on(
 ) -> Result<(), AlreadyRunning> {
     let mut asked = wakeups.subscribe(crate::loudness::WAKEUP);
     asked.mark_changed();
-    supervisor.on_wakeup_blocking(
+    let settings_wake = analysis.settings.subscribe();
+    supervisor.on_wakeups_blocking(
         SOUND_JOB,
-        asked,
-        Schedule::new(EVERY)
+        Wakeups::new(vec![asked], vec![settings_wake]),
+        Schedule::new(DONE_RECHECK)
             .with_initial_delay(FIRST)
             .with_jitter(JITTER)
             .with_backoff(BUSY_RETRY, BUSY_CAP),
@@ -71,7 +71,11 @@ fn tick(
     let mut finished: Option<(u64, std::time::Instant)> = None;
     let mut tags_synced = false;
     move |ctx| {
-        analysis.search().evict_if_idle(std::time::Instant::now());
+        let idle_next = |evict_in: Option<Duration>| match evict_in {
+            Some(remaining) => Next::After(remaining.max(Duration::from_secs(1))),
+            None => Next::Continue,
+        };
+        let evict_in = analysis.search().evict_if_idle(std::time::Instant::now());
         let woken = wakeups.revision(crate::loudness::WAKEUP);
         let changed = settings.has_changed().unwrap_or(true);
         settings.mark_unchanged();
@@ -93,7 +97,7 @@ fn tick(
         if !changed
             && finished.is_some_and(|(at, when)| at == woken && when.elapsed() < DONE_RECHECK)
         {
-            return Ok(Next::Continue);
+            return Ok(idle_next(evict_in));
         }
         let rest = |wait: Duration| {
             ctx.heartbeat();
@@ -121,14 +125,21 @@ fn tick(
                 if report.finished && report.held_back.is_none() {
                     finished = Some((woken, std::time::Instant::now()));
                 }
-                Ok(Next::Continue)
+                let evict_in = analysis.search().evict_if_idle(std::time::Instant::now());
+                if report.held_back.is_some() {
+                    let delay = evict_in.map_or(HELD_BACK_RECHECK, |rem| {
+                        HELD_BACK_RECHECK.min(rem.max(Duration::from_secs(1)))
+                    });
+                    Ok(Next::After(delay))
+                } else {
+                    Ok(idle_next(evict_in))
+                }
             }
             Err(SoundError::Busy(cause)) => {
                 tracing::info!(%cause, "sound analysis waits: the database is busy");
                 let jitter =
                     SplitMix64::new(SplitMix64::seed_from_time()).below_duration(BUSY_RETRY);
-                rest(BUSY_RETRY + jitter);
-                Ok(Next::Continue)
+                Ok(Next::After(BUSY_RETRY + jitter))
             }
             Err(error) => Err(TickError::new(SOUND_FAILED, error)),
         }

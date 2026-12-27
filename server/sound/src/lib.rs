@@ -4,6 +4,8 @@
 //! [`SoundEngine`]; storage, the loop and search stay in
 //! `droppedneedle_library::sound`.
 
+use std::fmt;
+use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use droppedneedle_library::sound::{SoundEngine, TrackSound, Unanalysed};
@@ -18,11 +20,27 @@ pub mod test_support;
 pub use analyse::{Analyser, analyse_file};
 pub use net::Models;
 
-/// The MusiCNN engine. Its models are loaded on first use and released
-/// when the loop is caught up or switched off.
-#[derive(Debug, Default)]
+/// The MusiCNN engine. Its models and last-used sample-rate resampler are
+/// loaded on first use and released when the loop is caught up or switched off.
+#[derive(Default)]
 pub struct MusicnnEngine {
     models: Option<Models>,
+    resampler: Mutex<Option<front::Resample>>,
+}
+
+impl fmt::Debug for MusicnnEngine {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let cached_rate = self
+            .resampler
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(front::Resample::rate));
+        formatter
+            .debug_struct("MusicnnEngine")
+            .field("loaded", &self.models.is_some())
+            .field("cached_resampler_rate", &cached_rate)
+            .finish()
+    }
 }
 
 impl MusicnnEngine {
@@ -43,6 +61,10 @@ impl SoundEngine for MusicnnEngine {
 
     fn unload(&mut self) {
         self.models = None;
+        *self
+            .resampler
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     fn analyse_file(
@@ -55,6 +77,16 @@ impl SoundEngine for MusicnnEngine {
             .models
             .as_ref()
             .ok_or_else(|| Unanalysed::Model("not loaded".to_owned()))?;
-        analyse_file(file, models, deadline, stop)
+        let mut cached = self
+            .resampler
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let result = analyse::analyse_file_reusing(file, models, &mut cached, deadline, stop);
+        *self
+            .resampler
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = cached;
+        result
     }
 }

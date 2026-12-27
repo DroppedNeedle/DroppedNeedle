@@ -449,7 +449,7 @@ async fn intersect_lineage_artists(
             let mut scored: Vec<(f32, u8, String, String, usize)> = Vec::new();
             for (pos, track) in idx.tracks().iter().enumerate() {
                 if !allow.allows(track.album_idx)
-                    || excl.contains(&track.track_id)
+                    || excl.contains(&*track.track_id)
                     || skips_clone.is_rested(&track.track_id)
                     || track.same_song(cur_track)
                 {
@@ -500,7 +500,7 @@ async fn intersect_lineage_artists(
             let out = scored
                 .into_iter()
                 .map(|(_, _, mbid, trace, pos)| {
-                    (idx.tracks()[pos].track_id.clone(), mbid, trace, pos)
+                    (idx.tracks()[pos].track_id.to_string(), mbid, trace, pos)
                 })
                 .collect();
             (Arc::clone(idx), out)

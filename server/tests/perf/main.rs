@@ -12241,3 +12241,291 @@ async fn time_smart_app_port(fixture: &Fixture) -> (Vec<String>, Vec<String>) {
     }
     (report, over)
 }
+
+/// Read Linux process resident set size (`VmRSS`) in bytes from `/proc/self/status`.
+fn current_rss_bytes() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/self/status").ok()?;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            let kib: u64 = rest.split_whitespace().next()?.parse().ok()?;
+            return Some(kib * 1024);
+        }
+    }
+    None
+}
+
+/// Seed 100,000 deterministic sound analysis rows and materialized curated
+/// sound tags over [`seed_100k`]'s `p-t000000..099999` tracks (`stat_revision = 'ps{id:06}'`).
+async fn seed_100k_sound(fixture: &Fixture) {
+    use droppedneedle_library::sound::{CURATED_TAG_VERSION, EMBEDDING, TAG_COUNT};
+
+    let tag_slugs = ["mellow", "electronic", "acoustic", "chill"];
+    for chunk in 0..20 {
+        let start = chunk * 5000;
+        let end = start + 5000;
+        fixture
+            .runtime
+            .db()
+            .write(Lane::Background, "perf seed sound analyses", move |tx| {
+                let mut ins_analysis = tx.prepare_cached(
+                    "INSERT INTO library_sound_analyses \
+                     (local_track_id, analysis_version, stat_revision, model, outcome, \
+                      vector, tags, analysed_seconds, analysed_at, tags_indexed_version) \
+                     VALUES (?1, 1, ?2, 'musicnn-msd', 'analysed', ?3, ?4, 180.0, 1000000, ?5)",
+                )?;
+                let mut ins_tag = tx.prepare_cached(
+                    "INSERT INTO library_track_sound_tags \
+                     (local_track_id, analysis_version, tag_slug, score, stat_revision) \
+                     VALUES (?1, 1, ?2, 0.85, ?3)",
+                )?;
+                let mut vec_bytes = vec![0u8; EMBEDDING * 4];
+                let mut raw_tags = vec![20u8; TAG_COUNT];
+                for id in start..end {
+                    let album = id / 10;
+                    // Deterministic varied unit directions across albums for real 2D map & journey geometry.
+                    let mut sum_sq = 0.0f32;
+                    let mut vals = [0.0f32; EMBEDDING];
+                    let base_a = album % EMBEDDING;
+                    let base_b = (album * 7 + id % 10) % EMBEDDING;
+                    let base_c = (album * 13 + 3) % EMBEDDING;
+                    for (dim, slot) in vals.iter_mut().enumerate() {
+                        let v = if dim == base_a {
+                            1.0
+                        } else if dim == base_b {
+                            0.45
+                        } else if dim == base_c {
+                            0.25
+                        } else {
+                            ((id.wrapping_mul(31).wrapping_add(dim) % 17) as f32) * 0.01
+                        };
+                        *slot = v;
+                        sum_sq += v * v;
+                    }
+                    let inv = 1.0 / sum_sq.sqrt();
+                    for (dim, v) in vals.iter().enumerate() {
+                        vec_bytes[dim * 4..(dim + 1) * 4].copy_from_slice(&(v * inv).to_le_bytes());
+                    }
+                    raw_tags.fill(20);
+                    raw_tags[id % TAG_COUNT] = 220;
+                    raw_tags[(id * 3 + 5) % TAG_COUNT] = 190;
+                    let tid = format!("p-t{id:06}");
+                    let rev = format!("ps{id:06}");
+                    ins_analysis.execute(rusqlite::params![
+                        &tid,
+                        &rev,
+                        &vec_bytes,
+                        &raw_tags,
+                        CURATED_TAG_VERSION,
+                    ])?;
+                    // Seed ~25% per curated tag slug for realistic smart-playlist selectivity.
+                    let slug = tag_slugs[id % tag_slugs.len()];
+                    ins_tag.execute(rusqlite::params![&tid, slug, &rev])?;
+                }
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            })
+            .await
+            .expect("seed 100k sound chunk");
+    }
+    write_batch(fixture, "perf sound analyze", "ANALYZE;".to_owned()).await;
+}
+
+/// 100k Sound smart playlist gate: `sound_enabled: true` `sound_tag` rules hit
+/// `idx_library_track_sound_tags_lookup` with zero table scan (with and without
+/// `sqlite_stat1`) and hold `< 10 ms` warm / `< 100 ms` cold p95 in release mode.
+#[tokio::test]
+#[ignore = "100k acceptance timing; run explicitly in release mode on a quiet host"]
+async fn perf_100k_sound_smart_playlists_hold_p95() {
+    use droppedneedle_catalog::local::stores::{After, TrackFilter, TrackRulesFilter};
+    use droppedneedle_catalog::local::view::LibraryView;
+    use local::rules::TrackRuleGroup;
+    use perf::rules::SmartSort;
+
+    let fixture = seed_small().await;
+    seed_100k(&fixture).await;
+    seed_100k_sound(&fixture).await;
+
+    let group = TrackRuleGroup::parse_query(
+        r#"{"match":"all","rules":[{"field":"sound_tag","op":"is","value":"mellow"}]}"#,
+    )
+    .expect("sound_tag rule parses");
+    let filter = TrackFilter {
+        rules: Some(TrackRulesFilter {
+            user_id: "p-u1".to_owned(),
+            group,
+            now_ms: 0,
+            sound_enabled: true,
+        }),
+        ..TrackFilter::default()
+    };
+    let view = LibraryView::everything();
+    let after = After::default();
+
+    // Verify query plan uses idx_library_track_sound_tags_lookup both with and without sqlite_stat1.
+    let sound_plan_sql = "SELECT t.id FROM local_tracks t \
+         WHERE t.availability = 'indexed' \
+         AND EXISTS (SELECT 1 FROM library_track_sound_tags st \
+                     WHERE st.analysis_version = 1 AND st.tag_slug = 'mellow' \
+                     AND st.local_track_id = t.id AND st.stat_revision = t.stat_revision) \
+         ORDER BY t.title_folded, t.id LIMIT 50";
+    for with_stat1 in [true, false] {
+        if !with_stat1 {
+            // `ANALYZE sqlite_schema` reloads sqlite_stat1 across connections so
+            // read-pool connections do not reuse stale in-memory stats.
+            write_batch(
+                &fixture,
+                "drop stat1",
+                "DELETE FROM sqlite_stat1; ANALYZE sqlite_schema;".to_owned(),
+            )
+            .await;
+        }
+        let plan: Vec<String> = fixture
+            .runtime
+            .db()
+            .read("perf.sound_tag_plan", move |conn| {
+                let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sound_plan_sql}"))?;
+                let lines = stmt
+                    .query_map([], |row| row.get::<_, String>(3))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, droppedneedle_kernel::db::DbError>(lines)
+            })
+            .await
+            .expect("explain sound_tag");
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("idx_library_track_sound_tags_lookup")),
+            "expected idx_library_track_sound_tags_lookup (stat1={with_stat1}): {plan:?}"
+        );
+        assert!(
+            !plan
+                .iter()
+                .any(|line| line.contains("SCAN library_track_sound_tags")),
+            "unexpected scan on library_track_sound_tags (stat1={with_stat1}): {plan:?}"
+        );
+    }
+    write_batch(&fixture, "restore stat1", "ANALYZE;".to_owned()).await;
+
+    // Cold sample (first query after fresh stat1).
+    let cold_start = std::time::Instant::now();
+    let first_page = fixture
+        .catalog
+        .list_rule_tracks(&view, &filter, SmartSort::Title, false, 50, &after)
+        .await
+        .expect("cold sound smart playlist");
+    let cold_ms = cold_start.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(first_page.items.len(), 50);
+
+    // Warm p95 over 30 iterations.
+    let mut warm = Vec::with_capacity(30);
+    for _ in 0..30 {
+        let tick = std::time::Instant::now();
+        let rows = fixture
+            .catalog
+            .list_rule_tracks(&view, &filter, SmartSort::Title, false, 50, &after)
+            .await
+            .expect("warm sound smart playlist");
+        assert_eq!(rows.items.len(), 50);
+        warm.push(tick.elapsed().as_secs_f64() * 1000.0);
+    }
+    let warm_p95 = percentile(&mut warm, 95.0);
+    eprintln!("perf_100k_sound_smart_playlists: cold {cold_ms:.2} ms, warm p95 {warm_p95:.2} ms");
+    assert!(
+        cold_ms < 100.0,
+        "cold sound smart playlist took {cold_ms:.2} ms (>= 100 ms)"
+    );
+    assert!(
+        warm_p95 < 10.0,
+        "warm sound smart playlist p95 {warm_p95:.2} ms (>= 10 ms)"
+    );
+}
+
+/// 100k SoundIndex cold-load RSS and query latency gate: verifies exact
+/// pre-sized lossless `f32` load stays under 150 MiB RSS delta and holds warm
+/// budgets across `journey`, `similar_in`, and `track_tags_query`.
+#[tokio::test]
+#[ignore = "100k acceptance timing; run explicitly in release mode on a quiet host"]
+async fn perf_100k_sound_index_and_queries_hold_budget() {
+    use droppedneedle_kernel::runtime_config::sections::SoundAnalysisSettings;
+    use droppedneedle_kernel::runtime_config::{ConfigStore, Crypto};
+    use droppedneedle_library::sound::{AlbumAllow, CuratedSoundTag, SoundSearch};
+
+    let fixture = seed_small().await;
+    seed_100k(&fixture).await;
+    seed_100k_sound(&fixture).await;
+
+    let tmp =
+        droppedneedle_kernel::test_support::ScratchDir::new("perf-sound-cfg").expect("scratch dir");
+    let crypto = Crypto::from_key_bytes(&[7u8; 32]).expect("key");
+    let config = ConfigStore::scratch(tmp.path(), crypto).expect("config store");
+    config
+        .save(SoundAnalysisSettings {
+            sound_analysis_enabled: true,
+            ..SoundAnalysisSettings::default()
+        })
+        .await
+        .expect("enable sound analysis");
+
+    let search = SoundSearch::new(fixture.runtime.db().clone(), config.live());
+    let rss_before = current_rss_bytes();
+    let load_start = std::time::Instant::now();
+    let index = search
+        .index()
+        .expect("cold load sound index")
+        .expect("sound enabled");
+    let load_ms = load_start.elapsed().as_secs_f64() * 1000.0;
+    let rss_after = current_rss_bytes();
+    assert_eq!(index.len(), 100_000);
+    assert_eq!(index.album_count(), 10_000);
+    if let (Some(before), Some(after)) = (rss_before, rss_after) {
+        let delta_mib = after.saturating_sub(before) as f64 / (1024.0 * 1024.0);
+        eprintln!("perf_100k_sound_index: cold load {load_ms:.1} ms, RSS delta {delta_mib:.1} MiB");
+        assert!(
+            delta_mib < 150.0,
+            "100k SoundIndex cold-load RSS delta {delta_mib:.1} MiB exceeded 150 MiB budget"
+        );
+    }
+
+    let allow = AlbumAllow::Everything;
+    let mut similar_samples = Vec::with_capacity(15);
+    for _ in 0..15 {
+        let tick = std::time::Instant::now();
+        let hits = index.similar_in("p-t000000", &allow, 20, &|_| false);
+        assert!(hits.is_some());
+        similar_samples.push(tick.elapsed().as_secs_f64() * 1000.0);
+    }
+    let similar_p95 = percentile(&mut similar_samples, 95.0);
+
+    let mut journey_samples = Vec::with_capacity(10);
+    for _ in 0..10 {
+        let tick = std::time::Instant::now();
+        let path = index.journey("p-t000000", "p-t050000", &allow, 20, &|_| false);
+        assert!(path.is_some());
+        journey_samples.push(tick.elapsed().as_secs_f64() * 1000.0);
+    }
+    let journey_p95 = percentile(&mut journey_samples, 95.0);
+
+    let empty_rested = std::collections::HashSet::new();
+    let mut tag_samples = Vec::with_capacity(15);
+    for _ in 0..15 {
+        let tick = std::time::Instant::now();
+        let _hits = index.track_tags_query(&[CuratedSoundTag::Mellow], &allow, &empty_rested, 50);
+        tag_samples.push(tick.elapsed().as_secs_f64() * 1000.0);
+    }
+    let tag_p95 = percentile(&mut tag_samples, 95.0);
+
+    eprintln!(
+        "perf_100k_sound_queries: similar p95 {similar_p95:.2} ms, \
+         journey p95 {journey_p95:.2} ms, tags p95 {tag_p95:.2} ms"
+    );
+    assert!(
+        similar_p95 < 50.0,
+        "similar_in p95 {similar_p95:.2} ms >= 50 ms"
+    );
+    assert!(
+        journey_p95 < 150.0,
+        "journey p95 {journey_p95:.2} ms >= 150 ms"
+    );
+    assert!(
+        tag_p95 < 50.0,
+        "track_tags_query p95 {tag_p95:.2} ms >= 50 ms"
+    );
+}

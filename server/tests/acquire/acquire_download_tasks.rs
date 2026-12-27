@@ -4246,3 +4246,88 @@ async fn landed_albums_streaming_matches_group_by_tie_breaking_and_cap() {
     assert_eq!(admin_summary.landed_release_group_mbids, expected_admin);
     assert_eq!(admin_summary.landed_release_group_mbids.len(), 20);
 }
+
+/// An idle download-worker pass with no active tasks, no due cleanup, and no
+/// due retries performs zero writer-lane commits and skips `check_library()`
+/// (0 NAS probes). Active work runs `check_library()` and records a missing
+/// folder; once the folder returns, an idle recovery pass clears `LibraryWait`.
+#[tokio::test]
+async fn idle_worker_pass_skips_writer_lane_and_library_check() {
+    let db = AcquireDb::scratch().unwrap();
+    db.add_user("u-ada", "Ada", "user").await.unwrap();
+    let dir = db.path().parent().expect("scratch dir").to_path_buf();
+    let platform = crate::common::TestPlatform::on(db.db(), &dir).build().await;
+    let (library, _) = crate::common::library::library_at(&platform);
+    let library_folder = dir.join("music-idle-test");
+    std::fs::create_dir_all(&library_folder).expect("create library folder");
+    library
+        .scans
+        .add_root(
+            Some("music".to_owned()),
+            library_folder.to_string_lossy().into_owned(),
+            droppedneedle_library::scan::EffectivePolicy::Automatic,
+        )
+        .expect("add library root");
+
+    let journal = Arc::new(Journal::new(db, quiet_ticks()));
+    let worker = crate::common::acquire::worker_with_newznab(
+        &platform,
+        journal.clone(),
+        Arc::new(droppedneedle_kernel::clock::SystemClock),
+        &platform.settings,
+        &dir,
+    )
+    .await;
+    assert_eq!(
+        worker.landing().library().import_folder(),
+        Some(library_folder.clone())
+    );
+
+    // Remove the library folder so `check_library()` would record `Some(LibraryWait::...)`.
+    std::fs::remove_dir_all(&library_folder).expect("remove library folder");
+    assert!(!library_folder.exists());
+
+    // Idle pass with a missing folder must do 0 writer-lane commits and skip
+    // `check_library()` (leaving `library_wait()` as `None`).
+    let commits_before = *journal.db().db().commits().borrow();
+    assert_eq!(worker.work_once(1).await, 0);
+    assert_eq!(
+        *journal.db().db().commits().borrow(),
+        commits_before,
+        "idle download-worker pass must not commit any writer-lane transaction"
+    );
+    assert_eq!(
+        worker.library_wait(),
+        None,
+        "idle download-worker pass must skip check_library()"
+    );
+
+    // Active work must run `check_library()` and record the missing folder.
+    journal
+        .run("test.seed_active", |store| {
+            store.insert_task(&task("t-idle-check"), now_f64())
+        })
+        .await
+        .unwrap();
+    assert_eq!(worker.work_once(1).await, 0);
+    assert!(
+        worker.library_wait().is_some(),
+        "active download-worker pass must probe the library folder and record LibraryWait"
+    );
+
+    // Cancel the task so the queue is idle again, restore the folder, and run
+    // an idle pass: recovery must probe once and clear `LibraryWait`.
+    journal
+        .run("test.cancel_active", |store| {
+            store.cancel_task("t-idle-check", now_f64())
+        })
+        .await
+        .unwrap();
+    std::fs::create_dir_all(&library_folder).expect("restore library folder");
+    assert_eq!(worker.work_once(1).await, 0);
+    assert_eq!(
+        worker.library_wait(),
+        None,
+        "idle recovery pass must clear LibraryWait once the folder returns"
+    );
+}

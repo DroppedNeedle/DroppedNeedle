@@ -265,42 +265,6 @@ const TILE_SOURCE_SIZE: &str = "500";
 const TILE_ENTRIES: usize = 100;
 /// Albums asked for a cover before giving up on a full grid.
 const TILE_ALBUMS: usize = 8;
-/// Largest cover decoded for a tile, a decompression-bomb guard.
-const TILE_MAX_PIXELS: u64 = 40_000_000;
-
-/// Four covers as one square JPEG, two by two in order, each cropped to
-/// fill its tile. None when a cover is too large or does not decode.
-fn tile_covers(covers: &[ImageBytes]) -> Option<ImageBytes> {
-    use image::{ImageReader, RgbImage, codecs::jpeg::JpegEncoder, imageops};
-    use std::io::Cursor;
-
-    let mut canvas = RgbImage::new(TILE_SIDE * 2, TILE_SIDE * 2);
-    for (index, (bytes, _)) in (0u32..).zip(covers.iter().take(TILE_COUNT)) {
-        let format = image::guess_format(bytes).ok()?;
-        let (width, height) = ImageReader::with_format(Cursor::new(bytes), format)
-            .into_dimensions()
-            .ok()?;
-        if u64::from(width) * u64::from(height) > TILE_MAX_PIXELS {
-            return None;
-        }
-        let tile = ImageReader::with_format(Cursor::new(bytes), format)
-            .decode()
-            .ok()?
-            .resize_to_fill(TILE_SIDE, TILE_SIDE, imageops::FilterType::Triangle)
-            .to_rgb8();
-        imageops::replace(
-            &mut canvas,
-            &tile,
-            i64::from(index % 2 * TILE_SIDE),
-            i64::from(index / 2 * TILE_SIDE),
-        );
-    }
-    let mut out = Vec::new();
-    canvas
-        .write_with_encoder(JpegEncoder::new_with_quality(&mut out, 85))
-        .ok()?;
-    Some((out, "image/jpeg".to_owned()))
-}
 
 /// The version an album's cover id carries: eight hex digits of what
 /// chooses the picture the cover read serves, so a change to any of them
@@ -1097,9 +1061,7 @@ impl CompatLibrary {
             return Ok(covers.into_iter().next());
         }
         let first = covers.first().cloned();
-        let tiled = tokio::task::spawn_blocking(move || tile_covers(&covers))
-            .await
-            .map_err(|error| CompatError::Internal(format!("playlist cover task: {error}")))?;
+        let tiled = self.artwork.playlist_mosaic(covers, TILE_SIDE).await;
         Ok(tiled.or(first))
     }
 

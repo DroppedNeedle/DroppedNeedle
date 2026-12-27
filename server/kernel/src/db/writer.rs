@@ -1951,6 +1951,18 @@ impl WriterConnection {
         connection.commit_hook(Some(move || commit_watch.refuses_commit()))?;
         let rollback_watch = Arc::clone(&watch);
         connection.rollback_hook(Some(move || rollback_watch.note_rollback()))?;
+        connection.update_hook(Some(
+            |_action: rusqlite::hooks::Action, db: &str, table: &str, _rowid: i64| {
+                if db == "main"
+                    && matches!(
+                        table,
+                        "catalog_playlists" | "catalog_playlist_tracks" | "catalog_smart_playlists"
+                    )
+                {
+                    scope::notify_on_commit(super::topics::PLAYLISTS);
+                }
+            },
+        ))?;
         Ok(Self {
             lane,
             path: path.to_owned(),

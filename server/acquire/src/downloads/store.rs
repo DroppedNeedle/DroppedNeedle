@@ -444,6 +444,19 @@ fn prefix_end(prefix: &str) -> Option<String> {
     Some(end)
 }
 
+/// Cheap read-only snapshot of pending download worker activity.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PendingWork {
+    /// At least one task is `queued`, `downloading`, or `processing`.
+    pub has_active: bool,
+    /// At least one cleanup row is due and unleased (or has an expired lease).
+    pub has_due_cleanup: bool,
+    /// Earliest future cleanup retry timestamp, unix seconds.
+    pub next_cleanup_at: Option<f64>,
+    /// Whether any download currently qualifies for the cleanup health warning.
+    pub has_cleanup_warning: bool,
+}
+
 /// When a failed task's next automatic retry is anchored.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RetryAnchor {
@@ -1434,6 +1447,22 @@ impl<'conn> DownloadStore<'conn> {
             return Ok(None);
         }
         self.get_attempt(attempt_id)
+    }
+
+    /// Read whether the download worker has any active task, due cleanup,
+    /// upcoming cleanup retry, or cleanup warning. Runs on the read pool with
+    /// indexed short-circuit lookups and zero writes.
+    pub fn pending_work(&self, now: f64) -> Result<PendingWork, StoreError> {
+        let row = self
+            .conn
+            .prepare_cached(sql::HAS_ACTIVE_OR_DUE_CLEANUP.text())?
+            .query_row(rusqlite::params![ms(now)], sql::PendingWorkRow::read)?;
+        Ok(PendingWork {
+            has_active: row.has_active,
+            has_due_cleanup: row.has_due_cleanup,
+            next_cleanup_at: row.next_cleanup_at.map(secs),
+            has_cleanup_warning: row.has_cleanup_warning,
+        })
     }
 
     /// Claim due cleanup attempts for one worker.

@@ -110,13 +110,14 @@ pub fn relativize(path: &Path, root: &Path) -> String {
 /// delete+new pair. Only the key is normalized; display strings keep their
 /// on-disk form, and case-only variants are unaffected.
 pub fn inventory_key(path: &Path, root: &Path) -> String {
-    match path.strip_prefix(root) {
-        Ok(relative) => {
-            let posix = text_safe_posix(relative);
-            posix.nfc().collect()
-        }
-        Err(_) => text_safe_posix(path).nfc().collect(),
+    let posix = match path.strip_prefix(root) {
+        Ok(relative) => text_safe_posix(relative),
+        Err(_) => text_safe_posix(path),
+    };
+    if posix.is_ascii() {
+        return posix;
     }
+    posix.nfc().collect()
 }
 
 /// Class-name-plus-errno detail, never the message or filesystem paths.

@@ -47,6 +47,10 @@ const GENRES: (&str, &str) = (
     "library/src/management/genre.rs",
     "the fixed genre vocabulary, parsed once",
 );
+const PLACEHOLDER_COVERS: (&str, &str) = (
+    "compat/src/subsonic/stream.rs",
+    "bounded 169-slot cache of deterministic WebP placeholder gradients from compile-time palette constants",
+);
 
 const RULES: &[Rule] = &[
     Rule {
@@ -61,6 +65,7 @@ const RULES: &[Rule] = &[
             OBSERVABILITY,
             PROBE,
             GENRES,
+            PLACEHOLDER_COVERS,
             (
                 "kernel/src/runtime_config/store.rs",
                 "a settings entry's decrypted value, cached for that one revision; a write replaces the entry whole",
@@ -76,6 +81,7 @@ const RULES: &[Rule] = &[
             OBSERVABILITY,
             PROBE,
             GENRES,
+            PLACEHOLDER_COVERS,
             (
                 "library/src/tags/loudness.rs",
                 "measured loudness by file content hash, a bounded cache of results that never change",
@@ -83,6 +89,10 @@ const RULES: &[Rule] = &[
             (
                 "compat/src/subsonic/share_page.rs",
                 "the share page's policy, hashed once from its compiled-in stylesheet and script",
+            ),
+            (
+                "sound/src/front.rs",
+                "immutable FFT plan, Hann window, and Slaney mel filter bank built once from compile-time constants",
             ),
         ],
     },

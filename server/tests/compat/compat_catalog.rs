@@ -1689,6 +1689,7 @@ async fn write_catalog(rig: &Rig, sql: &'static str) {
         .write(Lane::Foreground, "seed", move |tx| {
             tx.execute_batch(sql)?;
             tx.execute_batch(BUMP_REVISION)?;
+            droppedneedle_kernel::db::notify_on_commit(droppedneedle_kernel::db::topics::CATALOG);
             Ok::<_, droppedneedle_kernel::db::DbError>(())
         })
         .await
@@ -2193,4 +2194,44 @@ async fn an_id_handed_out_before_turning_off_survives_a_new_data_key() {
     assert_ne!(eight.id_for("album", "alb-2"), handed);
     assert_eq!(eight.to_jf("album", "alb-2"), handed);
     assert_eq!(eight.from_jf(&handed).await, Ok(named("album", "alb-2")));
+}
+
+/// Unrelated database commits (outside catalog and playlists) neither wake the
+/// Jellyfin id fill loop nor stall signed-in unknown-ID lookups in `caught_up()`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unrelated_commits_do_not_stall_caught_up_or_wake_fill() {
+    let rig = Rig::open().await;
+    let wait = Duration::from_secs(2);
+    let ids = jellyfin_ids(&rig, 7, wait);
+    switch_jellyfin(&rig, true);
+    start_fill(&rig, &ids);
+    eventually("first fill pass commits", || async { ids.ready() }).await;
+
+    let beat = || async { fill_row(&rig).await.and_then(|row| row.0) };
+    let beat_before = beat().await;
+    let commits_before = *rig.runtime.db().commits().borrow();
+
+    // Commit a row to an unrelated table (user account) without touching
+    // catalog_revision or playlists.
+    rig.auth.seed_user("unrelated", Role::User).await;
+    assert!(
+        *rig.runtime.db().commits().borrow() > commits_before,
+        "unrelated write moved global db.commits()"
+    );
+
+    // Unknown-ID lookup must answer immediately (well under the 2s RESOLVE_WAIT).
+    let started = std::time::Instant::now();
+    let unknown = "0123456789abcdef0123456789abcdef".to_owned();
+    let resolved = ids.resolve(&[unknown], true).await.unwrap();
+    assert_eq!(resolved, vec![None]);
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "caught_up stalled on unrelated commit: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        beat().await,
+        beat_before,
+        "unrelated commit must not wake compat-jellyfin-ids"
+    );
 }

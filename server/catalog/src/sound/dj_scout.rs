@@ -167,7 +167,7 @@ pub(super) async fn scout_picks(
                 }
                 let album = idx.album(track.album_idx);
                 if removed_albums.contains(&album.id)
-                    || excl.contains(&track.track_id)
+                    || excl.contains(&*track.track_id)
                     || skips_clone.is_rested(&track.track_id)
                     || track.same_song(cur_track)
                 {
@@ -203,7 +203,7 @@ pub(super) async fn scout_picks(
                 .into_iter()
                 .map(|(_, dist, pos)| {
                     let t = &idx.tracks()[pos];
-                    (t.track_id.clone(), dist, t.artist_idx, pos)
+                    (t.track_id.to_string(), dist, t.artist_idx, pos)
                 })
                 .collect();
             (Arc::clone(idx), out)

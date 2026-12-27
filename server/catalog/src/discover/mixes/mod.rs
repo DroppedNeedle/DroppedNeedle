@@ -349,7 +349,7 @@ fn by_sound(
         .map(|group| {
             let skip = |track: &SoundTrack| {
                 let mbid = index.track_artist_mbid(track);
-                group.own_ids.contains(&track.track_id)
+                group.own_ids.contains(&*track.track_id)
                     || skips.is_rested(&track.track_id)
                     || mbid.is_some_and(|artist| group.artists.contains(artist))
                     || feedback.hides_artist(mbid)

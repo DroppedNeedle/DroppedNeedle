@@ -3,12 +3,14 @@
 //! [`SoundIndex`].
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use super::{CURATED_TAG_COUNT, SoundIndex, sample_sort_key};
 use crate::matching::strings::split_featuring_boundary;
 use crate::scan::naming::artist_name_key;
 use crate::sound::models::{
-    EMBEDDING, SoundAlbum, SoundArtist, SoundTrack, TAG_COUNT, TOP_TAGS, decode_vector, title_key,
+    EMBEDDING, RecordingKey, SoundAlbum, SoundArtist, SoundTrack, TAG_COUNT, TOP_TAGS,
+    decode_unit_into, title_key_hash,
 };
 use crate::sound::sql;
 use crate::sound::tags::{self, CuratedSoundTag};
@@ -136,12 +138,36 @@ pub(crate) fn artist_tokens(name: &str) -> Vec<String> {
     out
 }
 
+/// Fast O(len) check for whether an artist display name might split into
+/// multiple collaboration tokens (`;`, brackets, `feat`, `ft.`, `ft:`).
+/// Returning `false` guarantees `artist_tokens(name)` yields at most one token.
+fn may_have_collab_tokens(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if matches!(b, b';' | b'(' | b'[') {
+            return true;
+        }
+        if (b == b'f' || b == b'F') && i + 2 < bytes.len() {
+            if bytes[i..].len() >= 4 && bytes[i..i + 4].eq_ignore_ascii_case(b"feat") {
+                return true;
+            }
+            if bytes[i + 1].eq_ignore_ascii_case(&b't')
+                && matches!(bytes[i + 2], b'.' | b':' | b' ')
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Scratch accumulators held across a streaming cold load or incremental
 /// append into [`SoundIndex`].
 pub(in crate::sound) struct AppendState {
     dirty_sums: HashMap<u32, Vec<f64>>,
     stale_sample_albums: HashSet<u32>,
     unit: Vec<f32>,
+    artist_key_buf: String,
 }
 
 impl SoundIndex {
@@ -221,15 +247,15 @@ impl SoundIndex {
         token_ids
     }
 
-    fn intern_artist(
+    fn intern_artist_ref(
         &mut self,
-        key: String,
+        key: &str,
         name: String,
         mbid: Option<String>,
         first_token_only: bool,
         canonical: bool,
     ) -> u32 {
-        if let Some(&idx) = self.artist_at.get(&key) {
+        if let Some(&idx) = self.artist_at.get(key) {
             let slot = idx as usize;
             if self.artists[slot].mbid.is_none() && mbid.is_some() {
                 self.artists[slot].mbid = mbid;
@@ -239,7 +265,7 @@ impl SoundIndex {
             if !self.artists[slot].canonical && !name.trim().is_empty() {
                 let replace = canonical || self.artists[slot].name.trim().is_empty();
                 if replace {
-                    let token_ids = self.artist_token_ids(&key, &name, first_token_only);
+                    let token_ids = self.artist_token_ids(key, &name, first_token_only);
                     self.artists[slot].name = name;
                     self.artists[slot].token_ids = token_ids;
                     self.artists[slot].canonical = canonical;
@@ -247,12 +273,13 @@ impl SoundIndex {
             }
             return idx;
         }
+        let key_owned = key.to_owned();
         let has_name = !name.trim().is_empty();
-        let token_ids = self.artist_token_ids(&key, &name, first_token_only);
+        let token_ids = self.artist_token_ids(&key_owned, &name, first_token_only);
         let idx = self.artists.len() as u32;
-        self.artist_at.insert(key.clone(), idx);
+        self.artist_at.insert(key_owned.clone(), idx);
         self.artists.push(SoundArtist {
-            key,
+            key: key_owned,
             name,
             mbid,
             token_ids,
@@ -313,29 +340,26 @@ impl SoundIndex {
             dirty_sums: HashMap::new(),
             stale_sample_albums: HashSet::new(),
             unit: vec![0.0f32; EMBEDDING],
+            artist_key_buf: String::with_capacity(64),
         }
     }
 
     /// Stream one SQL row into this index, accumulating dirty album centroids,
     /// tag hit counts, and O(1) album sample track positions.
     pub(in crate::sound) fn push_row(&mut self, state: &mut AppendState, row: sql::SearchTrack) {
-        let Some(vector) = decode_vector(&row.vector) else {
+        if row.vector.len() != EMBEDDING * 4 {
             tracing::warn!(
                 track_id = row.track_id,
                 "a stored track sound does not read; it is left out"
             );
             return;
-        };
-        let norm = vector.iter().map(|value| value * value).sum::<f32>().sqrt();
-        if row.tags.len() != TAG_COUNT || !norm.is_normal() {
+        }
+        if row.tags.len() != TAG_COUNT || !decode_unit_into(&row.vector, &mut state.unit) {
             tracing::warn!(
                 track_id = row.track_id,
                 "a stored track sound cannot be compared; it is left out"
             );
             return;
-        }
-        for (slot, value) in state.unit.iter_mut().zip(vector.iter()) {
-            *slot = *value / norm;
         }
         let raw_arr: [u8; TAG_COUNT] = match row.tags.as_slice().try_into() {
             Ok(arr) => arr,
@@ -344,60 +368,91 @@ impl SoundIndex {
 
         // Intern the canonical album artist first so its `local_artists.display_name`
         // initializes `artist:<id>` whenever a track artist shares that id.
-        let album_artist_idx = self.intern_artist(
-            format!("artist:{}", row.album_artist_id),
+        state.artist_key_buf.clear();
+        state.artist_key_buf.push_str("artist:");
+        state.artist_key_buf.push_str(&row.album_artist_id);
+        let album_artist_idx = self.intern_artist_ref(
+            &state.artist_key_buf,
             row.album_artist_name,
             clean_mbid(row.album_artist_mbid),
             true,
             true,
         );
 
-        let track_tokens = artist_tokens(&row.artist_name);
-        let canonical_track_name = row
-            .artist_canonical_name
-            .filter(|name| !name.trim().is_empty());
-        let (track_artist_key, track_artist_display, track_first_only, track_is_canonical) =
-            match &row.artist_id {
-                Some(id) => {
-                    // Keep `artist:<id>` strictly canonical: prefer `local_artists.display_name`
-                    // from `tar` so collab credits on VA/other albums never pollute solo artist
-                    // names or tokens regardless of row order.
-                    if let Some(canon) = canonical_track_name {
-                        (format!("artist:{id}"), canon, true, true)
-                    } else {
-                        (
-                            format!("artist:{id}"),
-                            row.artist_name.clone(),
-                            true,
-                            track_tokens.len() <= 1,
-                        )
+        let track_artist_mbid = clean_mbid(row.artist_mbid);
+        let (artist_idx, collab_override): (u32, Option<Vec<u32>>) =
+            if let Some(id) = row.artist_id.as_deref() {
+                state.artist_key_buf.clear();
+                state.artist_key_buf.push_str("artist:");
+                state.artist_key_buf.push_str(id);
+                if let Some(&idx) = self.artist_at.get(state.artist_key_buf.as_str())
+                    && self.artists[idx as usize].canonical
+                    && row.artist_name == self.artists[idx as usize].name
+                    && !may_have_collab_tokens(&row.artist_name)
+                {
+                    let slot = idx as usize;
+                    if self.artists[slot].mbid.is_none() && track_artist_mbid.is_some() {
+                        self.artists[slot].mbid = track_artist_mbid;
                     }
+                    (idx, None)
+                } else {
+                    let track_tokens = artist_tokens(&row.artist_name);
+                    let canonical_track_name = row
+                        .artist_canonical_name
+                        .filter(|name| !name.trim().is_empty());
+                    let (track_artist_display, track_is_canonical) = match canonical_track_name {
+                        Some(canon) => (canon, true),
+                        None => (row.artist_name.clone(), track_tokens.len() <= 1),
+                    };
+                    let idx = self.intern_artist_ref(
+                        &state.artist_key_buf,
+                        track_artist_display,
+                        track_artist_mbid,
+                        true,
+                        track_is_canonical,
+                    );
+                    let mut track_token_ids: Vec<u32> = if track_tokens.is_empty() {
+                        vec![self.intern_token(self.artists[idx as usize].key.clone())]
+                    } else {
+                        track_tokens
+                            .into_iter()
+                            .map(|tok| self.intern_token(tok))
+                            .collect()
+                    };
+                    track_token_ids.sort_unstable();
+                    track_token_ids.dedup();
+                    let override_ids = (track_token_ids != self.artists[idx as usize].token_ids)
+                        .then_some(track_token_ids);
+                    (idx, override_ids)
                 }
-                None => (
-                    format!("name:{}", artist_name_key(&row.artist_name)),
+            } else {
+                let track_tokens = artist_tokens(&row.artist_name);
+                state.artist_key_buf.clear();
+                state.artist_key_buf.push_str("name:");
+                state
+                    .artist_key_buf
+                    .push_str(&artist_name_key(&row.artist_name));
+                let idx = self.intern_artist_ref(
+                    &state.artist_key_buf,
                     row.artist_name.clone(),
+                    track_artist_mbid,
                     false,
                     track_tokens.len() <= 1,
-                ),
+                );
+                let mut track_token_ids: Vec<u32> = if track_tokens.is_empty() {
+                    vec![self.intern_token(self.artists[idx as usize].key.clone())]
+                } else {
+                    track_tokens
+                        .into_iter()
+                        .map(|tok| self.intern_token(tok))
+                        .collect()
+                };
+                track_token_ids.sort_unstable();
+                track_token_ids.dedup();
+                let override_ids = (track_token_ids != self.artists[idx as usize].token_ids)
+                    .then_some(track_token_ids);
+                (idx, override_ids)
             };
-        let track_artist_mbid = clean_mbid(row.artist_mbid);
-        let artist_idx = self.intern_artist(
-            track_artist_key,
-            track_artist_display,
-            track_artist_mbid,
-            track_first_only,
-            track_is_canonical,
-        );
-        let mut track_token_ids: Vec<u32> = if track_tokens.is_empty() {
-            vec![self.intern_token(self.artists[artist_idx as usize].key.clone())]
-        } else {
-            track_tokens
-                .into_iter()
-                .map(|tok| self.intern_token(tok))
-                .collect()
-        };
-        track_token_ids.sort_unstable();
-        track_token_ids.dedup();
         let album_idx = self.intern_album(
             row.album_id,
             row.album_title,
@@ -409,20 +464,21 @@ impl SoundIndex {
         );
 
         let curated_mask = tags::curated_mask(&raw_arr);
+        let track_id: Arc<str> = Arc::from(row.track_id);
         let track = SoundTrack {
-            title_key: title_key(&row.title),
+            title_key_hash: title_key_hash(&row.title),
             artist_idx,
             album_idx,
-            recording: clean_mbid(row.recording_mbid),
+            recording: row.recording_mbid.as_deref().and_then(RecordingKey::parse),
             duration_s: clamp_duration_s(row.duration_seconds),
             curated_mask,
             track_number: clamp_pos_u16(row.track_number),
             disc_number: clamp_pos_u16(row.disc_number),
             top_tags: top_tags(&raw_arr),
-            track_id: row.track_id,
+            track_id,
         };
 
-        let (pos, overwrote) = if let Some(&pos) = self.at.get(&track.track_id) {
+        let (pos, overwrote) = if let Some(&pos) = self.at.get(&*track.track_id) {
             let old_album_idx = self.tracks[pos].album_idx;
             let old_mask = self.tracks[pos].curated_mask;
             let old_vec_start = pos * EMBEDDING;
@@ -473,13 +529,13 @@ impl SoundIndex {
             self.vectors.extend_from_slice(&state.unit);
             self.raw_tags.extend_from_slice(&raw_arr);
             let pos = self.tracks.len();
-            self.at.insert(track.track_id.clone(), pos);
+            self.at.insert(Arc::clone(&track.track_id), pos);
             self.tracks.push(track);
             (pos, false)
         };
 
         let pos_u32 = pos as u32;
-        if track_token_ids != self.artists[artist_idx as usize].token_ids {
+        if let Some(track_token_ids) = collab_override {
             let set_id = self.intern_collab_tokens(track_token_ids);
             self.track_collab_tokens.insert(pos_u32, set_id);
         } else if overwrote {

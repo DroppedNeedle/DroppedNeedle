@@ -1691,6 +1691,158 @@ async fn the_lane_announces_only_commits_that_changed_rows() {
     assert!(lane.commits().has_changed().is_err(), "and stays closed");
 }
 
+/// The SQLite update hook queues `topics::PLAYLISTS` only on committed writes
+/// to `catalog_playlists`, `catalog_playlist_tracks`, and
+/// `catalog_smart_playlists`, ignoring unrelated tables and rolled-back
+/// transactions, and firing once per commit even across multi-row batches.
+#[tokio::test]
+async fn playlists_topic_fires_once_per_committed_mutation_and_ignores_rollbacks() {
+    let db = crate::db::Db::scratch("playlists-topic-hook").expect("scratch db");
+    let mut topic = db.topic(crate::db::topics::PLAYLISTS);
+    let mut expected = *topic.borrow_and_update();
+
+    // Unrelated table write must not advance `topics::PLAYLISTS`.
+    db.write(Lane::Foreground, "seed owner", |tx| {
+        tx.execute(
+            "INSERT INTO auth_users (id, display_name, role, created_at) \
+             VALUES ('u-pl', 'Owner', 'user', 1)",
+            [],
+        )?;
+        Ok::<_, DbError>(())
+    })
+    .await
+    .unwrap();
+    assert!(
+        !topic.has_changed().unwrap(),
+        "unrelated write stayed quiet"
+    );
+
+    // Rolled-back playlist insert must not advance `topics::PLAYLISTS`.
+    let rolled = db
+        .write(Lane::Foreground, "rollback playlist", |tx| {
+            tx.execute(
+                "INSERT INTO catalog_playlists (id, name, created_at, updated_at, user_id) \
+                 VALUES ('pl-rb', 'Rollback', 1, 1, 'u-pl')",
+                [],
+            )?;
+            Err::<(), _>(DbError::LaneClosed)
+        })
+        .await;
+    assert!(rolled.is_err());
+    assert!(
+        !topic.has_changed().unwrap(),
+        "rolled-back playlist write must not fire topics::PLAYLISTS"
+    );
+
+    // Multi-row committed INSERT on catalog_playlists fires once (+1).
+    db.write(Lane::Foreground, "insert playlists", |tx| {
+        tx.execute(
+            "INSERT INTO catalog_playlists (id, name, created_at, updated_at, user_id) \
+             VALUES ('pl-1', 'One', 1, 1, 'u-pl'), ('pl-2', 'Two', 1, 1, 'u-pl')",
+            [],
+        )?;
+        Ok::<_, DbError>(())
+    })
+    .await
+    .unwrap();
+    expected += 1;
+    assert_eq!(*topic.borrow_and_update(), expected, "playlist INSERT");
+
+    // UPDATE on catalog_playlists fires once (+1).
+    db.write(Lane::Foreground, "update playlist", |tx| {
+        tx.execute(
+            "UPDATE catalog_playlists SET name = 'Renamed' WHERE id = 'pl-1'",
+            [],
+        )?;
+        Ok::<_, DbError>(())
+    })
+    .await
+    .unwrap();
+    expected += 1;
+    assert_eq!(*topic.borrow_and_update(), expected, "playlist UPDATE");
+
+    // INSERT, UPDATE, DELETE on catalog_playlist_tracks each fire once (+1).
+    db.write(Lane::Foreground, "insert playlist track", |tx| {
+        tx.execute(
+            "INSERT INTO catalog_playlist_tracks \
+             (id, playlist_id, position, track_name, artist_name, album_name, source_type, created_at) \
+             VALUES ('pt-1', 'pl-1', 0, 'Song', 'Artist', 'Album', 'local', 1)",
+            [],
+        )?;
+        Ok::<_, DbError>(())
+    })
+    .await
+    .unwrap();
+    expected += 1;
+    assert_eq!(*topic.borrow_and_update(), expected, "track INSERT");
+
+    db.write(Lane::Foreground, "update playlist track", |tx| {
+        tx.execute(
+            "UPDATE catalog_playlist_tracks SET track_name = 'Song 2' WHERE id = 'pt-1'",
+            [],
+        )?;
+        Ok::<_, DbError>(())
+    })
+    .await
+    .unwrap();
+    expected += 1;
+    assert_eq!(*topic.borrow_and_update(), expected, "track UPDATE");
+
+    db.write(Lane::Foreground, "delete playlist track", |tx| {
+        tx.execute("DELETE FROM catalog_playlist_tracks WHERE id = 'pt-1'", [])?;
+        Ok::<_, DbError>(())
+    })
+    .await
+    .unwrap();
+    expected += 1;
+    assert_eq!(*topic.borrow_and_update(), expected, "track DELETE");
+
+    // DELETE on catalog_playlists fires once (+1).
+    db.write(Lane::Foreground, "delete playlist", |tx| {
+        tx.execute("DELETE FROM catalog_playlists WHERE id = 'pl-2'", [])?;
+        Ok::<_, DbError>(())
+    })
+    .await
+    .unwrap();
+    expected += 1;
+    assert_eq!(*topic.borrow_and_update(), expected, "playlist DELETE");
+
+    // INSERT, UPDATE, DELETE on catalog_smart_playlists each fire once (+1).
+    db.write(Lane::Foreground, "insert smart playlist", |tx| {
+        tx.execute(
+            "INSERT INTO catalog_smart_playlists \
+             (id, user_id, name, rules_json) VALUES ('sp-1', 'u-pl', 'Smart', '{}')",
+            [],
+        )?;
+        Ok::<_, DbError>(())
+    })
+    .await
+    .unwrap();
+    expected += 1;
+    assert_eq!(*topic.borrow_and_update(), expected, "smart INSERT");
+
+    db.write(Lane::Foreground, "update smart playlist", |tx| {
+        tx.execute(
+            "UPDATE catalog_smart_playlists SET name = 'Smart 2' WHERE id = 'sp-1'",
+            [],
+        )?;
+        Ok::<_, DbError>(())
+    })
+    .await
+    .unwrap();
+    expected += 1;
+    assert_eq!(*topic.borrow_and_update(), expected, "smart UPDATE");
+
+    db.write(Lane::Foreground, "delete smart playlist", |tx| {
+        tx.execute("DELETE FROM catalog_smart_playlists WHERE id = 'sp-1'", [])?;
+        Ok::<_, DbError>(())
+    })
+    .await
+    .unwrap();
+    expected += 1;
+    assert_eq!(*topic.borrow_and_update(), expected, "smart DELETE");
+}
+
 /// Log output collected for a brief.
 struct LogSink(Arc<Mutex<Vec<u8>>>);
 

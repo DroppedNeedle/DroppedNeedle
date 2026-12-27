@@ -277,6 +277,18 @@ impl Db {
         super::scope::on_commit(self.lane_id(), hook);
     }
 
+    /// Subscribe to post-commit wakeup notifications for `name` (emitted via
+    /// [`super::notify_on_commit`]).
+    pub fn topic(&self, name: &str) -> tokio::sync::watch::Receiver<u64> {
+        let topics = self.lane.topic_wakeups();
+        let mut map = topics
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.entry(name.to_owned())
+            .or_insert_with(|| tokio::sync::watch::channel(0).0)
+            .subscribe()
+    }
+
     /// Shared post-commit topic wakeup channels for this database.
     pub fn topic_wakeups(
         &self,

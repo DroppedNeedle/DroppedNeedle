@@ -556,7 +556,7 @@ pub(super) async fn map_tracks(
                     if let Some(list) = by_album.get(&album_idx)
                         && let Some(&at) = list.get(round)
                     {
-                        out.push(index.tracks()[at].track_id.clone());
+                        out.push(index.tracks()[at].track_id.to_string());
                         added = true;
                         if out.len() >= limit {
                             break;

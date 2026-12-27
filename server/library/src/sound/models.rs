@@ -113,6 +113,30 @@ pub(super) fn decode_vector(bytes: &[u8]) -> Option<Vec<f32>> {
     })
 }
 
+/// Decode a stored 200-float little-endian embedding blob directly into `out`
+/// and normalise it to unit length in place. Returns `false` if the byte length
+/// is wrong or the norm is not normal (zero, NaN, or infinite).
+pub(super) fn decode_unit_into(bytes: &[u8], out: &mut [f32]) -> bool {
+    if bytes.len() != EMBEDDING * 4 || out.len() != EMBEDDING {
+        return false;
+    }
+    let (chunks, _) = bytes.as_chunks::<4>();
+    let mut sum_sq = 0.0f32;
+    for (slot, chunk) in out.iter_mut().zip(chunks.iter()) {
+        let value = f32::from_le_bytes(*chunk);
+        *slot = value;
+        sum_sq += value * value;
+    }
+    let norm = sum_sq.sqrt();
+    if !norm.is_normal() {
+        return false;
+    }
+    for slot in out.iter_mut() {
+        *slot /= norm;
+    }
+    true
+}
+
 /// What a track sounds like.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrackSound {
@@ -551,15 +575,47 @@ pub struct SoundAlbum {
     pub sample_track_pos: Option<u32>,
 }
 
-/// Compact per-track record inside [`super::SoundIndex`].
+/// Compact 16-byte recording identity key: parsed UUID bytes for valid
+/// MusicBrainz recording MBIDs, or a deterministic 128-bit version-0 hash
+/// (disjoint from RFC 4122/9562 v1..v8 UUIDs) for non-UUID embedded/test strings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RecordingKey([u8; 16]);
+
+impl RecordingKey {
+    /// Parse a raw recording id string; empty or whitespace-only yields `None`.
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Ok(uuid) = uuid::Uuid::parse_str(trimmed) {
+            return Some(Self(*uuid.as_bytes()));
+        }
+        let mut lo: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut hi: u64 = 0x8422_2325_cbf2_9ce4;
+        for byte in trimmed.bytes() {
+            let b = u64::from(byte.to_ascii_lowercase());
+            lo = (lo ^ b).wrapping_mul(0x0000_0100_0000_01b3);
+            hi = (hi ^ b.wrapping_add(0x9e)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        let mut bytes = [0u8; 16];
+        bytes[..8].copy_from_slice(&lo.to_le_bytes());
+        bytes[8..].copy_from_slice(&hi.to_le_bytes());
+        // Version nibble 0 stays strictly disjoint from standard v1..v8 UUIDs.
+        bytes[6] &= 0x0F;
+        Some(Self(bytes))
+    }
+}
+
+/// Compact 64-byte inline per-track record inside [`super::SoundIndex`].
 #[derive(Debug, Clone)]
 pub struct SoundTrack {
-    /// The library track.
-    pub track_id: String,
-    /// Its recording's MusicBrainz id, lowercased, when known.
-    pub(crate) recording: Option<String>,
-    /// Its title folded for comparing versions.
-    pub(crate) title_key: String,
+    /// The library track (shared with `SoundIndex::at`).
+    pub track_id: std::sync::Arc<str>,
+    /// Its recording's MusicBrainz id or deterministic key, when known.
+    pub(crate) recording: Option<RecordingKey>,
+    /// 64-bit FNV-1a hash of [`title_key`], when non-empty.
+    pub(crate) title_key_hash: Option<std::num::NonZeroU64>,
     /// Interned index into `SoundIndex::artists` (first credited track artist).
     pub artist_idx: u32,
     /// Interned index into `SoundIndex::albums`.
@@ -575,6 +631,8 @@ pub struct SoundTrack {
     /// Its strongest tags, strongest first.
     pub(crate) top_tags: [u8; TOP_TAGS],
 }
+
+const _: () = assert!(std::mem::size_of::<SoundTrack>() == 64);
 
 impl SoundTrack {
     /// The names of its strongest tags, strongest first.
@@ -596,12 +654,12 @@ impl SoundTrack {
     /// recording, or the same title by the same artist.
     #[must_use]
     pub fn same_song(&self, other: &Self) -> bool {
-        match (&self.recording, &other.recording) {
+        match (self.recording, other.recording) {
             (Some(a), Some(b)) if a == b => return true,
             _ => {}
         }
-        !self.title_key.is_empty()
-            && self.title_key == other.title_key
+        self.title_key_hash.is_some()
+            && self.title_key_hash == other.title_key_hash
             && self.artist_idx == other.artist_idx
     }
 
@@ -613,6 +671,54 @@ impl SoundTrack {
             .filter_map(|tag| TAGS.get(usize::from(*tag)).copied())
             .collect()
     }
+}
+
+/// Deterministic 64-bit FNV-1a hash of [`title_key`], or `None` when the
+/// folded title key is empty. Streams ASCII titles with zero heap allocations.
+pub(crate) fn title_key_hash(title: &str) -> Option<std::num::NonZeroU64> {
+    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+    if title.is_ascii() {
+        let cut = [title.find('('), title.find('['), title.find(" - ")]
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap_or(title.len());
+        let mut hash = FNV_OFFSET;
+        let mut wrote_any = false;
+        let mut pending_space = false;
+        for &byte in &title.as_bytes()[..cut] {
+            if byte.is_ascii_alphanumeric() {
+                if pending_space {
+                    hash ^= u64::from(b' ');
+                    hash = hash.wrapping_mul(FNV_PRIME);
+                    pending_space = false;
+                }
+                hash ^= u64::from(byte.to_ascii_lowercase());
+                hash = hash.wrapping_mul(FNV_PRIME);
+                wrote_any = true;
+            } else if wrote_any {
+                pending_space = true;
+            }
+        }
+        return if wrote_any {
+            std::num::NonZeroU64::new(if hash == 0 { 1 } else { hash })
+        } else {
+            None
+        };
+    }
+
+    let key = title_key(title);
+    if key.is_empty() {
+        return None;
+    }
+    let mut hash = FNV_OFFSET;
+    for &byte in key.as_bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    std::num::NonZeroU64::new(if hash == 0 { 1 } else { hash })
 }
 
 /// A title folded for comparing versions: lowercased, cut before a
@@ -630,4 +736,50 @@ pub fn title_key(title: &str) -> String {
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn title_key_hash_ascii_matches_unicode_and_recording_key_handles_uuid_and_non_uuid() {
+        fn slow_hash(title: &str) -> Option<std::num::NonZeroU64> {
+            let key = title_key(title);
+            if key.is_empty() {
+                return None;
+            }
+            let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+            for &byte in key.as_bytes() {
+                hash ^= u64::from(byte);
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            std::num::NonZeroU64::new(if hash == 0 { 1 } else { hash })
+        }
+
+        for title in [
+            "",
+            "   !!!  ",
+            "Mysterons",
+            "Mysterons (2024 Remaster)",
+            "Mysterons [Live] - Bonus",
+            "Song - Live at Brixton",
+            "Rock & Roll, Pt. 2",
+            "Beyoncé (Live)",
+        ] {
+            assert_eq!(title_key_hash(title), slow_hash(title), "{title:?}");
+        }
+
+        let u_lower = RecordingKey::parse("550e8400-e29b-41d4-a716-446655440000").unwrap();
+        let u_upper = RecordingKey::parse("  550E8400-E29B-41D4-A716-446655440000  ").unwrap();
+        assert_eq!(u_lower, u_upper);
+        let non_uuid_a = RecordingKey::parse("rec-s").unwrap();
+        let non_uuid_b = RecordingKey::parse("REC-S").unwrap();
+        let non_uuid_c = RecordingKey::parse("rec-e").unwrap();
+        assert_eq!(non_uuid_a, non_uuid_b);
+        assert_ne!(non_uuid_a, non_uuid_c);
+        assert_ne!(non_uuid_a, u_lower);
+        assert_eq!(non_uuid_a.0[6] >> 4, 0, "non-UUID hash stays version 0");
+        assert_eq!(RecordingKey::parse("   "), None);
+    }
 }

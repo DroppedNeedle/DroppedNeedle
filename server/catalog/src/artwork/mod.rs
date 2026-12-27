@@ -132,9 +132,8 @@ pub const ORIGINAL_PERMITS: usize = 2;
 /// [`FLIGHT_LIMIT`] for an artist image resolve, which asks several
 /// providers in turn.
 pub const ARTIST_FLIGHT_LIMIT: Duration = Duration::from_secs(60);
-/// Local art resizes decoding at once; each can hold a large picture in
-/// memory.
-pub const RESIZE_PERMITS: usize = 3;
+/// Local art resizes decoding at once; each can hold up to 160 MiB in memory.
+pub const RESIZE_PERMITS: usize = 2;
 /// Largest archive image accepted.
 pub const MAX_REMOTE_BYTES: usize = 20 * 1024 * 1024;
 /// Source label for artist images.
@@ -402,6 +401,51 @@ impl ArtworkService {
     /// as the next cover read will decide it.
     pub fn prefers_local_art(&self) -> bool {
         prefers_local(&self.settings)
+    }
+
+    /// Build (or fetch from disk cache) a 2x2 JPEG playlist mosaic from four
+    /// ordered covers, throttled through [`Self::resize_permits`] and
+    /// singleflighted under `self.mosaics`. Cover hashes keep their tile order
+    /// in the cache key so playlists with different ordering never alias.
+    pub async fn playlist_mosaic(
+        &self,
+        covers: Vec<(Vec<u8>, String)>,
+        side: u32,
+    ) -> Option<(Vec<u8>, String)> {
+        if covers.len() < 4 || side == 0 {
+            return None;
+        }
+        let hashes: [String; 4] = std::array::from_fn(|i| sha256_hex(&covers[i].0));
+        let key = format!(
+            "playlist-mosaic:{RENDITION_VERSION}:{side}:{}:{}:{}:{}",
+            hashes[0], hashes[1], hashes[2], hashes[3]
+        );
+        if let Some(KeyEntry::Hit {
+            hash, content_type, ..
+        }) = self.cache.key(&key).await
+            && let Some(bytes) = self.cache.blob(&hash).await
+        {
+            return Some((bytes, content_type));
+        }
+        let cache = self.cache.clone();
+        let permits = Arc::clone(&self.resize_permits);
+        let flight_key = key.clone();
+        let build = self
+            .mosaics
+            .run(&flight_key, move || async move {
+                Ok(build_playlist_mosaic(cache, permits, key, covers, side).await)
+            })
+            .await;
+        match build.as_deref() {
+            Ok(MosaicBuild::Built(mosaic)) => {
+                Some((mosaic.bytes.clone(), mosaic.content_type.clone()))
+            }
+            Ok(MosaicBuild::Single(_) | MosaicBuild::Nothing) => None,
+            Err(error) => {
+                tracing::warn!(%error, "playlist mosaic task failed");
+                None
+            }
+        }
     }
 
     /// The disk cache, for the admin stats and clears.
@@ -1596,6 +1640,45 @@ async fn build_mosaic(
     }
 }
 
+/// Draw a 2x2 playlist mosaic from four ordered covers under resize permits
+/// and store the resulting JPEG in `cache` under `key`.
+async fn build_playlist_mosaic(
+    cache: ArtworkCache,
+    permits: Arc<tokio::sync::Semaphore>,
+    key: String,
+    covers: Vec<(Vec<u8>, String)>,
+    side: u32,
+) -> MosaicBuild {
+    let mut tiles = Vec::with_capacity(4);
+    for (bytes, _) in covers.into_iter().take(4) {
+        let Some(_permit) = resize_permit(&permits).await else {
+            return MosaicBuild::Nothing;
+        };
+        match cache::blocking(move || resize::tile(&bytes, side)).await {
+            Some(Ok(tile)) => tiles.push(tile),
+            Some(Err(error)) => {
+                tracing::debug!(%error, "playlist mosaic cover did not decode");
+                return MosaicBuild::Nothing;
+            }
+            None => return MosaicBuild::Nothing,
+        }
+    }
+    let Some(_permit) = resize_permit(&permits).await else {
+        return MosaicBuild::Nothing;
+    };
+    match cache::blocking(move || resize::mosaic(&tiles, side)).await {
+        Some(Some(bytes)) => {
+            let hash = cache.put(Some(&key), bytes.clone(), "image/jpeg").await;
+            MosaicBuild::Built(Rendition {
+                bytes,
+                content_type: "image/jpeg".to_owned(),
+                hash,
+            })
+        }
+        Some(None) | None => MosaicBuild::Nothing,
+    }
+}
+
 /// One of the resize permits, or `None` (logged) if they are closed.
 async fn resize_permit(
     permits: &Arc<tokio::sync::Semaphore>,
@@ -2185,5 +2268,93 @@ mod tests {
         );
         assert_eq!(first.bytes, second.bytes);
         assert_eq!(first.hash, second.hash);
+    }
+
+    #[tokio::test]
+    async fn playlist_mosaic_caches_by_ordered_hashes_and_rejects_under_four_covers() {
+        let dir = ScratchDir::new("artwork-playlist-mosaic-ordered").expect("scratch");
+        let clock = Arc::new(ManualClock::at(1_000_000));
+        let cache = ArtworkCache::new(dir.path().join("covers"), 8 * 1024 * 1024, clock);
+        let db = Db::scratch("artwork-playlist-mosaic-ordered").expect("db");
+        let crypto = Crypto::from_key_bytes(&[4u8; 32]).expect("crypto");
+        let settings = ConfigStore::scratch(&dir.path().join("cfg"), crypto).expect("cfg");
+        let service = ArtworkService::new(
+            cache,
+            LocalArtwork::new(db),
+            Arc::new(NoopRemoteCovers),
+            settings.live(),
+            Arc::new(NoopRemoteImages),
+            Arc::new(NoopArtistImages),
+        );
+
+        let solid_jpeg = |rgb: [u8; 3]| -> (Vec<u8>, String) {
+            let img = image::RgbImage::from_pixel(64, 64, image::Rgb(rgb));
+            let mut out = Vec::new();
+            let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90);
+            img.write_with_encoder(encoder).expect("encode jpeg");
+            (out, "image/jpeg".to_owned())
+        };
+
+        let a = solid_jpeg([220, 20, 20]);
+        let b = solid_jpeg([20, 220, 20]);
+        let c = solid_jpeg([20, 20, 220]);
+        let d = solid_jpeg([220, 220, 20]);
+
+        // Fewer than 4 covers returns None.
+        assert!(
+            service
+                .playlist_mosaic(vec![a.clone(), b.clone(), c.clone()], 64)
+                .await
+                .is_none()
+        );
+
+        let (ha, hb, hc, hd) = (
+            sha256_hex(&a.0),
+            sha256_hex(&b.0),
+            sha256_hex(&c.0),
+            sha256_hex(&d.0),
+        );
+        let key_abcd = format!("playlist-mosaic:{RENDITION_VERSION}:64:{ha}:{hb}:{hc}:{hd}");
+        let key_bacd = format!("playlist-mosaic:{RENDITION_VERSION}:64:{hb}:{ha}:{hc}:{hd}");
+        assert_ne!(key_abcd, key_bacd);
+
+        let (bytes_abcd, ct_abcd) = service
+            .playlist_mosaic(vec![a.clone(), b.clone(), c.clone(), d.clone()], 64)
+            .await
+            .expect("4-cover mosaic builds");
+        assert_eq!(ct_abcd, "image/jpeg");
+        assert!(
+            matches!(
+                service.cache().key(&key_abcd).await,
+                Some(KeyEntry::Hit { .. })
+            ),
+            "ordered mosaic must populate disk cache under ordered key"
+        );
+
+        // Second call with identical order hits cache and returns identical bytes.
+        let (cached_abcd, _) = service
+            .playlist_mosaic(vec![a.clone(), b.clone(), c.clone(), d.clone()], 64)
+            .await
+            .expect("cached mosaic");
+        assert_eq!(cached_abcd, bytes_abcd);
+
+        // Swapping tiles [A, B] -> [B, A] must NOT alias the cached key and must
+        // render distinct output bytes.
+        let (bytes_bacd, ct_bacd) = service
+            .playlist_mosaic(vec![b, a, c, d], 64)
+            .await
+            .expect("reordered mosaic builds");
+        assert_eq!(ct_bacd, "image/jpeg");
+        assert!(
+            matches!(
+                service.cache().key(&key_bacd).await,
+                Some(KeyEntry::Hit { .. })
+            ),
+            "reordered mosaic must store under its own ordered cache key"
+        );
+        assert_ne!(
+            bytes_bacd, bytes_abcd,
+            "reordered covers must produce distinct mosaic output bytes"
+        );
     }
 }

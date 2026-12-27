@@ -32,7 +32,7 @@ droppedneedle-sound = { path = "sound", version = "3.5.0" }
 droppedneedle-testkit = { path = "testkit", version = "3.5.0" }
 droppedneedle-tool = { path = "tool", version = "3.5.0" }
 argon2 = { version = "0.6", features = ["alloc"] }
-axum = { version = "0.8", features = ["json", "query", "http1", "matched-path", "multipart"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "matched-path", "multipart", "original-uri", "query", "tokio"] }
 base64 = "0.22"
 bcrypt = "0.19"
 caseless = "0.2"
@@ -63,7 +63,7 @@ serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 socket2 = "0.6"
 sha2 = "0.11"
 subtle = "2"
-symphonia = { version = "0.6", features = ["aac", "alac", "isomp4", "mp3"] }
+symphonia = { version = "0.6", default-features = false, features = ["opt-simd", "all-meta", "aac", "adpcm", "alac", "flac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
 symphonia-adapter-libopus = "0.3"
 thiserror = "2"
 # Sound analysis runs its two small ONNX models on this pure-Rust runtime.
@@ -85,7 +85,7 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 aes = "0.9"
 cbc = { version = "0.2", features = ["alloc"] }
 hmac = "0.13"
-toml = "1"
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 time = { version = "0.3", default-features = false, features = ["std", "formatting", "macros", "parsing"] }
 # Daily scans run at local time in the server's time zone. Reads IANA zones
 # from the system database (the image ships tzdata) and handles
@@ -270,9 +270,6 @@ opt-level = "s"
 [profile.release.package.symphonia-format-isomp4]
 opt-level = "s"
 
-[profile.release.package.symphonia-format-mkv]
-opt-level = "s"
-
 [profile.release.package.symphonia-format-ogg]
 opt-level = "s"
 
@@ -280,6 +277,42 @@ opt-level = "s"
 opt-level = "s"
 
 [profile.release.package.symphonia-metadata]
+opt-level = "s"
+
+[profile.release.package.regex-automata]
+opt-level = "s"
+
+[profile.release.package.image]
+opt-level = "s"
+
+[profile.release.package.image-webp]
+opt-level = "s"
+
+[profile.release.package.png]
+opt-level = "s"
+
+[profile.release.package.zune-jpeg]
+opt-level = "s"
+
+[profile.release.package.utoipa-axum]
+opt-level = "s"
+
+[profile.release.package.reqwest]
+opt-level = "s"
+
+[profile.release.package.quick-xml]
+opt-level = "s"
+
+[profile.release.package.serde-saphyr]
+opt-level = "s"
+
+[profile.release.package.toml]
+opt-level = "s"
+
+[profile.release.package.zip]
+opt-level = "s"
+
+[profile.release.package.jiff]
 opt-level = "s"
 
 # The release profile under its own name, so its output folder stays apart

@@ -16,6 +16,15 @@ use unicode_normalization::char::is_combining_mark;
 
 /// Comparable form: no accents, no punctuation, no spaces, lowercase.
 pub fn fold(value: &str) -> String {
+    if value.is_ascii() {
+        let mut out = String::with_capacity(value.len());
+        for &byte in value.as_bytes() {
+            if byte.is_ascii_alphanumeric() {
+                out.push(byte.to_ascii_lowercase() as char);
+            }
+        }
+        return out;
+    }
     let mut out = String::with_capacity(value.len());
     for character in value.nfkd() {
         if is_combining_mark(character) {
@@ -764,5 +773,27 @@ mod tests {
         assert_eq!(strip_edition_words("Led Zeppelin II"), "led zeppelin ii");
         assert_eq!(strip_edition_words("Album 2"), "album 2");
         assert_eq!(strip_edition_words("Album Vol. 2"), "album vol. 2");
+    }
+
+    #[test]
+    fn fold_ascii_fast_path_matches_unicode_for_all_128_bytes() {
+        fn slow_fold(value: &str) -> String {
+            let mut out = String::with_capacity(value.len());
+            for character in value.nfkd() {
+                if is_combining_mark(character) {
+                    continue;
+                }
+                if character.is_alphanumeric() {
+                    out.extend(character.to_lowercase());
+                }
+            }
+            out
+        }
+
+        for byte in 0u8..=127 {
+            let ch = byte as char;
+            let sample = format!("A{ch}9!_{ch}z");
+            assert_eq!(fold(&sample), slow_fold(&sample), "byte 0x{byte:02X}");
+        }
     }
 }

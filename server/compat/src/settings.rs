@@ -104,6 +104,11 @@ impl LiveSettings {
     pub fn stated(&self) -> &StatedAddresses {
         &self.stated
     }
+
+    /// Subscribe to `connect_apps` settings revisions (e.g. Jellyfin enable/disable).
+    pub fn connect_apps_subscribe(&self) -> tokio::sync::watch::Receiver<i64> {
+        self.connect_apps.subscribe()
+    }
 }
 
 fn output_format(format: AudioFormat) -> String {

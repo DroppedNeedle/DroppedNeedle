@@ -1195,8 +1195,11 @@ type LastFmForms = Arc<Mutex<Vec<Vec<(String, String)>>>>;
 
 async fn lastfm_scrobble(
     axum::extract::State(forms): axum::extract::State<LastFmForms>,
-    axum::Form(form): axum::Form<Vec<(String, String)>>,
+    body: String,
 ) -> axum::response::Response {
+    let form: Vec<(String, String)> = url::form_urlencoded::parse(body.as_bytes())
+        .into_owned()
+        .collect();
     forms.lock().expect("lock").push(form);
     axum::response::Response::builder()
         .header("content-type", "application/json")

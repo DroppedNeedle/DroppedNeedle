@@ -136,7 +136,7 @@ fn build_result(index: &SoundIndex, indices: &[usize]) -> JourneyPath {
             (Some(d), Some(smoothness_pct(d)))
         };
         steps.push(JourneyStep {
-            track_id: index.tracks()[at].track_id.clone(),
+            track_id: index.tracks()[at].track_id.to_string(),
             hop_distance,
             smoothness_pct: smoothness,
         });
@@ -786,11 +786,11 @@ fn run_dp(
                         a.cost.total_cmp(&b.cost).then_with(|| {
                             a.steps
                                 .iter()
-                                .map(|&s| tracks[nodes[usize::from(s)]].track_id.as_str())
+                                .map(|&s| tracks[nodes[usize::from(s)]].track_id.as_ref())
                                 .cmp(
                                     b.steps
                                         .iter()
-                                        .map(|&s| tracks[nodes[usize::from(s)]].track_id.as_str()),
+                                        .map(|&s| tracks[nodes[usize::from(s)]].track_id.as_ref()),
                                 )
                         })
                     });
@@ -823,10 +823,10 @@ fn run_dp(
                                 && state
                                     .steps
                                     .iter()
-                                    .map(|&s| tracks[nodes[usize::from(s)]].track_id.as_str())
+                                    .map(|&s| tracks[nodes[usize::from(s)]].track_id.as_ref())
                                     .lt(best_steps
                                         .iter()
-                                        .map(|&s| tracks[nodes[usize::from(s)]].track_id.as_str())))
+                                        .map(|&s| tracks[nodes[usize::from(s)]].track_id.as_ref())))
                     }
                 };
                 if better {

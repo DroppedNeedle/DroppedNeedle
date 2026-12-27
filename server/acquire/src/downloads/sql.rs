@@ -422,6 +422,30 @@ droppedneedle_kernel::sql! {
                                      THEN ?5 ELSE completed_at END, \
                  updated_at = ?5, row_revision = row_revision + 1 \
              WHERE id = ?6 AND row_revision = ?7";
+    /// Cheap read-only check of whether the download worker has any active
+    /// task, due cleanup, future cleanup retry, or active cleanup warning.
+    pub(super) HAS_ACTIVE_OR_DUE_CLEANUP = "SELECT \
+             EXISTS (SELECT 1 FROM download_tasks \
+                     WHERE status IN ('queued', 'downloading', 'processing')) AS has_active, \
+             EXISTS (SELECT 1 FROM download_attempts \
+                     WHERE state IN ('cleanup_pending', 'workspace_removed', 'needs_attention') \
+                       AND next_retry_at <= ?1 \
+                       AND (lease_owner IS NULL OR lease_expires_at IS NULL \
+                            OR lease_expires_at <= ?1)) AS has_due_cleanup, \
+             (SELECT MIN(next_retry_at) FROM download_attempts \
+              WHERE state IN ('cleanup_pending', 'workspace_removed', 'needs_attention') \
+                AND next_retry_at > ?1) AS next_cleanup_at, \
+             EXISTS (SELECT 1 FROM download_attempts \
+                     WHERE state = 'needs_attention' \
+                        OR (state IN ('cleanup_pending', 'workspace_removed') \
+                            AND cleanup_failures >= 3)) AS has_cleanup_warning";
+    /// Row read by [`HAS_ACTIVE_OR_DUE_CLEANUP`].
+    pub(super) row PendingWorkRow for [HAS_ACTIVE_OR_DUE_CLEANUP] {
+        has_active: bool,
+        has_due_cleanup: bool,
+        next_cleanup_at: Option<i64>,
+        has_cleanup_warning: bool,
+    }
     /// Lease due cleanup attempts to one worker (`?1`) until `?2` and return
     /// the claimed rows.
     pub(super) CLAIM_CLEANUP = "UPDATE download_attempts \

@@ -130,20 +130,25 @@ pub(crate) fn placeholder_pick(seed: &str) -> Option<(usize, usize, u32)> {
     Some((from, to, angle))
 }
 
-/// The two colours and the CSS gradient angle for a seed.
-fn placeholder_look(seed: &str) -> ([u8; 3], [u8; 3], u32) {
-    placeholder_pick(seed).map_or(PLACEHOLDER_NEUTRAL, |(from, to, angle)| {
-        (PLACEHOLDER_PALETTE[from], PLACEHOLDER_PALETTE[to], angle)
-    })
+/// Finite number of distinct placeholder gradient outputs: 1 neutral + 7 * 6 * 4.
+const PLACEHOLDER_SLOTS: usize =
+    1 + PLACEHOLDER_PALETTE.len() * (PLACEHOLDER_PALETTE.len() - 1) * PLACEHOLDER_ANGLES.len();
+
+/// Bijection from [`placeholder_pick`] onto `0..PLACEHOLDER_SLOTS`.
+fn placeholder_slot(pick: Option<(usize, usize, u32)>) -> usize {
+    let Some((from, to, angle)) = pick else {
+        return 0;
+    };
+    let count = PLACEHOLDER_PALETTE.len();
+    let to_offset = (to + count - from - 1) % count;
+    let angle_idx = PLACEHOLDER_ANGLES
+        .iter()
+        .position(|&candidate| candidate == angle)
+        .unwrap_or(0);
+    1 + (from * (count - 1) + to_offset) * PLACEHOLDER_ANGLES.len() + angle_idx
 }
 
-/// Placeholder cover for an item with no picture, as WebP (many phone apps
-/// cannot draw SVG): a two-colour diagonal gradient worked out from the
-/// seed (the item's MusicBrainz id, or its name), drawn like CSS
-/// `linear-gradient(<angle>deg, from, to)` so it matches the web UI.
-/// `None` only if encoding fails, which is logged.
-pub fn placeholder_cover(seed: &str) -> Option<Vec<u8>> {
-    let (from, to, angle) = placeholder_look(seed);
+fn render_placeholder_webp(from: [u8; 3], to: [u8; 3], angle: u32) -> Option<Vec<u8>> {
     let side = PLACEHOLDER_SIDE as f32;
     let (sin, cos) = (angle as f32).to_radians().sin_cos();
     // CSS angles point up at 0 and turn clockwise; image rows run down.
@@ -162,6 +167,35 @@ pub fn placeholder_cover(seed: &str) -> Option<Vec<u8>> {
         return None;
     }
     Some(bytes.into_inner())
+}
+
+/// Shared memoized placeholder cover bytes for `seed` (at most 169 distinct
+/// WebP images cached lazily, ~250 KB worst-case ceiling).
+pub fn placeholder_cover_shared(seed: &str) -> Option<std::sync::Arc<[u8]>> {
+    use std::sync::{Arc, OnceLock};
+
+    static CACHE: OnceLock<[OnceLock<Arc<[u8]>>; PLACEHOLDER_SLOTS]> = OnceLock::new();
+    let pick = placeholder_pick(seed);
+    let table = CACHE.get_or_init(|| std::array::from_fn(|_| OnceLock::new()));
+    let slot = &table[placeholder_slot(pick)];
+    if let Some(cached) = slot.get() {
+        return Some(Arc::clone(cached));
+    }
+    let (from, to, angle) = pick.map_or(PLACEHOLDER_NEUTRAL, |(from, to, angle)| {
+        (PLACEHOLDER_PALETTE[from], PLACEHOLDER_PALETTE[to], angle)
+    });
+    let encoded: Arc<[u8]> = Arc::from(render_placeholder_webp(from, to, angle)?);
+    let _ = slot.set(Arc::clone(&encoded));
+    Some(slot.get().map_or(encoded, Arc::clone))
+}
+
+/// Placeholder cover for an item with no picture, as WebP (many phone apps
+/// cannot draw SVG): a two-colour diagonal gradient worked out from the
+/// seed (the item's MusicBrainz id, or its name), drawn like CSS
+/// `linear-gradient(<angle>deg, from, to)` so it matches the web UI.
+/// `None` only if encoding fails, which is logged.
+pub fn placeholder_cover(seed: &str) -> Option<Vec<u8>> {
+    placeholder_cover_shared(seed).map(|bytes| bytes.to_vec())
 }
 
 /// Facts about an original the backend opened.
@@ -454,4 +488,48 @@ pub async fn serve_conditional<E: StreamEngine + 'static>(
         headers,
         body,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+    use std::sync::Arc;
+
+    #[test]
+    fn placeholder_cover_memoizes_all_169_slots_deterministically() {
+        let mut seen = HashSet::new();
+        assert_eq!(placeholder_slot(None), 0);
+        seen.insert(0);
+        for from in 0..PLACEHOLDER_PALETTE.len() {
+            for to in 0..PLACEHOLDER_PALETTE.len() {
+                if to == from {
+                    continue;
+                }
+                for &angle in &PLACEHOLDER_ANGLES {
+                    let slot = placeholder_slot(Some((from, to, angle)));
+                    assert!(
+                        (1..PLACEHOLDER_SLOTS).contains(&slot),
+                        "slot {slot} out of range for ({from}, {to}, {angle})"
+                    );
+                    assert!(
+                        seen.insert(slot),
+                        "duplicate slot {slot} for ({from}, {to}, {angle})"
+                    );
+                }
+            }
+        }
+        assert_eq!(seen.len(), 169);
+
+        let first = placeholder_cover_shared("Portishead").unwrap();
+        let second = placeholder_cover_shared("portishead").unwrap();
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "repeated calls for the same slot must return the memoized Arc<[u8]>"
+        );
+        let neutral_a = placeholder_cover_shared("").unwrap();
+        let neutral_b = placeholder_cover_shared("   ").unwrap();
+        assert!(Arc::ptr_eq(&neutral_a, &neutral_b));
+        assert!(!first.is_empty());
+    }
 }
