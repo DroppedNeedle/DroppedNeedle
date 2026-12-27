@@ -160,8 +160,8 @@
 	--ms-safe-bottom: env(safe-area-inset-bottom, 0px);
 	--ms-bottom-nav-height: 4.75rem;
 	--ms-bottom-nav-offset: calc(var(--ms-bottom-nav-height) + var(--ms-safe-bottom));
-	--ms-player-height: 6.25rem;
-	--ms-player-tabs-height: 1.5rem;
+	--ms-player-height: 5rem;
+	--ms-player-tabs-height: 0px;
 	--ms-player-clearance: calc(var(--ms-player-height) + var(--ms-player-tabs-height));
 	--ms-page-bottom-gap: 1rem;
 }
@@ -240,12 +240,6 @@ textarea {
 	bottom: calc(var(--ms-bottom-nav-offset) + var(--ms-player-clearance) + 0.5rem);
 }
 
-@media (max-width: 639px) {
-	:root {
-		--ms-player-tabs-height: 2.75rem;
-	}
-}
-
 @media (max-width: 420px) {
 	:root {
 		--ms-bottom-nav-height: 4.4rem;
@@ -257,6 +251,7 @@ textarea {
 		--ms-bottom-nav-height: 0rem;
 		--ms-bottom-nav-offset: 0px;
 		--ms-player-height: 7rem;
+		--ms-player-tabs-height: 1.5rem;
 	}
 
 	.droppedneedle-toast {

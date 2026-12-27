@@ -74,46 +74,74 @@ describe("the player bar's seek bar", () => {
 				});
 			}
 		});
+		const prevWidth = window.innerWidth;
+		const prevHeight = window.innerHeight;
 		await page.viewport(390, 844);
-		await renderWithQuery(Player, {});
-		const video: QueueItem = {
-			trackSourceId: 'video',
-			trackName: 'Track',
-			artistName: 'Artist',
-			trackNumber: 1,
-			albumId: 'album',
-			albumName: 'Album',
-			coverUrl: null,
-			sourceType: 'youtube'
-		};
-		playerStore.playQueue([video, { ...video, trackSourceId: 'next' }]);
-		const mount = page.getByTestId('youtube-player-mount');
-		await expect.element(mount).toBeVisible();
-		await expect.poll(() => playerStore.isPlaying).toBe(true);
-		const original = mount.element();
-		deckFocus.set(true);
-		await expect
-			.element(page.getByRole('button', { name: 'Close player' }))
-			.not.toBeInTheDocument();
-		expect(original.isConnected).toBe(true);
-		expect(playerStore.isPlaying).toBe(true);
-		deckFocus.set(false);
-		const slider = page.getByRole('slider', { name: 'Seek' });
-		await expect.element(slider).toBeDisabled();
-		length = 200;
-		await expect.element(slider).toBeEnabled();
-		await dragSeekBar(await seekBar(), 0.75);
-		expect(seekTo).toHaveBeenCalledTimes(1);
-		expect(Math.abs(seekTo.mock.calls[0][0] - 150)).toBeLessThan(15);
-		expect(mount.element()).toBe(original);
-		playerStore.nextTrack();
-		await expect.poll(() => videoIds).toEqual(['video', 'next']);
-		await expect.poll(() => playerStore.isPlaying).toBe(true);
-		expect(mount.element()).toBe(original);
-		expect(original.isConnected).toBe(true);
-		expect(iframes[0]?.isConnected).toBe(false);
-		expect(iframes[1]?.parentElement).toBe(original);
-		expect(iframes[1]?.isConnected).toBe(true);
+		try {
+			await renderWithQuery(Player, {});
+			const video: QueueItem = {
+				trackSourceId: 'video',
+				trackName: 'Track',
+				artistName: 'Artist',
+				trackNumber: 1,
+				albumId: 'album',
+				albumName: 'Album',
+				coverUrl: null,
+				sourceType: 'youtube'
+			};
+			playerStore.playQueue([video, { ...video, trackSourceId: 'next' }]);
+			const mount = page.getByTestId('youtube-player-mount');
+			await expect.element(mount).toBeVisible();
+			await expect.poll(() => playerStore.isPlaying).toBe(true);
+			await expect.element(page.getByRole('button', { name: 'Open Now Playing' })).toBeVisible();
+			const original = mount.element();
+			deckFocus.set(true);
+			await expect
+				.element(page.getByRole('button', { name: 'Open Now Playing' }))
+				.not.toBeInTheDocument();
+			expect(original.isConnected).toBe(true);
+			expect(playerStore.isPlaying).toBe(true);
+			deckFocus.set(false);
+			await page.getByRole('button', { name: 'Open Now Playing' }).click();
+			await expect.element(page.getByRole('dialog')).toBeVisible();
+			await expect.element(mount).toBeVisible();
+			expect(mount.element()).toBe(original);
+			expect(original.isConnected).toBe(true);
+			await expect
+				.poll(() => {
+					const ytRect = page.getByTestId('youtube-player').element().getBoundingClientRect();
+					const panelEl = document.querySelector<HTMLElement>('.dn-mobile-sheet__panel');
+					const tabsEl = document.querySelector<HTMLElement>('.dn-mobile-sheet__tabs');
+					if (!panelEl || !tabsEl) return false;
+					const panelRect = panelEl.getBoundingClientRect();
+					const tabsRect = tabsEl.getBoundingClientRect();
+					return (
+						ytRect.width >= 200 &&
+						ytRect.height >= 200 &&
+						panelRect.bottom <= ytRect.top &&
+						ytRect.bottom <= tabsRect.top
+					);
+				})
+				.toBe(true);
+			const slider = page.getByRole('slider', { name: 'Seek' });
+			await expect.element(slider).toBeDisabled();
+			length = 200;
+			await expect.element(slider).toBeEnabled();
+			await dragSeekBar(await seekBar(), 0.75);
+			expect(seekTo).toHaveBeenCalledTimes(1);
+			expect(Math.abs(seekTo.mock.calls[0][0] - 150)).toBeLessThan(15);
+			expect(mount.element()).toBe(original);
+			playerStore.nextTrack();
+			await expect.poll(() => videoIds).toEqual(['video', 'next']);
+			await expect.poll(() => playerStore.isPlaying).toBe(true);
+			expect(mount.element()).toBe(original);
+			expect(original.isConnected).toBe(true);
+			expect(iframes[0]?.isConnected).toBe(false);
+			expect(iframes[1]?.parentElement).toBe(original);
+			expect(iframes[1]?.isConnected).toBe(true);
+		} finally {
+			await page.viewport(prevWidth, prevHeight);
+		}
 	});
 
 	it('seeks to where a drag lets go', async () => {

@@ -34,9 +34,11 @@
 		open: boolean;
 		tab: PlayerDrawerTab;
 		onclose: () => void;
+		/** Yield while the mobile Now Playing sheet owns the overlay on phones. */
+		suppressed?: boolean;
 	}
 
-	let { open = $bindable(), tab = $bindable(), onclose }: Props = $props();
+	let { open = $bindable(), tab = $bindable(), onclose, suppressed = false }: Props = $props();
 
 	const lyricsQuery = getLyricsQuery(
 		() => playerStore.nowPlaying,
@@ -91,7 +93,18 @@
 	}
 </script>
 
-<SideDrawer bind:open label={title} {closeLabel} bottom={clearOfPlayer()} onclose={() => onclose()}>
+<SideDrawer
+	bind:open={
+		() => open && !suppressed,
+		(next) => {
+			if (!next && !suppressed) open = false;
+		}
+	}
+	label={title}
+	{closeLabel}
+	bottom={clearOfPlayer()}
+	onclose={close}
+>
 	<Tabs
 		{tabs}
 		selected={shown}

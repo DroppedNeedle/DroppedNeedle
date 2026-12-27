@@ -11,7 +11,8 @@
 	stepping down (a file's sections, each a taste); `tab` then draws what a
 	tab holds in place of its label. `scroll` keeps the tabs on one line
 	that scrolls sideways when it is wider than the screen, rather than
-	wrapping.
+	wrapping. `placement="bottom"` renders the panel above the tablist while
+	keeping natural ARIA roving and Tab order.
 -->
 <script lang="ts" module>
 	import type { KitIcon } from './Button.svelte';
@@ -46,6 +47,8 @@
 		tab?: Snippet<[TabItem<T>, boolean]>;
 		/** One line of tabs that scrolls sideways instead of wrapping. */
 		scroll?: boolean;
+		/** Renders the tablist above (`top`, default) or below (`bottom`) the panel. */
+		placement?: 'top' | 'bottom';
 		children: Snippet;
 	}
 
@@ -61,6 +64,7 @@
 		aside,
 		tab: tabContent,
 		scroll = false,
+		placement = 'top',
 		children
 	}: Props = $props();
 
@@ -217,24 +221,38 @@
 	</div>
 {/snippet}
 
-{#if aside}
-	<div class="flex flex-wrap items-center gap-3 {className}">
+{#snippet tabRow()}
+	{#if aside}
+		<div class="flex flex-wrap items-center gap-3 {className}">
+			{@render tablist()}
+			{@render aside()}
+		</div>
+	{:else}
 		{@render tablist()}
-		{@render aside()}
+	{/if}
+{/snippet}
+
+{#snippet tabPanel()}
+	<div
+		role="tabpanel"
+		id={panelId}
+		aria-labelledby={tabId(selected)}
+		tabindex="-1"
+		class={[look === 'folder' ? 'dn-tabs-folder__panel' : '', panelClass]
+			.filter(Boolean)
+			.join(' ') || undefined}
+	>
+		{@render children()}
 	</div>
+{/snippet}
+
+{#if placement === 'bottom'}
+	{@render tabPanel()}
+	{@render tabRow()}
 {:else}
-	{@render tablist()}
+	{@render tabRow()}
+	{@render tabPanel()}
 {/if}
-<div
-	role="tabpanel"
-	id={panelId}
-	aria-labelledby={tabId(selected)}
-	tabindex="-1"
-	class={[look === 'folder' ? 'dn-tabs-folder__panel' : '', panelClass].filter(Boolean).join(' ') ||
-		undefined}
->
-	{@render children()}
-</div>
 
 <style>
 	.dn-tabs-scroll > [role='tab'] {
