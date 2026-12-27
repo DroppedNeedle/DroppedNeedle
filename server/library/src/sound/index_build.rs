@@ -5,6 +5,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use droppedneedle_kernel::text::normalize_mbid;
+
 use super::{CURATED_TAG_COUNT, SoundIndex, sample_sort_key};
 use crate::matching::strings::split_featuring_boundary;
 use crate::scan::naming::artist_name_key;
@@ -20,11 +22,6 @@ fn top_tags(scores: &[u8]) -> [u8; TOP_TAGS] {
     let mut order: [u8; TAG_COUNT] = std::array::from_fn(|idx| idx as u8);
     order.sort_by_key(|tag| (std::cmp::Reverse(scores[usize::from(*tag)]), *tag));
     std::array::from_fn(|idx| order[idx])
-}
-
-fn clean_mbid(raw: Option<String>) -> Option<String> {
-    raw.map(|id| id.trim().to_ascii_lowercase())
-        .filter(|id| !id.is_empty())
 }
 
 fn clamp_duration_s(duration: Option<f64>) -> u16 {
@@ -374,12 +371,12 @@ impl SoundIndex {
         let album_artist_idx = self.intern_artist_ref(
             &state.artist_key_buf,
             row.album_artist_name,
-            clean_mbid(row.album_artist_mbid),
+            row.album_artist_mbid.as_deref().and_then(normalize_mbid),
             true,
             true,
         );
 
-        let track_artist_mbid = clean_mbid(row.artist_mbid);
+        let track_artist_mbid = row.artist_mbid.as_deref().and_then(normalize_mbid);
         let (artist_idx, collab_override): (u32, Option<Vec<u32>>) =
             if let Some(id) = row.artist_id.as_deref() {
                 state.artist_key_buf.clear();
@@ -457,7 +454,7 @@ impl SoundIndex {
             row.album_id,
             row.album_title,
             album_artist_idx,
-            clean_mbid(row.release_group_mbid),
+            row.release_group_mbid.as_deref().and_then(normalize_mbid),
             row.is_various_artists,
             u32::try_from(row.album_total_tracks.max(0)).unwrap_or(u32::MAX),
             row.art_missing,

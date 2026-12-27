@@ -784,12 +784,7 @@ fn has_unwanted_tribute_marker(album_artist: &str, target_artist: &str) -> bool 
     })
 }
 
-fn folded_words(text: &str) -> Vec<String> {
-    text.split(|ch: char| !ch.is_alphanumeric())
-        .map(fold)
-        .filter(|word| !word.is_empty())
-        .collect()
-}
+use crate::folded_words;
 
 fn words_within(left: &str, right: &str) -> bool {
     let distinctive = |name: &str| -> HashSet<String> {

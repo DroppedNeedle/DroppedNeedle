@@ -29,8 +29,7 @@
 //! Payloads decode into the typed shapes in [`super::navidrome_models`]; a
 //! payload missing an item id is an upstream error, not an empty item.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 
 use droppedneedle_kernel::clock::{Clock, SystemClock};
 
@@ -42,6 +41,7 @@ use super::models::{
     SessionsView, SourceName, StatsView, TrackView, audio_format,
 };
 use super::navidrome_models::{Album, Artist, Body, Envelope, Playlist, Song};
+use super::shared::{Params, TtlCache, params};
 use super::transport::{RemoteHttp, request_id};
 use super::warmup::{INDEX_MAX_PAGES, INDEX_PAGE, IndexedAlbum, indexed};
 
@@ -61,56 +61,31 @@ pub const STATS_CACHE_TTL_MS: i64 = 60_000;
 /// base URL), account username, and normalized folder scope.
 type StatsCacheKey = (String, String, Option<Vec<String>>);
 
-struct CachedStats {
-    fetched_at_ms: i64,
-    stats: StatsView,
-}
-
 /// In-memory 60s cache of Navidrome library stats, keyed by server identity,
 /// username, and folder scope so settings changes or different folder
 /// preferences never return stale totals.
-#[derive(Default)]
 pub struct NavidromeStatsCache {
-    entries: Mutex<HashMap<StatsCacheKey, CachedStats>>,
+    cache: TtlCache<StatsCacheKey, StatsView>,
+}
+
+impl Default for NavidromeStatsCache {
+    fn default() -> Self {
+        Self {
+            cache: TtlCache::new(STATS_CACHE_TTL_MS),
+        }
+    }
 }
 
 impl NavidromeStatsCache {
     /// Cached stats for `key` while fresh at `now_ms`.
     pub fn get(&self, key: &StatsCacheKey, now_ms: i64) -> Option<StatsView> {
-        self.lock()
-            .get(key)
-            .filter(|cached| now_ms - cached.fetched_at_ms < STATS_CACHE_TTL_MS)
-            .map(|cached| cached.stats.clone())
+        self.cache.get(key, now_ms)
     }
 
     /// Store freshly computed stats, dropping stale entries.
     pub fn put(&self, key: StatsCacheKey, now_ms: i64, stats: StatsView) {
-        let mut entries = self.lock();
-        entries.retain(|_, cached| now_ms - cached.fetched_at_ms < STATS_CACHE_TTL_MS);
-        entries.insert(
-            key,
-            CachedStats {
-                fetched_at_ms: now_ms,
-                stats,
-            },
-        );
+        self.cache.put(key, now_ms, stats);
     }
-
-    fn lock(&self) -> MutexGuard<'_, HashMap<StatsCacheKey, CachedStats>> {
-        self.entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-}
-
-/// Query pairs, owned.
-type Params = Vec<(String, String)>;
-
-fn params(pairs: &[(&str, &str)]) -> Params {
-    pairs
-        .iter()
-        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
-        .collect()
 }
 
 /// Navidrome browse client. Built per request from the caller's resolved

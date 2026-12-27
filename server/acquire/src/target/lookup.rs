@@ -18,7 +18,7 @@ use droppedneedle_providers::{
 };
 
 /// Various Artists: a compilation credit that no Soulseek path carries.
-pub const VARIOUS_ARTISTS_MBID: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
+pub use droppedneedle_kernel::text::VARIOUS_ARTISTS_MBID;
 
 /// One release carrying a recording, with the fields release choice ranks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

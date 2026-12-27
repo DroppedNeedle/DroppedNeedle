@@ -103,11 +103,6 @@ droppedneedle_kernel::sql! {
     }
 }
 
-/// `len` placeholders for an `IN (...)` list.
-fn marks(len: ListLen) -> String {
-    vec!["?"; len.get()].join(",")
-}
-
 /// `RADIO_TRACKS_BY_ARTISTS`: binds the artists twice, then the limit.
 pub(super) fn radio_tracks_by_artists(artists: ListLen, rule: MineRule) -> String {
     let rows = vec!["(?)"; artists.get()].join(",");
@@ -127,7 +122,7 @@ pub(super) fn radio_tracks_by_artists(artists: ListLen, rule: MineRule) -> Strin
 pub(super) fn radio_tracks_by_ids(ids: ListLen, rule: MineRule) -> String {
     rule.text(format!(
         "{RADIO_TRACK_COLUMNS}FROM ({RADIO_TRACK_SELECT}{rule}) WHERE id IN ({})",
-        marks(ids),
+        ids.marks(),
         rule = rule.on("a", "id")
     ))
 }

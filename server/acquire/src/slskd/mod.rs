@@ -36,3 +36,9 @@ pub use repository::{
     EnqueueFile, SearchResult, ServiceStatus, SlskdRepository, TaskHandle, TaskStatus,
     aggregate_status, extension_from_filename, match_transfers, state_flags,
 };
+
+/// NFC-normalised filename for comparing Soulseek transfer names against disk entries.
+pub(super) fn normalised_filename(value: &str) -> String {
+    use unicode_normalization::UnicodeNormalization as _;
+    value.nfc().collect()
+}

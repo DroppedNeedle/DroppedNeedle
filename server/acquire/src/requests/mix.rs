@@ -51,6 +51,7 @@ use droppedneedle_kernel::db::statement::ListLen;
 use droppedneedle_kernel::events::{
     EventHub, PersonalMixRefreshed, UserNotice, model::new_event_id,
 };
+use droppedneedle_kernel::text::VARIOUS_ARTISTS_MBID;
 use droppedneedle_media::playback::listening::{ListeningStore, PrefsPatch};
 use droppedneedle_media::playback::models::MixGrantState;
 use droppedneedle_providers::listenbrainz::playlists::{
@@ -95,8 +96,6 @@ const RECENTLY_HEARD_SECS: i64 = 60 * 86_400;
 /// Most recommended recordings dealt by one artist, as in the weekly
 /// playlists. The top-up adds none by an artist who has that many.
 const PER_ARTIST: usize = 2;
-/// MusicBrainz "Various Artists": never a useful similar artist.
-const VARIOUS_ARTISTS_MBID: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
 
 /// Why a build produced no mix. The wire form is the stable code the
 /// `personal_mix_refreshed` event carries.

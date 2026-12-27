@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use droppedneedle_kernel::text::is_placeholder_artist_mbid;
 use droppedneedle_providers::degradation::{DegradationContext, IntegrationStatus};
 use droppedneedle_providers::musicbrainz::{ArtistCreditName, MbRelease, Relation};
 
@@ -11,13 +12,10 @@ use super::models::{
     AlbumTrack, ExternalLink, PurchaseKind, PurchaseLink, ServiceStatus, SourceStatus,
 };
 
-/// Artists that never headline search or pages: Various Artists, `/v/`
-/// and `[unknown]`.
-pub const FILTERED_ARTIST_MBIDS: [&str; 3] = [
-    "89ad4ac3-39f7-470e-963a-56509c546377",
-    "41ece0f7-91f6-4c87-982c-3a39c5a02586",
-    "125ec42a-7229-4250-afc5-e057484327fe",
-];
+/// MusicBrainz `/v/` artist UUID, hidden from catalog search headlines alongside
+/// MusicBrainz's special-purpose placeholder artists. Kept out of
+/// `PLACEHOLDER_ARTIST_MBIDS` because `/v/` is a real group.
+const V_ARTIST_MBID: &str = "41ece0f7-91f6-4c87-982c-3a39c5a02586";
 
 /// Names filtered the same way.
 const FILTERED_ARTIST_NAMES: [&str; 3] = ["various artists", "[unknown]", "/v/"];
@@ -35,7 +33,8 @@ const DEFAULT_EXCLUDED_SECONDARY: [&str; 7] = [
 
 /// Whether an artist search hit is a placeholder artist.
 pub fn is_filtered_artist(mbid: &str, name: &str) -> bool {
-    FILTERED_ARTIST_MBIDS.contains(&mbid.trim().to_ascii_lowercase().as_str())
+    is_placeholder_artist_mbid(mbid)
+        || mbid.trim().eq_ignore_ascii_case(V_ARTIST_MBID)
         || FILTERED_ARTIST_NAMES.contains(&name.trim().to_lowercase().as_str())
 }
 

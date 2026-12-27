@@ -129,6 +129,6 @@ droppedneedle_kernel::sql! {
 pub(crate) fn track_quality_in(tracks: ListLen) -> String {
     format!(
         "SELECT id, file_format, bit_rate, bit_depth FROM local_tracks WHERE id IN ({})",
-        vec!["?"; tracks.get()].join(",")
+        tracks.marks()
     )
 }

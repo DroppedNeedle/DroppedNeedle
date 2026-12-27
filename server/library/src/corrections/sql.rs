@@ -1036,7 +1036,7 @@ droppedneedle_kernel::sql! {
 }
 
 pub(super) fn artist_links_of(ids: ListLen) -> String {
-    let marks = marks(ids);
+    let marks = ListLen::new(ids.get().max(1)).marks();
     format!(
         "SELECT local_artist_id, provider_artist_id FROM local_artist_external_identities \
          WHERE provider = 'musicbrainz' AND local_artist_id IN ({marks}) \
@@ -1045,7 +1045,7 @@ pub(super) fn artist_links_of(ids: ListLen) -> String {
 }
 
 pub(super) fn track_rows_in(ids: ListLen) -> String {
-    let marks = marks(ids);
+    let marks = ListLen::new(ids.get().max(1)).marks();
     format!(
         "SELECT id, local_album_id, row_revision FROM local_tracks WHERE id IN ({marks}) \
              ORDER BY relative_path, id"
@@ -1053,7 +1053,7 @@ pub(super) fn track_rows_in(ids: ListLen) -> String {
 }
 
 pub(super) fn lock_tracks_to_album(tracks: ListLen) -> String {
-    let marks = marks(tracks);
+    let marks = ListLen::new(tracks.get().max(1)).marks();
     format!(
         "UPDATE local_tracks SET local_album_id = ?1, membership_source = 'manual', \
              membership_locked = 1, row_revision = row_revision + 1 WHERE id IN ({marks})"
@@ -1064,7 +1064,7 @@ pub(super) fn release_tracks_to_automatic(tracks: ListLen) -> String {
     format!(
         "UPDATE local_tracks SET membership_locked = 0, membership_source = 'automatic', \
              row_revision = row_revision + 1 WHERE id IN ({})",
-        marks(tracks)
+        ListLen::new(tracks.get().max(1)).marks()
     )
 }
 
@@ -1072,16 +1072,12 @@ pub(super) fn tracks_held_by_hand(tracks: ListLen) -> String {
     format!(
         "SELECT COUNT(*) FROM local_tracks WHERE id IN ({}) \
              AND (membership_locked = 1 OR membership_source <> 'automatic')",
-        marks(tracks)
+        ListLen::new(tracks.get().max(1)).marks()
     )
 }
 
-fn marks(len: ListLen) -> String {
-    vec!["?"; len.get().max(1)].join(",")
-}
-
 pub(crate) fn references_of(kind: ReferenceKind, ids: ListLen) -> String {
-    let marks = marks(ids);
+    let marks = ListLen::new(ids.get().max(1)).marks();
     match kind {
         ReferenceKind::AlbumCredits => format!(
             "SELECT local_artist_id AS id, COUNT(*) AS count FROM local_album_artists \

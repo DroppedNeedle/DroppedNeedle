@@ -15,7 +15,7 @@ use super::store::QueueDb;
 use crate::discover::listening::{ArtistRow, Ask, ListeningData, ScoredArtist};
 
 /// The "Various Artists" placeholder; never a real recommendation.
-pub const VARIOUS_ARTISTS_MBID: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
+pub use droppedneedle_kernel::text::VARIOUS_ARTISTS_MBID;
 /// How long one ListenBrainz similar-artist or album read may take.
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 

@@ -244,7 +244,7 @@ droppedneedle_kernel::sql! {
 }
 
 pub(super) fn merged_artist_rows(ids: ListLen) -> String {
-    let marks = crate::sql::marks(ids);
+    let marks = ids.marks();
     format!(
         "SELECT artist.id, artist.display_name, artist.sort_name, artist.row_revision, \
            identity.provider_artist_id, {DISAMBIGUATION} FROM local_artists artist \
@@ -255,7 +255,7 @@ pub(super) fn merged_artist_rows(ids: ListLen) -> String {
 }
 
 pub(super) fn group_credit_evidence(ids: ListLen) -> String {
-    let marks = crate::sql::marks(ids);
+    let marks = ids.marks();
     format!(
         "SELECT p.subject_kind, p.subject_id, \
                COALESCE(subject_album.title, subject_track.title, p.subject_id) AS subject_name, \
@@ -277,7 +277,7 @@ pub(super) fn group_credit_evidence(ids: ListLen) -> String {
 }
 
 pub(super) fn group_owned_albums(ids: ListLen) -> String {
-    let marks = crate::sql::marks(ids);
+    let marks = ids.marks();
     format!(
         "SELECT DISTINCT album.id, album.title, album.row_revision, \
                album_identity.release_mbid IS NOT NULL AS identity_ready, \
@@ -301,7 +301,7 @@ pub(super) fn group_owned_albums(ids: ListLen) -> String {
 }
 
 pub(super) fn group_owned_tracks(ids: ListLen) -> String {
-    let marks = crate::sql::marks(ids);
+    let marks = ids.marks();
     format!(
         "SELECT DISTINCT track.id, track.title, track.row_revision, \
                album_identity.release_mbid IS NOT NULL AS identity_ready, \
@@ -323,7 +323,7 @@ pub(super) fn group_owned_tracks(ids: ListLen) -> String {
 }
 
 pub(super) fn dismiss_group_candidates(ids: ListLen) -> String {
-    let marks = crate::sql::marks(ids);
+    let marks = ids.marks();
     format!(
         "UPDATE local_artist_merge_candidates SET state = ?, updated_at = ?, \
              row_revision = row_revision + 1 WHERE state = ? \

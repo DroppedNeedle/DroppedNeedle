@@ -203,22 +203,7 @@ pub enum Criticality {
 
 /// True for the `8-4-4-4-12` hex MBID shape. `unknown_*` sentinels are not
 /// this shape, so they are not valid.
-pub fn is_valid_mbid(value: &str) -> bool {
-    let trimmed = value.trim();
-    if trimmed.len() != 36 {
-        return false;
-    }
-    for (index, byte) in trimmed.bytes().enumerate() {
-        let is_dash_slot = matches!(index, 8 | 13 | 18 | 23);
-        if is_dash_slot != (byte == b'-') {
-            return false;
-        }
-        if !is_dash_slot && !byte.is_ascii_hexdigit() {
-            return false;
-        }
-    }
-    true
-}
+pub use droppedneedle_kernel::text::is_mbid as is_valid_mbid;
 
 /// Lowercase-and-trim identity key for MBIDs.
 pub fn normalize_mb_id(value: &str) -> String {

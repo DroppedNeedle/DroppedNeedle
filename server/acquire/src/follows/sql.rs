@@ -158,6 +158,6 @@ pub(crate) fn followed_among(artists: ListLen) -> String {
     format!(
         "SELECT artist_mbid_lower FROM acquire_followed_artists \
          WHERE user_id = ? AND artist_mbid_lower IN ({})",
-        vec!["?"; artists.get()].join(", ")
+        artists.marks()
     )
 }

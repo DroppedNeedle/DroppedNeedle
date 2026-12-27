@@ -495,6 +495,6 @@ droppedneedle_kernel::sql! {
 pub(super) fn users_by_ids(len: ListLen) -> String {
     format!(
         "SELECT {USER_COLUMNS} FROM auth_users WHERE id IN ({})",
-        vec!["?"; len.get()].join(", ")
+        len.marks()
     )
 }

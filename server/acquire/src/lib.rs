@@ -75,3 +75,11 @@ pub mod usenet;
 pub mod wiring;
 
 pub use wiring::AcquireSetup;
+
+/// Lowercase, accent-folded alphanumeric words shared across acquire matchers.
+pub(crate) fn folded_words(text: &str) -> Vec<String> {
+    text.split(|ch: char| !ch.is_alphanumeric())
+        .map(droppedneedle_library::matching::strings::fold)
+        .filter(|word| !word.is_empty())
+        .collect()
+}

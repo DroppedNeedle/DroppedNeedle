@@ -971,19 +971,14 @@ droppedneedle_kernel::sql! {
     pub(super) DELETE_IMPORT_DECISION_BY_ID = "DELETE FROM download_import_decisions WHERE id = ?1";
 }
 
-/// `?, ?, ...` for a list of `len` values.
-fn marks(len: ListLen) -> String {
-    vec!["?"; len.get()].join(", ")
-}
-
 /// Tasks in any of `statuses` statuses.
 pub(super) fn tasks_in(statuses: ListLen) -> String {
-    format!("{TASK_ROW} WHERE status IN ({})", marks(statuses))
+    format!("{TASK_ROW} WHERE status IN ({})", statuses.marks())
 }
 
 /// Tasks matching any id in `ids`.
 pub(super) fn tasks_by_ids(ids: ListLen) -> String {
-    format!("{TASK_ROW} WHERE id IN ({})", marks(ids))
+    format!("{TASK_ROW} WHERE id IN ({})", ids.marks())
 }
 
 /// Every attempt of the tasks in any of `statuses` statuses, oldest first
@@ -993,7 +988,7 @@ pub(super) fn attempts_of_tasks_in(statuses: ListLen) -> String {
     format!(
         "SELECT a.* FROM download_tasks t JOIN download_attempts a ON a.task_id = t.id \
          WHERE t.status IN ({}) ORDER BY a.task_id, a.candidate_index, a.created_at",
-        marks(statuses)
+        statuses.marks()
     )
 }
 
@@ -1010,7 +1005,7 @@ pub(super) fn attempt_facts(tasks: ListLen) -> String {
              ELSE 'not_tracked' \
            END \
          FROM download_attempts WHERE task_id IN ({}) GROUP BY task_id",
-        marks(tasks)
+        tasks.marks()
     )
 }
 
@@ -1023,7 +1018,7 @@ pub(super) fn doubted_guess_facts(tasks: ListLen) -> String {
          JOIN ({}) d ON d.group_mbid = lower(t.release_group_mbid) \
          WHERE t.id IN ({}) ORDER BY t.id, d.album_id",
         droppedneedle_library::doubted_guesses!("IS NOT NULL"),
-        marks(tasks)
+        tasks.marks()
     )
 }
 
@@ -1036,6 +1031,6 @@ pub(super) fn decision_facts(tasks: ListLen) -> String {
          WHERE d.task_id IN ({}) AND d.id = ( \
            SELECT n.id FROM download_import_decisions n WHERE n.task_id = d.task_id \
            ORDER BY n.decided_at DESC, n.id DESC LIMIT 1)",
-        marks(tasks)
+        tasks.marks()
     )
 }

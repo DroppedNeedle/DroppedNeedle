@@ -1973,16 +1973,14 @@ fn normalize_optional_mbid(
     value: Option<String>,
     field: &str,
 ) -> Result<Option<String>, RefreshCoverError> {
-    let Some(raw) = value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()) else {
+    let Some(raw) = value.as_deref().map(str::trim).filter(|v| !v.is_empty()) else {
         return Ok(None);
     };
-    let lower = raw.to_ascii_lowercase();
-    if !is_valid_mbid(&lower) {
-        return Err(RefreshCoverError::InvalidInput(format!(
-            "{field} must be a valid MusicBrainz UUID."
-        )));
-    }
-    Ok(Some(lower))
+    droppedneedle_kernel::text::normalize_mbid(raw)
+        .map(Some)
+        .ok_or_else(|| {
+            RefreshCoverError::InvalidInput(format!("{field} must be a valid MusicBrainz UUID."))
+        })
 }
 
 /// The archive file a validated size (`250`, `375`, `500`, `1200`, or

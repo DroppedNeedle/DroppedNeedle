@@ -19,9 +19,9 @@ use std::collections::HashMap;
 
 use droppedneedle_catalog::collections::store::playlists::NewEntry;
 use droppedneedle_catalog::metadata::clean_recording;
+use droppedneedle_kernel::text::normalize_mbid;
 use droppedneedle_providers::listenbrainz::ListenBrainzCredentials;
 use droppedneedle_providers::listenbrainz::playlists::RecommendationTrack;
-use droppedneedle_providers::musicbrainz::is_valid_mbid;
 use droppedneedle_providers::{ProviderError, RequestPriority};
 
 use super::{PersonalMixBuilder, store_fault};
@@ -99,7 +99,7 @@ impl PersonalMixBuilder {
         user_id: &str,
         playlist_id: &str,
     ) -> Result<String, RequestsError> {
-        let Some(playlist_id) = clean_mbid(playlist_id) else {
+        let Some(playlist_id) = normalize_mbid(playlist_id) else {
             return Err(invalid("That isn't a ListenBrainz playlist id"));
         };
         let source_ref = source_ref(&playlist_id);
@@ -166,12 +166,6 @@ fn source_ref(playlist_id: &str) -> String {
     format!("{SOURCE_REF_PREFIX}{}", playlist_id.to_ascii_lowercase())
 }
 
-/// Validate and normalize one MBID to lowercase; `None` when malformed.
-fn clean_mbid(value: &str) -> Option<String> {
-    let trimmed = value.trim();
-    is_valid_mbid(trimmed).then(|| trimmed.to_ascii_lowercase())
-}
-
 /// `title` trimmed and cut to the playlists' limit at a character, or the
 /// name an untitled playlist gets.
 fn name(title: &str) -> &str {
@@ -193,8 +187,11 @@ fn entry(track: &RecommendationTrack, groups: &HashMap<String, String>) -> NewEn
     let group = recording_mbid
         .as_deref()
         .and_then(|recording| groups.get(recording))
-        .and_then(|mbid| clean_mbid(mbid));
-    let artist_id = track.artist_mbids.first().and_then(|mbid| clean_mbid(mbid));
+        .and_then(|mbid| normalize_mbid(mbid));
+    let artist_id = track
+        .artist_mbids
+        .first()
+        .and_then(|mbid| normalize_mbid(mbid));
     NewEntry {
         track_name: track.title.clone(),
         artist_name: track.creator.clone(),

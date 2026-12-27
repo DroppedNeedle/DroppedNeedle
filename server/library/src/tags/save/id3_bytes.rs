@@ -176,14 +176,14 @@ fn is_text_id(id: &str) -> bool {
 }
 
 /// Where the ID3v2 tag at the start of `data` ends, its footer included
-/// (lofty honours the footer flag on v2.3 and v2.4 alike); 0 when no tag
-/// is there.
+/// (lofty honours the footer flag on v2.3 and v2.4 alike; ID3v2.2 has no
+/// footer and uses bit 4 of flags for other purposes); 0 when no tag is there.
 pub(super) fn id3v2_end(data: &[u8]) -> Result<usize, Refusal> {
     if data.len() < 10 || &data[..3] != b"ID3" {
         return Ok(0);
     }
     let end = frames_end(data)?;
-    if data[5] & 0x10 == 0 {
+    if data[3] < 3 || data[5] & 0x10 == 0 {
         return Ok(end);
     }
     if data.len() < end + 10 || &data[end..end + 3] != b"3DI" {
@@ -733,5 +733,45 @@ fn decode_id3_part_after(encoding: u8, part: &[u8], swap: &mut bool) -> Result<S
             .collect()
         }
         _ => Err(format!("unknown text encoding {encoding}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::id3v2_end;
+
+    #[test]
+    fn id3v22_with_footer_flag_bit_does_not_expect_3di_footer() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"ID3\x02\x00\x10\x00\x00\x00\x04");
+        bytes.extend_from_slice(&[0u8; 4]);
+        bytes.extend_from_slice(b"\xFF\xFB\x90\x00AUDIO");
+        assert_eq!(
+            id3v2_end(&bytes).expect("ID3v2.2 ignores bit 4 footer flag"),
+            14
+        );
+    }
+
+    #[test]
+    fn id3v23_and_v24_with_footer_flag_require_valid_3di_footer() {
+        for major in [3u8, 4u8] {
+            let mut with_footer = Vec::new();
+            with_footer.extend_from_slice(&[b'I', b'D', b'3', major, 0, 0x10, 0, 0, 0, 0]);
+            with_footer.extend_from_slice(&[b'3', b'D', b'I', major, 0, 0x10, 0, 0, 0, 0]);
+            with_footer.extend_from_slice(b"\xFF\xFB\x90\x00AUDIO");
+            assert_eq!(
+                id3v2_end(&with_footer).expect("valid 3DI footer"),
+                20,
+                "ID3v2.{major} with valid 3DI footer"
+            );
+
+            let mut missing_footer = Vec::new();
+            missing_footer.extend_from_slice(&[b'I', b'D', b'3', major, 0, 0x10, 0, 0, 0, 0]);
+            missing_footer.extend_from_slice(b"\xFF\xFB\x90\x00AUDIO");
+            assert!(
+                id3v2_end(&missing_footer).is_err(),
+                "ID3v2.{major} with 0x10 flag and no 3DI footer must fail"
+            );
+        }
     }
 }

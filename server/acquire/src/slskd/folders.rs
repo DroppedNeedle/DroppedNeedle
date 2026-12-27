@@ -862,11 +862,7 @@ fn raw_folded_words(text: &str) -> Vec<String> {
         .chars()
         .filter(|ch| !matches!(ch, '\'' | '\u{2019}'))
         .collect();
-    cleaned
-        .split(|ch: char| !ch.is_alphanumeric())
-        .map(fold)
-        .filter(|word| !word.is_empty())
-        .collect()
+    crate::folded_words(&cleaned)
 }
 
 fn folder_title_words(text: &str) -> Vec<String> {

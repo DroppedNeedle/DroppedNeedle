@@ -35,6 +35,7 @@ use super::models::{
     InfoView, LyricLine, LyricsView, PlaylistDetail, PlaylistSummary, SearchResults, SessionView,
     SessionsView, SourceName, StatsView, TrackView, audio_format,
 };
+use super::shared::{Params, params};
 use super::transport::{RemoteHttp, request_id};
 use super::warmup::{INDEX_MAX_PAGES, IndexedAlbum, indexed};
 
@@ -91,16 +92,6 @@ pub enum MixSeed {
     Artist(String),
     /// A genre name (`/MusicGenres/{genre}/InstantMix`).
     Genre(String),
-}
-
-/// Query pairs, owned.
-type Params = Vec<(String, String)>;
-
-fn params(pairs: &[(&str, &str)]) -> Params {
-    pairs
-        .iter()
-        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
-        .collect()
 }
 
 impl JellyfinAdapter {

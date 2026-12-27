@@ -17,6 +17,9 @@ use crate::local::sql::{
 use crate::local::view::sql::MineRule;
 
 droppedneedle_kernel::sql! {
+    /// Folded placeholder artist names excluded from Top Artists shelves.
+    fragment NON_PLACEHOLDER_ARTIST_NAMES =
+        "NOT IN ('various artists', 'various', 'va', 'unknown artist', 'unknown artists')";
     /// A library album on a shelf.
     fragment SHELF_SELECT = "SELECT a.id AS id, MIN(ae.release_group_mbid) AS release_group_mbid, \
          a.title AS title, a.album_artist_name AS album_artist_name, \
@@ -195,11 +198,6 @@ droppedneedle_kernel::sql! {
     }
 }
 
-/// `len` placeholders for an `IN (...)` list.
-fn marks(len: ListLen) -> String {
-    vec!["?"; len.get()].join(",")
-}
-
 /// `RECENT_ALBUMS`: binds the limit. An own library walks its rows by when
 /// each joined it, as its Recently added list does.
 pub(in crate::discover) fn recent_albums(rule: MineRule) -> String {
@@ -289,8 +287,7 @@ pub(in crate::discover) fn top_artists(rule: MineRule) -> String {
              JOIN local_artists ar ON ar.id = s.local_artist_id \
              WHERE s.album_count_neg < 0 \
                AND ar.kind NOT IN ('various_artists', 'unknown') \
-               AND s.folded_name NOT IN ('various artists', 'various', 'va', \
-                 'unknown artist', 'unknown artists') \
+               AND s.folded_name {NON_PLACEHOLDER_ARTIST_NAMES} \
              ORDER BY s.album_count_neg, s.folded_name, s.local_artist_id LIMIT ?1"
         );
     }
@@ -323,8 +320,7 @@ pub(in crate::discover) fn top_artists(rule: MineRule) -> String {
                CROSS JOIN local_artists ar ON ar.id = s.local_artist_id \
                WHERE s.album_count_neg < 0 \
                  AND ar.kind NOT IN ('various_artists', 'unknown') \
-                 AND s.folded_name NOT IN ('various artists', 'various', 'va', \
-                   'unknown artist', 'unknown artists') \
+                 AND s.folded_name {NON_PLACEHOLDER_ARTIST_NAMES} \
                ORDER BY s.album_count_neg, s.folded_name, s.local_artist_id \
                LIMIT CASE WHEN (SELECT n FROM lim) > 1000000000 THEN (SELECT n FROM lim) \
                  ELSE (SELECT n FROM lim) + (SELECT COUNT(*) FROM removed_credits) END \
@@ -369,8 +365,7 @@ pub(in crate::discover) fn top_artists(rule: MineRule) -> String {
          CROSS JOIN local_artists ar ON ar.id = c.local_artist_id \
          WHERE ar.retired_into_artist_id IS NULL \
            AND ar.kind NOT IN ('various_artists', 'unknown') \
-           AND ar.folded_name NOT IN ('various artists', 'various', 'va', \
-             'unknown artist', 'unknown artists') \
+           AND ar.folded_name {NON_PLACEHOLDER_ARTIST_NAMES} \
          ORDER BY c.album_count DESC, ar.folded_name, ar.id LIMIT ?1",
         member_rows!("mine"),
         owned_album!("oa"),
@@ -407,7 +402,7 @@ pub(super) fn anniversary_albums(years: ListLen, rule: MineRule) -> String {
     rule.text(format!(
         "{ANNIVERSARY_ALBUMS_START}{}){} \
          GROUP BY a.id ORDER BY {ALBUM_RELEASE_YEAR} ASC, a.title COLLATE NOCASE, a.id LIMIT ?",
-        marks(years),
+        years.marks(),
         rule.on("a", "id")
     ))
 }
@@ -417,7 +412,7 @@ pub(super) fn genre_revisions(genres: ListLen) -> String {
     format!(
         "SELECT genre_folded, value FROM catalog_genre_artwork_revisions \
          WHERE genre_folded IN ({})",
-        marks(genres)
+        genres.marks()
     )
 }
 

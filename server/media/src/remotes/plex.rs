@@ -25,8 +25,8 @@
 //! Payloads decode into the typed shapes in [`super::plex_models`]; a row
 //! a view needs without its `ratingKey` is an upstream error.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::collections::HashSet;
+use std::sync::{Arc, RwLock};
 
 use droppedneedle_kernel::clock::{Clock, SystemClock};
 
@@ -41,6 +41,7 @@ use super::models::{
     SearchResults, SessionView, SessionsView, SourceName, StatsView, TrackView,
 };
 use super::plex_models::{Container, Envelope, Metadata};
+use super::shared::{TtlCache, params};
 use super::transport::{RemoteHttp, request_id};
 use super::warmup::{INDEX_MAX_PAGES, INDEX_PAGE, IndexedAlbum, indexed};
 use droppedneedle_auth::federated::FederatedError;
@@ -58,55 +59,30 @@ pub const SECTION_CACHE_TTL_MS: i64 = 60_000;
 /// a hash tag of the caller's token.
 type SectionCacheKey = (String, String);
 
-struct CachedSections {
-    fetched_at_ms: i64,
-    sections: Vec<String>,
-}
-
 /// In-memory 60s cache of discovered Plex music section ids, mirroring
 /// [`super::folders::FolderListCache`].
-#[derive(Default)]
 pub struct PlexSectionCache {
-    entries: Mutex<HashMap<SectionCacheKey, CachedSections>>,
+    cache: TtlCache<SectionCacheKey, Vec<String>>,
+}
+
+impl Default for PlexSectionCache {
+    fn default() -> Self {
+        Self {
+            cache: TtlCache::new(SECTION_CACHE_TTL_MS),
+        }
+    }
 }
 
 impl PlexSectionCache {
     /// Cached music section ids for `key` while fresh at `now_ms`.
     pub fn get(&self, key: &SectionCacheKey, now_ms: i64) -> Option<Vec<String>> {
-        self.lock()
-            .get(key)
-            .filter(|cached| now_ms - cached.fetched_at_ms < SECTION_CACHE_TTL_MS)
-            .map(|cached| cached.sections.clone())
+        self.cache.get(key, now_ms)
     }
 
     /// Store freshly discovered section ids, dropping stale entries.
     pub fn put(&self, key: SectionCacheKey, now_ms: i64, sections: Vec<String>) {
-        let mut entries = self.lock();
-        entries.retain(|_, cached| now_ms - cached.fetched_at_ms < SECTION_CACHE_TTL_MS);
-        entries.insert(
-            key,
-            CachedSections {
-                fetched_at_ms: now_ms,
-                sections,
-            },
-        );
+        self.cache.put(key, now_ms, sections);
     }
-
-    fn lock(&self) -> MutexGuard<'_, HashMap<SectionCacheKey, CachedSections>> {
-        self.entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-}
-
-/// Query pairs, owned.
-type Params = Vec<(String, String)>;
-
-fn params(pairs: &[(&str, &str)]) -> Params {
-    pairs
-        .iter()
-        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
-        .collect()
 }
 
 /// Plex browse client. Section ids pin the music libraries; when empty the

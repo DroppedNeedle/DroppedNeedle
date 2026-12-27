@@ -489,31 +489,11 @@ pub struct EditionMark {
     pub started_at: u64,
 }
 
-/// Validate one MBID to the UUID shape: 8-4-4-4-12 lowercase-insensitive hex
+/// Validate one MBID to the UUID shape: 8-4-4-4-12 case-insensitive hex
 /// with dashes.
 pub fn validate_mbid(value: &str) -> Result<String, RequestsError> {
     let trimmed = value.trim();
-    let bytes = trimmed.as_bytes();
-    let groups = [8, 4, 4, 4, 12];
-    let mut index = 0;
-    for (position, width) in groups.iter().enumerate() {
-        if position > 0 {
-            if bytes.get(index) != Some(&b'-') {
-                return Err(invalid_mbid());
-            }
-            index += 1;
-        }
-        for _ in 0..*width {
-            let Some(byte) = bytes.get(index) else {
-                return Err(invalid_mbid());
-            };
-            if !byte.is_ascii_hexdigit() {
-                return Err(invalid_mbid());
-            }
-            index += 1;
-        }
-    }
-    if index != bytes.len() {
+    if !droppedneedle_kernel::text::is_mbid(trimmed) {
         return Err(invalid_mbid());
     }
     Ok(trimmed.to_owned())

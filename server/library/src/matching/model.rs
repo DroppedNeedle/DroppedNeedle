@@ -501,7 +501,7 @@ impl Release {
 }
 
 /// MusicBrainz's "Various Artists" special artist.
-pub const VARIOUS_ARTISTS_MBID: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
+pub use droppedneedle_kernel::text::VARIOUS_ARTISTS_MBID;
 
 fn year_of(date: Option<&str>) -> Option<i32> {
     let year = date?.get(..4)?;

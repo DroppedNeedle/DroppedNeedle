@@ -1760,13 +1760,7 @@ fn remote_folders(remote_names: &[String], file: &str) -> Vec<String> {
 }
 
 /// Lowercase, folded words.
-pub(super) fn folded_words(text: &str) -> Vec<String> {
-    words(text)
-        .iter()
-        .map(|word| fold(word))
-        .filter(|word| !word.is_empty())
-        .collect()
-}
+pub(super) use crate::folded_words;
 
 /// The pieces of one folder or file name that can each be a name, as
 /// folded words: split at brackets and at " - " (and, separately, at every

@@ -57,7 +57,7 @@ use crate::identify::sql::{
 };
 use crate::identity::DecisionSource;
 use crate::identity::reads::release_input_hash;
-use crate::matching::model::{ArtistNames, CreditedArtist, Release, VARIOUS_ARTISTS_MBID};
+use crate::matching::model::{ArtistNames, CreditedArtist, Release};
 use crate::scan::naming::artist_name_key;
 use crate::scan::sqlite_store::artists::{SENTINEL_ARTIST_IDS, UNKEYED_NAMES};
 use droppedneedle_kernel::db::statement::Statement;
@@ -65,23 +65,6 @@ use droppedneedle_kernel::db::{DbError, fold_text, savepoint};
 
 /// How many albums, and how many linked rows, one sweep looks at.
 pub const SWEEP_BATCH: usize = 50;
-
-/// MusicBrainz's special-purpose artists, which stand for no one artist.
-/// Each was looked up on the MusicBrainz web service
-/// (`/ws/2/artist/<id>`) on 2026-10-16: Various Artists, `[unknown]`,
-/// `[anonymous]`, `[traditional]`, `[no artist]`, `[data]` and
-/// `[dialogue]`, all of type "Other" and described as special purpose
-/// artists. `41ece0f7-91f6-4c87-982c-3a39c5a02586`, which the catalog
-/// hides, answered as "/v/", a real group, so it is not listed here.
-pub(crate) const PLACEHOLDER_ARTISTS: [&str; 7] = [
-    VARIOUS_ARTISTS_MBID,
-    "125ec42a-7229-4250-afc5-e057484327fe",
-    "f731ccc4-e22a-43af-a747-64213329e088",
-    "9be7f096-97ec-4615-8957-8d40b5dcbc41",
-    "eec63d3c-3b81-4ad4-b1e4-7c147d4d2b61",
-    "33cf029c-63b0-41a0-9855-be2a3665fb3b",
-    "314e1c25-dde7-4e4d-b2f4-0a7b9f7c56dc",
-];
 
 /// Where proving an album's artists stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -316,10 +299,9 @@ fn names_agree(
         })
 }
 
-/// One of MusicBrainz's special-purpose artists (`PLACEHOLDER_ARTISTS`),
-/// given a lowercase id.
+/// One of MusicBrainz's special-purpose artists, given an id.
 pub fn placeholder(mbid: &str) -> bool {
-    PLACEHOLDER_ARTISTS.contains(&mbid)
+    droppedneedle_kernel::text::is_placeholder_artist_mbid(mbid)
 }
 
 /// One proven position, as stored.

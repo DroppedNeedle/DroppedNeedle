@@ -321,13 +321,8 @@ droppedneedle_kernel::sql! {
              WHERE id = ?1 AND status IN ('needs_review', 'processing')";
 }
 
-/// `?, ?, ...` for a list of `len` values.
-fn marks(len: ListLen) -> String {
-    vec!["?"; len.get()].join(", ")
-}
-
 /// Tasks among the list that wait on a file held in an open entry, their
 /// own or another task's for the same ask.
 pub(super) fn asks_holding(tasks: ListLen) -> String {
-    format!("{ASK_HELD} AND t.id IN ({})", marks(tasks))
+    format!("{ASK_HELD} AND t.id IN ({})", tasks.marks())
 }

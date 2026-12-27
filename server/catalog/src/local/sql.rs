@@ -1503,11 +1503,6 @@ droppedneedle_kernel::sql! {
     }
 }
 
-/// `?, ?, ...` for a list of `len` values.
-fn marks(len: ListLen) -> String {
-    vec!["?"; len.get()].join(", ")
-}
-
 /// One column of a list's order: its expression and whether it runs
 /// descending. Every order ends in the row's id, so it is total and a
 /// cursor names one place in it.
@@ -1605,7 +1600,7 @@ pub fn after(keys: &[OrderKey], after_cursor: bool) -> String {
         return format!(
             "{bound} AND ({}) {op} ({})",
             columns.join(", "),
-            vec!["?"; keys.len()].join(", ")
+            ListLen::new(keys.len()).marks()
         );
     }
     let (first, descending) = keys[0];
@@ -1797,7 +1792,7 @@ pub fn appearance_page(rule: ViewRule, after_cursor: bool) -> String {
 pub fn album_rows(ids: ListLen) -> String {
     format!(
         "SELECT {ALBUM_COLUMNS} {ALBUM_JOINS} WHERE a.id IN ({}) GROUP BY a.id",
-        marks(ids)
+        ids.marks()
     )
 }
 
@@ -2033,7 +2028,7 @@ pub fn album_tracks_in(ids: ListLen) -> String {
         "SELECT {TRACK_COLUMNS} {TRACK_JOINS} \
          WHERE t.local_album_id IN ({}) AND t.availability = 'indexed' \
          ORDER BY t.local_album_id, t.disc_number, t.track_number, t.id",
-        marks(ids)
+        ids.marks()
     )
 }
 
@@ -2068,7 +2063,7 @@ pub fn artist_art_in(ids: ListLen) -> String {
          AND w.source IN ('folder','embedded') \
          WHERE laa.local_artist_id = r.id AND a.retired_into_album_id IS NULL \
          AND a.has_indexed_track = 1))",
-        marks(ids)
+        ids.marks()
     )
 }
 
@@ -2077,7 +2072,7 @@ pub fn tracks_in(ids: ListLen) -> String {
     format!(
         "SELECT {TRACK_COLUMNS} {TRACK_JOINS} \
          WHERE {LIVE_TRACK} AND t.id IN ({})",
-        marks(ids)
+        ids.marks()
     )
 }
 
@@ -2587,7 +2582,7 @@ fn scope_min_tracks(
 pub fn artist_rows(ids: ListLen) -> String {
     format!(
         "SELECT {ARTIST_COLUMNS} {ARTIST_JOINS} WHERE r.id IN ({}) AND r.retired_into_artist_id IS NULL",
-        marks(ids)
+        ids.marks()
     )
 }
 
@@ -2597,7 +2592,7 @@ pub fn artist_rows(ids: ListLen) -> String {
 /// avoids `UNION` deduplication sorts across all rows; narrowed rules also
 /// read the trigger-kept `indexed_track_count` inline.
 pub fn artist_album_counts(ids: ListLen, rule: ViewWalkRule) -> String {
-    let ids = marks(ids);
+    let ids = ids.marks();
     if rule == ViewWalkRule::Everything {
         let tracks_sum = format!(
             "SUM((SELECT COUNT(*) FROM local_tracks t WHERE {}))",
@@ -2656,7 +2651,7 @@ pub fn artist_credit_counts(ids: ListLen, rule: ViewWalkRule) -> String {
          SUM(p.appearance * p.indexed_tracks) AS appearance_tracks \
          FROM library_artist_album_credits p \
          WHERE p.local_artist_id IN ({}) AND p.live = 1{p_where} GROUP BY 1",
-        marks(ids),
+        ids.marks(),
     )
 }
 
@@ -2666,7 +2661,7 @@ pub fn favorites_in(ids: ListLen) -> String {
     format!(
         "SELECT item_id FROM catalog_user_favorites \
          WHERE user_id = ? AND item_kind = ? AND item_id IN ({})",
-        marks(ids)
+        ids.marks()
     )
 }
 
@@ -2708,7 +2703,7 @@ pub fn owners_by_release(ids: ListLen) -> String {
          FROM local_album_external_identities e JOIN local_albums b ON b.id = e.local_album_id \
          WHERE e.release_mbid IS NOT NULL AND lower(e.release_mbid) IN ({}) AND {} AND {} \
          AND NOT {}",
-        marks(ids),
+        ids.marks(),
         musicbrainz!("e"),
         owned_album!("b"),
         named_group_guess!("e.local_album_id")
@@ -2720,7 +2715,7 @@ pub fn requested_in(ids: ListLen) -> String {
     format!(
         "SELECT musicbrainz_id_lower FROM request_history \
          WHERE {OPEN_REQUEST} AND musicbrainz_id_lower IN ({})",
-        marks(ids)
+        ids.marks()
     )
 }
 
@@ -2733,7 +2728,7 @@ pub fn owned_isrcs_in(ids: ListLen) -> String {
          FROM local_track_isrcs i \
          JOIN local_tracks t ON t.id = i.local_track_id \
          WHERE i.isrc IN ({}) AND +t.availability = 'indexed'",
-        marks(ids)
+        ids.marks()
     )
 }
 
@@ -2762,7 +2757,7 @@ pub fn requested_tracks_in(ids: ListLen) -> String {
     format!(
         "SELECT substr(musicbrainz_id_lower, 7) FROM request_history \
          WHERE request_kind = 'track' AND {OPEN_STATUS} AND musicbrainz_id_lower IN ({})",
-        marks(ids)
+        ids.marks()
     )
 }
 
@@ -2963,7 +2958,7 @@ pub fn player_tracks_in(ids: ListLen) -> String {
     format!(
         "SELECT {PLAYER_TRACK_COLUMNS} {PLAYER_TRACK_JOINS} \
          WHERE {LIVE_TRACK} AND t.id IN ({})",
-        marks(ids)
+        ids.marks()
     )
 }
 
@@ -2972,7 +2967,7 @@ pub fn player_tracks_in(ids: ListLen) -> String {
 /// read it (the match row's, else the tags') is one of them, on an album
 /// the lists show, by album, disc and track.
 pub fn player_tracks_of_recordings(ids: ListLen, keep: Keep) -> String {
-    let marks = marks(ids);
+    let marks = ids.marks();
     format!(
         "SELECT {PLAYER_TRACK_COLUMNS} {PLAYER_TRACK_JOINS} \
          WHERE {LIVE_TRACK} AND {}{} AND lower({}) IN ({marks}) \
@@ -3015,7 +3010,7 @@ fn track_values(ids: Option<ListLen>) -> String {
             format!("FROM {MARKS} WHERE m.user_id = ?"),
         ),
         Some(ids) => {
-            let ids = marks(ids);
+            let ids = ids.marks();
             (
                 format!("FROM {PLAYS} WHERE h.user_id = ? AND h.local_track_id IN ({ids})"),
                 format!("FROM {MARKS} WHERE m.user_id = ? AND m.local_track_id IN ({ids})"),
@@ -3332,7 +3327,7 @@ pub fn player_albums_in(ids: ListLen) -> String {
     format!(
         "SELECT {ALBUM_SUMMARY_COLUMNS}, a.year AS year, {ALBUM_EXTRAS} {ALBUM_JOINS} {ALBUM_EXTRA_JOINS} \
          WHERE a.id IN ({}) AND {} GROUP BY a.id",
-        marks(ids),
+        ids.marks(),
         owned_album!("a")
     )
 }
@@ -3344,7 +3339,7 @@ pub fn player_album_values(ids: ListLen) -> String {
     format!(
         "SELECT local_album_id AS id, plays, last_played_at / 1000 AS played_at, played \
          FROM library_user_album_plays WHERE user_id = ? AND local_album_id IN ({})",
-        marks(ids)
+        ids.marks()
     )
 }
 
@@ -3406,7 +3401,7 @@ pub fn player_history_albums(frequent: bool, keep: Keep) -> String {
 /// listener that names no track, and an upgraded history can hold very
 /// many.
 pub fn player_play_stats(kind: ItemKind, ids: ListLen) -> String {
-    let ids = marks(ids);
+    let ids = ids.marks();
     let plays = match kind {
         // The term on null lets the planner take the index of plays filed
         // under an artist, which holds only those.
@@ -3444,7 +3439,7 @@ pub fn player_existing(kind: ItemKind, ids: ListLen) -> String {
     };
     format!(
         "SELECT id FROM {table} WHERE {extra} AND id IN ({})",
-        marks(ids)
+        ids.marks()
     )
 }
 
@@ -3463,7 +3458,7 @@ pub fn player_album_ids(ids: ListLen) -> String {
          WHERE a.id IN ({})",
         musicbrainz!("ae"),
         not_yet_identified!("a"),
-        marks(ids)
+        ids.marks()
     )
 }
 
@@ -3479,7 +3474,7 @@ pub fn album_edition_tracks(ids: ListLen) -> String {
         album_track!("t", "a.id"),
         named_group_guess!("a.id"),
         musicbrainz!("ae"),
-        marks(ids)
+        ids.marks()
     )
 }
 
@@ -3496,7 +3491,7 @@ pub fn album_sample_tracks(ids: ListLen) -> String {
          ) \
          WHERE a.id IN ({})",
         album_track!("t2", "a.id"),
-        marks(ids)
+        ids.marks()
     )
 }
 
@@ -3509,7 +3504,7 @@ pub fn stored_release_documents(release_mbids: ListLen) -> String {
          WHERE provider = 'musicbrainz' AND entity_kind = 'release' \
          AND entity_id IN ({}) \
          ORDER BY fetched_at DESC, id DESC",
-        marks(release_mbids)
+        release_mbids.marks()
     )
 }
 
@@ -3523,7 +3518,7 @@ pub fn player_album_disc_totals(ids: ListLen) -> String {
          LEFT JOIN local_track_edition_tags h ON h.local_track_id = t.id \
          WHERE t.local_album_id IN ({}) AND t.availability = 'indexed' \
          GROUP BY t.local_album_id, t.disc_number",
-        marks(ids)
+        ids.marks()
     )
 }
 
@@ -3533,7 +3528,7 @@ pub fn player_artist_ids(ids: ListLen) -> String {
         "SELECT e.local_artist_id, e.provider_artist_id \
          FROM local_artist_external_identities e \
          WHERE e.local_artist_id IN ({}) AND {}",
-        marks(ids),
+        ids.marks(),
         musicbrainz!("e")
     )
 }
@@ -3544,7 +3539,7 @@ pub fn player_artist_ids(ids: ListLen) -> String {
 /// credits lead, so a chunk never walks the tracks.
 pub fn artist_tag_ids(ids: ListLen) -> String {
     let live_album = live_album!("a");
-    let ids = marks(ids);
+    let ids = ids.marks();
     format!(
         "SELECT ta.local_artist_id, ta.artist_mbid \
          FROM local_track_artists ta CROSS JOIN local_tracks t \
@@ -3584,7 +3579,7 @@ pub fn player_album_artist_page(natural: bool, rule: MineRule) -> String {
 /// album artist is counted once; the credits lead, so each track is
 /// reached by key.
 pub fn player_artist_durations(ids: ListLen) -> String {
-    let ids = marks(ids);
+    let ids = ids.marks();
     format!(
         "SELECT c.artist_id, COALESCE(SUM(t.duration_seconds), 0.0), COUNT(*) \
          FROM (SELECT ta.local_artist_id AS artist_id, ta.local_track_id AS track_id \
@@ -3620,6 +3615,6 @@ pub fn album_artist_credits(ids: ListLen) -> String {
          AND r.retired_into_artist_id IS NULL \
          ORDER BY laa.local_album_id, laa.position",
         musicbrainz!("e"),
-        marks(ids)
+        ids.marks()
     )
 }

@@ -404,15 +404,6 @@ pub fn apple_music_artist_id(raw: &str) -> Option<u64> {
     raw.parse::<u64>().ok().filter(|id| *id > 0)
 }
 
-/// True for a MusicBrainz id in its canonical form (lowercase hex, 8-4-4-4-12).
-fn is_mbid(value: &str) -> bool {
-    value.len() == 36
-        && value.bytes().enumerate().all(|(at, b)| match at {
-            8 | 13 | 18 | 23 => b == b'-',
-            _ => b.is_ascii_digit() || (b'a'..=b'f').contains(&b),
-        })
-}
-
 // ---------------------------------------------------------------------------
 // Client
 // ---------------------------------------------------------------------------
@@ -744,9 +735,9 @@ impl WikidataClient {
         mbid: &str,
         priority: RequestPriority,
     ) -> Result<Option<String>, ProviderError> {
-        if !is_mbid(mbid) {
+        let Some(mbid) = droppedneedle_kernel::text::normalize_mbid(mbid) else {
             return Ok(None);
-        }
+        };
         let search = format!("haswbstatement:{PROPERTY_MUSICBRAINZ_ARTIST}={mbid}");
         let Some(reply) = self
             .get(

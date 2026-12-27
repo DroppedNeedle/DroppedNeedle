@@ -71,20 +71,7 @@ pub fn artist_name_key(name: &str) -> String {
     if name.is_ascii() {
         return droppedneedle_kernel::db::fold::fold_ascii_collapse(name);
     }
-    use unicode_normalization::UnicodeNormalization as _;
-    let mut kept = String::with_capacity(name.len());
-    let mut after_latin = false;
-    for ch in name.nfd() {
-        if ('\u{300}'..='\u{36f}').contains(&ch) {
-            if !after_latin {
-                kept.push(ch);
-            }
-            continue;
-        }
-        after_latin = is_latin_letter(ch);
-        kept.push(ch);
-    }
-    let composed: String = kept.nfc().collect();
+    let composed = droppedneedle_kernel::text::strip_latin_combining_marks(name);
     caseless::default_case_fold_str(&composed)
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -92,24 +79,7 @@ pub fn artist_name_key(name: &str) -> String {
 }
 
 /// A letter of the Latin script, by its Unicode blocks.
-#[must_use]
-pub fn is_latin_letter(ch: char) -> bool {
-    ch.is_alphabetic()
-        && matches!(ch,
-            'A'..='Z'
-            | 'a'..='z'
-            | '\u{aa}'
-            | '\u{ba}'
-            | '\u{c0}'..='\u{24f}'
-            | '\u{250}'..='\u{2af}'
-            | '\u{1d00}'..='\u{1dbf}'
-            | '\u{1e00}'..='\u{1eff}'
-            | '\u{2c60}'..='\u{2c7f}'
-            | '\u{a720}'..='\u{a7ff}'
-            | '\u{ab30}'..='\u{ab6f}'
-            | '\u{ff21}'..='\u{ff3a}'
-            | '\u{ff41}'..='\u{ff5a}')
-}
+pub use droppedneedle_kernel::text::is_latin_letter;
 
 /// The artist row for a credit with the lowercased MusicBrainz id `mbid`
 /// whose name row is proven to be another artist.

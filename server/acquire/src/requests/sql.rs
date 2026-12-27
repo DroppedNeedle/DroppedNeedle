@@ -883,18 +883,13 @@ droppedneedle_kernel::sql! {
                AND m.state IN ('added', 'asked'))";
 }
 
-/// `?, ?, ...` for a list of `len` values.
-fn marks(len: ListLen) -> String {
-    vec!["?"; len.get()].join(", ")
-}
-
 /// The listeners of `rows` request rows: `(key, user id, name)`.
 pub(crate) fn listeners_in(rows: ListLen) -> String {
     format!(
         "SELECT musicbrainz_id_lower, user_id, requested_by_name \
          FROM request_history_requesters WHERE musicbrainz_id_lower IN ({}) \
          ORDER BY requested_at, user_id",
-        marks(rows)
+        rows.marks()
     )
 }
 
@@ -903,7 +898,7 @@ pub(crate) fn request_states(keys: ListLen) -> String {
     format!(
         "SELECT musicbrainz_id_lower AS stored_key, status, download_task_id AS task_id \
          FROM request_history WHERE musicbrainz_id_lower IN ({})",
-        marks(keys)
+        keys.marks()
     )
 }
 

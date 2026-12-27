@@ -19,8 +19,7 @@ pub use numbered::NumberedCopyLookup;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use unicode_normalization::UnicodeNormalization;
-
+use super::normalised_filename;
 use crate::landing::DownloadsFolder;
 use crate::landing::confine::{self, FolderFault, Place};
 
@@ -855,10 +854,6 @@ impl Locator {
         }
         aliased.into_iter().next()
     }
-}
-
-fn normalised_filename(value: &str) -> String {
-    value.nfc().collect()
 }
 
 enum RemovalLookup {

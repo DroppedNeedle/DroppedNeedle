@@ -677,7 +677,7 @@ pub(super) fn albums_have_live_work(albums: ListLen, edits: bool) -> String {
 }
 
 pub(super) fn move_tracks_to_album(tracks: ListLen) -> String {
-    let marks = crate::sql::marks(tracks);
+    let marks = tracks.marks();
     format!(
         "UPDATE local_tracks SET local_album_id = ?, row_revision = row_revision + 1 \
              WHERE id IN ({marks})"
@@ -688,7 +688,7 @@ pub(super) fn move_tracks_to_album(tracks: ListLen) -> String {
 fn repair_scope_from(scope: RepairScope) -> String {
     let roots = match scope.roots.get() {
         0 => String::new(),
-        _ => format!("AND a.root_id IN ({})", crate::sql::marks(scope.roots)),
+        _ => format!("AND a.root_id IN ({})", scope.roots.marks()),
     };
     let indexed = "AND EXISTS (SELECT 1 FROM local_tracks t WHERE t.local_album_id = a.id \
                    AND t.availability = 'indexed')";
@@ -707,7 +707,7 @@ fn repair_scope_from(scope: RepairScope) -> String {
         RepairScopeKind::CatalogIdentityHygiene => {
             let albums = match scope.albums.get() {
                 0 => String::new(),
-                _ => format!("AND a.id IN ({})", crate::sql::marks(scope.albums)),
+                _ => format!("AND a.id IN ({})", scope.albums.marks()),
             };
             // Albums the run touched: new or changed files, files that
             // moved in, and albums files moved out of (the shells the run
@@ -757,10 +757,7 @@ pub(super) fn findings_page(by_code: bool, codes: ListLen, after_cursor: bool) -
                 AND i.provider = 'musicbrainz' WHERE f.job_id = ?";
     let mut filter = String::new();
     if by_code {
-        filter.push_str(&format!(
-            " AND f.finding_code IN ({})",
-            crate::sql::marks(codes)
-        ));
+        filter.push_str(&format!(" AND f.finding_code IN ({})", codes.marks()));
     }
     if after_cursor {
         filter.push_str(" AND (f.updated_at < ? OR (f.updated_at = ? AND f.id < ?))");

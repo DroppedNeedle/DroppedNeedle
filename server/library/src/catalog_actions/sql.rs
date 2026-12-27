@@ -67,7 +67,7 @@ droppedneedle_kernel::sql! {
 }
 
 pub(super) fn titles_of_tracks(tracks: ListLen) -> String {
-    let marks = crate::sql::marks(tracks);
+    let marks = tracks.marks();
     format!(
         "SELECT title FROM local_tracks WHERE id IN ({marks}) \
          ORDER BY disc_number, track_number, title LIMIT {MAX_TITLES}"

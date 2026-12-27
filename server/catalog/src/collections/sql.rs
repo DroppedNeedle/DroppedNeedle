@@ -1045,17 +1045,12 @@ droppedneedle_kernel::sql! {
     family MARK_PLAY = mark_play;
 }
 
-/// `?, ?, ...` placeholders for an IN-list.
-fn marks(len: ListLen) -> String {
-    vec!["?"; len.get()].join(", ")
-}
-
 /// `STARRED_AT`: the user, the kind, then the ids.
 pub(super) fn starred_at(ids: ListLen) -> String {
     format!(
         "SELECT item_id, created_at FROM catalog_user_favorites \
          WHERE user_id = ? AND item_kind = ? AND item_id IN ({})",
-        marks(ids)
+        ids.marks()
     )
 }
 
@@ -1064,7 +1059,7 @@ pub(super) fn ratings(ids: ListLen) -> String {
     format!(
         "SELECT item_id, MAX(CASE WHEN user_id = ? THEN rating END), AVG(rating) \
          FROM catalog_user_ratings WHERE item_kind = ? AND item_id IN ({}) GROUP BY item_id",
-        marks(ids)
+        ids.marks()
     )
 }
 

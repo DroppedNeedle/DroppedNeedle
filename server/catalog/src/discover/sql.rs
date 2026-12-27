@@ -1115,11 +1115,6 @@ droppedneedle_kernel::sql! {
            AND substr(source_ref, 1, 23) = 'discover-list:time-mix:'";
 }
 
-/// `len` placeholders for an `IN (...)` list.
-fn marks(len: ListLen) -> String {
-    vec!["?"; len.get()].join(",")
-}
-
 /// `NEW_RELEASE_ARTISTS`: binds the person and how many pool artists.
 pub(super) fn new_release_artists(rule: MineRule) -> String {
     let owned = match rule {
@@ -1154,19 +1149,19 @@ pub(super) fn mix_tracks_by_id(rule: MineRule) -> String {
 
 /// `LIBRARY_ARTIST_NAMES`.
 pub(super) fn library_artist_names(artists: ListLen) -> String {
-    format!("{LIBRARY_ARTIST_NAMES_START}{})", marks(artists))
+    format!("{LIBRARY_ARTIST_NAMES_START}{})", artists.marks())
 }
 
 /// `NAMED_ARTISTS`.
 pub(super) fn named_artists(names: ListLen) -> String {
-    format!("{NAMED_ARTISTS_START}{})", marks(names))
+    format!("{NAMED_ARTISTS_START}{})", names.marks())
 }
 
 /// `LIBRARY_ARTIST_GENRES`.
 pub(super) fn library_artist_genres(artists: ListLen) -> String {
     format!(
         "{LIBRARY_ARTIST_GENRES_START}{}{LIBRARY_ARTIST_GENRES_END}",
-        marks(artists)
+        artists.marks()
     )
 }
 
@@ -1177,7 +1172,7 @@ pub(super) fn learned_artist_genres(artists: ListLen) -> String {
          FROM catalog_artist_genres \
          WHERE artist_mbid IN ({}) \
          ORDER BY artist_mbid, learned_at DESC, genre_folded",
-        marks(artists)
+        artists.marks()
     )
 }
 
@@ -1186,6 +1181,6 @@ pub(super) fn resolutions(ids: ListLen) -> String {
     format!(
         "SELECT source_mbid_lower, release_group_mbid FROM catalog_mbid_resolutions \
          WHERE source_mbid_lower IN ({})",
-        marks(ids)
+        ids.marks()
     )
 }

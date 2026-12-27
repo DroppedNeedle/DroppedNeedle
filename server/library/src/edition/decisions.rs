@@ -3,6 +3,7 @@
 //! Each checks what the person was shown and runs the identity module's
 //! command in the caller's transaction.
 
+use droppedneedle_kernel::text::is_mbid;
 use rusqlite::{Transaction, params};
 
 use crate::edition::models::UndoOutcome;
@@ -24,10 +25,6 @@ pub struct SealGuard {
     pub identity_revision: i64,
     pub album_revision: i64,
     pub input_revision: String,
-}
-
-fn is_mbid(value: &str) -> bool {
-    uuid::Uuid::parse_str(value).is_ok()
 }
 
 /// The candidate's release group is a real MBID and its album title and
@@ -79,7 +76,7 @@ pub fn custom_edition(
         tx,
         album_id,
         &Custom {
-            release_group_mbid: &candidate.evidence.release_group_mbid,
+            release_group_mbid: candidate.evidence.release_group_mbid.trim(),
             candidate_key: &candidate.candidate_key,
             artist_mbid: candidate.artist_mbid.as_deref(),
             recordings: &recordings,

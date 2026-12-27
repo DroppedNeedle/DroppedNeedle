@@ -26,7 +26,7 @@ use super::models::{
     CatalogSource, ExternalLink, LifeSpan, OwnedRelease, OwnedReleases, PluginDetails,
     PurchaseLink, ReleaseItem, ReleaseType,
 };
-use super::{Answer, BIOGRAPHY, Catalog, is_mbid, mb_error, mb_search_error, record_mb_down};
+use super::{Answer, BIOGRAPHY, Catalog, mb_error, mb_search_error, record_mb_down};
 use crate::artwork::ArtistImageCandidate;
 use crate::artwork::cache::ImageCredit;
 use crate::artwork::warm::WarmTargets;
@@ -299,14 +299,8 @@ fn artist_targets(info: &ArtistInfo) -> WarmTargets {
 
 /// Validate and lowercase an MBID from a path.
 pub(super) fn checked_mbid(raw: &str, what: &str) -> Result<String, CatalogError> {
-    let mbid = raw.trim().to_ascii_lowercase();
-    if is_mbid(&mbid) {
-        Ok(mbid)
-    } else {
-        Err(CatalogError::Invalid(format!(
-            "Invalid or unknown {what} ID: {raw}"
-        )))
-    }
+    droppedneedle_kernel::text::normalize_mbid(raw)
+        .ok_or_else(|| CatalogError::Invalid(format!("Invalid or unknown {what} ID: {raw}")))
 }
 
 impl Catalog {

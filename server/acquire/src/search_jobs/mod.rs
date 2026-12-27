@@ -212,12 +212,6 @@ pub struct SearchJobs {
     running: Mutex<HashMap<String, tokio::task::AbortHandle>>,
 }
 
-fn normalise_mbid(value: Option<String>) -> Option<String> {
-    value
-        .map(|mbid| mbid.trim().to_ascii_lowercase())
-        .filter(|mbid| !mbid.is_empty())
-}
-
 impl SearchJobs {
     /// Searches over the download worker's live sources.
     pub fn new(
@@ -272,7 +266,10 @@ impl SearchJobs {
                 "Give the artist and the album title to search for.".to_owned(),
             ));
         }
-        let release_group_mbid = normalise_mbid(ask.release_group_mbid);
+        let release_group_mbid = ask
+            .release_group_mbid
+            .as_deref()
+            .and_then(droppedneedle_kernel::text::normalize_mbid);
         // The held door: an album the server holds whole joins the
         // searcher's library and nothing is searched, with or without a
         // source to search.
@@ -304,7 +301,10 @@ impl SearchJobs {
             album_title,
             year: ask.year,
             release_group_mbid,
-            release_mbid: normalise_mbid(ask.release_mbid),
+            release_mbid: ask
+                .release_mbid
+                .as_deref()
+                .and_then(droppedneedle_kernel::text::normalize_mbid),
         };
         self.store
             .insert(job.clone())

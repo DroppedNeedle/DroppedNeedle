@@ -106,6 +106,22 @@ impl ListLen {
     pub const fn get(self) -> usize {
         self.0
     }
+
+    /// `?, ?, ...` placeholders for an `IN (...)` list (empty when `self.0 == 0`).
+    #[must_use]
+    pub fn marks(self) -> String {
+        if self.0 == 0 {
+            return String::new();
+        }
+        let mut out = String::with_capacity(self.0 * 3 - 2);
+        for index in 0..self.0 {
+            if index > 0 {
+                out.push_str(", ");
+            }
+            out.push('?');
+        }
+        out
+    }
 }
 
 impl Choice for ListLen {
@@ -790,4 +806,16 @@ macro_rules! __sql_choice_fields {
     ($all:ident; [$($done:ident)*];) => {
         $all.push(Self { $($done),* });
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ListLen;
+
+    #[test]
+    fn list_len_marks_formats_zero_one_and_many() {
+        assert_eq!(ListLen::new(0).marks(), "");
+        assert_eq!(ListLen::new(1).marks(), "?");
+        assert_eq!(ListLen::new(3).marks(), "?, ?, ?");
+    }
 }

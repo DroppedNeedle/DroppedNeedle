@@ -400,14 +400,12 @@ fn record_mb_down(cause: &CatalogError) {
 }
 
 /// True for a MusicBrainz id shape (`8-4-4-4-12` hex).
-pub fn is_mbid(value: &str) -> bool {
-    droppedneedle_providers::musicbrainz::is_valid_mbid(value)
-}
+pub use droppedneedle_kernel::text::is_mbid;
 
 /// A recording id as it is kept and sent: lowercase, and `None` for anything
 /// that is not an MBID.
 pub fn clean_recording(value: &str) -> Option<String> {
-    is_mbid(value).then(|| value.trim().to_ascii_lowercase())
+    droppedneedle_kernel::text::normalize_mbid(value)
 }
 
 // Cache lifetimes are fixed in code, not settings: one policy per kind of

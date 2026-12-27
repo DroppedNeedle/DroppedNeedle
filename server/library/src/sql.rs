@@ -1,7 +1,5 @@
-//! The SQL of the crate root files, and the one list of placeholders the
-//! crate's family builders share.
+//! The SQL of the crate root files.
 
-use droppedneedle_kernel::db::statement::ListLen;
 use droppedneedle_kernel::db::time::Millis;
 
 droppedneedle_kernel::sql! {
@@ -334,9 +332,4 @@ droppedneedle_kernel::sql! {
                AND +ns.provider = ?2 AND +ns.entity_kind = ?3 \
                AND +ns.payload_sha256 = library_management_metadata_snapshots.payload_sha256 \
            )";
-}
-
-/// `?,?,?` for an `IN` list of `len` values.
-pub(crate) fn marks(len: ListLen) -> String {
-    vec!["?"; len.get()].join(",")
 }

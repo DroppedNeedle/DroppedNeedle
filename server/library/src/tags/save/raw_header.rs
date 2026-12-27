@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::Refusal;
-use super::id3_bytes::{Id3ByteReport, inspect_id3_bytes, mixed_v23_detail};
+use super::id3_bytes::{Id3ByteReport, id3v2_end, inspect_id3_bytes, mixed_v23_detail};
 #[cfg(test)]
 use super::vorbis::parse_vorbis_payload;
 use super::vorbis::{
@@ -123,7 +123,7 @@ pub fn core_audio_digest(format: AudioFormat, bytes: &[u8]) -> Result<String, Re
             hash.update(&bytes[audio_start..]);
         }
         AudioFormat::Mp3 => {
-            let v2_end = id3v2_end_any(bytes)?;
+            let v2_end = id3v2_end(bytes)?;
             let trailer_start = mp3_trailer_start(bytes, v2_end);
             hash.update(&bytes[v2_end..trailer_start]);
         }
@@ -502,30 +502,6 @@ pub(super) fn heal_flac(bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
 // 2. MP3
 // ---------------------------------------------------------------------------
 
-/// End offset of any leading ID3v2 tag (v2.2, v2.3, or v2.4, with or without
-/// unsync, extended header, or v2.4 footer).
-fn id3v2_end_any(data: &[u8]) -> Result<usize, Refusal> {
-    if data.len() < 10 || &data[..3] != b"ID3" {
-        return Ok(0);
-    }
-    let major = data[3];
-    let flags = data[5];
-    let size = data[6..10]
-        .iter()
-        .fold(0u32, |acc, byte| (acc << 7) | u32::from(byte & 0x7F)) as usize;
-    let end = 10usize.saturating_add(size);
-    if end > data.len() {
-        return Err(no_inventory("ID3v2 tag overruns the file"));
-    }
-    if major >= 3 && (flags & 0x10 != 0) {
-        if data.len() < end + 10 || &data[end..end + 3] != b"3DI" {
-            return Err(no_inventory("ID3v2 footer missing"));
-        }
-        return Ok(end + 10);
-    }
-    Ok(end)
-}
-
 /// Byte offset where trailing ID3v1 and/or APEv2 EOF tags begin (`bytes.len()`
 /// when none are present). Handles at most one ID3v1 and one APEv2 trailer in
 /// either order.
@@ -572,7 +548,7 @@ pub(crate) fn mp3_trailer_start(bytes: &[u8], audio_start: usize) -> usize {
 }
 
 fn capture_mp3(bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
-    let v2_end = id3v2_end_any(bytes)?;
+    let v2_end = id3v2_end(bytes)?;
     let trailer_start = mp3_trailer_start(bytes, v2_end);
     let prefix = &bytes[..v2_end];
     let suffix = &bytes[trailer_start..];
@@ -598,7 +574,7 @@ fn reconstruct_mp3<W: Write>(
     if !body.is_empty() {
         return Err(no_inventory("trailing bytes in MP3 raw header envelope"));
     }
-    let cur_v2_end = id3v2_end_any(current_bytes)?;
+    let cur_v2_end = id3v2_end(current_bytes)?;
     let cur_trailer_start = mp3_trailer_start(current_bytes, cur_v2_end);
     write_all(out, prefix)?;
     write_all(out, &current_bytes[cur_v2_end..cur_trailer_start])?;
@@ -612,7 +588,7 @@ pub(super) fn mp3_header_needs_rewrite(report: &Id3ByteReport) -> bool {
 }
 
 fn mp3_needs_healing(bytes: &[u8]) -> bool {
-    let Ok(v2_end) = id3v2_end_any(bytes) else {
+    let Ok(v2_end) = id3v2_end(bytes) else {
         return false;
     };
     if mp3_trailer_start(bytes, v2_end) < bytes.len() {
@@ -625,7 +601,7 @@ fn mp3_needs_healing(bytes: &[u8]) -> bool {
 }
 
 pub(super) fn heal_mp3(bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
-    let v2_end = id3v2_end_any(bytes)?;
+    let v2_end = id3v2_end(bytes)?;
     let trailer_start = mp3_trailer_start(bytes, v2_end);
     let needs_header_rewrite =
         inspect_id3_bytes(bytes).is_some_and(|report| mp3_header_needs_rewrite(&report));
@@ -1609,7 +1585,7 @@ mod tests {
         v23_with_footer.extend_from_slice(b"3DI\x03\x00\x10\x00\x00\x00\x00");
         v23_with_footer.extend_from_slice(b"\xFF\xFB\x90\x00AUDIO");
         assert_eq!(
-            id3v2_end_any(&v23_with_footer).expect("v23 footer"),
+            id3v2_end(&v23_with_footer).expect("v23 footer"),
             20,
             "ID3v2.3 with 0x10 flag skips 10-byte 3DI footer"
         );
@@ -1791,7 +1767,7 @@ mod tests {
             let full = cat(&[&lead, tail]);
             let hp = heal_mp3(&cat(&[&lead, &tail[..tail.len().min(win)]])).expect(label);
             let hf = heal_mp3(&full).expect(label);
-            let (pv2, fv2) = (id3v2_end_any(&hp).unwrap(), id3v2_end_any(&hf).unwrap());
+            let (pv2, fv2) = (id3v2_end(&hp).unwrap(), id3v2_end(&hf).unwrap());
             assert_eq!(hp[..pv2], hf[..fv2], "{label}: leading tag mismatch");
             assert_eq!(&hf[fv2..], &full[t1.len()..], "{label}: tail altered");
         }
@@ -2078,5 +2054,54 @@ mod tests {
         let mut bad_tail = opus.clone();
         bad_tail.extend_from_slice(b"OggS\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x00\x01\x0a123");
         assert!(!needs_structural_healing(AudioFormat::Opus, &bad_tail));
+    }
+
+    #[test]
+    fn m4a_core_audio_digest_refuses_truncated_trailing_and_fragmented_boxes() {
+        let make_box = |kind: &[u8; 4], payload: &[u8]| -> Vec<u8> {
+            let mut out = Vec::with_capacity(8 + payload.len());
+            out.extend_from_slice(&((8 + payload.len()) as u32).to_be_bytes());
+            out.extend_from_slice(kind);
+            out.extend_from_slice(payload);
+            out
+        };
+
+        // 1. 1..=7-byte truncated header must fail closed.
+        assert!(
+            matches!(
+                core_audio_digest(AudioFormat::M4a, b"junk"),
+                Err(Refusal::NoByteInventory { .. })
+            ),
+            "truncated 4-byte MP4 must be refused"
+        );
+
+        // 2. Valid boxes followed by 1..=7 trailing unboxed bytes must fail closed.
+        let mut valid = Vec::new();
+        valid.extend_from_slice(&make_box(b"ftyp", b"M4A \x00\x00\x00\x00"));
+        valid.extend_from_slice(&make_box(b"mdat", b"audio-bytes"));
+        assert!(core_audio_digest(AudioFormat::M4a, &valid).is_ok());
+
+        let mut with_tail = valid.clone();
+        with_tail.extend_from_slice(b"tail");
+        assert!(
+            matches!(
+                core_audio_digest(AudioFormat::M4a, &with_tail),
+                Err(Refusal::NoByteInventory { .. })
+            ),
+            "trailing unboxed bytes after MP4 boxes must be refused"
+        );
+
+        // 3. Top-level fragmented MP4 `moof` box must fail closed.
+        let mut fragmented = Vec::new();
+        fragmented.extend_from_slice(&make_box(b"ftyp", b"M4A \x00\x00\x00\x00"));
+        fragmented.extend_from_slice(&make_box(b"moof", b"frag"));
+        fragmented.extend_from_slice(&make_box(b"mdat", b"audio-bytes"));
+        assert!(
+            matches!(
+                core_audio_digest(AudioFormat::M4a, &fragmented),
+                Err(Refusal::NoByteInventory { .. })
+            ),
+            "fragmented MP4 with top-level moof box must be refused"
+        );
     }
 }

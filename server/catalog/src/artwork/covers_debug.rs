@@ -83,7 +83,8 @@ async fn debug_artist_cover(
     State(state): State<CoversState>,
     Path(artist_id): Path<String>,
 ) -> Json<ArtistCoverDebug> {
-    let validated_mbid = parse_mbid(&artist_id);
+    let trimmed = artist_id.trim();
+    let validated_mbid = droppedneedle_kernel::text::is_mbid(trimmed).then(|| trimmed.to_owned());
     let is_valid_mbid = validated_mbid.is_some();
     let mut sizes = Vec::with_capacity(DEBUG_SIZES.len());
     for size in DEBUG_SIZES {
@@ -108,20 +109,6 @@ async fn debug_artist_cover(
         sizes,
         recommendation,
     })
-}
-
-/// MBID shape: 36 hex-or-dash characters after stripping.
-fn parse_mbid(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.len() == 36
-        && trimmed
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
-    {
-        Some(trimmed.to_owned())
-    } else {
-        None
-    }
 }
 
 /// The plain recommendation: the first check that fails names it.

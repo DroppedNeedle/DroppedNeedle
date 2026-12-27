@@ -13,7 +13,6 @@ use std::sync::{Arc, Mutex};
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_library::tags::format_for_extension;
 use tokio::sync::Semaphore;
-use unicode_normalization::UnicodeNormalization;
 
 use super::client::{SearchLimits, SlskdClient};
 pub use super::diagnosis::MountDiagnosis;
@@ -21,6 +20,7 @@ use super::http::SlskdHttp;
 use super::models::{
     SlskdEnqueueResponse, SlskdServerState, SlskdTransfer, SlskdUserSearchResponse,
 };
+use super::normalised_filename;
 use super::policy::DownloadPolicy;
 use super::query::{LadderStage, album_query_rungs, track_query_ladder};
 use crate::client_error::{ClientError, Service};
@@ -1141,11 +1141,6 @@ pub fn accepted_filenames(result: &SlskdEnqueueResponse, requested: &[String]) -
         .filter(|name| !failed.contains(*name))
         .cloned()
         .collect()
-}
-
-/// NFC form used for filename comparisons only.
-fn normalised_filename(value: &str) -> String {
-    value.nfc().collect()
 }
 
 /// Transfer path key with separators normalised, but not Unicode.

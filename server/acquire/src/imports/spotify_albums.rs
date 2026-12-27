@@ -196,9 +196,8 @@ pub struct SpotifyAlbum {
 impl SpotifyAlbum {
     /// The album with `isrc` added when it is a well-formed ISRC.
     pub fn add_isrc(&mut self, isrc: &str) {
-        let isrc = isrc.trim().to_ascii_uppercase();
-        if is_isrc(&isrc) {
-            self.isrcs.insert(isrc);
+        if let Some(cleaned) = clean_isrc(isrc) {
+            self.isrcs.insert(cleaned);
         }
     }
 }
@@ -1692,14 +1691,8 @@ fn title_forms(title: &str) -> Vec<String> {
     forms
 }
 
-/// `raw` uppercased when it is a well-formed ISRC.
-pub(crate) fn clean_isrc(raw: &str) -> Option<String> {
-    let isrc = raw.trim().to_ascii_uppercase();
-    is_isrc(&isrc).then_some(isrc)
-}
-
-/// `CC XXX YY NNNNN`: two letters, three letters or digits, then seven
-/// digits.
+/// `raw` cleaned and uppercased when it is a well-formed ISRC.
+pub(crate) use droppedneedle_kernel::text::clean_isrc;
 use droppedneedle_kernel::text::is_isrc;
 
 #[cfg(test)]
