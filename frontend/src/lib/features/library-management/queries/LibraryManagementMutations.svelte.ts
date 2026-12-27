@@ -74,6 +74,13 @@ export const createPreviewLibraryManagementSettingsImpactMutation = () =>
 			api.v3.POST(v3('/api/v3/settings/library-management/impact'), request)
 	}));
 
+export const createClassifyLibraryManagementDriftMutation = () =>
+	createAppMutation(() => ({
+		effects: () => [],
+		mutationFn: (request: LibraryManagementSettingsImpactRequest) =>
+			api.v3.POST(v3('/api/v3/settings/library-management/classify-drift'), request)
+	}));
+
 export const createValidateLibraryManagementSettingsMutation = () =>
 	createAppMutation(() => ({
 		effects: () => [],

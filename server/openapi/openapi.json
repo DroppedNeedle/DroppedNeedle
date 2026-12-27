@@ -45193,6 +45193,54 @@
         ]
       }
     },
+    "/api/v3/settings/library-management/classify-drift": {
+      "post": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Classify per-root automatic write-scope drift for an unsaved candidate\nwithout probing library folders on disk or saving anything.",
+        "operationId": "classify_library_management_drift",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LibraryManagementSettingsImpactRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Per-root drift classification",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryManagementDriftResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Candidate settings are invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/settings/library-management/impact": {
       "post": {
         "tags": [
@@ -57763,6 +57811,44 @@
           "anniversaries"
         ]
       },
+      "BuiltinPresetView": {
+        "type": "object",
+        "description": "One canonical built-in Library Management preset exposed to the UI.",
+        "required": [
+          "origin",
+          "label",
+          "summary",
+          "recommended",
+          "legacy",
+          "profile"
+        ],
+        "properties": {
+          "label": {
+            "type": "string",
+            "description": "Display label shown on preset cards and status badges."
+          },
+          "legacy": {
+            "type": "boolean",
+            "description": "Retained legacy preset origin (not shown in the active 4-card picker)."
+          },
+          "origin": {
+            "type": "string",
+            "description": "Stable preset origin key (e.g. `names_folders_and_missing_tags`)."
+          },
+          "profile": {
+            "$ref": "#/components/schemas/LibraryManagementProfile",
+            "description": "Canonical backend preset profile with exact defaults and fields."
+          },
+          "recommended": {
+            "type": "boolean",
+            "description": "Whether this preset is the recommended default for new installs."
+          },
+          "summary": {
+            "type": "string",
+            "description": "Concise one-line summary shown on the Rules preset selector cards."
+          }
+        }
+      },
       "BuiltinRequirement": {
         "type": "string",
         "description": "External or local service required for a built-in widget to populate.",
@@ -65141,6 +65227,15 @@
             "$ref": "#/components/schemas/MountReason"
           }
         }
+      },
+      "DriftKind": {
+        "type": "string",
+        "description": "How a settings change affects file-writing scope for an active root.",
+        "enum": [
+          "harmless",
+          "narrowing",
+          "widening"
+        ]
       },
       "DropImportItemResponse": {
         "type": "object",
@@ -72724,6 +72819,40 @@
           }
         }
       },
+      "LibraryManagementDriftResponse": {
+        "type": "object",
+        "description": "Authoritative per-root drift classification for an unsaved candidate.",
+        "required": [
+          "current_settings_revision",
+          "stale",
+          "widened_root_ids",
+          "roots"
+        ],
+        "properties": {
+          "current_settings_revision": {
+            "type": "string",
+            "description": "Current stored settings revision."
+          },
+          "roots": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RootDriftEntry"
+            },
+            "description": "Per-root drift breakdown in sorted root-id order."
+          },
+          "stale": {
+            "type": "boolean",
+            "description": "Whether the caller's expected revision is behind the stored one."
+          },
+          "widened_root_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Active automatic root ids whose write scope widens and needs Sample Check."
+          }
+        }
+      },
       "LibraryManagementPresetDiff": {
         "type": "object",
         "description": "Group-level preset drift: which top-level profile groups differ from\nthe tracked preset, plus the preset profile for rendering.",
@@ -73641,6 +73770,13 @@
                   "null"
                 ],
                 "description": "Direct organize job queued when `organize_existing` was requested\nduring activation confirmation."
+              },
+              "presets": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/BuiltinPresetView"
+                },
+                "description": "Canonical built-in presets (4 active + 2 legacy), in selector order."
               },
               "recycle_bin_warning": {
                 "oneOf": [
@@ -92638,6 +92774,24 @@
           "stale",
           "blocked"
         ]
+      },
+      "RootDriftEntry": {
+        "type": "object",
+        "description": "Per-root drift classification entry.",
+        "required": [
+          "root_id",
+          "drift"
+        ],
+        "properties": {
+          "drift": {
+            "$ref": "#/components/schemas/DriftKind",
+            "description": "Write-scope drift relative to saved settings."
+          },
+          "root_id": {
+            "type": "string",
+            "description": "Library root id."
+          }
+        }
       },
       "RotationIdea": {
         "type": "string",

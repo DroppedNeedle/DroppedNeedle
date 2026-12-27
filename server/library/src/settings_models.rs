@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::management::settings::ProfileImportWarning;
+use crate::management::settings::{DriftKind, ProfileImportWarning};
 use droppedneedle_kernel::runtime_config::Masked;
 use droppedneedle_kernel::runtime_config::secret_sections::{IdentificationPolicy, TypedLibrary};
 use droppedneedle_kernel::runtime_config::sections::{
@@ -66,6 +66,48 @@ pub struct LibraryManagementSettingsResponse {
     /// during activation confirmation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub organize_job_id: Option<String>,
+    /// Canonical built-in presets (4 active + 2 legacy), in selector order.
+    #[serde(default)]
+    pub presets: Vec<BuiltinPresetView>,
+}
+
+/// One canonical built-in Library Management preset exposed to the UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BuiltinPresetView {
+    /// Stable preset origin key (e.g. `names_folders_and_missing_tags`).
+    pub origin: String,
+    /// Display label shown on preset cards and status badges.
+    pub label: String,
+    /// Concise one-line summary shown on the Rules preset selector cards.
+    pub summary: String,
+    /// Whether this preset is the recommended default for new installs.
+    pub recommended: bool,
+    /// Retained legacy preset origin (not shown in the active 4-card picker).
+    pub legacy: bool,
+    /// Canonical backend preset profile with exact defaults and fields.
+    pub profile: LibraryManagementProfile,
+}
+
+/// Per-root drift classification entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RootDriftEntry {
+    /// Library root id.
+    pub root_id: String,
+    /// Write-scope drift relative to saved settings.
+    pub drift: DriftKind,
+}
+
+/// Authoritative per-root drift classification for an unsaved candidate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct LibraryManagementDriftResponse {
+    /// Current stored settings revision.
+    pub current_settings_revision: String,
+    /// Whether the caller's expected revision is behind the stored one.
+    pub stale: bool,
+    /// Active automatic root ids whose write scope widens and needs Sample Check.
+    pub widened_root_ids: Vec<String>,
+    /// Per-root drift breakdown in sorted root-id order.
+    pub roots: Vec<RootDriftEntry>,
 }
 
 /// Why the recycle bin path is not used.

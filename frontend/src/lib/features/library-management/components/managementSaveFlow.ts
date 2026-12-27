@@ -7,6 +7,7 @@
 import { ApiError } from '$lib/api/errors';
 import type { LibraryRootSettings } from '$lib/features/library-management/queries/LibraryOperationsTypes';
 import type {
+	LibraryManagementDriftResponse,
 	LibraryManagementSettings,
 	LibraryManagementSettingsImpactRequest
 } from '$lib/features/library-management/queries/types';
@@ -19,7 +20,6 @@ export interface ManagementSaveContext {
 		error: string;
 		saveMessage: string;
 		revision: string;
-		widenedRootIds: string[];
 		snapshot: () => LibraryManagementSettings | null;
 		saveEditionPreference?: () => Promise<boolean>;
 	};
@@ -36,6 +36,9 @@ export interface ManagementSaveContext {
 		preview_required: boolean;
 		affected_root_ids: string[];
 	}>;
+	classifyDrift: (
+		req: LibraryManagementSettingsImpactRequest
+	) => Promise<LibraryManagementDriftResponse>;
 	onNeedsSampleCheck: (proposed: LibraryManagementSettings, targetRoots: string[]) => void;
 	failureFallback?: string;
 }
@@ -87,19 +90,22 @@ export async function runManagementSettingsSave(ctx: ManagementSaveContext): Pro
 		return;
 	}
 
-	// Always validate and check backend impact so widening or stale active roots are never missed.
+	// Always validate, preview impact, and classify drift synchronously on Save
+	// so widening or stale active roots are never missed before the debounce settles.
 	let impactAffectedActive: string[];
 	let backendRequiresPreview: boolean;
+	let serverWidened: string[];
 	try {
-		await ctx.validate({
+		const request: LibraryManagementSettingsImpactRequest = {
 			settings: proposed,
 			expected_settings_revision: settings.revision
-		});
-		const impact = await ctx.previewImpact({
-			settings: proposed,
-			expected_settings_revision: settings.revision
-		});
-		if (impact.stale) {
+		};
+		await ctx.validate(request);
+		const [impact, drift] = await Promise.all([
+			ctx.previewImpact(request),
+			ctx.classifyDrift(request)
+		]);
+		if (impact.stale || drift.stale) {
 			settings.error = 'These settings changed elsewhere. Discard to load the latest.';
 			return;
 		}
@@ -110,14 +116,17 @@ export async function runManagementSettingsSave(ctx: ManagementSaveContext): Pro
 				assignment && writesAutomatically(assignment) && roots.some((root) => root.id === rootId)
 			);
 		});
+		serverWidened = drift.widened_root_ids.filter((rootId) =>
+			roots.some((root) => root.id === rootId)
+		);
 	} catch (error) {
 		settings.error = checkSaveFailure(error, ctx.failureFallback);
 		return;
 	}
 
-	// Case 2: Frontend or backend detected widening / unconfirmed automatic folders.
+	// Case 2: Server drift or impact check detected widening / unconfirmed automatic folders.
 	const sampleRoots = mergeRootIds(
-		settings.widenedRootIds,
+		serverWidened,
 		backendRequiresPreview ? impactAffectedActive : []
 	);
 	if (sampleRoots.length > 0) {

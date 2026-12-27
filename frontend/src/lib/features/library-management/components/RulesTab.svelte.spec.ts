@@ -16,11 +16,12 @@ import { apiError, fakeApi, type FakeRoutes } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import { hasUnsavedSettings } from '$lib/ui/settingsSection.svelte';
 import {
-	ALL_RELATIONSHIP_TYPES,
-	DEFAULT_LOCAL_ARTWORK_PATTERNS,
-	DEFAULT_RELATIONSHIP_TYPES,
-	DEFAULT_SIDECAR_PATTERNS
-} from './managementSettingsDraft.svelte';
+	TEST_ALL_RELATIONSHIP_TYPES,
+	TEST_DEFAULT_LOCAL_ARTWORK_PATTERNS,
+	TEST_DEFAULT_RELATIONSHIP_TYPES,
+	TEST_DEFAULT_SIDECAR_PATTERNS,
+	testPresetCatalog
+} from '$lib/test/libraryManagementTestFixtures';
 import RulesTab from './RulesTab.svelte';
 
 vi.mock('$app/navigation', () => ({
@@ -70,7 +71,7 @@ function makeProfile(
 			},
 			relationships: {
 				enabled: true,
-				types: isNamesOnly ? [...DEFAULT_RELATIONSHIP_TYPES] : [...ALL_RELATIONSHIP_TYPES]
+				types: isNamesOnly ? [...TEST_DEFAULT_RELATIONSHIP_TYPES] : [...TEST_ALL_RELATIONSHIP_TYPES]
 			},
 			tagging_script_ids: [],
 			preserve_fields: [],
@@ -95,7 +96,7 @@ function makeProfile(
 		artwork: {
 			embedded_enabled: !isNamesOnly,
 			external_enabled: !isNamesOnly,
-			local_file_patterns: [...DEFAULT_LOCAL_ARTWORK_PATTERNS],
+			local_file_patterns: [...TEST_DEFAULT_LOCAL_ARTWORK_PATTERNS],
 			embedded_maximum_size: 1200,
 			embedded_format: 'jpeg',
 			external_maximum_size: 0,
@@ -119,7 +120,7 @@ function makeProfile(
 				windows_legacy_path_limit: false
 			},
 			move_sidecars: true,
-			sidecar_patterns: [...DEFAULT_SIDECAR_PATTERNS]
+			sidecar_patterns: [...TEST_DEFAULT_SIDECAR_PATTERNS]
 		},
 		enrichment: {
 			lyrics: {
@@ -210,7 +211,11 @@ function makeSettingsResponse(defaultProfileId = 'prof-safe'): LibraryManagement
 		],
 		recycle_bin_warning: null,
 		settings_unreadable: false,
-		organize_job_id: null
+		organize_job_id: null,
+		presets: testPresetCatalog(safeDefault.metadata.fields, {
+			naming: 'script-1',
+			multiDisc: null
+		})
 	};
 }
 
@@ -327,7 +332,35 @@ function baseHandlers(
 				preset_profile: profile.preset_origin ? profile : null
 			};
 		},
-		'POST /api/v3/library/management/preview-sample': makeSampleReceipt()
+		'POST /api/v3/library/management/preview-sample': makeSampleReceipt(),
+		'POST /api/v3/settings/library-management/classify-drift': (req) => {
+			const body = req.body as { settings: LibraryManagementSettings };
+			const widened = body.settings.root_assignments
+				.filter((next) => {
+					const nextAuto =
+						next.enabled &&
+						(next.automatic_acquisitions ||
+							next.automatic_drop_imports ||
+							next.automatic_scan_discovered);
+					if (!nextAuto) return false;
+					const prev = settings.root_assignments.find((item) => item.root_id === next.root_id);
+					const prevAuto = Boolean(
+						prev &&
+						prev.enabled &&
+						(prev.automatic_acquisitions ||
+							prev.automatic_drop_imports ||
+							prev.automatic_scan_discovered)
+					);
+					return !prevAuto;
+				})
+				.map((item) => item.root_id);
+			return {
+				current_settings_revision: settings.settings_revision,
+				stale: false,
+				widened_root_ids: widened,
+				roots: widened.map((root_id) => ({ root_id, drift: 'widening' as const }))
+			};
+		}
 	};
 }
 

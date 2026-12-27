@@ -11546,6 +11546,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/settings/library-management/classify-drift": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Classify per-root automatic write-scope drift for an unsaved candidate
+         *     without probing library folders on disk or saving anything.
+         */
+        post: operations["classify_library_management_drift"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/settings/library-management/impact": {
         parameters: {
             query?: never;
@@ -16265,6 +16285,21 @@ export interface components {
          * @enum {string}
          */
         BuiltinHomeWidget: "your_music_card" | "import_card" | "now_playing_card" | "popular_albums" | "trending_artists" | "discover_preview_card" | "weekly_exploration" | "your_top_albums" | "recently_played" | "recently_added" | "new_from_your_artists" | "genre_list" | "favorite_artists" | "library_artists" | "library_albums" | "latest_releases" | "anniversaries";
+        /** @description One canonical built-in Library Management preset exposed to the UI. */
+        BuiltinPresetView: {
+            /** @description Display label shown on preset cards and status badges. */
+            label: string;
+            /** @description Retained legacy preset origin (not shown in the active 4-card picker). */
+            legacy: boolean;
+            /** @description Stable preset origin key (e.g. `names_folders_and_missing_tags`). */
+            origin: string;
+            /** @description Canonical backend preset profile with exact defaults and fields. */
+            profile: components["schemas"]["LibraryManagementProfile"];
+            /** @description Whether this preset is the recommended default for new installs. */
+            recommended: boolean;
+            /** @description Concise one-line summary shown on the Rules preset selector cards. */
+            summary: string;
+        };
         /**
          * @description External or local service required for a built-in widget to populate.
          * @enum {string}
@@ -19564,6 +19599,11 @@ export interface components {
             path: string;
             reason: components["schemas"]["MountReason"];
         };
+        /**
+         * @description How a settings change affects file-writing scope for an active root.
+         * @enum {string}
+         */
+        DriftKind: "harmless" | "narrowing" | "widening";
         /**
          * @description One album-shaped folder of an upload. Staged paths never leave the
          *     server.
@@ -22996,6 +23036,17 @@ export interface components {
             /** @description The caller's revision was already stale. */
             stale: boolean;
         };
+        /** @description Authoritative per-root drift classification for an unsaved candidate. */
+        LibraryManagementDriftResponse: {
+            /** @description Current stored settings revision. */
+            current_settings_revision: string;
+            /** @description Per-root drift breakdown in sorted root-id order. */
+            roots: components["schemas"]["RootDriftEntry"][];
+            /** @description Whether the caller's expected revision is behind the stored one. */
+            stale: boolean;
+            /** @description Active automatic root ids whose write scope widens and needs Sample Check. */
+            widened_root_ids: string[];
+        };
         /**
          * @description Group-level preset drift: which top-level profile groups differ from
          *     the tracked preset, plus the preset profile for rendering.
@@ -23556,6 +23607,8 @@ export interface components {
              *     during activation confirmation.
              */
             organize_job_id?: string | null;
+            /** @description Canonical built-in presets (4 active + 2 legacy), in selector order. */
+            presets?: components["schemas"]["BuiltinPresetView"][];
             /**
              * @description Why the recycle bin path is not used, when it is not: each library
              *     folder's `.recycle` takes its place, or files wait for a folder
@@ -31943,6 +31996,13 @@ export interface components {
          * @enum {string}
          */
         RootActivationState: "off" | "active" | "stale" | "blocked";
+        /** @description Per-root drift classification entry. */
+        RootDriftEntry: {
+            /** @description Write-scope drift relative to saved settings. */
+            drift: components["schemas"]["DriftKind"];
+            /** @description Library root id. */
+            root_id: string;
+        };
         /**
          * @description One rule a list on rotation is made from: the values of
          *     `catalog_rotation_lists.idea`.
@@ -68881,6 +68941,39 @@ export interface operations {
             };
             /** @description Settings or library folders changed, or the library is off */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    classify_library_management_drift: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LibraryManagementSettingsImpactRequest"];
+            };
+        };
+        responses: {
+            /** @description Per-root drift classification */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryManagementDriftResponse"];
+                };
+            };
+            /** @description Candidate settings are invalid */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };

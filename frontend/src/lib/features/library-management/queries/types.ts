@@ -46,6 +46,8 @@ export type LibraryManagementRootAssignment = Schemas['LibraryManagementRootAssi
 export type LibraryManagementSettings = Schemas['LibraryManagementSettings'];
 
 export type LibraryManagementSettingsResponse = Schemas['LibraryManagementSettingsResponse'];
+export type BuiltinPresetView = Schemas['BuiltinPresetView'];
+export type LibraryManagementDriftResponse = Schemas['LibraryManagementDriftResponse'];
 
 export type LibraryManagementSelection = Schemas['ManagementSelectionBody'];
 

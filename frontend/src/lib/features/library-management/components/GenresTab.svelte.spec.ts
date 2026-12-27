@@ -224,6 +224,12 @@ describe('GenresTab', () => {
 			'GET /api/v3/settings/library-management': () => makeSettingsResponse(true),
 			'GET /api/v3/settings/edition-preferences': editionPrefs,
 			'GET /api/v3/library/management/genres/catalog': () => baseCatalog,
+			'POST /api/v3/settings/library-management/classify-drift': {
+				current_settings_revision: 'settings-1',
+				stale: false,
+				widened_root_ids: ['root-music'],
+				roots: [{ root_id: 'root-music', drift: 'widening' }]
+			},
 			'POST /api/v3/library/management/genres/preview': () => ({
 				preview: {
 					output_genres: ['Rock'],
@@ -288,6 +294,12 @@ describe('GenresTab', () => {
 			'GET /api/v3/settings/library-management': () => makeSettingsResponse(false),
 			'GET /api/v3/settings/edition-preferences': editionPrefs,
 			'GET /api/v3/library/management/genres/catalog': () => baseCatalog,
+			'POST /api/v3/settings/library-management/classify-drift': {
+				current_settings_revision: 'settings-1',
+				stale: false,
+				widened_root_ids: ['root-music'],
+				roots: [{ root_id: 'root-music', drift: 'widening' }]
+			},
 			'POST /api/v3/library/management/genres/preview': () => ({
 				preview: {
 					output_genres: ['Rock'],

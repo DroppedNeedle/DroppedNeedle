@@ -10,6 +10,7 @@
 	import { readonlyMap, readonlySet } from '$lib/utils/collections';
 
 	import {
+		createClassifyLibraryManagementDriftMutation,
 		createPreviewLibraryManagementSettingsImpactMutation,
 		createValidateLibraryManagementSettingsMutation
 	} from '$lib/features/library-management/queries/LibraryManagementMutations.svelte';
@@ -70,6 +71,7 @@
 
 	const validateMutation = createValidateLibraryManagementSettingsMutation();
 	const impactMutation = createPreviewLibraryManagementSettingsImpactMutation();
+	const classifyDriftMutation = createClassifyLibraryManagementDriftMutation();
 
 	const CATALOG_PAGE_SIZE = 100;
 
@@ -512,7 +514,12 @@
 	}
 
 	const unreadable = $derived(settings.query.data?.settings_unreadable ?? false);
-	const saving = $derived(section.saving || validateMutation.isPending || impactMutation.isPending);
+	const saving = $derived(
+		section.saving ||
+			validateMutation.isPending ||
+			impactMutation.isPending ||
+			classifyDriftMutation.isPending
+	);
 
 	const saveBarStatus = $derived.by(() => {
 		if (settings.error) return { tone: 'error' as const, message: settings.error };
@@ -546,6 +553,7 @@
 			unreadable,
 			validate: (req) => validateMutation.mutateAsync(req),
 			previewImpact: (req) => impactMutation.mutateAsync(req),
+			classifyDrift: (req) => classifyDriftMutation.mutateAsync(req),
 			onNeedsSampleCheck: openSampleSheetFor,
 			failureFallback: 'Could not save genre rule changes. Try again.'
 		});

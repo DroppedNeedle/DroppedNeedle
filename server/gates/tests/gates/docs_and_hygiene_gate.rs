@@ -98,11 +98,7 @@ const RUST_MONOLITH_ALLOWLIST: &[&str] = &[
 
 /// Stage-1 path-only allowlist of existing frontend production files exceeding
 /// 1,200 lines. Kept sorted; any entry that drops to `<= 1,200` lines fails.
-const FRONTEND_MONOLITH_ALLOWLIST: &[&str] = &[
-    "frontend/src/lib/features/library-management/components/RulesCustomizeSheet.svelte",
-    "frontend/src/lib/features/library-management/components/RulesTab.svelte",
-    "frontend/src/lib/features/library-management/components/managementSettingsDraft.svelte.ts",
-];
+const FRONTEND_MONOLITH_ALLOWLIST: &[&str] = &[];
 
 /// `docsUrl(...)` slugs that live on the website (`DroppedNeedle-Landing`)
 /// rather than in this repository's `docs/` directory. Entries fail as stale

@@ -26,10 +26,11 @@ use droppedneedle_library::management::script_preview::{
 };
 use droppedneedle_library::management::settings::{ActivationHealth, ChangeImpact, PresetDiff};
 use droppedneedle_library::settings_models::{
-    LibraryManagementProfileExportResponse, LibraryManagementProfileImportPreviewResponse,
-    LibraryManagementProfileImportResponse, LibraryManagementProfileMutationResponse,
-    LibraryManagementSettingsResponse, LibraryPolicyApplyPreviewResponse,
-    LibraryPolicyImpactResponse, LibraryPolicyTreeResponse, LibrarySettingsResponse,
+    LibraryManagementDriftResponse, LibraryManagementProfileExportResponse,
+    LibraryManagementProfileImportPreviewResponse, LibraryManagementProfileImportResponse,
+    LibraryManagementProfileMutationResponse, LibraryManagementSettingsResponse,
+    LibraryPolicyApplyPreviewResponse, LibraryPolicyImpactResponse, LibraryPolicyTreeResponse,
+    LibrarySettingsResponse,
 };
 
 // --- library settings -------------------------------------------------------------
@@ -356,6 +357,32 @@ pub async fn preview_library_management_impact(
     settings
         .management(move |service| {
             service.preview_impact(body.settings, body.expected_settings_revision.as_deref())
+        })
+        .await
+        .map(Json)
+        .map_err(ApiError::from)
+}
+
+/// Classify per-root automatic write-scope drift for an unsaved candidate
+/// without probing library folders on disk or saving anything.
+#[utoipa::path(
+    post,
+    tag = "settings",
+    path = "/api/v3/settings/library-management/classify-drift",
+    request_body = LibraryManagementSettingsImpactRequest,
+    responses(
+        (status = 200, description = "Per-root drift classification", body = LibraryManagementDriftResponse),
+        (status = 400, description = "Candidate settings are invalid")
+    )
+)]
+pub async fn classify_library_management_drift(
+    State(settings): State<SettingsSetup>,
+    _caller: Admin,
+    ValidJson(body): ValidJson<LibraryManagementSettingsImpactRequest>,
+) -> JsonResult<LibraryManagementDriftResponse> {
+    settings
+        .management(move |service| {
+            service.classify_drift(body.settings, body.expected_settings_revision.as_deref())
         })
         .await
         .map(Json)

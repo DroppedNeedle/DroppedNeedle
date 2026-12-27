@@ -31,6 +31,7 @@ import type {
 	GenrePreviewResponse,
 	GenreStarterPacksResponse,
 	LibraryGenreCatalogResponse,
+	LibraryManagementDriftResponse,
 	LibraryManagementHistoryParams,
 	LibraryManagementOperationHistoryResponse,
 	LibraryManagementPlanAlbumPageResponse,
@@ -40,6 +41,7 @@ import type {
 	LibraryManagementPreviewDetailResponse,
 	LibraryManagementRecoveryDiagnosticsResponse,
 	LibraryManagementResultPageResponse,
+	LibraryManagementSettingsImpactRequest,
 	LibraryManagementTagEditorContext,
 	ManagementItemScope,
 	ManagementOverviewResponse,
@@ -486,6 +488,49 @@ export const getNamingRulesPreviewQuery = (request: Getter<NamingRulesPreviewReq
 			return current;
 		}
 	};
+};
+
+/**
+ * Authoritative per-root drift classification for an unsaved settings draft,
+ * debounced after the first flip and cancelled via `AbortSignal` on newer edits.
+ */
+export const getLibraryManagementDriftQuery = (
+	getUserId: Getter<string | null | undefined>,
+	getRequest: Getter<LibraryManagementSettingsImpactRequest | null>,
+	enabled: Getter<boolean> = () => true
+) => {
+	const settled = settledInput(getRequest, requestKey);
+	const MAX_SESSION_KEYS = 8;
+	let sessionKeys: string[] = [];
+	$effect(() => {
+		const key = settled.key;
+		if (key && enabled()) {
+			if (!sessionKeys.includes(key)) {
+				sessionKeys.push(key);
+				if (sessionKeys.length > MAX_SESSION_KEYS) sessionKeys.shift();
+			}
+		} else {
+			sessionKeys = [];
+		}
+	});
+	return createQuery<LibraryManagementDriftResponse>(() => ({
+		enabled: enabled() && settled.key !== '',
+		queryKey: LibraryManagementQueryKeyFactory.drift(getUserId(), settled.key),
+		queryFn: ({ signal }): Promise<LibraryManagementDriftResponse> => {
+			const body = settled.value;
+			if (!body) throw new Error('Missing drift classification request');
+			return api.v3.POST(v3('/api/v3/settings/library-management/classify-drift'), body, {
+				signal
+			});
+		},
+		retry: false,
+		staleTime: 30_000,
+		gcTime: 30_000,
+		placeholderData: (previous, previousQuery) =>
+			previousQuery && sessionKeys.includes(String(previousQuery.queryKey.at(-1)))
+				? previous
+				: undefined
+	}));
 };
 
 export const getLibraryManagementOverviewQuery = (

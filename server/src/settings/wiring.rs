@@ -361,6 +361,7 @@ pub fn routes() -> Routes<SettingsSetup> {
         ))
         .admin(routes!(h::get_library_management_activation_health))
         .admin(routes!(h::preview_library_management_impact))
+        .admin(routes!(h::classify_library_management_drift))
         .admin(routes!(h::validate_library_management))
         .admin(routes!(h::delete_library_management_profile))
         .admin(routes!(h::copy_library_management_profile))

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use super::revision::{naming_script_revision, profile_revision};
+use crate::settings_models::BuiltinPresetView;
 use droppedneedle_kernel::runtime_config::sections::{
     ArtworkManagementSettings, DEFAULT_NAMING_TEMPLATE, FieldMode, GenreManagementSettings,
     GenreMode, GenreSource, LibraryManagement, LibraryManagementProfile, ManagedField,
@@ -590,6 +591,60 @@ pub fn preset_profile_for_origin(origin: &str) -> Option<LibraryManagementProfil
         "complete_library_organizer" => Some(complete_library_organizer_profile()),
         _ => None,
     }
+}
+
+/// Canonical built-in preset catalog (4 active + 2 legacy), in selector order.
+pub fn builtin_preset_catalog() -> Vec<BuiltinPresetView> {
+    vec![
+        BuiltinPresetView {
+            origin: "names_and_folders".to_owned(),
+            label: "Names and folders".to_owned(),
+            summary: "Moves and renames. Tags untouched.".to_owned(),
+            recommended: false,
+            legacy: false,
+            profile: names_and_folders_profile(),
+        },
+        BuiltinPresetView {
+            origin: "names_folders_and_missing_tags".to_owned(),
+            label: "Names, folders and missing tags".to_owned(),
+            summary: "Fills gaps, keeps your tags.".to_owned(),
+            recommended: true,
+            legacy: false,
+            profile: names_folders_and_missing_tags_profile(),
+        },
+        BuiltinPresetView {
+            origin: "tag_files_only".to_owned(),
+            label: "Tag files only".to_owned(),
+            summary: "Tags and art in place.".to_owned(),
+            recommended: false,
+            legacy: false,
+            profile: tag_files_only_profile(),
+        },
+        BuiltinPresetView {
+            origin: "everything".to_owned(),
+            label: "Everything".to_owned(),
+            summary: "Tags, art, lyrics, loudness, folders.".to_owned(),
+            recommended: false,
+            legacy: false,
+            profile: everything_profile(),
+        },
+        BuiltinPresetView {
+            origin: "picard_style_organizer".to_owned(),
+            label: "Picard-style Organizer".to_owned(),
+            summary: "Canonical tags, artwork, and same-root organization.".to_owned(),
+            recommended: false,
+            legacy: true,
+            profile: picard_style_organizer_profile(),
+        },
+        BuiltinPresetView {
+            origin: "complete_library_organizer".to_owned(),
+            label: "Complete Library Organizer".to_owned(),
+            summary: "Full tags, genres, artwork, lyrics, ReplayGain, and folders.".to_owned(),
+            recommended: false,
+            legacy: true,
+            profile: complete_library_organizer_profile(),
+        },
+    ]
 }
 
 /// Unique preset name against the used set (`Name`, `Name 2`, ...).
