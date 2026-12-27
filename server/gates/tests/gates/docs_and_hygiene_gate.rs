@@ -80,7 +80,6 @@ const RUST_MONOLITH_ALLOWLIST: &[&str] = &[
     "library/src/management/planner.rs",
     "library/src/management/profile.rs",
     "library/src/management/script.rs",
-    "library/src/management/service.rs",
     "library/src/management/settings/normalize.rs",
     "library/src/management/settings/presets.rs",
     "library/src/management/sql.rs",
