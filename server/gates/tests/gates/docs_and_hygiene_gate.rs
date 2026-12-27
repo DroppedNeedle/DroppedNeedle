@@ -88,7 +88,6 @@ const RUST_MONOLITH_ALLOWLIST: &[&str] = &[
     "library/src/publish/paths.rs",
     "library/src/publish/planner.rs",
     "library/src/publish/publisher.rs",
-    "library/src/publish/session.rs",
     "library/src/publish/step.rs",
     "library/src/removal/mod.rs",
     "library/src/repairs/store.rs",

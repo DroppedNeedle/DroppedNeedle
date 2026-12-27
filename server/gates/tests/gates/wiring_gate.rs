@@ -297,12 +297,12 @@ const LATE_ALLOWED: &[(&str, &str, &str)] = &[
         "the same, for the bin's summary",
     ),
     (
-        "library/src/publish/session.rs",
+        "library/src/publish/session/cell.rs",
         "cell",
         "the open publisher, none until a publish opens the session",
     ),
     (
-        "library/src/publish/session.rs",
+        "library/src/publish/session/cell.rs",
         "session",
         "the open session's sandbox, none once it closes",
     ),
