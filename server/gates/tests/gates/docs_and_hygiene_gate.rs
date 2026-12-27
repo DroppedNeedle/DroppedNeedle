@@ -118,10 +118,8 @@ const FRONTEND_MONOLITH_ALLOWLIST: &[&str] = &[
     "frontend/src/lib/features/library-management/components/RulesCustomizeSheet.svelte",
     "frontend/src/lib/features/library-management/components/RulesTab.svelte",
     "frontend/src/lib/features/library-management/components/managementSettingsDraft.svelte.ts",
-    "frontend/src/lib/features/library/components/edition/EditionSheet.svelte",
     "frontend/src/lib/features/year/components/YearStory.svelte",
     "frontend/src/lib/queries/effects.ts",
-    "frontend/src/lib/ui/board/BoardEditor.svelte",
     "frontend/src/routes/discover/+page.svelte",
 ];
 
