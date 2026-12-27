@@ -1721,6 +1721,10 @@ async fn newznab_query_ladder() {
         "Mans Best Friend"
     );
     assert_eq!(
+        normalize_newznab_query("AC/DC Back in Black"),
+        "ACDC Back in Black"
+    );
+    assert_eq!(
         normalize_newznab_query("Mötley Crüe Girls, Girls, Girls"),
         "Mötley Crüe Girls Girls Girls",
         "punctuation normalization leaves umlauts intact"
@@ -3327,6 +3331,22 @@ async fn newznab_and_prowlarr_use_primary_artist_diacritics_and_stripped_album_f
         .map(|call| call.query.clone())
         .collect();
     assert_eq!(p_track_queries, vec!["Artist Song Name"]);
+
+    // A slash in the artist (#634) is dropped on the retry, as scene names do.
+    let before = prowlarr_log.calls().len();
+    let hits = prowlarr
+        .search_album("AC/DC", "Back in Black", TIMEOUT)
+        .await
+        .hits;
+    assert!(hits.is_empty());
+    let p_slash_queries: Vec<String> = prowlarr_log.calls()[before..]
+        .iter()
+        .map(|call| call.query.clone())
+        .collect();
+    assert_eq!(
+        p_slash_queries,
+        vec!["AC/DC Back in Black", "ACDC Back in Black"]
+    );
 }
 
 /// SABnzbd and NZBGet exact local storage handle category-subfolder mounts via
