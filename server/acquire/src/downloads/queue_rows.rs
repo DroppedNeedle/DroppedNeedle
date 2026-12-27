@@ -973,9 +973,18 @@ impl DownloadStore<'_> {
         // owner-less import-folder ones) for an admin, or the viewer's own.
         let held_count = HeldRows::new(self.conn).count_open(owner, viewer.admin)?;
         let mut stmt = self.conn.prepare_cached(sql::LANDED_ALBUMS.text())?;
-        let landed = stmt
-            .query_map(params![owner], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut rows = stmt.query(params![owner])?;
+        let mut seen = std::collections::HashSet::with_capacity(20);
+        let mut landed = Vec::with_capacity(20);
+        while let Some(row) = rows.next()? {
+            let mbid: String = row.get(0)?;
+            if seen.insert(mbid.clone()) {
+                landed.push(mbid);
+                if landed.len() == 20 {
+                    break;
+                }
+            }
+        }
         Ok(ActivitySummary {
             revision: revision.unwrap_or(0),
             active_count,

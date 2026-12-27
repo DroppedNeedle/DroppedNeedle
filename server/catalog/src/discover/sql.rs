@@ -1127,7 +1127,7 @@ pub(super) fn new_release_artists(rule: MineRule) -> String {
 /// `MIX_ARTIST_TRACKS`: binds the JSON list of artists.
 pub(super) fn mix_artist_tracks(rule: MineRule) -> String {
     rule.text(format!(
-        "WITH wanted(mbid) AS MATERIALIZED (SELECT value FROM json_each(?1)), \
+        "WITH wanted(mbid) AS MATERIALIZED (SELECT DISTINCT lower(value) FROM json_each(?1)), \
          candidates(id) AS ({ARTIST_MBID_CANDIDATES}) \
          SELECT * FROM ({MIX_TRACK_SELECT}{rule} AND t.id IN (SELECT id FROM candidates)) \
          WHERE artist_mbid IN (SELECT mbid FROM wanted) \

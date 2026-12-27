@@ -38,12 +38,11 @@ use super::views::label_items;
 /// settings card, which an admin has open. (`VECTORS`, `SEARCH_TRACKS`, and
 /// `LAST_NOT_ANALYSED` now drive from `idx_library_sound_analyses_serving`
 /// and `idx_library_sound_analyses_failed` and seek `local_tracks` by key.)
-/// Discover's five: radio's two track reads and the Daily Mixes' tracks by
-/// a taste's artists (once a day for each active person, in the
-/// background), which filter on ids worked out per track over the whole
-/// library, the check for any local file, which stops at the first row, and
-/// the owned groups with their album artist links, which read every tagged
-/// track for albums owned through their tags.
+/// Discover's two: the check for any local file, which stops at the first row,
+/// and the owned groups with their album artist links, which read every tagged
+/// track for albums owned through their tags. (Radio and Daily Mix track
+/// lookups drive from `wanted CROSS JOIN` over the lowered artist and album
+/// indexes and reach `local_tracks` by key.)
 /// The library policy settings' three: the save preview's totals, which count
 /// every track under the scopes asked about, the list of folders the catalog
 /// holds tracks for, and the check for any track, which stops at the first
@@ -111,10 +110,7 @@ const TRACK_WALKS: &[&str] = &[
     "droppedneedle_acquire::flows::sql::CUTOFF_UNMET",
     "droppedneedle_acquire::flows::sql::FLAGGED_GROUPS",
     "droppedneedle_catalog::local::sql::OWNED_GROUPS",
-    "droppedneedle_catalog::discover::radio::sql::RADIO_TRACKS_BY_ARTISTS",
-    "droppedneedle_catalog::discover::radio::sql::RADIO_TRACKS_OF_ALBUMS",
     "droppedneedle_catalog::discover::sql::HAS_LOCAL_FILES",
-    "droppedneedle_catalog::discover::sql::MIX_ARTIST_TRACKS",
     "droppedneedle_catalog::discover::page::sql::ALL_OWNERS",
     "droppedneedle::settings::sql::SCOPE_TOTALS",
     "droppedneedle::settings::sql::CATALOG_ROOTS",
@@ -327,44 +323,36 @@ const PLAY_HISTORY_WALKS: &[&str] = &[];
 /// Every registered statement on `media_imported_listens` reaches rows by key.
 const IMPORTED_LISTENS_WALKS: &[&str] = &[];
 
-/// Intentional scans of `download_tasks`: queue page/count, shown settled
-/// task listing (for Clear history's `read_long` candidate read), and activity
-/// counts over their dedicated partial/covering indexes, plus admin reason-code
-/// audit.
+/// Intentional scans of `download_tasks` over dedicated narrow partial or
+/// covering indexes: activity counts, recent landed albums (stopped at 20
+/// distinct groups in Rust), newest unsettled and retryable tasks (shown
+/// failed/partial only), queue page/count, shown settled task ids (covering
+/// id), upgrade history, plus the admin reason-code audit.
 const DOWNLOAD_TASK_WALKS: &[&str] = &[
     "droppedneedle_acquire::downloads::sql::ACTIVITY_COUNTS",
+    "droppedneedle_acquire::downloads::sql::LANDED_ALBUMS",
+    "droppedneedle_acquire::downloads::sql::NEWEST_UNSETTLED",
     "droppedneedle_acquire::downloads::sql::QUEUE_COUNT",
     "droppedneedle_acquire::downloads::sql::QUEUE_PAGE",
+    "droppedneedle_acquire::downloads::sql::RETRYABLE",
     "droppedneedle_acquire::downloads::sql::SHOWN_SETTLED_TASK_IDS",
     "droppedneedle_acquire::downloads::sql::STORED_REASONS",
+    "droppedneedle_acquire::flows::sql::UPGRADE_HISTORY",
 ];
 
 /// Reads of live download tasks (queued, downloading, processing), a set
 /// bounded by open work: the worker's queue and live view with their
-/// attempts, startup recovery, and the one-download-per-album checks. The
-/// retry steps also ask for a live twin inside their writes.
+/// attempts, startup recovery, and the live-twin check.
 const DOWNLOAD_LIVE_TASK_READS: &[&str] = &[
     "droppedneedle_acquire::downloads::sql::QUEUED_FOR_WORKER",
     "droppedneedle_acquire::downloads::sql::TASKS_IN",
     "droppedneedle_acquire::downloads::sql::ATTEMPTS_OF_TASKS_IN",
     "droppedneedle_acquire::downloads::sql::LIVE_TWIN",
-    "droppedneedle_acquire::downloads::sql::LIVE_IN_GROUP",
 ];
 
 /// Pooled reads over settled tasks by status, which grow with history
-/// (rows are never deleted): the retry and settle passes' candidates, the
-/// bulk retry and stop actions' newest failed tasks, the removed-album
-/// pre-read of failed/partial task ids on `read_long`, the Downloads
-/// summary's recently landed albums (every completed task ever, logged to
-/// fix) and the upgrade sweep's history, a background read.
-const DOWNLOAD_SETTLED_TASK_READS: &[&str] = &[
-    "droppedneedle_acquire::downloads::sql::PURGE_ALBUM_TASK_IDS",
-    "droppedneedle_acquire::downloads::sql::RETRYABLE",
-    "droppedneedle_acquire::downloads::sql::SETTLEABLE",
-    "droppedneedle_acquire::downloads::sql::NEWEST_UNSETTLED",
-    "droppedneedle_acquire::downloads::sql::LANDED_ALBUMS",
-    "droppedneedle_acquire::flows::sql::UPGRADE_HISTORY",
-];
+/// (rows are never deleted): only the settle pass's candidate read remains.
+const DOWNLOAD_SETTLED_TASK_READS: &[&str] = &["droppedneedle_acquire::downloads::sql::SETTLEABLE"];
 
 /// Every registered write statement on `download_tasks` stays bounded by key.
 const DOWNLOAD_WRITE_BREAKS: &[&str] = &[];
@@ -400,20 +388,13 @@ const IDENTIFY_LIVE_JOB_WRITES: &[&str] = &[
     "droppedneedle_library::removal::sql::HAS_LIVE_WORK",
 ];
 
-/// The hygiene follow-up's pooled reads of finished jobs after its
-/// watermark: with no `updated_at` index each page reads and sorts every
-/// finished job (logged to fix).
-const IDENTIFY_FINISHED_JOB_READS: &[&str] = &[
-    "droppedneedle_library::repairs::sql::NEWEST_IDENTIFIED",
-    "droppedneedle_library::repairs::sql::IDENTIFIED_AFTER",
-];
+/// Every finished-job cursor read now seeks `idx_identify_jobs_finished_updated`.
+const IDENTIFY_FINISHED_JOB_READS: &[&str] = &[];
 
 /// Intentional scans of `catalog_playlist_tracks`: background playlist-to-local
-/// relinking and album-cover cleanup on removal.
-const PLAYLIST_TRACK_WALKS: &[&str] = &[
-    "droppedneedle_catalog::collections::sql::PLAYLISTS_TO_LINK",
-    "droppedneedle_library::removal::sql::CLEAR_PLAYLIST_ALBUM_COVERS",
-];
+/// relinking.
+const PLAYLIST_TRACK_WALKS: &[&str] =
+    &["droppedneedle_catalog::collections::sql::PLAYLISTS_TO_LINK"];
 
 /// Before the first ANALYZE (a fresh install) the planner has no
 /// statistics, and an index led by `availability` can look as good as a
@@ -992,10 +973,10 @@ fn hot_queries_and_writer_lane_plans_hold_with_and_without_stat1() {
                 .expect("SHOWN_SETTLED_TASK_IDS registered"),
         );
         assert!(
-            shown.iter().any(
-                |(_, d)| d.contains("SCAN download_tasks USING INDEX idx_download_tasks_shown")
-            ),
-            "{phase}: SHOWN_SETTLED_TASK_IDS must use idx_download_tasks_shown: {shown:?}"
+            shown.iter().any(|(_, d)| {
+                d.contains("SCAN download_tasks USING INDEX idx_download_tasks_shown_settled")
+            }),
+            "{phase}: SHOWN_SETTLED_TASK_IDS must use idx_download_tasks_shown_settled: {shown:?}"
         );
 
         let purge_by_id = plan_of(
@@ -1227,4 +1208,510 @@ fn hot_queries_and_writer_lane_plans_hold_with_and_without_stat1() {
     .expect("skewed 100k stat1 loads");
 
     check_all("with 100k skewed sqlite_stat1");
+}
+
+/// Migration `0245_overhaul_indexes.sql` plan guards: every rewritten hot
+/// statement and every statement covered by the 11 new indexes or 4 `_lower`
+/// twins keeps its exact indexed plan across all three `sqlite_stat1` states:
+/// 1. `NO_STAT1` (fresh install before `ANALYZE`),
+/// 2. `STAT1_TRANSITIONAL` (pre-0245 indexes have 100k stats; new 0245 indexes do not yet),
+/// 3. `STAT1_FULL` (100k skewed stats across both old and new indexes).
+#[test]
+fn overhaul_0245_indexes_and_plans_in_all_stat1_modes() {
+    assert!(
+        IDENTIFY_FINISHED_JOB_READS.is_empty(),
+        "IDENTIFY_FINISHED_JOB_READS must stay empty, found: {IDENTIFY_FINISHED_JOB_READS:?}"
+    );
+
+    let dir = crate::common::ScratchDir::new("overhaul-0245-plans");
+    let path = dir.join("app.db");
+    crate::common::migrated_db(&path);
+    let app = rusqlite::Connection::open(&path).expect("template copy opens");
+
+    let mut statements: BTreeMap<&str, String> = BTreeMap::new();
+    let mut families: BTreeMap<&str, Vec<(String, String)>> = BTreeMap::new();
+    for (_, list) in REGISTRIES {
+        for file in list() {
+            if !matches!(file.schema, Schema::App) {
+                continue;
+            }
+            for declared in file.declared {
+                match declared {
+                    Declared::Statement(one) => {
+                        statements.insert(one.name(), one.text().to_owned());
+                    }
+                    Declared::Family(family) => {
+                        families.insert(family.name(), family.combinations().unwrap_or_default());
+                    }
+                    Declared::Fragment(_) | Declared::Row(_) => {}
+                }
+            }
+        }
+    }
+
+    let plan_of = |conn: &rusqlite::Connection, sql_text: &str| -> Vec<String> {
+        let mut stmt = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql_text}"))
+            .expect("statement prepares");
+        let mut rows = stmt.raw_query();
+        let mut details = Vec::new();
+        while let Some(row) = rows.next().expect("plan row reads") {
+            details.push(row.get::<_, String>(3).expect("plan detail reads"));
+        }
+        details
+    };
+
+    let table_col_reads = |conn: &rusqlite::Connection, sql_text: &str| -> usize {
+        let mut stmt = conn
+            .prepare(&format!("EXPLAIN {sql_text}"))
+            .expect("statement prepares");
+        let mut rows = stmt.raw_query();
+        let mut count = 0usize;
+        while let Some(row) = rows.next().expect("bytecode row reads") {
+            let op: String = row.get(1).expect("opcode reads");
+            let p1: i64 = row.get(2).expect("p1 reads");
+            if op == "Column" && p1 == 0 {
+                count += 1;
+            }
+        }
+        count
+    };
+
+    let check_all = |phase: &str| {
+        // 1. Lowered release_group_mbid lookups on download_tasks.
+        for name in [
+            "droppedneedle_acquire::downloads::sql::LIVE_IN_GROUP",
+            "droppedneedle_acquire::downloads::sql::PURGE_ALBUM_TASK_IDS",
+            "droppedneedle_acquire::downloads::sql::ALBUM_REJECTED_COPIES",
+            "droppedneedle_acquire::downloads::sql::ALBUM_WRONG_ALBUM_COPIES",
+            "droppedneedle_acquire::downloads::sql::ASK_LANDED_SHORT",
+        ] {
+            let plan = plan_of(&app, statements.get(name).expect(name));
+            assert!(
+                plan.iter()
+                    .any(|d| d.contains("idx_download_tasks_rgmbid_lower (<expr>=?)")),
+                "{phase}: {name} must seek idx_download_tasks_rgmbid_lower: {plan:?}"
+            );
+            assert!(
+                plan.iter()
+                    .all(|d| !d.starts_with("SCAN ") || d == "SCAN CONSTANT ROW"),
+                "{phase}: {name} must not scan: {plan:?}"
+            );
+        }
+
+        // 2. Partial/covering download_tasks scans (LANDED_ALBUMS, RETRYABLE,
+        //    NEWEST_UNSETTLED, SHOWN_SETTLED_TASK_IDS, UPGRADE_HISTORY, NEWEST_UPGRADE).
+        let landed_sql = statements
+            .get("droppedneedle_acquire::downloads::sql::LANDED_ALBUMS")
+            .expect("LANDED_ALBUMS");
+        let landed = plan_of(&app, landed_sql);
+        assert!(
+            landed
+                .iter()
+                .any(|d| d
+                    .contains("SCAN download_tasks USING INDEX idx_download_tasks_landed_recent")),
+            "{phase}: LANDED_ALBUMS must use idx_download_tasks_landed_recent: {landed:?}"
+        );
+        assert!(
+            landed.iter().all(|d| !d.contains("TEMP B-TREE")),
+            "{phase}: LANDED_ALBUMS must not use temp B-tree: {landed:?}"
+        );
+        assert_eq!(
+            table_col_reads(&app, landed_sql),
+            0,
+            "{phase}: LANDED_ALBUMS must execute with 0 table column reads"
+        );
+
+        let retryable = plan_of(
+            &app,
+            statements
+                .get("droppedneedle_acquire::downloads::sql::RETRYABLE")
+                .expect("RETRYABLE"),
+        );
+        assert!(
+            retryable
+                .iter()
+                .any(|d| d.contains("idx_download_tasks_unsettled_shown")),
+            "{phase}: RETRYABLE must use idx_download_tasks_unsettled_shown: {retryable:?}"
+        );
+        assert!(
+            retryable
+                .iter()
+                .any(|d| d.contains("idx_download_tasks_ask")),
+            "{phase}: RETRYABLE must seek n via idx_download_tasks_ask: {retryable:?}"
+        );
+        assert!(
+            retryable.iter().all(|d| !d.contains("TEMP B-TREE")),
+            "{phase}: RETRYABLE must not use temp B-tree: {retryable:?}"
+        );
+
+        let newest_unsettled = plan_of(
+            &app,
+            statements
+                .get("droppedneedle_acquire::downloads::sql::NEWEST_UNSETTLED")
+                .expect("NEWEST_UNSETTLED"),
+        );
+        assert!(
+            newest_unsettled
+                .iter()
+                .any(|d| d.contains("idx_download_tasks_unsettled_shown")),
+            "{phase}: NEWEST_UNSETTLED must use idx_download_tasks_unsettled_shown: {newest_unsettled:?}"
+        );
+        assert!(
+            newest_unsettled
+                .iter()
+                .any(|d| d.contains("idx_download_tasks_ask")),
+            "{phase}: NEWEST_UNSETTLED must seek n via idx_download_tasks_ask: {newest_unsettled:?}"
+        );
+
+        let shown_settled_sql = statements
+            .get("droppedneedle_acquire::downloads::sql::SHOWN_SETTLED_TASK_IDS")
+            .expect("SHOWN_SETTLED_TASK_IDS");
+        let shown_settled = plan_of(&app, shown_settled_sql);
+        assert!(
+            shown_settled.iter().any(|d| {
+                d.contains("SCAN download_tasks USING INDEX idx_download_tasks_shown_settled")
+            }),
+            "{phase}: SHOWN_SETTLED_TASK_IDS must use idx_download_tasks_shown_settled: {shown_settled:?}"
+        );
+        assert!(
+            shown_settled.iter().all(|d| !d.contains("TEMP B-TREE")),
+            "{phase}: SHOWN_SETTLED_TASK_IDS must not use temp B-tree: {shown_settled:?}"
+        );
+        assert_eq!(
+            table_col_reads(&app, shown_settled_sql),
+            0,
+            "{phase}: SHOWN_SETTLED_TASK_IDS must execute with 0 table column reads via trailing id"
+        );
+
+        let upgrade_history = plan_of(
+            &app,
+            statements
+                .get("droppedneedle_acquire::flows::sql::UPGRADE_HISTORY")
+                .expect("UPGRADE_HISTORY"),
+        );
+        assert!(
+            upgrade_history
+                .iter()
+                .any(|d| d.contains("idx_download_tasks_upgrade_created")),
+            "{phase}: UPGRADE_HISTORY must use idx_download_tasks_upgrade_created: {upgrade_history:?}"
+        );
+
+        let newest_upgrade = plan_of(
+            &app,
+            statements
+                .get("droppedneedle_acquire::flows::sql::NEWEST_UPGRADE")
+                .expect("NEWEST_UPGRADE"),
+        );
+        assert!(
+            newest_upgrade.iter().any(|d| d.contains(
+                "SEARCH download_tasks USING COVERING INDEX idx_download_tasks_upgrade_created"
+            )),
+            "{phase}: NEWEST_UPGRADE must seek covering idx_download_tasks_upgrade_created: {newest_upgrade:?}"
+        );
+        assert!(
+            newest_upgrade.iter().all(|d| !d.contains("TEMP B-TREE")),
+            "{phase}: NEWEST_UPGRADE must not use temp B-tree: {newest_upgrade:?}"
+        );
+
+        // 3. Radio & Daily Mix embedded artist / album MBID lookups.
+        for family_name in [
+            "droppedneedle_catalog::discover::radio::sql::RADIO_TRACKS_BY_ARTISTS",
+            "droppedneedle_catalog::discover::sql::MIX_ARTIST_TRACKS",
+        ] {
+            for (label, text) in families.get(family_name).expect(family_name) {
+                let plan = plan_of(&app, text);
+                assert!(
+                    plan.iter()
+                        .any(|d| d.contains("idx_local_tracks_embedded_artist_lower (<expr>=?)")),
+                    "{phase}: {family_name} [{label}] must seek idx_local_tracks_embedded_artist_lower: {plan:?}"
+                );
+                assert!(
+                    plan.iter().any(|d| {
+                        d.contains("idx_local_tracks_embedded_album_artist_lower (<expr>=?)")
+                    }),
+                    "{phase}: {family_name} [{label}] must seek idx_local_tracks_embedded_album_artist_lower: {plan:?}"
+                );
+                assert!(
+                    plan.iter()
+                        .all(|d| !d.contains("SCAN t") && !d.contains("(availability=?)")),
+                    "{phase}: {family_name} [{label}] must not walk local_tracks: {plan:?}"
+                );
+            }
+        }
+
+        for (label, text) in families
+            .get("droppedneedle_catalog::discover::radio::sql::RADIO_TRACKS_OF_ALBUMS")
+            .expect("RADIO_TRACKS_OF_ALBUMS")
+        {
+            let plan = plan_of(&app, text);
+            assert!(
+                plan.iter()
+                    .any(|d| d.contains("idx_local_album_identity_rg_lower (<expr>=?)")),
+                "{phase}: RADIO_TRACKS_OF_ALBUMS [{label}] must seek idx_local_album_identity_rg_lower: {plan:?}"
+            );
+            assert!(
+                plan.iter()
+                    .any(|d| d.contains("idx_local_tracks_release_group_lower (<expr>=?)")),
+                "{phase}: RADIO_TRACKS_OF_ALBUMS [{label}] must seek idx_local_tracks_release_group_lower: {plan:?}"
+            );
+            assert!(
+                plan.iter()
+                    .all(|d| !d.contains("SCAN t") && !d.contains("(availability=?)")),
+                "{phase}: RADIO_TRACKS_OF_ALBUMS [{label}] must not walk local_tracks: {plan:?}"
+            );
+        }
+
+        // 4. Finished identify jobs cursor.
+        let newest_id_sql = statements
+            .get("droppedneedle_library::repairs::sql::NEWEST_IDENTIFIED")
+            .expect("NEWEST_IDENTIFIED");
+        let newest_id = plan_of(&app, newest_id_sql);
+        assert!(
+            newest_id.iter().any(|d| {
+                d.contains("SEARCH library_identify_jobs USING INDEX idx_identify_jobs_finished_updated (updated_at>?)")
+            }),
+            "{phase}: NEWEST_IDENTIFIED must seek idx_identify_jobs_finished_updated: {newest_id:?}"
+        );
+        assert!(
+            newest_id.iter().all(|d| !d.contains("TEMP B-TREE")),
+            "{phase}: NEWEST_IDENTIFIED must not use temp B-tree: {newest_id:?}"
+        );
+        assert_eq!(
+            table_col_reads(&app, newest_id_sql),
+            0,
+            "{phase}: NEWEST_IDENTIFIED must execute with 0 table column reads"
+        );
+
+        let id_after = plan_of(
+            &app,
+            statements
+                .get("droppedneedle_library::repairs::sql::IDENTIFIED_AFTER")
+                .expect("IDENTIFIED_AFTER"),
+        );
+        assert!(
+            id_after
+                .iter()
+                .any(|d| { d.contains("SEARCH j USING INDEX idx_identify_jobs_finished_updated") }),
+            "{phase}: IDENTIFIED_AFTER must seek idx_identify_jobs_finished_updated: {id_after:?}"
+        );
+        assert!(
+            id_after.iter().all(|d| !d.contains("TEMP B-TREE")),
+            "{phase}: IDENTIFIED_AFTER must not use temp B-tree: {id_after:?}"
+        );
+
+        // 5. Publish import-source range, publish-ops retention, playlist local cover clear.
+        let placed_sql = statements
+            .get("droppedneedle_library::publish::sql::STAGING_PLACED_SOURCES")
+            .expect("STAGING_PLACED_SOURCES");
+        let placed = plan_of(&app, placed_sql);
+        assert!(
+            placed.iter().any(|d| {
+                d.contains("SEARCH library_publish_journal USING INDEX idx_library_publish_journal_import_source (source_rel>? AND source_rel<?)")
+            }),
+            "{phase}: STAGING_PLACED_SOURCES must seek idx_library_publish_journal_import_source: {placed:?}"
+        );
+        assert_eq!(
+            table_col_reads(&app, placed_sql),
+            0,
+            "{phase}: STAGING_PLACED_SOURCES must execute with 0 table column reads"
+        );
+
+        let ops_prune = plan_of(
+            &app,
+            statements
+                .get("droppedneedle_library::sql::PUBLISH_OPERATIONS_CANDIDATES")
+                .expect("PUBLISH_OPERATIONS_CANDIDATES"),
+        );
+        assert!(
+            ops_prune.iter().any(|d| {
+                d.contains("SEARCH o USING COVERING INDEX idx_library_publish_operations_created (created_at<?)")
+                    || d.contains("SEARCH o USING INDEX idx_library_publish_operations_created (created_at<?)")
+            }),
+            "{phase}: PUBLISH_OPERATIONS_CANDIDATES must seek idx_library_publish_operations_created: {ops_prune:?}"
+        );
+
+        let journal_prune = plan_of(
+            &app,
+            statements
+                .get("droppedneedle_library::sql::PUBLISH_JOURNAL_CANDIDATES")
+                .expect("PUBLISH_JOURNAL_CANDIDATES"),
+        );
+        assert!(
+            journal_prune
+                .iter()
+                .any(|d| { d.contains("idx_library_publish_operations_created (created_at<?)") }),
+            "{phase}: PUBLISH_JOURNAL_CANDIDATES must drive from idx_library_publish_operations_created: {journal_prune:?}"
+        );
+        assert!(
+            journal_prune
+                .iter()
+                .any(|d| d.contains("idx_library_publish_journal_bundle (bundle_id=?)")),
+            "{phase}: PUBLISH_JOURNAL_CANDIDATES must join j via idx_library_publish_journal_bundle: {journal_prune:?}"
+        );
+
+        let clear_covers = plan_of(
+            &app,
+            statements
+                .get("droppedneedle_library::removal::sql::CLEAR_PLAYLIST_ALBUM_COVERS")
+                .expect("CLEAR_PLAYLIST_ALBUM_COVERS"),
+        );
+        assert!(
+            clear_covers.iter().any(|d| {
+                d.contains("SEARCH t USING COVERING INDEX idx_catalog_playlist_tracks_local_cover (cover_url>? AND cover_url<?)")
+            }),
+            "{phase}: CLEAR_PLAYLIST_ALBUM_COVERS must seek covering idx_catalog_playlist_tracks_local_cover: {clear_covers:?}"
+        );
+        assert!(
+            clear_covers.iter().any(|d| {
+                d.contains("SEARCH catalog_playlist_tracks USING INTEGER PRIMARY KEY (rowid=?)")
+            }),
+            "{phase}: CLEAR_PLAYLIST_ALBUM_COVERS must update by rowid PK: {clear_covers:?}"
+        );
+        assert!(
+            clear_covers.iter().all(|d| !d.contains("TEMP B-TREE")),
+            "{phase}: CLEAR_PLAYLIST_ALBUM_COVERS must not use temp B-tree: {clear_covers:?}"
+        );
+
+        // 6. Dropped raw-MBID indexes -> active _lower twins.
+        let by_rec = plan_of(
+            &app,
+            statements
+                .get("droppedneedle_library::repairs::sql::BY_RECORDING")
+                .expect("BY_RECORDING"),
+        );
+        assert!(
+            by_rec
+                .iter()
+                .any(|d| d.contains("idx_local_track_identity_recording_lower (<expr>=?)")),
+            "{phase}: BY_RECORDING must seek idx_local_track_identity_recording_lower: {by_rec:?}"
+        );
+        assert!(
+            by_rec
+                .iter()
+                .any(|d| d.contains("idx_local_tracks_recording_lower (<expr>=?)")),
+            "{phase}: BY_RECORDING must seek idx_local_tracks_recording_lower: {by_rec:?}"
+        );
+
+        let moved_rec = plan_of(
+            &app,
+            statements
+                .get("droppedneedle_library::scan::sql::FIND_MOVED_BY_RECORDING")
+                .expect("FIND_MOVED_BY_RECORDING"),
+        );
+        assert!(
+            moved_rec
+                .iter()
+                .any(|d| d.contains("idx_local_tracks_recording_lower (<expr>=?)")),
+            "{phase}: FIND_MOVED_BY_RECORDING must seek idx_local_tracks_recording_lower: {moved_rec:?}"
+        );
+
+        let art_group = plan_of(
+            &app,
+            statements
+                .get("droppedneedle_catalog::artwork::sql::ART_OF_GROUP")
+                .expect("ART_OF_GROUP"),
+        );
+        assert!(
+            art_group
+                .iter()
+                .any(|d| d.contains("idx_local_album_identity_rg_lower (<expr>=?)")),
+            "{phase}: ART_OF_GROUP must seek idx_local_album_identity_rg_lower: {art_group:?}"
+        );
+
+        let art_release = plan_of(
+            &app,
+            statements
+                .get("droppedneedle_catalog::artwork::sql::ART_OF_RELEASE")
+                .expect("ART_OF_RELEASE"),
+        );
+        assert!(
+            art_release
+                .iter()
+                .any(|d| d.contains("idx_local_album_identity_release_lower (<expr>=?)")),
+            "{phase}: ART_OF_RELEASE must seek idx_local_album_identity_release_lower: {art_release:?}"
+        );
+
+        for (label, text) in families
+            .get("droppedneedle_catalog::local::sql::GROUP_ART_IN")
+            .expect("GROUP_ART_IN")
+        {
+            let plan = plan_of(&app, text);
+            assert!(
+                plan.iter()
+                    .any(|d| d.contains("idx_local_album_identity_rg_lower (<expr>=?)")),
+                "{phase}: GROUP_ART_IN [{label}] must seek idx_local_album_identity_rg_lower: {plan:?}"
+            );
+            assert!(
+                plan.iter().all(|d| !d.contains("SCAN ae")),
+                "{phase}: GROUP_ART_IN [{label}] must not scan ae: {plan:?}"
+            );
+        }
+    };
+
+    // Mode 1: NO_STAT1 (fresh install, no sqlite_stat1 rows).
+    check_all("NO_STAT1");
+
+    // Mode 2: STAT1_TRANSITIONAL (pre-0245 indexes have 100k stats; new 0245
+    // indexes do not have sqlite_stat1 entries yet).
+    app.execute_batch(
+        "ANALYZE; \
+         DELETE FROM sqlite_stat1; \
+         INSERT INTO sqlite_stat1 VALUES \
+           ('download_tasks', 'sqlite_autoindex_download_tasks_1', '50000 1'), \
+           ('download_tasks', 'idx_download_tasks_status_created', '50000 12500 1'), \
+           ('download_tasks', 'idx_download_tasks_status', '50000 12500'), \
+           ('download_tasks', 'idx_download_tasks_rgmbid', '50000 2'), \
+           ('download_tasks', 'idx_download_tasks_shown', '120 1'), \
+           ('download_tasks', 'idx_download_tasks_ask', '50000 25000 25000 2 2 1'), \
+           ('download_tasks', 'idx_download_activity_owner_status', '50000 25000 6250'), \
+           ('download_import_decisions', 'idx_download_import_decisions_task', '60000 2'), \
+           ('download_attempts', 'sqlite_autoindex_download_attempts_1', '60000 1'), \
+           ('local_tracks', 'sqlite_autoindex_local_tracks_1', '100000 1'), \
+           ('local_tracks', 'idx_local_tracks_availability', '100000 95000 50000 1'), \
+           ('local_tracks', 'idx_local_tracks_recent', '100000 95000 1 1'), \
+           ('local_tracks', 'idx_local_tracks_album_order_folded', '100000 95000 10 1'), \
+           ('local_tracks', 'idx_local_tracks_id_availability_album', '100000 1 1 1'), \
+           ('local_tracks', 'idx_local_tracks_album_availability', '100000 10 10'), \
+           ('local_tracks', 'idx_local_tracks_recording_lower', '80000 1'), \
+           ('local_tracks', 'idx_local_tracks_release_group_lower', '80000 10'), \
+           ('local_track_external_identities', 'idx_local_track_identity_recording_lower', '80000 1'), \
+           ('local_albums', 'sqlite_autoindex_local_albums_1', '10000 1'), \
+           ('local_albums', 'idx_local_albums_artist_id', '10000 5'), \
+           ('local_album_external_identities', 'idx_local_album_identity_rg_lower', '10000 1'), \
+           ('local_album_external_identities', 'idx_local_album_identity_release_lower', '10000 1'), \
+           ('local_album_artwork', 'sqlite_autoindex_local_album_artwork_1', '10000 1'), \
+           ('local_track_artists', 'idx_local_track_artists_reverse', '100000 50 1'), \
+           ('local_artist_external_identities', 'sqlite_autoindex_local_artist_external_identities_2', '3000 3000 1'), \
+           ('local_artist_external_identities', 'idx_local_artist_identity_provider_lower', '3000 1'), \
+           ('library_identify_jobs', 'sqlite_autoindex_library_identify_jobs_1', '20000 1'), \
+           ('library_identify_jobs', 'idx_identify_jobs_claim', '20000 6667 6667 1 1'), \
+           ('library_publish_journal', 'sqlite_autoindex_library_publish_journal_1', '100000 1'), \
+           ('library_publish_journal', 'idx_library_publish_journal_state', '100000 50000'), \
+           ('library_publish_journal', 'idx_library_publish_journal_bundle', '100000 10'), \
+           ('library_publish_operations', 'sqlite_autoindex_library_publish_operations_1', '20000 1'), \
+           ('catalog_playlist_tracks', 'idx_catalog_playlist_tracks_playlist_position', '15000 50 1'); \
+         ANALYZE sqlite_schema;",
+    )
+    .expect("transitional stat1 loads");
+    check_all("STAT1_TRANSITIONAL");
+
+    // Mode 3: STAT1_FULL (100k skewed stats across both pre-0245 and new 0245 indexes).
+    app.execute_batch(
+        "INSERT INTO sqlite_stat1 VALUES \
+           ('download_tasks', 'idx_download_tasks_rgmbid_lower', '50000 2'), \
+           ('download_tasks', 'idx_download_tasks_landed_recent', '40000 1 1 1'), \
+           ('download_tasks', 'idx_download_tasks_unsettled_shown', '50 1 1 1 1'), \
+           ('download_tasks', 'idx_download_tasks_shown_settled', '120 60 20 1'), \
+           ('download_tasks', 'idx_download_tasks_upgrade_created', '2000 1'), \
+           ('local_tracks', 'idx_local_tracks_embedded_artist_lower', '80000 25'), \
+           ('local_tracks', 'idx_local_tracks_embedded_album_artist_lower', '80000 25'), \
+           ('library_identify_jobs', 'idx_identify_jobs_finished_updated', '20000 1 1'), \
+           ('library_publish_journal', 'idx_library_publish_journal_import_source', '50000 1 1'), \
+           ('library_publish_operations', 'idx_library_publish_operations_created', '20000 1'), \
+           ('catalog_playlist_tracks', 'idx_catalog_playlist_tracks_local_cover', '500 2'); \
+         ANALYZE sqlite_schema;",
+    )
+    .expect("full stat1 loads");
+    check_all("STAT1_FULL");
 }

@@ -1060,3 +1060,52 @@ pub(crate) fn adopt_file(
         album_id: written.album_id,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_moved_by_recording_matches_uppercase_embedded_mbid() {
+        let dir = droppedneedle_kernel::test_support::ScratchDir::new("moved-rec-upper").unwrap();
+        let path = dir.path().join("app.db");
+        droppedneedle_kernel::test_support::template::copy_to(&path).unwrap();
+        let conn = rusqlite::Connection::open(&path).unwrap();
+
+        let rec_upper = "55555555-5555-4555-8555-EEEEEEEEEEEE";
+        conn.execute_batch(&format!(
+            "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+               VALUES ('ar1', 'Artist', 'artist', 'person', 1, 1);
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+               album_artist_id, album_artist_name, album_artist_name_folded, grouping_source,
+               created_at, updated_at)
+               VALUES ('al1', 'r1', 'g1', 'Album', 'album', 'ar1', 'Artist', 'artist',
+                 'automatic', 1, 1);
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path,
+               path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+               album_title, album_title_folded, album_artist_name, album_artist_name_folded,
+               disc_number, track_number, duration_seconds, file_format, bit_rate, ingest_source,
+               imported_at, membership_source, availability, embedded_recording_mbid)
+               VALUES ('tr-gone', 'al1', 'r1', '/m/old.flac', 'old.flac', 'h1', 1, 0, 's1',
+                 'Song', 'song', 'Album', 'album', 'Artist', 'artist', 1, 1, 200.0, 'flac', 0,
+                 'scan', 1, 'automatic', 'missing', '{rec_upper}');"
+        ))
+        .unwrap();
+
+        let rec_lower = rec_upper.to_ascii_lowercase();
+        let key = TrackKey {
+            recording_mbid: Some(&rec_lower),
+            title_folded: "song",
+            album_title_folded: "album",
+            album_artist_folded: "artist",
+            earlier_album_artist_folded: Some("artist"),
+            disc_number: 1,
+            track_number: 1,
+            duration_seconds: Some(200.0),
+        };
+        assert_eq!(
+            find_moved_track(&conn, "run-1", &key).unwrap(),
+            Some(("tr-gone".to_owned(), "al1".to_owned()))
+        );
+    }
+}

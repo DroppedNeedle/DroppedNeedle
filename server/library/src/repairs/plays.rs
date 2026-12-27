@@ -393,3 +393,82 @@ pub fn step(tx: &Transaction<'_>, job_id: &str, limit: usize, now: f64) -> rusql
     crate::jobs::bump_operation_stream(tx)?;
     Ok(rows.len() < limit)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn match_play_by_recording_handles_uppercase_mbids_with_unchallenged_parity() {
+        let dir = droppedneedle_kernel::test_support::ScratchDir::new("play-recording").unwrap();
+        let path = dir.path().join("app.db");
+        droppedneedle_kernel::test_support::template::copy_to(&path).unwrap();
+        let conn = rusqlite::Connection::open(&path).unwrap();
+
+        let rec_ident_upper = "11111111-1111-4111-8111-AAAAAAAAAAAA";
+        let rec_embed_upper = "22222222-2222-4222-8222-BBBBBBBBBBBB";
+        let rec_challenged = "33333333-3333-4333-8333-CCCCCCCCCCCC";
+        let rec_override = "44444444-4444-4444-8444-DDDDDDDDDDDD";
+
+        conn.execute_batch(&format!(
+            "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+               VALUES ('ar1', 'A', 'a', 'person', 1, 1);
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+               album_artist_id, album_artist_name, grouping_source, created_at, updated_at)
+               VALUES ('al1', 'r1', 'g1', 'T', 't', 'ar1', 'A', 'automatic', 1, 1);
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path,
+               path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+               album_title, album_title_folded, file_format, bit_rate, ingest_source,
+               imported_at, membership_source, availability, embedded_recording_mbid)
+               VALUES
+                 ('tr-ident', 'al1', 'r1', '/a/1.flac', '1.flac', 'h1', 1, 0, 's1', 'T1', 't1',
+                  'T', 't', 'flac', 0, 'scan', 1, 'automatic', 'indexed', NULL),
+                 ('tr-embed', 'al1', 'r1', '/a/2.flac', '2.flac', 'h2', 1, 0, 's2', 'T2', 't2',
+                  'T', 't', 'flac', 0, 'scan', 1, 'automatic', 'indexed', '{rec_embed_upper}'),
+                 ('tr-chal', 'al1', 'r1', '/a/3.flac', '3.flac', 'h3', 1, 0, 's3', 'T3', 't3',
+                  'T', 't', 'flac', 0, 'scan', 1, 'automatic', 'indexed', '{rec_challenged}');
+             INSERT INTO local_track_external_identities
+               (local_track_id, provider, recording_mbid, decision_source, selected_at)
+               VALUES
+                 ('tr-ident', 'musicbrainz', '{rec_ident_upper}', 'automatic', 1),
+                 ('tr-chal', 'musicbrainz', '{rec_override}', 'automatic', 1);"
+        ))
+        .unwrap();
+
+        let keys = |mbid: &str| PlayKeys {
+            track_name: String::new(),
+            artist_name: String::new(),
+            album_name: None,
+            recording_mbid: Some(mbid.to_owned()),
+            release_group_mbid: None,
+            duration_ms: None,
+            source: Some("listenbrainz".to_owned()),
+        };
+
+        // Uppercase stored identity matched via lowercase or uppercase query -> unchallenged.
+        for probe in [rec_ident_upper, &rec_ident_upper.to_ascii_lowercase()] {
+            assert_eq!(
+                match_play(&conn, &keys(probe)).unwrap(),
+                Matched::Track {
+                    id: "tr-ident".to_owned(),
+                    by: BY_RECORDING,
+                }
+            );
+        }
+        // Uppercase embedded tag matched via lowercase or uppercase query -> unchallenged.
+        for probe in [rec_embed_upper, &rec_embed_upper.to_ascii_lowercase()] {
+            assert_eq!(
+                match_play(&conn, &keys(probe)).unwrap(),
+                Matched::Track {
+                    id: "tr-embed".to_owned(),
+                    by: BY_RECORDING,
+                }
+            );
+        }
+        // Embedded tag overridden by a different matched identity -> challenged -> NO_MATCH.
+        assert_eq!(
+            match_play(&conn, &keys(rec_challenged)).unwrap(),
+            Matched::Left(NO_MATCH)
+        );
+    }
+}

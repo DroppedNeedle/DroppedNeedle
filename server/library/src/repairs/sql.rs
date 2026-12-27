@@ -103,12 +103,14 @@ droppedneedle_kernel::sql! {
     pub(super) DROP_REPAIR_IDENTIFY_JOB = "DELETE FROM library_identify_jobs WHERE local_album_id = ?1 \
                  AND state = 'queued' AND kind = 'historical' \
                  AND requested_by_user_id IS NULL AND created_at = ?2";
-    pub(super) BY_RECORDING = "SELECT t.id, " + (crate::recording_mbid!("ti", "t")) + " = ?1 AS unchallenged \
+    pub(super) BY_RECORDING = "SELECT t.id, lower(" + (crate::recording_mbid!("ti", "t")) + ") = lower(?1) AS unchallenged \
          FROM local_tracks t \
          LEFT JOIN local_track_external_identities ti ON ti.local_track_id = t.id \
          WHERE t.id IN (SELECT local_track_id FROM local_track_external_identities \
-                        WHERE recording_mbid = ?1 \
-                        UNION SELECT id FROM local_tracks WHERE embedded_recording_mbid = ?1) \
+                        WHERE lower(recording_mbid) = lower(?1) \
+                        UNION SELECT id FROM local_tracks \
+                        WHERE embedded_recording_mbid IS NOT NULL \
+                          AND lower(embedded_recording_mbid) = lower(?1)) \
          AND t.availability = 'indexed' ORDER BY t.id";
     pub(super) NAME_FITS = "SELECT t.id, t.duration_seconds AS seconds, ti.recording_mbid AS matched, \
          t.embedded_recording_mbid AS tag \
@@ -360,13 +362,16 @@ droppedneedle_kernel::sql! {
     /// cutoff_ms).
     pub(super) EMPTY_DUPLICATE_TARGET = "SELECT (" + MARKS_TARGET + ") FROM local_albums a \
              WHERE a.id = ?3 AND " + EMPTY_DUPLICATE_GUARD;
-    pub(super) NEWEST_IDENTIFIED = "SELECT updated_at AS at_ms, id AS job_id FROM library_identify_jobs \
-                 WHERE state IN " + IDENTIFY_FINISHED + " ORDER BY updated_at DESC, id DESC LIMIT 1";
+    pub(super) NEWEST_IDENTIFIED = "SELECT updated_at AS at_ms, id AS job_id \
+                 FROM library_identify_jobs INDEXED BY idx_identify_jobs_finished_updated \
+                 WHERE state IN " + IDENTIFY_FINISHED + " AND updated_at >= 0 \
+                 ORDER BY updated_at DESC, id DESC LIMIT 1";
     pub(super) IDENTIFIED_AFTER = "SELECT j.updated_at AS at_ms, j.id AS job_id, a.id AS album_id, \
          a.retired_into_album_id IS NULL AND " + HYGIENE_CANDIDATE + " AS candidate \
-         FROM library_identify_jobs j JOIN local_albums a ON a.id = j.local_album_id \
+         FROM library_identify_jobs j INDEXED BY idx_identify_jobs_finished_updated \
+         JOIN local_albums a ON a.id = j.local_album_id \
          WHERE j.state IN " + IDENTIFY_FINISHED + " \
-         AND (j.updated_at > ?1 OR (j.updated_at = ?1 AND j.id > ?2)) \
+         AND (j.updated_at, j.id) > (?1, ?2) \
          ORDER BY j.updated_at, j.id LIMIT ?3";
     pub(super) TRACK_ID_BACKFILL_ALBUMS = "SELECT a.id FROM local_albums a \
          LEFT JOIN local_album_external_identities i \

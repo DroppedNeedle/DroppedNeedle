@@ -2025,13 +2025,13 @@ pub fn album_tracks_in(ids: ListLen) -> String {
 /// or an embedded picture is identified as: the art the release-group
 /// cover route serves before asking the archive.
 pub fn group_art_in(groups: ListLen) -> String {
+    let lowered = vec!["lower(?)"; groups.get()].join(",");
     format!(
-        "SELECT DISTINCT ae.release_group_mbid FROM local_album_external_identities ae \
+        "SELECT DISTINCT lower(ae.release_group_mbid) FROM local_album_external_identities ae \
          JOIN local_albums a ON a.id = ae.local_album_id AND a.retired_into_album_id IS NULL \
          JOIN local_album_artwork w ON w.local_album_id = ae.local_album_id \
          AND w.source IN ('folder','embedded') \
-         WHERE ae.release_group_mbid IN ({})",
-        marks(groups)
+         WHERE lower(ae.release_group_mbid) IN ({lowered})"
     )
 }
 

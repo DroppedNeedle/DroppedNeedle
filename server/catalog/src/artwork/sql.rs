@@ -56,11 +56,11 @@ droppedneedle_kernel::sql! {
     /// The art of the albums identified as one release group.
     pub(super) ART_OF_GROUP = ART_SELECT
         + " JOIN local_album_external_identities ae ON ae.local_album_id = w.local_album_id \
-         WHERE ae.release_group_mbid = ?1 ORDER BY w.local_album_id";
+         WHERE lower(ae.release_group_mbid) = lower(?1) ORDER BY w.local_album_id";
     /// The art of the albums identified as one exact release.
     pub(super) ART_OF_RELEASE = ART_SELECT
         + " JOIN local_album_external_identities ae ON ae.local_album_id = w.local_album_id \
-         WHERE ae.release_mbid = ?1 ORDER BY w.local_album_id";
+         WHERE lower(ae.release_mbid) = lower(?1) ORDER BY w.local_album_id";
     /// The art of a library artist's albums: albums under the artist's name
     /// before ones that only credit them, studio albums before compilations,
     /// then the newest release, then the latest added.

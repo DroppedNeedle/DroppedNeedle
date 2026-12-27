@@ -518,9 +518,11 @@ droppedneedle_kernel::sql! {
          WHERE EXISTS (SELECT 1 FROM library_publish_journal s \
          WHERE s.bundle_id = open_b.bundle_id \
          AND substr(s.source_rel, 1, length(?1)) = ?1))";
-    /// The source hashes of the files an import staged under folder `?1` placed.
-    pub(super) STAGING_PLACED_SOURCES = "SELECT DISTINCT source_sha256 FROM library_publish_journal \
-         WHERE substr(source_rel, 1, length(?1)) = ?1 AND source_sha256 IS NOT NULL \
+    /// The source hashes of the files an import staged under `[?1, ?2)` placed.
+    pub(super) STAGING_PLACED_SOURCES = "SELECT DISTINCT source_sha256 \
+         FROM library_publish_journal INDEXED BY idx_library_publish_journal_import_source \
+         WHERE source_rel >= ?1 AND source_rel < ?2 \
+           AND source_sha256 IS NOT NULL \
            AND state IN ('committed', 'cleanup_pending', 'cleaned')";
     /// Whether a bundle that took files from folder `?1` needs a person.
     pub(super) STAGING_NEEDS_ATTENTION = "SELECT EXISTS (SELECT 1 FROM library_publish_journal j \

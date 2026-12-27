@@ -316,6 +316,7 @@ fn forward_walk_upgrades() {
                 242 => playlist_missing_album_index_upgrade_creates_partial_index(step),
                 243 => import_request_batches_upgrade_widens_source_check_and_keeps_rows(step),
                 244 => upgrade_0243_to_0244_and_explain_plans(step),
+                245 => upgrade_0244_to_0245_overhaul_indexes(step),
                 other => panic!(
                     "migration {other} ({}) has no upgrade verification in forward_walk_upgrades",
                     migration.name
@@ -2606,6 +2607,10 @@ const SHIPPED: &[(&str, &str)] = &[
     (
         "0244_sound_engine_unleashed.sql",
         "967505fa146c21b277af2dfdab19af4df6403e4b284529782a1ad86fcb9df1aa",
+    ),
+    (
+        "0245_overhaul_indexes.sql",
+        "38861ceec3105be592622b1eb409a4a14c872d5cc6d28041b1c8f00b2dc55817",
     ),
 ];
 
@@ -11644,4 +11649,121 @@ fn upgrade_0243_to_0244_and_explain_plans(step: UpgradeStep<'_>) {
         scalar(&connection, "SELECT COUNT(*) FROM catalog_time_mix_tracks"),
         0
     );
+}
+
+/// Upgrading `0244 -> 0245` is strictly index-only (+11 created, -6 dropped,
+/// +5 net): every table, column, trigger, and view stays identical, all 11
+/// new narrow/partial indexes exist with their predicates, and all 6 dead or
+/// shadowed indexes are gone.
+fn upgrade_0244_to_0245_overhaul_indexes(step: UpgradeStep<'_>) {
+    let before_non_index: Vec<_> = step
+        .before_schema
+        .iter()
+        .filter(|(kind, _, _, _)| kind != "index")
+        .cloned()
+        .collect();
+    let before_index_count = step
+        .before_schema
+        .iter()
+        .filter(|(kind, _, _, _)| kind == "index")
+        .count();
+
+    let connection = step.apply_and_match_schema(step.pre_clone());
+
+    let after_schema = schema_rows(&connection);
+    let after_non_index: Vec<_> = after_schema
+        .iter()
+        .filter(|(kind, _, _, _)| kind != "index")
+        .cloned()
+        .collect();
+    assert_eq!(
+        after_non_index, before_non_index,
+        "0245 must be strictly index-only (no table, trigger, or view changes)"
+    );
+    let after_index_count = after_schema
+        .iter()
+        .filter(|(kind, _, _, _)| kind == "index")
+        .count();
+    assert_eq!(
+        after_index_count,
+        before_index_count + 5,
+        "0245 must have +11 created, -6 dropped = +5 net indexes"
+    );
+
+    let index_sql: BTreeMap<String, String> = connection
+        .prepare("SELECT name, COALESCE(sql, '') FROM sqlite_master WHERE type = 'index'")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+
+    for (added, required_fragment) in [
+        (
+            "idx_download_tasks_rgmbid_lower",
+            "WHERE release_group_mbid != ''",
+        ),
+        (
+            "idx_download_tasks_landed_recent",
+            "WHERE status IN ('completed', 'partial') AND release_group_mbid != ''",
+        ),
+        (
+            "idx_download_tasks_unsettled_shown",
+            "WHERE cleared_at IS NULL AND status IN ('failed', 'partial')",
+        ),
+        (
+            "idx_download_tasks_shown_settled",
+            "ON download_tasks(user_id, status, id)",
+        ),
+        (
+            "idx_download_tasks_upgrade_created",
+            "WHERE origin = 'upgrade'",
+        ),
+        (
+            "idx_local_tracks_embedded_artist_lower",
+            "WHERE embedded_artist_mbid IS NOT NULL",
+        ),
+        (
+            "idx_local_tracks_embedded_album_artist_lower",
+            "WHERE embedded_album_artist_mbid IS NOT NULL",
+        ),
+        (
+            "idx_identify_jobs_finished_updated",
+            "WHERE state IN ('succeeded', 'failed', 'attention')",
+        ),
+        (
+            "idx_library_publish_journal_import_source",
+            "WHERE source_sha256 IS NOT NULL",
+        ),
+        (
+            "idx_library_publish_operations_created",
+            "ON library_publish_operations(created_at)",
+        ),
+        (
+            "idx_catalog_playlist_tracks_local_cover",
+            "substr(cover_url, 1, 23) = '/api/v3/library/albums/'",
+        ),
+    ] {
+        let ddl = index_sql
+            .get(added)
+            .unwrap_or_else(|| panic!("expected index {added} to exist after 0245"));
+        assert!(
+            ddl.contains(required_fragment),
+            "index {added} missing expected clause `{required_fragment}`: {ddl}"
+        );
+    }
+
+    for dropped in [
+        "idx_download_activity_landed",
+        "idx_local_track_identity_release_track",
+        "idx_local_track_identity_recording",
+        "idx_local_tracks_recording",
+        "idx_local_album_identity_release",
+        "idx_local_album_identity_rg",
+    ] {
+        assert!(
+            !index_sql.contains_key(dropped),
+            "expected dead/shadowed index {dropped} to be dropped by 0245"
+        );
+    }
 }

@@ -75,8 +75,10 @@ droppedneedle_kernel::sql! {
     pub(super) DROP_ROOT_FOLDER_DIGESTS = "DELETE FROM library_folder_digests WHERE root_id = ?1";
     /// Up to 500 terminal publish journal ids belonging to bundles created
     /// before `?1` eligible for pruning at `?2`, pre-read on `read_long`.
-    pub(super) PUBLISH_JOURNAL_CANDIDATES = "SELECT j.id FROM library_publish_journal j \
-         JOIN library_publish_operations o ON o.bundle_id = j.bundle_id \
+    /// Drives from `idx_library_publish_operations_created (created_at<?)` in
+    /// every `stat1` mode via `CROSS JOIN`.
+    pub(super) PUBLISH_JOURNAL_CANDIDATES = "SELECT j.id FROM library_publish_operations o \
+         CROSS JOIN library_publish_journal j ON j.bundle_id = o.bundle_id \
          WHERE j.state IN ('cleaned', 'compensated') \
            AND o.created_at < ?1 \
            AND NOT EXISTS ( \

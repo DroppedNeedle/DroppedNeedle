@@ -331,9 +331,14 @@ droppedneedle_kernel::sql! {
     /// Cross-area: clear playlist entry cover URLs pointing at forgotten albums (`?1`).
     pub(super) CLEAR_PLAYLIST_ALBUM_COVERS = "UPDATE catalog_playlist_tracks \
              SET cover_url = NULL \
-             WHERE cover_url IS NOT NULL \
-             AND EXISTS (SELECT 1 FROM json_each(?1) a \
-                 WHERE instr(cover_url, '/api/v3/library/albums/' || a.value || '/') = 1)";
+             WHERE rowid IN ( \
+               SELECT t.rowid FROM json_each(?1) a \
+               JOIN catalog_playlist_tracks t INDEXED BY idx_catalog_playlist_tracks_local_cover \
+                 ON t.cover_url IS NOT NULL \
+                AND substr(t.cover_url, 1, 23) = '/api/v3/library/albums/' \
+                AND t.cover_url >= '/api/v3/library/albums/' || a.value || '/' \
+                AND t.cover_url <  '/api/v3/library/albums/' || a.value || '0' \
+             )";
 
     /// Cross-area: remove remaining favorites and ratings on forgotten albums `?1` / tracks `?2`.
     pub(super) DELETE_FAVORITES = "DELETE FROM catalog_user_favorites \

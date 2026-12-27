@@ -4073,3 +4073,176 @@ async fn clear_history_chunks_over_500_settled_rows_and_idle_retention_skips_wri
         "retryable task must remain unhidden"
     );
 }
+
+/// `LANDED_ALBUMS` streams off `idx_download_tasks_landed_recent` and
+/// deduplicates the first 20 distinct `release_group_mbid` values in Rust:
+/// multiple tasks per album collapse to their newest `COALESCE(completed_at,
+/// updated_at)`, timestamp ties break by `release_group_mbid ASC`, per-user
+/// views isolate each viewer's tasks, and >20 distinct groups truncate at 20.
+#[tokio::test]
+async fn landed_albums_streaming_matches_group_by_tie_breaking_and_cap() {
+    let db = AcquireDb::scratch().unwrap();
+    db.add_user("u-ada", "Ada", "user").await.unwrap();
+    db.add_user("u-bob", "Bob", "user").await.unwrap();
+    let journal = Arc::new(Journal::new(db.clone(), quiet_ticks()));
+
+    db.write("test.seed_landed", |tx| {
+        let mut ins = tx.prepare(
+            "INSERT INTO download_tasks (id, user_id, download_type, release_group_mbid, \
+             artist_name, album_title, status, created_at, updated_at, completed_at) \
+             VALUES (?1, ?2, 'album', ?3, 'Artist', 'Album', ?4, ?5, ?6, ?7)",
+        )?;
+        // 22 distinct albums for u-ada with descending timestamps (rg-00..rg-21),
+        // where rg-01 and rg-02 tie at timestamp 50_000 (rg-01 must precede rg-02),
+        // rg-03 has NULL completed_at and falls back to updated_at = 49_000,
+        // and rg-04 has an older completed task (10_000) and a newer partial task (48_000).
+        ins.execute(rusqlite::params![
+            "t-00",
+            "u-ada",
+            "rg-00",
+            "completed",
+            1000,
+            60_000,
+            60_000
+        ])?;
+        ins.execute(rusqlite::params![
+            "t-02",
+            "u-ada",
+            "rg-02",
+            "completed",
+            1000,
+            50_000,
+            50_000
+        ])?;
+        ins.execute(rusqlite::params![
+            "t-01", "u-ada", "rg-01", "partial", 1000, 50_000, 50_000
+        ])?;
+        ins.execute(rusqlite::params![
+            "t-03",
+            "u-ada",
+            "rg-03",
+            "completed",
+            1000,
+            49_000,
+            None::<i64>
+        ])?;
+        ins.execute(rusqlite::params![
+            "t-04-old",
+            "u-ada",
+            "rg-04",
+            "completed",
+            1000,
+            10_000,
+            10_000
+        ])?;
+        ins.execute(rusqlite::params![
+            "t-04-new", "u-ada", "rg-04", "partial", 2000, 48_000, 48_000
+        ])?;
+        for i in 5..22_i64 {
+            let ts = 40_000 - i * 100;
+            ins.execute(rusqlite::params![
+                format!("t-{i:02}"),
+                "u-ada",
+                format!("rg-{i:02}"),
+                "completed",
+                1000,
+                ts,
+                ts
+            ])?;
+        }
+        // Excluded rows: empty mbid and non-landed statuses.
+        ins.execute(rusqlite::params![
+            "t-empty",
+            "u-ada",
+            "",
+            "completed",
+            1000,
+            99_000,
+            99_000
+        ])?;
+        ins.execute(rusqlite::params![
+            "t-failed", "u-ada", "rg-fail", "failed", 1000, 99_000, 99_000
+        ])?;
+        // Another user (u-bob) lands rg-05 even newer (70_000), plus their own rg-bob (65_000).
+        ins.execute(rusqlite::params![
+            "t-bob-05",
+            "u-bob",
+            "rg-05",
+            "completed",
+            1000,
+            70_000,
+            70_000
+        ])?;
+        ins.execute(rusqlite::params![
+            "t-bob-own",
+            "u-bob",
+            "rg-bob",
+            "completed",
+            1000,
+            65_000,
+            65_000
+        ])?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    let (ada_summary, bob_summary, admin_summary) = journal
+        .run("test.activity_summaries", |store| {
+            let ada = droppedneedle_acquire::downloads::queue_rows::Viewer {
+                user_id: "u-ada".to_owned(),
+                admin: false,
+            };
+            let bob = droppedneedle_acquire::downloads::queue_rows::Viewer {
+                user_id: "u-bob".to_owned(),
+                admin: false,
+            };
+            let admin = droppedneedle_acquire::downloads::queue_rows::Viewer {
+                user_id: "u-root".to_owned(),
+                admin: true,
+            };
+            Ok((
+                store.activity_summary(&ada)?,
+                store.activity_summary(&bob)?,
+                store.activity_summary(&admin)?,
+            ))
+        })
+        .await
+        .unwrap();
+
+    // Ada sees her top 20 in exact max-ts DESC, mbid ASC order (rg-20, rg-21 truncated).
+    let mut expected_ada = vec![
+        "rg-00".to_owned(),
+        "rg-01".to_owned(),
+        "rg-02".to_owned(),
+        "rg-03".to_owned(),
+        "rg-04".to_owned(),
+    ];
+    for i in 5..20 {
+        expected_ada.push(format!("rg-{i:02}"));
+    }
+    assert_eq!(ada_summary.landed_release_group_mbids, expected_ada);
+    assert_eq!(ada_summary.landed_release_group_mbids.len(), 20);
+
+    // Bob sees only Bob's two landed albums, newest first.
+    assert_eq!(
+        bob_summary.landed_release_group_mbids,
+        vec!["rg-05", "rg-bob"]
+    );
+
+    // Admin sees global top 20 with Bob's newer rg-05 promoted to #1 and never duplicated.
+    let mut expected_admin = vec![
+        "rg-05".to_owned(),
+        "rg-bob".to_owned(),
+        "rg-00".to_owned(),
+        "rg-01".to_owned(),
+        "rg-02".to_owned(),
+        "rg-03".to_owned(),
+        "rg-04".to_owned(),
+    ];
+    for i in 6..19 {
+        expected_admin.push(format!("rg-{i:02}"));
+    }
+    assert_eq!(admin_summary.landed_release_group_mbids, expected_admin);
+    assert_eq!(admin_summary.landed_release_group_mbids.len(), 20);
+}

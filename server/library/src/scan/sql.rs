@@ -1039,7 +1039,7 @@ droppedneedle_kernel::sql! {
                  AND t.availability = 'indexed' AND t.id IS NOT ?4 AND NOT " + TRACK_GONE + "))";
     pub(super) ALBUM_PRESENCE = "SELECT t.root_id, t.relative_path, " + TRACK_PRESENT + " AS present FROM local_tracks t \
          WHERE t.local_album_id = ?2 AND t.availability = 'indexed'";
-    pub(super) FIND_MOVED_BY_RECORDING = "SELECT t.id, t.local_album_id, " + SAME_PLACE + " AS same_place, t.duration_seconds FROM local_tracks t" + " WHERE t.embedded_recording_mbid = ?2 AND " + TRACK_GONE;
+    pub(super) FIND_MOVED_BY_RECORDING = "SELECT t.id, t.local_album_id, " + SAME_PLACE + " AS same_place, t.duration_seconds FROM local_tracks t WHERE t.embedded_recording_mbid IS NOT NULL AND lower(t.embedded_recording_mbid) = lower(?2) AND " + TRACK_GONE;
     pub(super) FIND_MOVED_BY_TITLE = "SELECT t.id, t.local_album_id, " + SAME_PLACE + " AS same_place, t.duration_seconds FROM local_tracks t" + " WHERE t.title_folded = ?2 AND " + SAME_PLACE + " AND " + TRACK_GONE;
     pub(super) MOVED_PAIRS_OF_GONE_TRACK = "SELECT " + MOVED_COLUMNS + " FROM local_tracks t JOIN local_tracks n \
          ON n.availability = 'indexed' AND n.album_title_folded = t.album_title_folded \

@@ -59,12 +59,13 @@ droppedneedle_kernel::sql! {
     /// `(group, status, finished at)`.
     pub(crate) UPGRADE_HISTORY = "SELECT lower(release_group_mbid), status, \
              COALESCE(completed_at, cancelled_at, updated_at) / 1000 \
-         FROM download_tasks \
+         FROM download_tasks INDEXED BY idx_download_tasks_upgrade_created \
          WHERE origin = 'upgrade' AND release_group_mbid <> '' \
            AND status IN ('completed', 'partial', 'failed', 'cancelled') \
          ORDER BY 1, created_at DESC, rowid DESC";
     /// When the newest upgrade task was made.
     pub(crate) NEWEST_UPGRADE = "SELECT max(created_at) / 1000 FROM download_tasks \
+         INDEXED BY idx_download_tasks_upgrade_created \
          WHERE origin = 'upgrade'";
     /// The oldest admin.
     pub(crate) OLDEST_ADMIN = "SELECT id FROM auth_users WHERE role = 'admin' \

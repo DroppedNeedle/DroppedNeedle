@@ -100,7 +100,7 @@ pub(crate) async fn albums_without_art_from<'a>(
     missing.extend(
         asking
             .into_iter()
-            .filter(|(_, group)| !with_art.contains(group))
+            .filter(|(_, group)| !with_art.contains(&group.to_ascii_lowercase()))
             .map(|(id, _)| id),
     );
     Ok(missing)

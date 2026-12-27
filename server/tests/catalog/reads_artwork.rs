@@ -2301,3 +2301,82 @@ async fn refresh_album_cover_http_route_enforces_admin_validation_and_error_mapp
     assert_eq!(body["error"]["code"], "SERVER_BUSY");
     assert_eq!(header(&headers, "retry-after"), Some("1"));
 }
+
+/// Dropping the raw-MBID indexes on `local_album_external_identities` routes
+/// `ART_OF_GROUP`, `ART_OF_RELEASE`, and `GROUP_ART_IN` through the `_lower`
+/// twins; uppercase stored or queried MBIDs must still resolve cleanly.
+#[tokio::test]
+async fn artwork_and_group_art_lookups_match_uppercase_mbids() {
+    let rig = rig(None).await;
+    let cover_file = rig.dir.join("folder.png");
+    std::fs::write(&cover_file, PNG_BYTES).unwrap();
+    let cover_str = cover_file.to_string_lossy().into_owned();
+    let rg_upper = "0A1B2C3D-0000-4000-8000-00000000AABB";
+    let rg_lower = rg_upper.to_ascii_lowercase();
+    let rel_upper = "1A2B3C4D-0000-4000-8000-00000000CCDD";
+    let rel_lower = rel_upper.to_ascii_lowercase();
+
+    rig.runtime
+        .db()
+        .write_blocking(Lane::Background, "test.seed_upper_art", |tx| {
+            tx.execute(
+                "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) \
+                 VALUES ('ar-up', 'Upper Artist', 'upper artist', 'person', 1, 1)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+                 album_artist_id, album_artist_name, grouping_source, created_at, updated_at) \
+                 VALUES ('al-up', 'r1', 'g-up', 'Upper Album', 'upper album', \
+                 'ar-up', 'Upper Artist', 'automatic', 1, 1)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO local_album_external_identities \
+                 (local_album_id, provider, release_group_mbid, release_mbid, decision_source, \
+                  selected_at) \
+                 VALUES ('al-up', 'musicbrainz', ?1, ?2, 'automatic', 1)",
+                rusqlite::params![rg_upper, rel_upper],
+            )?;
+            tx.execute(
+                "INSERT INTO local_album_artwork \
+                 (local_album_id, source, source_locator, content_hash, version, updated_at) \
+                 VALUES ('al-up', 'folder', ?1, 'hash-up', 1, 1)",
+                rusqlite::params![cover_str],
+            )?;
+            Ok::<_, DbError>(())
+        })
+        .unwrap();
+
+    let local_art = LocalArtwork::new(rig.runtime.db().clone());
+    for probe in [rg_lower.as_str(), rg_upper] {
+        let found = local_art.by_release_group(probe).await.unwrap();
+        assert_eq!(
+            found.as_ref().map(|a| a.album_id.as_str()),
+            Some("al-up"),
+            "ART_OF_GROUP must match {probe}"
+        );
+    }
+    for probe in [rel_lower.as_str(), rel_upper] {
+        let found = local_art.by_release(probe).await.unwrap();
+        assert_eq!(
+            found.as_ref().map(|a| a.album_id.as_str()),
+            Some("al-up"),
+            "ART_OF_RELEASE must match {probe}"
+        );
+    }
+
+    let catalog = droppedneedle_catalog::local::store::LocalCatalog::new(rig.runtime.db().clone());
+    let with_art = catalog
+        .release_groups_with_art(&[
+            rg_upper.to_owned(),
+            "00000000-0000-4000-8000-000000000000".to_owned(),
+        ])
+        .await
+        .unwrap();
+    assert!(
+        with_art.contains(&rg_lower),
+        "GROUP_ART_IN must return lowercased MBID for uppercase stored/queried id: {with_art:?}"
+    );
+    assert_eq!(with_art.len(), 1);
+}

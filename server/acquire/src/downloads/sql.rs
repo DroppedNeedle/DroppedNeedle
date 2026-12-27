@@ -58,6 +58,7 @@ droppedneedle_kernel::sql! {
     /// part, from this ask itself.
     pub(super) ASK_LANDED_SHORT = "SELECT EXISTS (SELECT 1 FROM download_tasks t \
              JOIN download_tasks n ON n.user_id = t.user_id AND n.download_type = 'album' \
+              AND n.release_group_mbid != '' \
               AND lower(n.release_group_mbid) = lower(t.release_group_mbid) \
               AND n.origin != 'upgrade' AND n.status = 'partial' \
              WHERE t.id = ?1)";
@@ -140,7 +141,7 @@ droppedneedle_kernel::sql! {
     }
     /// Any live task, album or track, in release group `?1` (lowercase).
     pub(super) LIVE_IN_GROUP = "SELECT id FROM download_tasks \
-             WHERE lower(release_group_mbid) = ?1 \
+             WHERE release_group_mbid != '' AND lower(release_group_mbid) = ?1 \
              AND status IN ('queued', 'downloading', 'processing') LIMIT 1";
     /// Stamp the optional detail columns; NULL keeps a column.
     pub(super) SET_TASK_DETAILS = "UPDATE download_tasks \
@@ -596,7 +597,7 @@ droppedneedle_kernel::sql! {
     /// Retryable tasks: failed or partial, under the retry ceiling (`?1`),
     /// not hidden by Clear, with no newer task, hidden or not, for the same
     /// ask. `RETRY_ANCHOR` picks one task by the same rule.
-    pub(super) RETRYABLE = TASK_ROW + " t \
+    pub(super) RETRYABLE = TASK_ROW + " t INDEXED BY idx_download_tasks_unsettled_shown \
              WHERE t.status IN ('failed', 'partial') \
                AND t.origin != 'upgrade' AND t.cleared_at IS NULL \
                AND t.retry_count < ?1 \
@@ -697,17 +698,18 @@ droppedneedle_kernel::sql! {
              WHERE (?1 IS NULL OR user_id = ?1) \
                AND (status IN ('queued', 'downloading', 'processing') \
                     OR (status = 'failed' AND cleared_at IS NULL))";
-    /// The 20 albums that landed most recently for a viewer (`?1`).
-    pub(super) LANDED_ALBUMS = "SELECT release_group_mbid FROM download_tasks \
+    /// Completed and partial tasks for a viewer (`?1`), streamed newest
+    /// first off `idx_download_tasks_landed_recent`; the caller deduplicates
+    /// the first 20 distinct `release_group_mbid` values in Rust.
+    pub(super) LANDED_ALBUMS = "SELECT release_group_mbid \
+             FROM download_tasks INDEXED BY idx_download_tasks_landed_recent \
              WHERE status IN ('completed', 'partial') AND release_group_mbid != '' \
                AND (?1 IS NULL OR user_id = ?1) \
-             GROUP BY release_group_mbid \
-             ORDER BY MAX(COALESCE(completed_at, updated_at)) DESC, release_group_mbid ASC \
-             LIMIT 20";
+             ORDER BY COALESCE(completed_at, updated_at) DESC, release_group_mbid ASC";
     /// A viewer's (`?1`) failed and short tasks not hidden by Clear that are
     /// still the newest, hidden or not, for their album or track, oldest
     /// first.
-    pub(super) NEWEST_UNSETTLED = TASK_ROW + " t \
+    pub(super) NEWEST_UNSETTLED = TASK_ROW + " t INDEXED BY idx_download_tasks_unsettled_shown \
              WHERE t.status IN ('failed', 'partial') AND (?1 IS NULL OR t.user_id = ?1) \
                AND t.cleared_at IS NULL \
                AND NOT EXISTS ( \
@@ -784,8 +786,8 @@ droppedneedle_kernel::sql! {
     /// Failed and short task ids of an album (`?1`) made at or before `?2`,
     /// pre-read on the long pool before cancelling them by key.
     pub(super) PURGE_ALBUM_TASK_IDS = "SELECT id FROM download_tasks \
-             WHERE lower(release_group_mbid) = lower(?1) AND status IN ('failed', 'partial') \
-               AND created_at <= ?2";
+             WHERE release_group_mbid != '' AND lower(release_group_mbid) = lower(?1) \
+               AND status IN ('failed', 'partial') AND created_at <= ?2";
     /// Stop retrying one failed or short task (`?1`) made at or before `?3`,
     /// stamped cancelled at `?2`.
     pub(super) PURGE_ALBUM_TASK_BY_ID = "UPDATE download_tasks \
@@ -822,11 +824,11 @@ droppedneedle_kernel::sql! {
              SET watch_removed_generation = generation \
              WHERE musicbrainz_id_lower = lower(?1) AND request_kind = 'album'";
     /// The settled tasks of one owner (`?1`, NULL for everyone) that the
-    /// Downloads page still shows. Unary `+status` keeps SQLite scanning
-    /// `idx_download_tasks_shown` (`WHERE cleared_at IS NULL`) instead of
-    /// status indexes over cleared history.
+    /// Downloads page still shows, read strictly from the covering partial
+    /// index `idx_download_tasks_shown_settled`.
     pub(super) SHOWN_SETTLED_TASK_IDS = "SELECT id FROM download_tasks \
-             WHERE +status IN ('completed', 'cancelled', 'partial', 'failed') \
+             INDEXED BY idx_download_tasks_shown_settled \
+             WHERE status IN ('completed', 'cancelled', 'partial', 'failed') \
                AND cleared_at IS NULL AND (?1 IS NULL OR user_id = ?1)";
     /// Retryable subset of the task ids in JSON array `?1` under retry ceiling
     /// `?2`: PK-bounded counterpart of [`RETRYABLE`] used by `downloads.clear`
