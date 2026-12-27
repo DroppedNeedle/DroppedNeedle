@@ -1,9 +1,10 @@
 //! Fast zero-compile checks for documentation integrity, module headers, and
 //! production file sizes.
 //!
-//! 1. `no_new_monoliths_past_1200`: Stage-1 path-only allowlist preventing any
-//!    new Rust or frontend production file from crossing 1,200 lines while
-//!    auto-retiring listed files as soon as they drop to `<= 1,200` lines.
+//! 1. `no_new_monoliths_past_1200`: strict per-file production line ceiling
+//!    ratchet preventing any new Rust or frontend production file from
+//!    crossing 1,200 lines, blocking growth past any listed ceiling, and
+//!    auto-retiring listed files once removed or shrunk to `<= 1,200` lines.
 //! 2. `docs_links_urls_and_breadcrumbs_hold`: verifies relative markdown links
 //!    and GitHub heading anchors, `docs/README.md` coverage, frontend
 //!    `docsUrl(...)` targets, absence of `U+2014` em-dashes, and absence of
@@ -24,40 +25,145 @@ const INNER_DOC_SCAN_LINES: usize = 15;
 const SETTINGS_PAGES_FILE: &str = "frontend/src/lib/features/settings/state/settingsPages.ts";
 const DOCS_URL_DEF_FILE: &str = "frontend/src/lib/ui/docsUrl.ts";
 
-/// Stage-1 path-only allowlist of existing Rust shipping files exceeding 1,200
-/// production lines (inline `#[cfg(test)] mod { ... }` blocks excluded).
-/// Kept sorted and path-only until strict per-file ceilings lock post-split.
-/// Any entry that drops to `<= 1,200` production lines fails as stale.
-const RUST_MONOLITH_ALLOWLIST: &[&str] = &[
-    "acquire/src/requests/service/intake.rs",
-    "catalog/src/local/sql/mod.rs",
-    "library/src/contrib/service.rs",
-    "library/src/identity/sql.rs",
-    "library/src/import/mod.rs",
-    "library/src/loops.rs",
-    "library/src/management/automatic.rs",
-    "library/src/management/genre.rs",
-    "library/src/management/models.rs",
-    "library/src/management/planner.rs",
-    "library/src/management/settings/normalize.rs",
-    "library/src/management/settings/presets.rs",
-    "library/src/management/sql.rs",
-    "library/src/policy.rs",
-    "library/src/removal/mod.rs",
-    "library/src/repairs/store.rs",
-    "library/src/scan/coordinator.rs",
-    "library/src/scan/sql.rs",
-    "library/src/scan/sqlite_store/runs.rs",
-    "library/src/scan/walk.rs",
-    "library/src/wiring.rs",
-    "plugins/src/process.rs",
-    "src/layouts/validate.rs",
-    "tool/src/import/validate.rs",
+/// Per-file production line ceiling for an existing monolith above
+/// [`MONOLITH_LIMIT`]. Ceilings are locked to exact measured production line
+/// counts and ratcheted down as files are split or retired.
+struct MonolithCeiling {
+    path: &'static str,
+    max_prod_lines: usize,
+    why: &'static str,
+}
+
+/// Strict per-file ceiling table for remaining Rust shipping files exceeding
+/// 1,200 production lines (inline `#[cfg(test)] mod { ... }` blocks excluded).
+/// Kept strictly sorted by `path` with zero headroom slack. Any file growing
+/// past `max_prod_lines`, shrinking to `<= 1,200` lines, or disappearing fails.
+const RUST_MONOLITH_CEILINGS: &[MonolithCeiling] = &[
+    MonolithCeiling {
+        path: "acquire/src/requests/service/intake.rs",
+        max_prod_lines: 1_208,
+        why: "cohesive request intake and duplicate-attachment engine",
+    },
+    MonolithCeiling {
+        path: "catalog/src/local/sql/mod.rs",
+        max_prod_lines: 1_283,
+        why: "pure declarative sql! catalog for local library queries",
+    },
+    MonolithCeiling {
+        path: "library/src/contrib/service.rs",
+        max_prod_lines: 1_295,
+        why: "cohesive MusicBrainz contribution draft and submission service",
+    },
+    MonolithCeiling {
+        path: "library/src/identity/sql.rs",
+        max_prod_lines: 1_766,
+        why: "pure declarative sql! catalog for identity commands",
+    },
+    MonolithCeiling {
+        path: "library/src/import/mod.rs",
+        max_prod_lines: 3_304,
+        why: "deferred for active library organization work",
+    },
+    MonolithCeiling {
+        path: "library/src/loops.rs",
+        max_prod_lines: 1_260,
+        why: "cohesive library background loop wiring and tick scheduling",
+    },
+    MonolithCeiling {
+        path: "library/src/management/automatic.rs",
+        max_prod_lines: 1_356,
+        why: "cohesive automatic album management policy engine",
+    },
+    MonolithCeiling {
+        path: "library/src/management/genre.rs",
+        max_prod_lines: 1_353,
+        why: "cohesive genre projection and mapping rule engine",
+    },
+    MonolithCeiling {
+        path: "library/src/management/models.rs",
+        max_prod_lines: 1_303,
+        why: "cohesive management job and preview data model definitions",
+    },
+    MonolithCeiling {
+        path: "library/src/management/planner.rs",
+        max_prod_lines: 4_072,
+        why: "deferred for active library organization work",
+    },
+    MonolithCeiling {
+        path: "library/src/management/settings/normalize.rs",
+        max_prod_lines: 1_238,
+        why: "cohesive management settings normalization and validation engine",
+    },
+    MonolithCeiling {
+        path: "library/src/management/settings/presets.rs",
+        max_prod_lines: 1_324,
+        why: "cohesive built-in management preset catalog and migration rules",
+    },
+    MonolithCeiling {
+        path: "library/src/management/sql.rs",
+        max_prod_lines: 2_042,
+        why: "pure declarative sql! catalog for management jobs and undo",
+    },
+    MonolithCeiling {
+        path: "library/src/policy.rs",
+        max_prod_lines: 1_240,
+        why: "cohesive library policy normalization and impact analysis engine",
+    },
+    MonolithCeiling {
+        path: "library/src/removal/mod.rs",
+        max_prod_lines: 1_550,
+        why: "deferred for active library scan/removal work",
+    },
+    MonolithCeiling {
+        path: "library/src/repairs/store.rs",
+        max_prod_lines: 1_214,
+        why: "cohesive repair job SQL store and snapshot queries",
+    },
+    MonolithCeiling {
+        path: "library/src/scan/coordinator.rs",
+        max_prod_lines: 2_231,
+        why: "deferred for active library scan/removal work",
+    },
+    MonolithCeiling {
+        path: "library/src/scan/sql.rs",
+        max_prod_lines: 1_713,
+        why: "pure declarative sql! catalog for scan runs and clean-up",
+    },
+    MonolithCeiling {
+        path: "library/src/scan/sqlite_store/runs.rs",
+        max_prod_lines: 1_498,
+        why: "deferred for active library scan/removal work",
+    },
+    MonolithCeiling {
+        path: "library/src/scan/walk.rs",
+        max_prod_lines: 1_981,
+        why: "deferred for active library scan/removal work",
+    },
+    MonolithCeiling {
+        path: "library/src/wiring.rs",
+        max_prod_lines: 1_694,
+        why: "cohesive library setup wiring bundle",
+    },
+    MonolithCeiling {
+        path: "plugins/src/process.rs",
+        max_prod_lines: 1_283,
+        why: "cohesive plugin subprocess supervisor and JSON-RPC loop",
+    },
+    MonolithCeiling {
+        path: "src/layouts/validate.rs",
+        max_prod_lines: 1_212,
+        why: "cohesive page layout document validator and decoder",
+    },
+    MonolithCeiling {
+        path: "tool/src/import/validate.rs",
+        max_prod_lines: 1_359,
+        why: "cohesive standalone export validator and taxonomy",
+    },
 ];
 
-/// Stage-1 path-only allowlist of existing frontend production files exceeding
-/// 1,200 lines. Kept sorted; any entry that drops to `<= 1,200` lines fails.
-const FRONTEND_MONOLITH_ALLOWLIST: &[&str] = &[];
+/// Strict per-file ceiling table for frontend production files exceeding 1,200
+/// lines. Empty: zero frontend files may exceed 1,200 lines.
+const FRONTEND_MONOLITH_CEILINGS: &[MonolithCeiling] = &[];
 
 /// `docsUrl(...)` slugs that live on the website (`DroppedNeedle-Landing`)
 /// rather than in this repository's `docs/` directory. Entries fail as stale
@@ -165,44 +271,79 @@ fn frontend_prod_files(repo: &Path) -> Vec<(String, String)> {
     files
 }
 
-fn check_monolith_allowlist(
+fn check_monolith_ceilings(
     label: &str,
     files: &[(String, usize)],
-    allowlist: &[&str],
+    ceilings: &[MonolithCeiling],
     limit: usize,
 ) -> Vec<String> {
     let mut wrong = Vec::new();
-    for pair in allowlist.windows(2) {
-        if pair[0] >= pair[1] {
+    for pair in ceilings.windows(2) {
+        if pair[0].path >= pair[1].path {
             wrong.push(format!(
-                "{label} allowlist is not strictly sorted/unique around '{}' and '{}'",
-                pair[0], pair[1]
+                "{label} ceilings are not strictly sorted/unique around '{}' and '{}'",
+                pair[0].path, pair[1].path
             ));
         }
     }
-    let allowed_set: BTreeSet<&str> = allowlist.iter().copied().collect();
-    let mut file_map: BTreeMap<&str, usize> = BTreeMap::new();
-    let mut used: BTreeSet<&str> = BTreeSet::new();
 
+    let mut ceiling_map: BTreeMap<&str, &MonolithCeiling> = BTreeMap::new();
+    for entry in ceilings {
+        if entry.max_prod_lines <= limit {
+            wrong.push(format!(
+                "{}: listed in {label} with max_prod_lines {} (must be > {limit})",
+                entry.path, entry.max_prod_lines
+            ));
+        }
+        if entry.why.trim().is_empty() {
+            wrong.push(format!(
+                "{}: listed in {label} with an empty why reason",
+                entry.path
+            ));
+        }
+        if ceiling_map.insert(entry.path, entry).is_some()
+            && !ceilings
+                .windows(2)
+                .any(|pair| pair[0].path == entry.path && pair[1].path == entry.path)
+        {
+            wrong.push(format!(
+                "{label} ceilings contain duplicate path '{}'",
+                entry.path
+            ));
+        }
+    }
+
+    let mut file_map: BTreeMap<&str, usize> = BTreeMap::new();
     for (path, lines) in files {
         file_map.insert(path.as_str(), *lines);
         if *lines > limit {
-            if allowed_set.contains(path.as_str()) {
-                used.insert(path.as_str());
-            } else {
-                wrong.push(format!(
-                    "{path}: {lines} prod lines exceeds {limit}-line limit; split the file instead of adding a new monolith"
-                ));
+            match ceiling_map.get(path.as_str()) {
+                Some(ceiling) => {
+                    if *lines > ceiling.max_prod_lines {
+                        wrong.push(format!(
+                            "{path}: {lines} prod lines exceeds ceiling {} ({}); split the module rather than raising its ceiling",
+                            ceiling.max_prod_lines, ceiling.why
+                        ));
+                    }
+                }
+                None => {
+                    wrong.push(format!(
+                        "{path}: {lines} prod lines exceeds {limit}-line limit; split the file instead of adding a new monolith"
+                    ));
+                }
             }
         }
     }
-    for &listed in allowlist {
-        match file_map.get(listed) {
+
+    for entry in ceilings {
+        match file_map.get(entry.path) {
             None => wrong.push(format!(
-                "{listed}: listed in {label} allowlist, but no longer exists; remove the stale entry"
+                "{}: listed in {label}, but no longer exists; remove the stale entry ({})",
+                entry.path, entry.why
             )),
-            Some(&lines) if !used.contains(listed) => wrong.push(format!(
-                "{listed}: listed in {label} allowlist, but is now {lines} prod lines (<= {limit}); remove the stale entry"
+            Some(&lines) if lines <= limit => wrong.push(format!(
+                "{}: listed in {label}, but is now {lines} prod lines (<= {limit}); remove the stale entry ({})",
+                entry.path, entry.why
             )),
             Some(_) => {}
         }
@@ -210,9 +351,9 @@ fn check_monolith_allowlist(
     wrong
 }
 
-/// No new Rust or frontend production file may cross 1,200 lines, and any
-/// allowlisted file that shrinks to `<= 1,200` lines must be retired from the
-/// allowlist immediately.
+/// No new Rust or frontend production file may cross 1,200 lines, no listed
+/// monolith may exceed its locked production line ceiling, and any listed file
+/// that disappears or shrinks to `<= 1,200` lines must be retired immediately.
 #[test]
 fn no_new_monoliths_past_1200() {
     let rust_files: Vec<(String, usize)> = workspace_sources()
@@ -243,16 +384,16 @@ fn no_new_monoliths_past_1200() {
         fe_files.len()
     );
 
-    let mut wrong = check_monolith_allowlist(
-        "RUST_MONOLITH_ALLOWLIST",
+    let mut wrong = check_monolith_ceilings(
+        "RUST_MONOLITH_CEILINGS",
         &rust_files,
-        RUST_MONOLITH_ALLOWLIST,
+        RUST_MONOLITH_CEILINGS,
         MONOLITH_LIMIT,
     );
-    wrong.extend(check_monolith_allowlist(
-        "FRONTEND_MONOLITH_ALLOWLIST",
+    wrong.extend(check_monolith_ceilings(
+        "FRONTEND_MONOLITH_CEILINGS",
         &fe_files,
-        FRONTEND_MONOLITH_ALLOWLIST,
+        FRONTEND_MONOLITH_CEILINGS,
         MONOLITH_LIMIT,
     ));
     assert!(
@@ -1342,7 +1483,7 @@ fn every_rust_module_has_inner_doc() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn monolith_helpers_count_prod_lines_and_enforce_allowlist() {
+fn monolith_helpers_count_prod_lines_and_enforce_ceilings() {
     let with_inline_tests = Source {
         path: "demo/src/a.rs".to_owned(),
         text: "\
@@ -1366,25 +1507,142 @@ mod tests {
 
     let with_out_of_line_mod = Source {
         path: "demo/src/b.rs".to_owned(),
-        text: "//! Header.\nfn prod() {}\n#[cfg(test)]\nmod tests;\n".to_owned(),
+        text: "//! Header.\nfn prod() {}\n#[cfg(test)]\n#[path = \"b_tests.rs\"]\nmod tests;\n"
+            .to_owned(),
     };
-    assert_eq!(prod_line_count(&with_out_of_line_mod), 4);
+    assert_eq!(prod_line_count(&with_out_of_line_mod), 5);
 
+    // Exact ceiling passes cleanly.
+    let exact_files = vec![
+        ("exact.rs".to_owned(), 1_350),
+        ("small.rs".to_owned(), 1_200),
+    ];
+    let exact_ceilings = [MonolithCeiling {
+        path: "exact.rs",
+        max_prod_lines: 1_350,
+        why: "cohesive engine",
+    }];
+    let exact_errs = check_monolith_ceilings("DEMO", &exact_files, &exact_ceilings, 1_200);
+    assert!(
+        exact_errs.is_empty(),
+        "exact ceiling should pass, got: {exact_errs:?}"
+    );
+
+    // All three ratchet failure modes: unlisted > 1,200, listed growing +1 past
+    // ceiling, listed shrinking to <= 1,200, and missing listed file.
     let files = vec![
         ("a.rs".to_owned(), 1_201),
         ("b.rs".to_owned(), 1_250),
         ("c.rs".to_owned(), 1_200),
+        ("grew.rs".to_owned(), 1_301),
     ];
-    let errs = check_monolith_allowlist("DEMO", &files, &["b.rs", "c.rs", "gone.rs"], 1_200);
-    assert_eq!(errs.len(), 3, "unexpected errors: {errs:?}");
-    assert!(errs.iter().any(|e| e.contains("a.rs: 1201 prod lines")));
+    let ceilings = [
+        MonolithCeiling {
+            path: "b.rs",
+            max_prod_lines: 1_250,
+            why: "exact match passes",
+        },
+        MonolithCeiling {
+            path: "c.rs",
+            max_prod_lines: 1_210,
+            why: "shrunk below limit",
+        },
+        MonolithCeiling {
+            path: "gone.rs",
+            max_prod_lines: 1_250,
+            why: "deleted file",
+        },
+        MonolithCeiling {
+            path: "grew.rs",
+            max_prod_lines: 1_300,
+            why: "grew by one line",
+        },
+    ];
+    let errs = check_monolith_ceilings("DEMO", &files, &ceilings, 1_200);
+    assert_eq!(errs.len(), 4, "unexpected errors: {errs:?}");
     assert!(
-        errs.iter()
-            .any(|e| e.contains("c.rs: listed") && e.contains("<= 1200"))
+        errs.iter().any(|e| {
+            e.contains("a.rs: 1201 prod lines")
+                && e.contains("split the file instead of adding a new monolith")
+        }),
+        "expected unlisted over-limit error: {errs:?}"
     );
     assert!(
-        errs.iter()
-            .any(|e| e.contains("gone.rs: listed") && e.contains("no longer exists"))
+        errs.iter().any(|e| {
+            e.contains("grew.rs: 1301 prod lines exceeds ceiling 1300")
+                && e.contains("split the module rather than raising its ceiling")
+        }),
+        "expected ceiling-exceeded error: {errs:?}"
+    );
+    assert!(
+        errs.iter().any(|e| {
+            e.contains("c.rs: listed")
+                && e.contains("<= 1200")
+                && e.contains("remove the stale entry")
+        }),
+        "expected shrunk stale error: {errs:?}"
+    );
+    assert!(
+        errs.iter().any(|e| {
+            e.contains("gone.rs: listed")
+                && e.contains("no longer exists")
+                && e.contains("remove the stale entry")
+        }),
+        "expected missing stale error: {errs:?}"
+    );
+
+    // Table hygiene: unsorted/duplicate paths, max_prod_lines <= 1,200, and empty why.
+    let invalid_files = vec![
+        ("a.rs".to_owned(), 1_250),
+        ("b.rs".to_owned(), 1_250),
+        ("c.rs".to_owned(), 1_250),
+    ];
+    let invalid_ceilings = [
+        MonolithCeiling {
+            path: "b.rs",
+            max_prod_lines: 1_200,
+            why: "ceiling at limit is invalid",
+        },
+        MonolithCeiling {
+            path: "a.rs",
+            max_prod_lines: 1_250,
+            why: "   ",
+        },
+        MonolithCeiling {
+            path: "c.rs",
+            max_prod_lines: 1_250,
+            why: "ok",
+        },
+        MonolithCeiling {
+            path: "c.rs",
+            max_prod_lines: 1_250,
+            why: "duplicate",
+        },
+    ];
+    let invalid_errs = check_monolith_ceilings("DEMO", &invalid_files, &invalid_ceilings, 1_200);
+    assert!(
+        invalid_errs
+            .iter()
+            .any(|e| e.contains("not strictly sorted/unique around 'b.rs' and 'a.rs'")),
+        "expected unsorted error: {invalid_errs:?}"
+    );
+    assert!(
+        invalid_errs
+            .iter()
+            .any(|e| e.contains("not strictly sorted/unique around 'c.rs' and 'c.rs'")),
+        "expected duplicate error: {invalid_errs:?}"
+    );
+    assert!(
+        invalid_errs
+            .iter()
+            .any(|e| e.contains("b.rs: listed") && e.contains("must be > 1200")),
+        "expected <= 1200 ceiling error: {invalid_errs:?}"
+    );
+    assert!(
+        invalid_errs
+            .iter()
+            .any(|e| e.contains("a.rs: listed") && e.contains("empty why reason")),
+        "expected empty why error: {invalid_errs:?}"
     );
 }
 
