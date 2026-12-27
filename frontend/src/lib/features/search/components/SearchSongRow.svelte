@@ -22,6 +22,7 @@
 	import { soundTrackMenuItems } from '$lib/features/sound/state/soundMenu';
 	import { localAlbumHref } from '$lib/utils/entityRoutes';
 	import { formatDurationSec } from '$lib/utils/formatting';
+	import { shouldFollowRowClick } from '$lib/utils/rowClick';
 	import './searchSong.css';
 
 	interface Props {
@@ -43,6 +44,10 @@
 		playerStore.playQueue([searchSongQueueItem(song)], 0, false);
 	}
 
+	function handleRowClick(event: MouseEvent) {
+		if (playable && shouldFollowRowClick(event)) play();
+	}
+
 	const integrations = useIntegrationStatus();
 
 	const menuItems = $derived([
@@ -62,7 +67,12 @@
 	]);
 </script>
 
-<div class="search-song group" class:is-playing={playing}>
+<div
+	role="presentation"
+	class="search-song group"
+	class:is-playing={playing}
+	onclick={handleRowClick}
+>
 	<button
 		type="button"
 		class="search-song__hit"
@@ -83,7 +93,7 @@
 		/>
 		{#if playing}
 			<div class="absolute inset-0 grid place-items-center rounded-md bg-black/55">
-				<NowPlayingIndicator color="bg-white" />
+				<NowPlayingIndicator color="bg-action" />
 			</div>
 		{/if}
 	</div>
@@ -145,6 +155,16 @@
 
 	.is-playing .search-song__title {
 		color: var(--dn-title);
+	}
+
+	/* keep text selectable above the hit target; clicking without dragging still plays */
+	.search-song__title,
+	.search-song__meta {
+		position: relative;
+		z-index: 2;
+		width: fit-content;
+		max-width: 100%;
+		cursor: text;
 	}
 
 	.search-song__album,

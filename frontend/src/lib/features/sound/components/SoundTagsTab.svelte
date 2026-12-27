@@ -358,6 +358,11 @@
 	}
 	@media (min-width: 1024px) {
 		.dn-tag-grid {
+			grid-template-columns: repeat(5, minmax(0, 1fr));
+		}
+	}
+	@media (min-width: 1280px) {
+		.dn-tag-grid {
 			grid-template-columns: repeat(7, minmax(0, 1fr));
 		}
 	}
@@ -387,7 +392,8 @@
 		outline-offset: 2px;
 	}
 	.dn-tag-tile.is-selected {
-		border: 2px solid var(--color-secondary);
+		border-color: var(--color-secondary);
+		box-shadow: inset 0 0 0 1px var(--color-secondary);
 		background-color: var(--color-base-300);
 	}
 	.dn-tag-tile:disabled {

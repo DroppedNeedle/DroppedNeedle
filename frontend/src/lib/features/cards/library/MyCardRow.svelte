@@ -68,13 +68,10 @@
 				<Tape look="inverse" size="sm">House copy</Tape>
 			{/if}
 			{#if off}
-				<StatusChip size="xs">Off</StatusChip>
-				<span>{off}</span>
+				<StatusChip size="xs">{off}</StatusChip>
 			{:else if spots > 0}
 				<StatusChip size="xs" tone="action">{placedWord}</StatusChip>
 				{#if spots > 1}<span class="dn-my-card__spots">{spots} spots</span>{/if}
-			{:else}
-				<StatusChip size="xs">Not placed</StatusChip>
 			{/if}
 		</span>
 	</span>
@@ -146,14 +143,14 @@
 		border: 1px solid var(--dn-line);
 		border-radius: 0.25rem;
 		font-family: var(--font-mono);
-		font-size: 0.625rem;
+		font-size: 0.75rem;
 		font-weight: 700;
 		letter-spacing: 0.1em;
 		text-transform: uppercase;
 	}
 	.dn-my-card__spots {
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-variant-numeric: tabular-nums;
 		letter-spacing: 0.06em;
 		text-transform: uppercase;

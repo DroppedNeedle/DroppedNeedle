@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
 	import { TriangleAlert, ShieldCheck, Trash2 } from 'lucide-svelte';
 
 	import EmptyState from '$lib/ui/EmptyState.svelte';
@@ -22,27 +21,44 @@
 
 	// two-step inline confirm: the deletion is permanent
 	let confirmId = $state<number | null>(null);
-	let confirmTimer: ReturnType<typeof setTimeout> | null = null;
+	let confirmGroupEl = $state<HTMLDivElement | undefined>(undefined);
 
-	onDestroy(() => {
-		if (confirmTimer) clearTimeout(confirmTimer);
+	$effect(() => {
+		if (confirmId === null) return;
+		const onKeydown = (event: KeyboardEvent) => {
+			if (event.key === 'Escape' && !del.isPending) {
+				confirmId = null;
+			}
+		};
+		const onPointerDown = (event: PointerEvent) => {
+			if (del.isPending) return;
+			if (
+				confirmGroupEl &&
+				event.target instanceof Node &&
+				!confirmGroupEl.contains(event.target)
+			) {
+				confirmId = null;
+			}
+		};
+		document.addEventListener('keydown', onKeydown);
+		document.addEventListener('pointerdown', onPointerDown);
+		return () => {
+			document.removeEventListener('keydown', onKeydown);
+			document.removeEventListener('pointerdown', onPointerDown);
+		};
 	});
 
 	function requestDelete(id: number) {
-		if (confirmTimer) {
-			clearTimeout(confirmTimer);
-			confirmTimer = null;
-		}
 		if (confirmId === id) {
 			del.mutate(id);
 			confirmId = null;
 		} else {
 			confirmId = id;
-			confirmTimer = setTimeout(() => {
-				if (confirmId === id) confirmId = null;
-				confirmTimer = null;
-			}, 3000);
 		}
+	}
+
+	function cancelDelete() {
+		confirmId = null;
 	}
 
 	function fmtDate(ts: number): string {
@@ -128,17 +144,42 @@
 							{/if}
 						</div>
 						<div class="q-action">
-							<Button
-								variant={confirming ? 'danger' : 'outline'}
-								size="sm"
-								icon={Trash2}
-								class="gap-1 max-sm:min-h-11 max-sm:w-full"
-								aria-label={`${actionLabel}: ${entry.album_title}`}
-								onclick={() => requestDelete(entry.id)}
-								disabled={del.isPending}
-							>
-								{actionLabel}
-							</Button>
+							{#if confirming}
+								<div class="flex flex-wrap items-center gap-2" bind:this={confirmGroupEl}>
+									<Button
+										variant="danger"
+										size="sm"
+										icon={Trash2}
+										class="gap-1 max-sm:min-h-11 max-sm:flex-1"
+										aria-label={`${actionLabel}: ${entry.album_title}`}
+										onclick={() => requestDelete(entry.id)}
+										disabled={del.isPending}
+									>
+										{actionLabel}
+									</Button>
+									<Button
+										variant="ghost"
+										size="sm"
+										class="max-sm:min-h-11"
+										onclick={cancelDelete}
+										disabled={del.isPending}
+									>
+										Cancel
+									</Button>
+								</div>
+							{:else}
+								<Button
+									variant="outline"
+									size="sm"
+									icon={Trash2}
+									class="gap-1 max-sm:min-h-11 max-sm:w-full"
+									aria-label={`${actionLabel}: ${entry.album_title}`}
+									onclick={() => requestDelete(entry.id)}
+									disabled={del.isPending}
+								>
+									{actionLabel}
+								</Button>
+							{/if}
 						</div>
 					</div>
 				</Card>

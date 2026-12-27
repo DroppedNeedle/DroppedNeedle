@@ -7,7 +7,6 @@
 -->
 <script lang="ts">
 	import { browser } from '$app/environment';
-	import { goto } from '$app/navigation';
 	import { Ban, ChevronDown, Disc3, FileCode2, Package, Search, Tags } from 'lucide-svelte';
 	import { SvelteURL } from 'svelte/reactivity';
 	import { readonlyMap, readonlySet } from '$lib/utils/collections';
@@ -80,22 +79,48 @@
 
 	let selectedProfileId = $state('');
 	let selectedRootId = $state('');
+	type GenreStatusFilter = 'all' | 'unmapped' | 'mapped' | 'blocked';
+
+	function parseStatusFilter(value: string | null): GenreStatusFilter {
+		return value === 'unmapped' || value === 'mapped' || value === 'blocked' ? value : 'all';
+	}
+
+	const initialParams = browser ? new SvelteURL(window.location.href).searchParams : null;
 	let activeSubtab = $state<'mapping' | 'albums'>(
-		browser && new SvelteURL(window.location.href).searchParams.get('view') === 'albums'
-			? 'albums'
-			: 'mapping'
+		initialParams?.get('view') === 'albums' ? 'albums' : 'mapping'
 	);
+	let searchQuery = $state(initialParams?.get('q') ?? '');
+	let statusFilter = $state<GenreStatusFilter>(
+		parseStatusFilter(initialParams?.get('status') ?? null)
+	);
+
+	function syncUrlParams(patch: Record<string, string | null>): void {
+		if (!browser) return;
+		const url = new SvelteURL(window.location.href);
+		if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+		for (const [key, value] of Object.entries(patch)) {
+			if (!value) url.searchParams.delete(key);
+			else url.searchParams.set(key, value);
+		}
+		window.history.replaceState(window.history.state, '', url);
+	}
 
 	function selectSubtab(next: 'mapping' | 'albums'): void {
 		activeSubtab = next;
-		if (!browser) return;
-		const url = new SvelteURL(window.location.href);
-		if (next === 'mapping') url.searchParams.delete('view');
-		else url.searchParams.set('view', next);
-		void goto(url, { replaceState: true, noScroll: true, keepFocus: true });
+		syncUrlParams({ view: next === 'mapping' ? null : next });
 	}
-	let searchQuery = $state('');
-	let statusFilter = $state<'all' | 'unmapped' | 'mapped' | 'blocked'>('all');
+
+	function setSearchQuery(next: string): void {
+		searchQuery = next;
+		visibleCount = CATALOG_PAGE_SIZE;
+		syncUrlParams({ q: next.trim() || null });
+	}
+
+	function setStatusFilter(next: GenreStatusFilter): void {
+		statusFilter = next;
+		visibleCount = CATALOG_PAGE_SIZE;
+		syncUrlParams({ status: next === 'all' ? null : next });
+	}
 	let visibleCount = $state(CATALOG_PAGE_SIZE);
 	let selectedSources = $state.raw<string[]>([]);
 	let testInput = $state('Pop/Rock, hip hop, indie pop, r&b, seen live');
@@ -699,13 +724,7 @@
 														label="Filter genres"
 														placeholder="Filter genres..."
 														icon={Search}
-														bind:value={
-															() => searchQuery,
-															(next) => {
-																searchQuery = next;
-																visibleCount = CATALOG_PAGE_SIZE;
-															}
-														}
+														bind:value={() => searchQuery, setSearchQuery}
 													/>
 												</div>
 												<div class="min-w-0 flex-1 sm:w-36 sm:flex-none">
@@ -714,13 +733,7 @@
 														size="sm"
 														label="Status"
 														options={statusFilterOptions}
-														bind:value={
-															() => statusFilter,
-															(next) => {
-																statusFilter = next;
-																visibleCount = CATALOG_PAGE_SIZE;
-															}
-														}
+														bind:value={() => statusFilter, setStatusFilter}
 													/>
 												</div>
 												<Button

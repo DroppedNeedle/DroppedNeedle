@@ -83,6 +83,36 @@
 </svelte:head>
 
 <QueryBoundary query={definition} what="this smart playlist">
+	{#snippet loading()}
+		<div class="mx-auto w-full max-w-7xl space-y-6 px-4 pt-6 pb-10 sm:px-6 lg:px-8">
+			<div class="flex flex-col gap-6 md:flex-row md:items-end">
+				<div class="skeleton size-48 shrink-0 rounded-box md:size-56"></div>
+				<div class="min-w-0 flex-1 space-y-3">
+					<div class="skeleton h-4 w-28"></div>
+					<div class="skeleton h-12 w-3/4 max-w-lg"></div>
+					<div class="skeleton h-4 w-64 max-w-full"></div>
+					<div class="flex flex-wrap gap-2 pt-2">
+						<div class="skeleton h-10 w-28 rounded-field"></div>
+						<div class="skeleton h-10 w-28 rounded-field"></div>
+					</div>
+				</div>
+			</div>
+			<PaperPanel>
+				<div class="divide-y divide-line p-4">
+					{#each Array(6) as _, i (`smart-page-skel-${i}`)}
+						<div class="flex items-center gap-3 py-3">
+							<div class="skeleton size-10 shrink-0 rounded"></div>
+							<div class="min-w-0 flex-1 space-y-1.5">
+								<div class="skeleton h-3.5 w-48 max-w-full"></div>
+								<div class="skeleton h-3 w-32 max-w-full"></div>
+							</div>
+							<div class="skeleton h-3 w-10 shrink-0"></div>
+						</div>
+					{/each}
+				</div>
+			</PaperPanel>
+		</div>
+	{/snippet}
 	{#snippet children(playlist)}
 		<SmartPlaylistHeader
 			{playlist}
@@ -105,6 +135,22 @@
 				what="the matching songs"
 				isEmpty={(data) => data.pages[0]?.items.length === 0}
 			>
+				{#snippet loading()}
+					<PaperPanel>
+						<div class="divide-y divide-line p-4">
+							{#each Array(6) as _, i (`smart-tracks-skel-${i}`)}
+								<div class="flex items-center gap-3 py-3">
+									<div class="skeleton size-10 shrink-0 rounded"></div>
+									<div class="min-w-0 flex-1 space-y-1.5">
+										<div class="skeleton h-3.5 w-48 max-w-full"></div>
+										<div class="skeleton h-3 w-32 max-w-full"></div>
+									</div>
+									<div class="skeleton h-3 w-10 shrink-0"></div>
+								</div>
+							{/each}
+						</div>
+					</PaperPanel>
+				{/snippet}
 				{#snippet empty()}
 					<PaperPanel>
 						<p class="px-6 py-10 text-center text-sm">No tracks match these rules yet.</p>

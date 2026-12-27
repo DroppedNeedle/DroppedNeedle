@@ -434,7 +434,7 @@
 									aria-expanded={heldOpen.has(row.globalIndex)}
 									title={heldMeta.file.reason_text}
 								>
-									<TriangleAlert class="size-3.5 text-warning" aria-hidden="true" /> held
+									<TriangleAlert class="size-3.5 text-warning" aria-hidden="true" /> Held
 								</Button>
 							{/if}
 							{#if showRequest && track.recording_id}
@@ -454,7 +454,7 @@
 									<span
 										class="inline-flex h-6 items-center gap-1 px-2 text-xs font-semibold text-success"
 									>
-										<Check class="h-3.5 w-3.5" /> queued
+										<Check class="h-3.5 w-3.5" aria-hidden="true" /> Queued
 									</span>
 								{:else}
 									<Button
@@ -466,7 +466,7 @@
 											void handleTrackUpgrade(upgradeRecordingId, track.title, track.length)}
 										title="Below your quality cutoff - find a better copy"
 									>
-										upgrade
+										Upgrade
 									</Button>
 								{/if}
 							{/if}
@@ -560,6 +560,7 @@
 							<div>
 								<ContextMenu
 									size="xs"
+									label="More actions for {track.title}"
 									items={trackMenuItems(
 										track,
 										row.globalIndex,

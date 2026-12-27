@@ -95,7 +95,7 @@
 				<LayoutDashboard class="size-4" aria-hidden="true" />
 				House layout
 			</p>
-			<p class="mt-2 text-sm" role="status">
+			<p class="mt-2 min-h-5 text-sm" role="status">
 				{#if house.isError}
 					Couldn't read the house layout.
 				{:else}

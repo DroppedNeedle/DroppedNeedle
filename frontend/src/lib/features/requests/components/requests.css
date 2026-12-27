@@ -2,11 +2,6 @@
    underlined link, a wide mono caps meta line and the status pills. */
 
 .rq-title {
-	display: -webkit-box;
-	overflow: hidden;
-	-webkit-box-orient: vertical;
-	-webkit-line-clamp: 2;
-	line-clamp: 2;
 	font-family: var(--font-display);
 	font-size: 1.75rem;
 	font-weight: 400;
@@ -93,7 +88,7 @@ a.rq-artist:hover {
 	gap: 0.4rem;
 	height: 1.875rem;
 	padding-inline: 0.75rem;
-	border: 1.5px solid transparent;
+	border: 1px solid transparent;
 	border-radius: 9999px;
 	font-family: var(--font-mono);
 	font-size: 0.8125rem;
@@ -144,7 +139,9 @@ a.rq-artist:hover {
 .rq-pill--outline.rq-pill--info {
 	color: var(--color-info);
 }
-.rq-pill--outline.rq-pill--success,
+.rq-pill--outline.rq-pill--success {
+	color: var(--color-success);
+}
 .rq-pill--outline.rq-pill--action {
 	color: var(--dn-title);
 }
@@ -176,8 +173,8 @@ a.rq-pill:hover {
 	}
 	/* a phone's meta line wraps, so the items stand apart without dots */
 	.rq-meta {
-		font-size: 0.6875rem;
-		letter-spacing: 0.08em;
+		font-size: 0.75rem;
+		letter-spacing: 0.06em;
 		gap: 0.125rem 1rem;
 	}
 	.rq-meta > *::before {
@@ -186,8 +183,8 @@ a.rq-pill:hover {
 	.rq-pill {
 		height: 1.625rem;
 		padding-inline: 0.625rem;
-		font-size: 0.6875rem;
-		letter-spacing: 0.08em;
+		font-size: 0.75rem;
+		letter-spacing: 0.06em;
 	}
 }
 

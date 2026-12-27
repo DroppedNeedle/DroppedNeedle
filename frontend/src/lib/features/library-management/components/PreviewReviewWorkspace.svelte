@@ -529,14 +529,8 @@
 		<div class="space-y-2.5 text-sm">
 			<div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
 				<div class="flex min-w-0 items-center gap-3">
-					<span
-						class="size-2 shrink-0 rounded-full bg-primary {buildWork?.state === 'paused'
-							? ''
-							: 'motion-keep animate-pulse'}"
-						aria-hidden="true"
-					></span>
 					<div class="min-w-0">
-						<p class="font-medium text-title" role="status">
+						<p class="font-medium text-base-content" role="status">
 							{buildWork?.state === 'paused'
 								? 'Review plan paused'
 								: buildWork?.state === 'pausing'
@@ -742,7 +736,7 @@
 							>
 								<div class="min-w-0">
 									<p class="text-muted">
-										<strong class="text-title">
+										<strong class="text-base-content">
 											{#if scoped}
 												{readyTotalCount} of {planAlbumCount}
 												{planAlbumCount === 1 ? 'album' : 'albums'}
@@ -752,7 +746,9 @@
 											{/if}
 										</strong>
 										{modeCopy.readyNoun}{#if hasActiveFilter}
-											<span> · showing {filteredBucketTotal}</span>
+											<span>
+												<span aria-hidden="true">&nbsp;·&nbsp;</span>showing {filteredBucketTotal}
+											</span>
 										{/if}
 									</p>
 									{#if readyBreakdownNote}
@@ -761,7 +757,7 @@
 								</div>
 								{#if readyTotalCount > 0 && !settledRun}
 									<label
-										class="flex cursor-pointer items-center gap-2 text-xs font-medium text-title"
+										class="flex cursor-pointer items-center gap-2 text-xs font-medium text-base-content"
 									>
 										<input
 											type="checkbox"

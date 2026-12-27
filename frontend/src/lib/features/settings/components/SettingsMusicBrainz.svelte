@@ -626,7 +626,7 @@
 
 			{#if !(activeBrainzMash && isBrainzMash && !pendingBrainzMash)}
 				<div>
-					<Button variant="danger-ghost" size="sm" onclick={stageBrainzMash} disabled={actionBusy}>
+					<Button variant="ghost" size="sm" onclick={stageBrainzMash} disabled={actionBusy}>
 						Reset to BrainzMash
 					</Button>
 				</div>

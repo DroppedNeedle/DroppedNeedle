@@ -5,6 +5,7 @@
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { withBasePath } from '$lib/utils/basePath';
+	import { shouldFollowRowClick } from '$lib/utils/rowClick';
 	import {
 		Check,
 		CheckSquare,
@@ -437,8 +438,13 @@
 		return params.sort === ascending ? 'asc' : params.sort === descending ? 'desc' : undefined;
 	}
 
-	function resetFilters() {
+	function resetFilters(clearSearch = false) {
+		if (clearSearch) {
+			searchInput = '';
+			clearTimeout(searchTimeout);
+		}
 		setParams({
+			...(clearSearch ? { q: null, rules: null } : {}),
 			min_tracks: null,
 			tracks_mode: null,
 			rating: null,
@@ -472,6 +478,10 @@
 
 	function clearRules() {
 		setParams({ rules: null });
+	}
+
+	function handleRowClick(event: MouseEvent, href: string) {
+		if (shouldFollowRowClick(event)) void goto(href);
 	}
 
 	// Selection state for "In nobody's library" and "On the server" Select mode.
@@ -947,7 +957,15 @@
 						: params.favorites
 							? 'Tap the heart on an album to add it here.'
 							: "Your library doesn't contain any albums yet."}
-				/>
+				>
+					{#snippet actions()}
+						{#if params.q || filtered}
+							<Button variant="outline" size="sm" onclick={() => resetFilters(true)}>
+								Clear filters
+							</Button>
+						{/if}
+					{/snippet}
+				</EmptyState>
 			{/if}
 		{/snippet}
 		<div class="flex items-start gap-2">
@@ -1010,8 +1028,11 @@
 							{#if showHeaders}
 								<div
 									role="presentation"
-									class="grid h-12 items-center gap-3 px-3 text-sm {isPicked ? 'bg-selected' : ''}"
+									class="grid h-12 cursor-pointer items-center gap-3 px-3 text-sm transition-colors {isPicked
+										? 'bg-selected'
+										: 'hover:bg-neutral'}"
 									style:grid-template-columns={tableColumns}
+									onclick={(event) => handleRowClick(event, href)}
 								>
 									{#if showTicks}
 										<div role="cell" class="flex items-center">

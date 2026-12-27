@@ -285,7 +285,9 @@
 								<div class="min-w-0">
 									<div class="truncate text-sm font-semibold">{item.name}</div>
 									<div class="mt-0.5 truncate font-mono text-xs text-muted">
-										{item.key_prefix}... · {item.created_by}
+										{item.key_prefix}...<span aria-hidden="true">
+											&nbsp;·&nbsp;
+										</span>{item.created_by}
 									</div>
 								</div>
 								<div class="api-key-scope">
@@ -293,7 +295,7 @@
 										{scopeLabel(item.scope)}
 									</StatusChip>
 								</div>
-								<div class="api-key-used font-mono text-xs text-muted">
+								<div class="api-key-used font-mono text-xs tabular-nums text-muted">
 									<span class="api-key-mobile-label">Used </span>
 									{#if item.last_used_at}
 										{formatRelativeTime(new Date(item.last_used_at * 1000))}
@@ -301,7 +303,7 @@
 										Never
 									{/if}
 								</div>
-								<div class="api-key-exp font-mono text-xs text-muted">
+								<div class="api-key-exp font-mono text-xs tabular-nums text-muted">
 									<span class="api-key-mobile-label">Expires </span>
 									{#if item.expired}
 										<StatusChip tone="error" size="xs">Expired</StatusChip>
@@ -354,7 +356,7 @@
 					>
 						{revealed.token}
 					</code>
-					<Button variant="primary" size="sm" icon={copied ? Check : Copy} onclick={copyToken}>
+					<Button variant="outline" size="sm" icon={copied ? Check : Copy} onclick={copyToken}>
 						{copied ? 'Copied' : 'Copy'}
 					</Button>
 				</div>
@@ -387,6 +389,7 @@
 	.api-key-list {
 		display: flex;
 		flex-direction: column;
+		container-type: inline-size;
 	}
 
 	.api-key-head,
@@ -402,7 +405,7 @@
 		padding-top: 0;
 		border-bottom: 1px solid var(--color-line);
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 600;
 		letter-spacing: 0.08em;
 		text-transform: uppercase;
@@ -438,7 +441,7 @@
 		color: var(--color-warning);
 	}
 
-	@media (max-width: 639px) {
+	@container (max-width: 42rem) {
 		.api-key-mobile-label {
 			display: inline;
 			color: var(--color-muted);

@@ -80,7 +80,7 @@
 					: draft.library_mode === 'own'
 						? `${user.display_name}'s adds wait in Approvals.`
 						: 'Applies on Own only.'}
-				disabled={user.role !== 'user'}
+				disabled={user.role !== 'user' || draft.library_mode !== 'own'}
 				bind:checked={draft.adds_need_approval}
 			/>
 		{/snippet}

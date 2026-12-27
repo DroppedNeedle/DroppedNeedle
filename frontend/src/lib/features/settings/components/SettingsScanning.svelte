@@ -9,6 +9,7 @@
 		createSaveLibraryWatcherSettingsMutation,
 		getLibraryWatcherSettingsQuery
 	} from '$lib/features/settings/queries/SectionSettingsQueries.svelte';
+	import { toastStore } from '$lib/stores/toast';
 	import Button from '$lib/ui/Button.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SaveBar from '$lib/ui/SaveBar.svelte';
@@ -27,15 +28,22 @@
 
 	const saved = $derived(library.currentSettings);
 	const libraryOn = $derived(saved?.enabled ?? true);
+	let scanError = $state<string | null>(null);
 
 	async function scanForChanges(): Promise<void> {
 		const revision = saved?.policy_revision;
 		if (!revision) return;
-		await requestRun.mutateAsync({
-			kind: 'incremental',
-			scope_ids: [],
-			expected_policy_revision: revision
-		});
+		scanError = null;
+		try {
+			await requestRun.mutateAsync({
+				kind: 'incremental',
+				scope_ids: [],
+				expected_policy_revision: revision
+			});
+		} catch (error) {
+			scanError = "Couldn't start a library scan. Try again.";
+			toastStore.fromError(error, scanError);
+		}
 	}
 </script>
 
@@ -62,5 +70,8 @@
 	</Button>
 	{#if !libraryOn}
 		<p class="text-sm text-muted">The local library is off. Turn it on under Folders to scan.</p>
+	{/if}
+	{#if scanError}
+		<p class="w-full text-sm text-error" role="alert">{scanError}</p>
 	{/if}
 </div>

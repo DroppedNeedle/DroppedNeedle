@@ -75,6 +75,7 @@
 		line-height: 0.9;
 		color: var(--dn-title);
 		font-synthesis: none;
+		font-variant-numeric: tabular-nums;
 	}
 	.yr-new__lines {
 		display: flex;
@@ -123,9 +124,10 @@
 	}
 	.yr-new__plays {
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		letter-spacing: 0.12em;
 		color: var(--dn-muted);
+		font-variant-numeric: tabular-nums;
 	}
 
 	@media (max-width: 639px) {
@@ -133,7 +135,7 @@
 			font-size: 4.5rem;
 		}
 		.yr-new__lines {
-			font-size: 0.6875rem;
+			font-size: 0.75rem;
 		}
 	}
 </style>

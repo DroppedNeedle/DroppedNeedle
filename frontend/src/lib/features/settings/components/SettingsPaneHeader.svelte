@@ -108,13 +108,14 @@
 			font-size: 0.875rem;
 		}
 		.dn-set-head__actions {
-			flex-wrap: nowrap;
+			flex-wrap: wrap;
 			gap: 0.5rem;
 		}
 		.dn-set-head__actions :global(.btn) {
 			--btn-p: 0.625rem;
 			--fontsize: 0.9375rem;
-			--size: 2.25rem;
+			--size: 2.75rem;
+			min-height: 2.75rem;
 			gap: 0.375rem;
 			white-space: nowrap;
 		}

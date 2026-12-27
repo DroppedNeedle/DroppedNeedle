@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { SvelteMap } from 'svelte/reactivity';
 	import { fade, fly } from '$lib/ui/motion';
 	import { Check, ShieldCheck, X } from 'lucide-svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
@@ -18,7 +19,7 @@
 	import RequestsAlert from './RequestsAlert.svelte';
 	import RequestsEmpty from './RequestsEmpty.svelte';
 	import RequestSkeleton from './RequestSkeleton.svelte';
-	import { itemKind, itemRequestKey } from './requestItems';
+	import { itemKind, itemRequestKey, requestKey } from './requestItems';
 
 	interface Props {
 		active: boolean;
@@ -50,20 +51,31 @@
 
 	const approveRequestMutation = createApproveRequestMutation();
 	const rejectRequestMutation = createRejectRequestMutation();
+	const pendingActions = new SvelteMap<string, 'approve' | 'reject'>();
 
 	async function handleApprove(mbid: string, requestKind: RequestKind) {
+		const key = requestKey(mbid, requestKind);
+		if (pendingActions.has(key)) return;
+		pendingActions.set(key, 'approve');
 		try {
 			await approveRequestMutation.mutateAsync({ mbid, kind: requestKind });
 		} catch {
 			// the mutation already toasted the failure
+		} finally {
+			pendingActions.delete(key);
 		}
 	}
 
 	async function handleReject(mbid: string, requestKind: RequestKind) {
+		const key = requestKey(mbid, requestKind);
+		if (pendingActions.has(key)) return;
+		pendingActions.set(key, 'reject');
 		try {
 			await rejectRequestMutation.mutateAsync({ mbid, kind: requestKind });
 		} catch {
 			// the mutation already toasted the failure
+		} finally {
+			pendingActions.delete(key);
 		}
 	}
 </script>
@@ -107,6 +119,8 @@
 					<ApprovalBatchCard {card} />
 				{/each}
 				{#each approvalItems as item, i (itemRequestKey(item))}
+					{@const rowKey = itemRequestKey(item)}
+					{@const rowPending = pendingActions.get(rowKey)}
 					<div in:fly={{ y: 12, duration: 200, delay: i * 30 }}>
 						<RequestRow>
 							{#snippet cover()}
@@ -127,6 +141,8 @@
 										variant="primary"
 										size="display-sm"
 										icon={Check}
+										loading={rowPending === 'approve'}
+										disabled={Boolean(rowPending)}
 										onclick={() => void handleApprove(item.musicbrainz_id, itemKind(item))}
 									>
 										Approve
@@ -135,6 +151,8 @@
 										variant="danger-ghost"
 										size="display-sm"
 										icon={X}
+										loading={rowPending === 'reject'}
+										disabled={Boolean(rowPending)}
 										onclick={() => void handleReject(item.musicbrainz_id, itemKind(item))}
 									>
 										Reject
@@ -146,14 +164,14 @@
 									<span class="rq-pill rq-pill--neutral rq-pill--outline">Track</span>
 									<p class="rq-title">{item.track_title ?? 'Unknown track'}</p>
 								</div>
-								<p class="truncate text-sm text-muted">Album: {item.album_title}</p>
+								<p class="truncate text-sm text-muted">{item.album_title}</p>
 							{:else}
 								<p class="rq-title">{item.album_title}</p>
 							{/if}
 							<p class="rq-artist">{item.artist_name}</p>
 							<p class="rq-meta mt-2">
 								{#if item.year}
-									<span>Year {item.year}</span>
+									<span>{item.year}</span>
 								{/if}
 								{#if item.requested_by_name}
 									<span>Requested by {item.requested_by_name}</span>

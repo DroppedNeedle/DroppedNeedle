@@ -12,19 +12,20 @@
 		localArtistHref
 	} from '$lib/utils/entityRoutes';
 	import { getGenreGradient } from '$lib/features/genre/components/genreGradient';
-	import ServiceErrorState from '$lib/ui/ServiceErrorState.svelte';
-	import { withBasePath } from '$lib/utils/basePath';
 	import {
 		getGenreAlbumPagesQuery,
 		getGenreDetailQuery
 	} from '$lib/features/genre/queries/genre.svelte';
-	import { ArrowLeft, CircleAlert, Disc3, Library, Mic, Music2 } from 'lucide-svelte';
+	import { CircleAlert, Disc3, Library, Mic, Music2 } from 'lucide-svelte';
 	import RadioPlayButton from '$lib/features/discover/components/RadioPlayButton.svelte';
 	import type { RadioMode } from '$lib/features/player/playback/launchRadio';
 	import type { SampleEntry } from '$lib/features/discover/state/deckSampler.svelte';
 	import type { AlbumRef, ArtistRef } from '$lib/features/discover/queries/types';
+	import BackButton from '$lib/ui/BackButton.svelte';
 	import BarcodeTicket from '$lib/ui/BarcodeTicket.svelte';
-	import Button from '$lib/ui/Button.svelte';
+	import EmptyState from '$lib/ui/EmptyState.svelte';
+	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
+	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
 	import VinylSleeve from '$lib/ui/VinylSleeve.svelte';
 	import MediaTileSkeleton from '$lib/media/MediaTileSkeleton.svelte';
 	import { count } from '$lib/utils/formatting';
@@ -45,8 +46,6 @@
 		...(genreData?.popular?.albums ?? []),
 		...(albumPagesQuery.data?.pages.flatMap((item) => item.popular?.albums ?? []) ?? [])
 	]);
-	let loading = $derived(Boolean(genreName) && genreQuery.isPending);
-	let error = $derived(!genreName ? 'No genre specified' : '');
 	let loadingMoreArtists = $derived(genreQuery.isFetchingNextPage);
 	let loadingMoreAlbums = $derived(albumPagesQuery.isFetching);
 	let hasMoreAlbums = $derived(
@@ -91,10 +90,10 @@
 	// station mode: full tracks (library + YouTube), 30s previews, or library-only
 	let radioMode = $state<RadioMode | 'previews'>('hybrid');
 	const effectiveMode = $derived<RadioMode>(radioMode === 'previews' ? 'hybrid' : radioMode);
-	const MODES: { value: RadioMode | 'previews'; label: string; hint: string }[] = [
-		{ value: 'hybrid', label: 'Full tracks', hint: 'Your library plus streamed full tracks' },
-		{ value: 'previews', label: 'Quick previews', hint: '30-second tastes - fast crate-digging' },
-		{ value: 'library', label: 'My library', hint: 'Only music you own' }
+	const MODES: { value: RadioMode | 'previews'; label: string }[] = [
+		{ value: 'hybrid', label: 'Full tracks' },
+		{ value: 'previews', label: 'Quick previews' },
+		{ value: 'library', label: 'My library' }
 	];
 
 	// Quick-previews station: hear this genre's albums as 30s clips in the widget.
@@ -160,19 +159,10 @@
 	<MediaTileSkeleton />
 {/snippet}
 
-{#snippet empty(Icon: typeof Mic, message: string)}
-	<div class="genre-empty">
-		<Icon class="size-9" strokeWidth={1.5} aria-hidden="true" />
-		<p>{message}</p>
-	</div>
-{/snippet}
-
 <div class="genre-page">
 	<section class="genre-hero" aria-labelledby="genre-title">
 		<div class="genre-hero__back">
-			<Button variant="caps" size="sm" icon={ArrowLeft} href={withBasePath('/')}>
-				Back to home
-			</Button>
+			<BackButton fallback="/" />
 		</div>
 		<BarcodeTicket label="DN / CC 3.2" class="genre-hero__ticket" />
 
@@ -184,7 +174,7 @@
 						gradientClass={getGenreGradient(genreName)}
 					/>
 					{#if !genreData?.genre_artwork.albums.length}
-						<Music2 class="relative z-10 size-1/3 text-white/85" aria-hidden="true" />
+						<Music2 class="genre-hero__fallback-icon" aria-hidden="true" />
 					{/if}
 				</div>
 			</VinylSleeve>
@@ -196,7 +186,11 @@
 				{#if genreData}
 					<p class="genre-hero__line">
 						{#if hasLibraryContent}
-							{libraryLine} in your library
+							{count(genreData.library?.artist_count ?? 0, 'artist', 'artists')}<span
+								aria-hidden="true"
+							>
+								&nbsp;·&nbsp;
+							</span>{count(genreData.library?.album_count ?? 0, 'album', 'albums')} in your library
 						{:else}
 							Explore popular {genreName} music
 						{/if}
@@ -215,20 +209,13 @@
 							className="genre-hero__play"
 						/>
 						<span class="dn-decor genre-hero__rule" aria-hidden="true"></span>
-						<div class="genre-modes" role="radiogroup" aria-label="Station mode">
-							{#each MODES as mode (mode.value)}
-								<label class="genre-mode" title={mode.hint}>
-									<input
-										type="radio"
-										class="radio radio-primary radio-sm"
-										name="genre-station-mode"
-										value={mode.value}
-										bind:group={radioMode}
-									/>
-									{mode.label}
-								</label>
-							{/each}
-						</div>
+						<SegmentedChoice
+							label="Station mode"
+							look="caps"
+							size="sm"
+							options={MODES}
+							bind:value={radioMode}
+						/>
 					</div>
 				{/if}
 			</div>
@@ -236,106 +223,119 @@
 	</section>
 
 	<div class="genre-body">
-		{#if loading}
-			<GenrePanel icon={Library}>
-				<GenreShelfGrid
-					kind="artist"
-					items={skeletonItems(12)}
-					key={String}
-					item={skeletonArtist}
-					rows={2}
-				/>
-			</GenrePanel>
-			<GenrePanel icon={Disc3}>
-				<GenreShelfGrid
-					kind="album"
-					items={skeletonItems(6)}
-					key={String}
-					item={skeletonAlbum}
-					rows={1}
-				/>
-			</GenrePanel>
-		{:else if genreQuery.isError}
-			<ServiceErrorState
-				error={genreQuery.error}
-				what="This genre"
-				onretry={() => genreQuery.refetch()}
+		{#if !genreName}
+			<EmptyState
+				icon={CircleAlert}
+				title="No genre specified"
+				description="Pick a genre from Home, Discover, or your library."
 			/>
-		{:else if error}
-			{@render empty(CircleAlert, error)}
-		{:else if genreData}
-			{#key genreName}
-				{#if hasLibraryContent}
-					<GenrePanel title="From your library" sub={libraryLine} icon={Library} torn>
-						<div
-							class="genre-split"
-							class:genre-split--two={libraryArtists.length > 0 && libraryAlbums.length > 0}
-						>
-							{#if libraryArtists.length > 0}
-								<GenreShelfGrid
-									kind="artist"
-									title="Artists"
-									items={libraryArtists}
-									key={artistKey}
-									item={libraryArtist}
-									rows={2}
-								/>
-							{/if}
-							{#if libraryAlbums.length > 0}
-								<GenreShelfGrid
-									kind="album"
-									title="Albums"
-									items={libraryAlbums}
-									key={albumKey}
-									item={libraryAlbum}
-									rows={1}
-									minShown={4}
-								/>
-							{/if}
-						</div>
-					</GenrePanel>
-				{/if}
-
-				<div class="genre-pair">
-					<GenrePanel title="Top {genreName} artists" icon={Mic}>
-						{#if popularArtists.length === 0}
-							{@render empty(Mic, 'No artists found for this genre')}
-						{:else}
+		{:else}
+			<QueryBoundary query={genreQuery} what="This genre">
+				{#snippet loading()}
+					<div class="flex flex-col gap-6">
+						<GenrePanel icon={Library}>
 							<GenreShelfGrid
 								kind="artist"
-								items={popularArtists}
-								key={artistKey}
-								item={popularArtist}
-								rows={3}
-								phoneRows={2}
-								moreLabel="View more artists"
-								hasMore={genreQuery.hasNextPage}
-								loadingMore={loadingMoreArtists}
-								onmore={() => genreQuery.fetchNextPage()}
+								items={skeletonItems(12)}
+								key={String}
+								item={skeletonArtist}
+								rows={2}
 							/>
-						{/if}
-					</GenrePanel>
-
-					<GenrePanel title="Top {genreName} albums" icon={Disc3}>
-						{#if popularAlbums.length === 0}
-							{@render empty(Disc3, 'No albums found for this genre')}
-						{:else}
+						</GenrePanel>
+						<GenrePanel icon={Disc3}>
 							<GenreShelfGrid
 								kind="album"
-								items={popularAlbums}
-								key={albumKey}
-								item={popularAlbum}
-								rows={3}
-								phoneRows={2}
-								moreLabel="View more albums"
-								hasMore={hasMoreAlbums}
-								loadingMore={loadingMoreAlbums}
-								onmore={loadMoreAlbums}
+								items={skeletonItems(6)}
+								key={String}
+								item={skeletonAlbum}
+								rows={1}
 							/>
+						</GenrePanel>
+					</div>
+				{/snippet}
+				{#if genreData}
+					{#key genreName}
+						{#if hasLibraryContent}
+							<GenrePanel title="From your library" sub={libraryLine} icon={Library} torn>
+								<div
+									class="genre-split"
+									class:genre-split--two={libraryArtists.length > 0 && libraryAlbums.length > 0}
+								>
+									{#if libraryArtists.length > 0}
+										<GenreShelfGrid
+											kind="artist"
+											title="Artists"
+											items={libraryArtists}
+											key={artistKey}
+											item={libraryArtist}
+											rows={2}
+										/>
+									{/if}
+									{#if libraryAlbums.length > 0}
+										<GenreShelfGrid
+											kind="album"
+											title="Albums"
+											items={libraryAlbums}
+											key={albumKey}
+											item={libraryAlbum}
+											rows={1}
+											minShown={4}
+										/>
+									{/if}
+								</div>
+							</GenrePanel>
 						{/if}
-					</GenrePanel>
-				</div>
-			{/key}
+
+						<div class="genre-pair">
+							<GenrePanel title="Top {genreName} artists" icon={Mic}>
+								{#if popularArtists.length === 0}
+									<EmptyState
+										icon={Mic}
+										title="No artists found"
+										description="No artists found for this genre."
+									/>
+								{:else}
+									<GenreShelfGrid
+										kind="artist"
+										items={popularArtists}
+										key={artistKey}
+										item={popularArtist}
+										rows={3}
+										phoneRows={2}
+										moreLabel="View more artists"
+										hasMore={genreQuery.hasNextPage}
+										loadingMore={loadingMoreArtists}
+										onmore={() => genreQuery.fetchNextPage()}
+									/>
+								{/if}
+							</GenrePanel>
+
+							<GenrePanel title="Top {genreName} albums" icon={Disc3}>
+								{#if popularAlbums.length === 0}
+									<EmptyState
+										icon={Disc3}
+										title="No albums found"
+										description="No albums found for this genre."
+									/>
+								{:else}
+									<GenreShelfGrid
+										kind="album"
+										items={popularAlbums}
+										key={albumKey}
+										item={popularAlbum}
+										rows={3}
+										phoneRows={2}
+										moreLabel="View more albums"
+										hasMore={hasMoreAlbums}
+										loadingMore={loadingMoreAlbums}
+										onmore={loadMoreAlbums}
+									/>
+								{/if}
+							</GenrePanel>
+						</div>
+					{/key}
+				{/if}
+			</QueryBoundary>
 		{/if}
 	</div>
 </div>
@@ -356,7 +356,7 @@
 	}
 
 	.genre-hero__back {
-		margin: 0 0 0.75rem -0.75rem;
+		margin-bottom: 0.75rem;
 	}
 
 	.genre-hero :global(.genre-hero__ticket) {
@@ -384,6 +384,13 @@
 		aspect-ratio: 1;
 		place-items: center;
 		overflow: hidden;
+	}
+	.genre-hero__art :global(.genre-hero__fallback-icon) {
+		position: relative;
+		z-index: 10;
+		width: 33%;
+		height: 33%;
+		color: var(--dn-paper-tile-content);
 	}
 
 	.genre-hero__main {
@@ -420,6 +427,7 @@
 		font-family: var(--font-mono);
 		font-size: 0.8125rem;
 		font-weight: 600;
+		font-variant-numeric: tabular-nums;
 		letter-spacing: 0.2em;
 		text-transform: uppercase;
 	}
@@ -444,26 +452,6 @@
 		background-color: var(--dn-line);
 	}
 
-	.genre-modes {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0.75rem 1.5rem;
-	}
-
-	.genre-mode {
-		display: inline-flex;
-		min-height: 2rem;
-		cursor: pointer;
-		align-items: center;
-		gap: 0.625rem;
-		font-family: var(--font-mono);
-		font-size: 0.8125rem;
-		font-weight: 600;
-		letter-spacing: 0.14em;
-		text-transform: uppercase;
-		white-space: nowrap;
-	}
-
 	.genre-body {
 		display: flex;
 		flex-direction: column;
@@ -480,16 +468,6 @@
 		display: grid;
 		align-items: start;
 		gap: 1.5rem;
-	}
-
-	.genre-empty {
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		gap: 0.75rem;
-		padding-block: 3.5rem;
-		text-align: center;
-		color: var(--dn-muted);
 	}
 
 	@media (min-width: 640px) {
@@ -564,13 +542,6 @@
 		.genre-hero__line {
 			font-size: 0.75rem;
 			letter-spacing: 0.12em;
-		}
-		.genre-modes {
-			gap: 0.5rem 1.25rem;
-		}
-		.genre-mode {
-			font-size: 0.75rem;
-			letter-spacing: 0.08em;
 		}
 	}
 </style>

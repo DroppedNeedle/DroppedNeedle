@@ -718,12 +718,28 @@
 						</div>
 					{:else}
 						<div
-							class="flex h-[26rem] items-center justify-center rounded-box border border-line bg-base-200 lg:h-[34rem]"
+							class="flex h-[26rem] flex-col justify-between rounded-box border border-line bg-base-200 p-5 lg:h-[34rem]"
 							role="status"
+							aria-busy="true"
+							aria-label="Loading Sound Map"
 						>
-							<span class="font-mono text-xs uppercase tracking-[0.1em] text-muted">
-								Loading Sound Map...
-							</span>
+							<div class="flex items-center justify-between gap-3">
+								<div class="skeleton h-4 w-32 rounded"></div>
+								<div class="flex gap-2">
+									<div class="skeleton size-7 rounded"></div>
+									<div class="skeleton size-7 rounded"></div>
+								</div>
+							</div>
+							<div class="grid flex-1 grid-cols-3 place-items-center gap-6 py-8">
+								<div class="skeleton size-16 rounded-full"></div>
+								<div class="skeleton size-24 rounded-full"></div>
+								<div class="skeleton size-14 rounded-full"></div>
+							</div>
+							<div class="flex items-center justify-between gap-3">
+								<div class="skeleton h-3 w-40 rounded"></div>
+								<div class="skeleton h-3 w-24 rounded"></div>
+							</div>
+							<span class="sr-only">Loading Sound Map</span>
 						</div>
 					{/if}
 				</div>

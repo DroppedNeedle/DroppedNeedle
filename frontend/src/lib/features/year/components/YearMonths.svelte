@@ -110,7 +110,8 @@
 		display: grid;
 		grid-template-columns: repeat(12, minmax(0, 1fr));
 		gap: 0.375rem;
-		height: 11rem;
+		height: 12.5rem;
+		padding-top: 1.5rem;
 	}
 	.yr-months__col {
 		display: flex;
@@ -141,13 +142,14 @@
 	.yr-months__count {
 		position: absolute;
 		bottom: 100%;
-		left: 0;
-		right: 0;
+		left: 50%;
+		translate: -50% 0;
 		padding-bottom: 0.25rem;
 		font-family: var(--font-mono);
 		font-size: 0.75rem;
 		font-weight: 700;
 		text-align: center;
+		white-space: nowrap;
 		color: var(--dn-title);
 		font-variant-numeric: tabular-nums;
 	}

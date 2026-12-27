@@ -201,19 +201,14 @@
 .yr-story__headline {
 	color: inherit;
 	font-family: var(--font-display);
-	font-size: clamp(2.75rem, 13vw, 5rem);
+	font-size: clamp(2rem, 10vw, 4.25rem);
 	line-height: 0.95;
 	text-transform: uppercase;
 	overflow-wrap: anywhere;
 	text-wrap: balance;
-	display: -webkit-box;
-	-webkit-box-orient: vertical;
-	-webkit-line-clamp: 3;
-	line-clamp: 3;
-	overflow: hidden;
 }
 .yr-story__headline--small {
-	font-size: clamp(2rem, 9vw, 3rem);
+	font-size: clamp(1.625rem, 7.5vw, 2.75rem);
 }
 .yr-story__line {
 	font-size: 1.0625rem;

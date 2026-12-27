@@ -15,6 +15,7 @@
 		type PlexSettings
 	} from '$lib/features/settings/queries/SectionSettingsQueries.svelte';
 	import type { components } from '$lib/api/v3/openapi';
+	import { toastStore } from '$lib/stores/toast';
 	import Button from '$lib/ui/Button.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SaveBar from '$lib/ui/SaveBar.svelte';
@@ -28,8 +29,10 @@
 
 	let oauthPending = $state(false);
 	let oauthUrl = $state<string | null>(null);
+	let oauthError = $state<string | null>(null);
 	let libraries = $state<PlexLibrarySection[]>([]);
 	let loadingLibraries = $state(false);
+	let librariesError = $state<string | null>(null);
 
 	function isValidPlexUrl(raw: string): boolean {
 		const trimmed = raw.trim();
@@ -93,18 +96,22 @@
 	async function startOAuth() {
 		oauthPending = true;
 		oauthUrl = null;
+		oauthError = null;
 		try {
 			const res = await startPlexFlow('connect');
 			const href = outsideLink(res.authorize_url);
 			if (!href) {
 				oauthPending = false;
+				oauthError = 'Plex returned an invalid sign-in link.';
 				return;
 			}
 			oauthUrl = href;
 			window.open(href, '_blank', 'noopener,noreferrer');
 			await pollForToken(res.pin_id);
-		} catch {
+		} catch (error) {
 			oauthPending = false;
+			oauthError = "Couldn't start Plex sign-in. Try again.";
+			toastStore.fromError(error, oauthError);
 		}
 	}
 
@@ -120,28 +127,40 @@
 					if (section.draft) section.draft.plex_token = res.auth_token;
 					oauthPending = false;
 					oauthUrl = null;
+					oauthError = null;
 					await section.test();
 					return;
 				}
-			} catch {
-				break;
+			} catch (error) {
+				if (!oauthPending) return;
+				oauthPending = false;
+				oauthUrl = null;
+				oauthError = "Couldn't finish Plex sign-in. Try again.";
+				toastStore.fromError(error, oauthError);
+				return;
 			}
 		}
+		if (!oauthPending) return;
 		oauthPending = false;
 		oauthUrl = null;
+		oauthError = 'Plex sign-in timed out. Try again.';
 	}
 
 	function cancelOAuth() {
 		oauthPending = false;
 		oauthUrl = null;
+		oauthError = null;
 	}
 
 	async function fetchLibraries() {
 		loadingLibraries = true;
+		librariesError = null;
 		try {
 			libraries = await fetchPlexLibraries();
-		} catch {
+		} catch (error) {
 			libraries = [];
+			librariesError = "Couldn't load Plex libraries. Try again.";
+			toastStore.fromError(error, librariesError);
 		}
 		loadingLibraries = false;
 	}
@@ -209,8 +228,10 @@
 			/>
 			<div class="flex flex-wrap items-center gap-3">
 				{#if oauthPending}
-					<span class="loading loading-spinner loading-sm"></span>
-					<span class="text-sm text-muted">Finish signing in to Plex to continue.</span>
+					<span class="loading loading-spinner loading-sm motion-keep" aria-hidden="true"></span>
+					<span class="text-sm text-muted" role="status">
+						Finish signing in to Plex to continue.
+					</span>
 					{#if oauthUrl}
 						<a
 							href={outsideLink(oauthUrl)}
@@ -226,6 +247,9 @@
 					<Button variant="outline" size="sm" onclick={startOAuth}>Sign in with Plex</Button>
 				{/if}
 			</div>
+			{#if oauthError}
+				<p class="text-sm text-error" role="alert">{oauthError}</p>
+			{/if}
 
 			{#if (draft.plex_url && draft.plex_token) || libraries.length > 0 || loadingLibraries}
 				<fieldset class="flex flex-col gap-2">
@@ -236,7 +260,13 @@
 						</Button>
 					</legend>
 					{#if loadingLibraries}
-						<span class="loading loading-spinner loading-sm"></span>
+						<div class="flex items-center gap-2 text-sm text-muted" role="status" aria-busy="true">
+							<span class="loading loading-spinner loading-sm motion-keep" aria-hidden="true"
+							></span>
+							<span>Loading libraries...</span>
+						</div>
+					{:else if librariesError}
+						<p class="text-sm text-error" role="alert">{librariesError}</p>
 					{:else if libraries.length > 0}
 						{#each libraries as lib (lib.key)}
 							<label class="flex min-h-11 cursor-pointer items-center gap-3">

@@ -63,7 +63,8 @@ const LISTS: PlaylistListItemV3[] = [
 	playlist('indie', 'Indie summer', {
 		kind: 'imported',
 		source_ref: 'spotify:abc',
-		updated_at: 1_767_000_000
+		updated_at: 1_767_000_000,
+		sync_attention: { kind: 'playlist_gone', stopped: true }
 	}),
 	playlist('mix', 'Your Weekly Mix', { kind: 'weekly_mix', source_ref: 'weekly_mix:u1' }),
 	playlist('added', 'Added recently', {
@@ -460,7 +461,7 @@ describe('the Playlists page', () => {
 		const api = routes(LISTS);
 		api.use({ 'GET /api/v3/playlist-folders': apiError(500, 'INTERNAL') });
 		await renderWithQuery(PlaylistsPage, {});
-		await expect.element(page.getByText("Couldn't load your folders")).toBeVisible();
+		await expect.element(page.getByText("Your folders didn't load")).toBeVisible();
 		expect(region('Your playlists').elements()).toHaveLength(0);
 
 		api.use({
@@ -469,7 +470,7 @@ describe('the Playlists page', () => {
 				placements: [{ playlist_id: 'road', folder_id: 'trips', sort_order: 1 }]
 			}
 		});
-		await page.getByRole('button', { name: 'Retry' }).click();
+		await page.getByRole('button', { name: 'Try again' }).click();
 		await expect.element(region('Trips').getByText('Road trip')).toBeVisible();
 	});
 

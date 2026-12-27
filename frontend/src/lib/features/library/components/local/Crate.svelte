@@ -6,7 +6,6 @@
 	import { crateCoverUrl, type SpinAlbum } from '$lib/features/library/queries/LocalV3Adapters';
 	import {
 		AudioWaveform,
-		Sparkles,
 		RotateCcw,
 		Dices,
 		Clock,
@@ -138,9 +137,9 @@
 
 	const REASONS: Record<
 		CrateReason,
-		{ label: string; icon: typeof Sparkles; tone: 'action' | 'neutral' | 'sound' }
+		{ label: string; icon: typeof Clock; tone: 'action' | 'neutral' | 'sound' }
 	> = {
-		recent: { label: 'Recently Added', icon: Sparkles, tone: 'action' },
+		recent: { label: 'Recently Added', icon: Clock, tone: 'action' },
 		rediscover: { label: 'Rediscover', icon: RotateCcw, tone: 'neutral' },
 		surprise: { label: 'Surprise', icon: Dices, tone: 'neutral' },
 		same_era: { label: 'Same era', icon: Clock, tone: 'neutral' },
@@ -325,7 +324,7 @@
 									className="h-full w-full"
 								/>
 							{:else}
-								<CoverPlaceholder name={t.album_name} />
+								<CoverPlaceholder id={t.album_id} name={t.album_name} />
 							{/if}
 						</div>
 						<div class="min-w-0 flex-1">
@@ -371,7 +370,7 @@
 		ondrop={onQueueDrop}
 	>
 		<div class="upnext-zone__icon">
-			<ArrowDownToLine class="size-4 {dragOverQueue || reducedMotion ? '' : 'animate-float'}" />
+			<ArrowDownToLine class="size-4" aria-hidden="true" />
 		</div>
 		<div class="min-w-0 text-left">
 			<p class="upnext-zone__title">Up Next</p>
@@ -399,14 +398,14 @@
 	.crate-tuned {
 		margin-top: 0.25rem;
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		line-height: 1.2;
 		color: var(--color-muted);
 	}
 
 	.crate-countdown {
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 600;
 		letter-spacing: 0.1em;
 		text-transform: uppercase;

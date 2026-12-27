@@ -43,7 +43,6 @@
 		Shuffle,
 		Repeat,
 		Repeat1,
-		Sparkles,
 		Dices,
 		AudioWaveform,
 		ListMusic,
@@ -581,7 +580,7 @@
 								</Button>
 							</div>
 							<p class="dn-deck__hint">
-								<Sparkles class="size-3" aria-hidden="true" /> your library, ready to spin
+								<Disc3 class="size-3" aria-hidden="true" /> your library, ready to spin
 							</p>
 						{/if}
 					</div>

@@ -45,9 +45,9 @@
 		selectable?: boolean;
 		selected?: boolean;
 		onselect?: (mbid: string, requestKind: RequestKind, selected: boolean) => void;
-		oncancel?: (mbid: string, requestKind: RequestKind) => void;
-		onretry?: (mbid: string, requestKind: RequestKind) => void;
-		onclear?: (mbid: string, requestKind: RequestKind) => void;
+		oncancel?: (mbid: string, requestKind: RequestKind) => void | Promise<void>;
+		onretry?: (mbid: string, requestKind: RequestKind) => void | Promise<void>;
+		onclear?: (mbid: string, requestKind: RequestKind) => void | Promise<void>;
 		onremoved?: () => void;
 		onreimported?: () => void;
 	}
@@ -74,7 +74,35 @@
 	const joined = $derived(!authStore.isAdmin && item.user_id !== authStore.user?.id);
 
 	let confirmingCancel = $state(false);
+	let confirmGroupEl = $state<HTMLSpanElement | undefined>(undefined);
+	let actionPending = $state<'cancel' | 'retry' | 'clear' | null>(null);
+	const rowBusy = $derived(actionPending !== null);
 	let showDeleteModal = $state(false);
+
+	$effect(() => {
+		if (!confirmingCancel) return;
+		const onKeydown = (event: KeyboardEvent) => {
+			if (event.key === 'Escape' && !rowBusy) {
+				confirmingCancel = false;
+			}
+		};
+		const onPointerDown = (event: PointerEvent) => {
+			if (rowBusy) return;
+			if (
+				confirmGroupEl &&
+				event.target instanceof Node &&
+				!confirmGroupEl.contains(event.target)
+			) {
+				confirmingCancel = false;
+			}
+		};
+		document.addEventListener('keydown', onKeydown);
+		document.addEventListener('pointerdown', onPointerDown);
+		return () => {
+			document.removeEventListener('keydown', onKeydown);
+			document.removeEventListener('pointerdown', onPointerDown);
+		};
+	});
 
 	function formatDate(epochSeconds: number): string {
 		return new Date(epochSeconds * 1000).toLocaleString(undefined, {
@@ -169,16 +197,19 @@
 		isTrackRequest ? item.track_release_group_mbid : item.musicbrainz_id
 	);
 
-	function handleCancelClick(e: Event) {
+	async function handleCancelClick(e: Event) {
 		e.stopPropagation();
+		if (rowBusy) return;
 		if (confirmingCancel) {
-			oncancel?.(item.musicbrainz_id, requestKind);
-			confirmingCancel = false;
+			actionPending = 'cancel';
+			try {
+				await oncancel?.(item.musicbrainz_id, requestKind);
+			} finally {
+				actionPending = null;
+				confirmingCancel = false;
+			}
 		} else {
 			confirmingCancel = true;
-			setTimeout(() => {
-				confirmingCancel = false;
-			}, 3000);
 		}
 	}
 
@@ -187,14 +218,26 @@
 		confirmingCancel = false;
 	}
 
-	function handleRetry(e: Event) {
+	async function handleRetry(e: Event) {
 		e.stopPropagation();
-		onretry?.(item.musicbrainz_id, requestKind);
+		if (rowBusy) return;
+		actionPending = 'retry';
+		try {
+			await onretry?.(item.musicbrainz_id, requestKind);
+		} finally {
+			actionPending = null;
+		}
 	}
 
-	function handleClear(e: Event) {
+	async function handleClear(e: Event) {
 		e.stopPropagation();
-		onclear?.(item.musicbrainz_id, requestKind);
+		if (rowBusy) return;
+		actionPending = 'clear';
+		try {
+			await onclear?.(item.musicbrainz_id, requestKind);
+		} finally {
+			actionPending = null;
+		}
 	}
 
 	function handleSelect(e: Event) {
@@ -383,11 +426,29 @@
 		{/if}
 		{#if isActive}
 			{#if confirmingCancel}
-				<span class="rq-confirm" role="alert">Cancel?</span>
-				<Button variant="danger" size="display-sm" onclick={handleCancelClick}>Yes</Button>
-				<Button variant="outline" size="display-sm" onclick={handleCancelNo}>No</Button>
+				<span class="inline-flex flex-wrap items-center gap-2" bind:this={confirmGroupEl}>
+					<span class="rq-confirm" role="alert">Cancel?</span>
+					<Button
+						variant="danger"
+						size="display-sm"
+						loading={actionPending === 'cancel'}
+						disabled={rowBusy}
+						onclick={handleCancelClick}
+					>
+						Yes
+					</Button>
+					<Button variant="outline" size="display-sm" disabled={rowBusy} onclick={handleCancelNo}>
+						No
+					</Button>
+				</span>
 			{:else}
-				<Button variant="outline" size="display-sm" icon={X} onclick={handleCancelClick}>
+				<Button
+					variant="outline"
+					size="display-sm"
+					icon={X}
+					disabled={rowBusy}
+					onclick={handleCancelClick}
+				>
 					{joined ? 'Cancel my request' : 'Cancel download'}
 				</Button>
 			{/if}
@@ -401,7 +462,7 @@
 						e.stopPropagation();
 						fromAlbum.mutate(item.musicbrainz_id);
 					}}
-					disabled={fromAlbum.isPending}
+					disabled={fromAlbum.isPending || rowBusy}
 				>
 					Get it from the album
 				</Button>
@@ -413,6 +474,7 @@
 					shape="square"
 					icon={RotateCcw}
 					label="Retry request"
+					disabled={rowBusy}
 					onclick={handleRetry}
 				/>
 			{/if}
@@ -433,8 +495,8 @@
 								{ onSuccess: () => onreimported?.() }
 							);
 						}}
-						disabled={reimport.isPending}
-						title="Already fixed this in the download client? Check the downloads mount again without re-searching."
+						disabled={reimport.isPending || rowBusy}
+						title="Already fixed this in the download client? Check the downloads folder again without re-searching."
 						aria-label="Retry import"
 					/>
 				</span>
@@ -446,6 +508,7 @@
 					shape="square"
 					icon={Trash2}
 					label="Remove from library"
+					disabled={rowBusy}
 					onclick={handleRemoveFromLibrary}
 				/>
 			{/if}
@@ -455,6 +518,7 @@
 				shape="square"
 				icon={X}
 				label="Clear from history"
+				disabled={rowBusy}
 				onclick={handleClear}
 			/>
 		{/if}
@@ -486,7 +550,7 @@
 	{#if isTrackRequest}
 		<p class="rq-album">
 			<span class="rq-pill rq-pill--neutral rq-pill--outline rq-pill--tiny">Track</span>
-			<span class="truncate">Album: {item.album_title}</span>
+			<span class="truncate">{item.album_title}</span>
 		</p>
 	{/if}
 	{#if item.artist_mbid}
@@ -499,7 +563,7 @@
 			Asked {formatRelativeTime(new Date(item.requested_at * 1000), { lowercaseJustNow: true })}
 		</span>
 		{#if item.year}
-			<span>Year {item.year}</span>
+			<span>{item.year}</span>
 		{/if}
 		{#if item.origin === 'follow'}
 			<span>Followed artist</span>
@@ -508,7 +572,7 @@
 			<span class="font-semibold text-title">{item.quality}</span>
 		{/if}
 		{#if isActive && item.protocol}
-			<span>Protocol {item.protocol}</span>
+			<span>{item.protocol}</span>
 		{/if}
 		{#if authStore.isAdmin && item.requested_by_name && item.user_id !== authStore.user?.id}
 			<span>Requested by {item.requested_by_name}</span>
@@ -556,7 +620,7 @@
 	.rq-album .rq-pill {
 		height: 1.375rem;
 		padding-inline: 0.5rem;
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 	}
 
 	.rq-actions {

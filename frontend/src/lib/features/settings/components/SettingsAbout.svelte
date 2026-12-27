@@ -23,6 +23,7 @@
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
 
 	const page = createSettingsPage('about');
 
@@ -79,9 +80,9 @@
 			<QueryBoundary query={versionQuery} what="the version">
 				{#snippet children(version)}
 					<div class="flex flex-wrap items-center gap-3">
-						<span class="badge badge-accent font-mono">{version.version}</span>
+						<StatusChip tone="action" class="font-mono">{version.version}</StatusChip>
 						{#if version.channel === 'beta'}
-							<span class="badge badge-ghost badge-sm">beta channel</span>
+							<StatusChip tone="neutral" size="xs">Beta channel</StatusChip>
 						{/if}
 						{#if version.build_date && formatDate(version.build_date)}
 							<span class="flex items-center gap-1 text-xs text-muted">

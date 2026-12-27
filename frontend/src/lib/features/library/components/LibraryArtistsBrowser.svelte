@@ -4,6 +4,7 @@
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { withBasePath } from '$lib/utils/basePath';
+	import { shouldFollowRowClick } from '$lib/utils/rowClick';
 	import MediaTileSkeleton from '$lib/media/MediaTileSkeleton.svelte';
 	import ArtistImage from '$lib/media/ArtistImage.svelte';
 	import LocalIdentityBadge from '$lib/features/library/components/LocalIdentityBadge.svelte';
@@ -432,6 +433,25 @@
 	function clearRules(): void {
 		setParams({ rules: null });
 	}
+
+	function clearAllFilters(): void {
+		searchInput = '';
+		clearTimeout(searchTimeout);
+		setParams({
+			q: null,
+			rules: null,
+			min_tracks: null,
+			tracks_mode: null,
+			rating: null,
+			rating_mode: null,
+			...(mode === 'all' ? { favorites: null } : {}),
+			...(mode === 'all' && browse.favorites ? { sort: null, order: null } : {})
+		});
+	}
+
+	function handleRowClick(event: MouseEvent, href: string): void {
+		if (shouldFollowRowClick(event)) void goto(href);
+	}
 </script>
 
 <ListPageHeader
@@ -566,12 +586,6 @@
 			/>
 		{/if}
 
-		<p class="mb-4 font-mono text-xs tracking-wider text-muted uppercase">
-			{browse.scope === 'album_artists'
-				? 'The artists who own releases in your library'
-				: 'Guests, featured artists and track-level credits'}
-		</p>
-
 		<QueryBoundary
 			query={firstBlock}
 			what="your artists"
@@ -614,7 +628,13 @@
 								: browse.scope === 'album_artists'
 									? 'Album artists appear here as releases are added to your library.'
 									: 'Track-level guests and featured artists will appear here.'}
-					/>
+					>
+						{#snippet actions()}
+							{#if browse.q || filtered}
+								<Button variant="outline" size="sm" onclick={clearAllFilters}>Clear filters</Button>
+							{/if}
+						{/snippet}
+					</EmptyState>
 				{/if}
 			{/snippet}
 			<div class="flex items-start gap-2">
@@ -662,17 +682,16 @@
 							{#if tableLayout && artist}
 								{@const plays = playsAt(index, artist)}
 								{@const serverPlays = serverPlaysAt(index, artist)}
+								{@const href = artistHref(artist.artist_mbid ?? artist.id)}
 								{#if wide.current}
 									<div
 										role="presentation"
-										class="grid h-11 items-center gap-3 px-3 text-sm"
+										class="grid h-11 cursor-pointer items-center gap-3 px-3 text-sm transition-colors hover:bg-neutral"
 										style:grid-template-columns={tableColumns}
+										onclick={(event) => handleRowClick(event, href)}
 									>
 										<div role="cell" class="min-w-0">
-											<a
-												href={artistHref(artist.artist_mbid ?? artist.id)}
-												class="block truncate font-semibold hover:underline"
-											>
+											<a {href} class="block truncate font-semibold hover:underline">
 												{artist.name}
 											</a>
 										</div>
@@ -686,12 +705,13 @@
 									{@const shown = columns
 										.map((column) => cell(column, artist, plays, serverPlays))
 										.filter(Boolean)}
-									<div role="presentation" class="flex h-14 flex-col justify-center px-3">
+									<div
+										role="presentation"
+										class="flex h-14 cursor-pointer flex-col justify-center px-3 transition-colors hover:bg-neutral"
+										onclick={(event) => handleRowClick(event, href)}
+									>
 										<div role="cell" class="min-w-0">
-											<a
-												href={artistHref(artist.artist_mbid ?? artist.id)}
-												class="block truncate text-sm font-semibold hover:underline"
-											>
+											<a {href} class="block truncate text-sm font-semibold hover:underline">
 												{artist.name}
 											</a>
 										</div>

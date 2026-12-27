@@ -498,7 +498,7 @@ export function createReimportDownloadMutation() {
 				});
 			} else {
 				toastStore.show({
-					message: data.reason?.text ?? "Couldn't find the files on the downloads mount yet",
+					message: data.reason?.text ?? "Couldn't find the files in the downloads folder yet",
 					type: 'error'
 				});
 			}

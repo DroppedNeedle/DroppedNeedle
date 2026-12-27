@@ -178,7 +178,7 @@
 		padding-bottom: 0.375rem;
 		border-bottom: 1px solid var(--dn-line);
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 600;
 		letter-spacing: 0.2em;
 		text-transform: uppercase;
@@ -250,7 +250,7 @@
 		background: color-mix(in oklab, var(--dn-paper-content) 16%, var(--dn-paper));
 		color: color-mix(in oklab, var(--dn-paper-content) 78%, var(--dn-paper));
 		font-family: var(--font-display);
-		font-size: 1rem;
+		font-size: 1.125rem;
 		letter-spacing: 0.05em;
 		line-height: 1;
 		text-transform: uppercase;

@@ -41,7 +41,7 @@ describe('SettingsCache', () => {
 		await expect.element(page.getByText('Image limit 1.5 GB (automatic)')).toBeInTheDocument();
 	});
 
-	it('names the variable that set a fixed image limit', async () => {
+	it('notes when the image limit is set in server config', async () => {
 		serve({
 			'GET /api/v3/admin/cache/stats': {
 				...baseStats(),
@@ -51,7 +51,7 @@ describe('SettingsCache', () => {
 		});
 		await renderWithQuery(SettingsCache, {});
 		await expect
-			.element(page.getByText('Image limit 500 MB (set by COVER_CACHE_MAX_SIZE_MB)'))
+			.element(page.getByText('Image limit 500 MB (set in server config)'))
 			.toBeInTheDocument();
 	});
 

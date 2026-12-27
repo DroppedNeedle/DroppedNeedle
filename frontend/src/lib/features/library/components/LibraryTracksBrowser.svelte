@@ -3,6 +3,7 @@
 	import { MediaQuery } from 'svelte/reactivity';
 	import { untrack, type Snippet } from 'svelte';
 	import { withBasePath } from '$lib/utils/basePath';
+	import { shouldFollowRowClick } from '$lib/utils/rowClick';
 	import {
 		getLibraryArtistDetailsQuery,
 		getLibraryStatsQuery,
@@ -546,6 +547,25 @@
 		setParams({ rules: null });
 	}
 
+	function clearAllFilters() {
+		searchQuery = '';
+		clearTimeout(searchTimeout);
+		setParams({
+			q: null,
+			rules: null,
+			formats: null,
+			format_mode: null,
+			rating: null,
+			rating_mode: null,
+			...(mode === 'all' ? { favorites: null } : {}),
+			...(mode === 'all' && browse.favorites ? { sort: null } : {})
+		});
+	}
+
+	function handleTrackRowClick(event: MouseEvent, index: number, playable: boolean) {
+		if (playable && shouldFollowRowClick(event)) playTrack(index);
+	}
+
 	const hasUnsavedToolbarFilters = $derived(
 		Boolean(browse.q.trim()) || browse.formats.length > 0 || browse.rating > 0
 	);
@@ -663,8 +683,9 @@
 		role="presentation"
 		class="group grid items-center gap-3 px-3 transition-colors {hasCompactDetails
 			? 'h-20'
-			: 'h-16'} {playing ? 'bg-selected' : 'hover:bg-neutral'}"
+			: 'h-16'} {playable ? 'cursor-pointer' : ''} {playing ? 'bg-selected' : 'hover:bg-neutral'}"
 		style:grid-template-columns={wide.current ? tableColumns : 'minmax(0, 1fr) auto'}
+		onclick={(event) => handleTrackRowClick(event, index, playable)}
 	>
 		<div role="cell" class="min-w-0">
 			<button
@@ -696,7 +717,10 @@
 						{#if playing}
 							<NowPlayingIndicator />
 						{:else}
-							<Play class="h-5 w-5 fill-current text-white" />
+							<Play
+								class="h-5 w-5 fill-current text-[var(--dn-paper-tile-content)]"
+								aria-hidden="true"
+							/>
 						{/if}
 					</span>
 				</span>
@@ -712,13 +736,6 @@
 						>
 							{track.title}
 						</span>
-						{#if playing}
-							<span
-								class="shrink-0 font-mono text-[0.6875rem] font-semibold tracking-widest text-title uppercase"
-							>
-								Playing
-							</span>
-						{/if}
 					</span>
 					{#if !wide.current || !columns.includes('artist') || !columns.includes('album')}
 						<span class="block truncate font-mono text-xs text-muted">
@@ -768,7 +785,12 @@
 			class="shrink-0 transition-opacity [@media(hover:hover)]:lg:opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
 		>
 			{#if playable}
-				<ContextMenu items={getTrackMenuItems(track)} position="end" size="xs" />
+				<ContextMenu
+					items={getTrackMenuItems(track)}
+					position="end"
+					size="xs"
+					label="More actions for {track.title}"
+				/>
 			{/if}
 		</div>
 	</div>
@@ -919,7 +941,13 @@
 						: browse.favorites
 							? 'Tap the heart on a track to add it here.'
 							: 'Scan your library to see tracks here.'}
-				/>
+				>
+					{#snippet actions()}
+						{#if browse.q || filtered}
+							<Button variant="outline" size="sm" onclick={clearAllFilters}>Clear filters</Button>
+						{/if}
+					{/snippet}
+				</EmptyState>
 			{/if}
 		{/snippet}
 		<div class="flex items-start gap-2">

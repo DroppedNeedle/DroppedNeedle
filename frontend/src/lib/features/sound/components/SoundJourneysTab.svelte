@@ -21,6 +21,7 @@
 	import PaperPanel from '$lib/ui/PaperPanel.svelte';
 	import ReceiptStrip, { type ReceiptCell } from '$lib/ui/ReceiptStrip.svelte';
 	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
+	import ServiceErrorState from '$lib/ui/ServiceErrorState.svelte';
 	import { toastStore } from '$lib/stores/toast';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { formatDurationSec, isValidMbid } from '$lib/utils/formatting';
@@ -90,6 +91,8 @@
 
 	let journey = $state.raw<JourneyResponse | null>(null);
 	let journeyError = $state<string | null>(null);
+	let journeyErrorObj = $state.raw<unknown>(null);
+	let retryNonce = $state(0);
 	let lastRequestKey = '';
 
 	const tripDetailCache = new SvelteMap<string, SoundMapAlbumDetail>();
@@ -349,22 +352,26 @@
 	);
 
 	$effect(() => {
+		const attempt = retryNonce;
 		if (!enabled || !fromTrackId || !toTrackId) {
 			journey = null;
 			journeyError = null;
+			journeyErrorObj = null;
 			lastRequestKey = '';
 			return;
 		}
 		if (fromTrackId === toTrackId) {
 			journey = null;
 			journeyError = 'Pick two different tracks to build a journey.';
+			journeyErrorObj = null;
 			lastRequestKey = '';
 			return;
 		}
-		const reqKey = `${fromTrackId}|${toTrackId}|${steps}|${view}`;
+		const reqKey = `${fromTrackId}|${toTrackId}|${steps}|${view}|${attempt}`;
 		if (reqKey === lastRequestKey) return;
 		lastRequestKey = reqKey;
 		journeyError = null;
+		journeyErrorObj = null;
 		untrack(() => {
 			void journeyMutation
 				.mutateAsync({ fromTrackId, toTrackId, steps, view })
@@ -377,14 +384,17 @@
 					if (error instanceof ApiError && error.status === 404) {
 						journeyError =
 							'One of those tracks has not been analysed yet. Pick analysed tracks from your library.';
-					} else if (error instanceof ApiError && error.message) {
-						journeyError = error.message;
 					} else {
-						journeyError = "Couldn't build this sonic journey right now.";
+						journeyErrorObj = error;
 					}
 				});
 		});
 	});
+
+	function retryJourney() {
+		lastRequestKey = '';
+		retryNonce += 1;
+	}
 
 	function selectFrom(track: PickedTrack) {
 		pickedFrom = track;
@@ -557,16 +567,53 @@
 		</div>
 	</Card>
 
-	{#if journeyError}
+	{#if journeyErrorObj}
+		<ServiceErrorState error={journeyErrorObj} what="This sonic journey" onretry={retryJourney} />
+	{:else if journeyError}
 		<Card variant="note" padding="md">
 			<p class="text-sm">{journeyError}</p>
 		</Card>
 	{:else if !journey && journeyMutation.isPending}
-		<Card variant="bordered" padding="lg">
-			<p class="font-mono text-xs uppercase tracking-[0.1em] text-muted" role="status">
-				Charting stepping stones across your library...
-			</p>
-		</Card>
+		<div role="status" aria-busy="true" aria-label="Charting sonic journey">
+			<PaperPanel>
+				{#snippet head()}
+					<div class="dn-journey-head">
+						<div class="flex flex-wrap gap-6">
+							<div class="space-y-1.5">
+								<div class="skeleton h-6 w-12 rounded"></div>
+								<div class="skeleton h-3 w-10 rounded"></div>
+							</div>
+							<div class="space-y-1.5">
+								<div class="skeleton h-6 w-12 rounded"></div>
+								<div class="skeleton h-3 w-10 rounded"></div>
+							</div>
+							<div class="space-y-1.5">
+								<div class="skeleton h-6 w-14 rounded"></div>
+								<div class="skeleton h-3 w-16 rounded"></div>
+							</div>
+						</div>
+						<div class="flex gap-2">
+							<div class="skeleton h-8 w-28 rounded-btn"></div>
+							<div class="skeleton h-8 w-28 rounded-btn"></div>
+						</div>
+					</div>
+				{/snippet}
+				<div class="divide-y divide-paper-border">
+					{#each Array(5) as _, i (i)}
+						<div class="flex items-center gap-3 px-5 py-3">
+							<div class="skeleton h-3 w-6 rounded"></div>
+							<div class="skeleton size-11 shrink-0 rounded-none"></div>
+							<div class="min-w-0 flex-1 space-y-1.5">
+								<div class="skeleton h-4 w-44 max-w-full rounded"></div>
+								<div class="skeleton h-3 w-28 max-w-full rounded"></div>
+							</div>
+							<div class="skeleton h-3 w-10 rounded"></div>
+						</div>
+					{/each}
+				</div>
+			</PaperPanel>
+			<span class="sr-only">Charting stepping stones across your library</span>
+		</div>
 	{:else if journey && journey.steps.length > 0}
 		{#if journey.steps.length < journey.requested_steps}
 			<Card variant="note" padding="sm">

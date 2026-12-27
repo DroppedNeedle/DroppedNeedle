@@ -395,7 +395,7 @@
 
 				<!-- Fixed-height status slot so toggling aspects never shifts the 9 receipt lines -->
 				<div
-					class="flex h-7 items-center rounded-field border border-line bg-base-200/60 px-2.5 text-xs text-muted"
+					class="flex h-7 items-center rounded-field border border-line bg-base-200 px-2.5 text-xs text-muted"
 					role="status"
 				>
 					<span class="truncate">
@@ -416,7 +416,7 @@
 					<p class="font-mono text-xs font-semibold tracking-wider text-muted uppercase">
 						Where files live
 					</p>
-					<div class="divide-y divide-base-content/10 border-t border-base-content/10">
+					<div class="divide-y divide-line border-t border-line">
 						<!-- 1. naming_and_paths -->
 						<div class="py-1.5 text-xs" data-aspect="naming_and_paths">
 							<div class="flex items-center justify-between gap-2">
@@ -494,7 +494,7 @@
 					<p class="font-mono text-xs font-semibold tracking-wider text-muted uppercase">
 						What is inside files
 					</p>
-					<div class="divide-y divide-base-content/10 border-t border-base-content/10">
+					<div class="divide-y divide-line border-t border-line">
 						<!-- 3. tags -->
 						<div class="py-1.5 text-xs" data-aspect="tags">
 							<div class="flex items-center justify-between gap-2">
@@ -688,7 +688,7 @@
 					data-highlight={highlightGroup === 'artwork' || undefined}
 				>
 					<p class="font-mono text-xs font-semibold tracking-wider text-muted uppercase">Artwork</p>
-					<div class="divide-y divide-base-content/10 border-t border-base-content/10">
+					<div class="divide-y divide-line border-t border-line">
 						<!-- 8. embedded_artwork -->
 						<div class="py-1.5 text-xs" data-aspect="embedded_artwork">
 							<div class="flex items-center justify-between gap-2">

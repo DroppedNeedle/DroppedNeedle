@@ -11,6 +11,7 @@
 	import { getTargetLibrarySettingsQuery } from '$lib/features/library-management/queries/LibraryPolicyQueries.svelte';
 	import { createRequestLibraryRunMutation } from '$lib/features/library-management/queries/LibraryOperationMutations.svelte';
 	import Button from '$lib/ui/Button.svelte';
+	import EmptyState from '$lib/ui/EmptyState.svelte';
 
 	const settingsQuery = getTargetLibrarySettingsQuery(() => authStore.isAdmin);
 	const requestRun = createRequestLibraryRunMutation();
@@ -27,38 +28,34 @@
 	}
 </script>
 
-<div class="flex flex-col items-center justify-center py-12 sm:py-16">
-	<Music class="h-12 w-12 sm:h-16 sm:w-16 mb-4 sm:mb-6" />
-	<h2 class="mb-2 text-center text-3xl font-bold sm:text-4xl lg:text-5xl">
-		Welcome to <span class="text-primary">DroppedNeedle</span>
-	</h2>
-	{#if authStore.isAdmin}
-		<p class="mb-6 max-w-md px-4 text-center text-sm text-muted sm:text-base">
-			Your library is empty. Add a library path and start a scan to fill it.
-		</p>
-		<div class="flex flex-wrap justify-center gap-2">
-			{#if !settings}
-				<Button variant="primary" href={libraryHref}>Library settings</Button>
-			{:else if settings.library_roots.length === 0}
-				<Button variant="primary" href={libraryHref}>Add a library folder</Button>
-			{:else if !settings.enabled}
-				<Button variant="primary" href={libraryHref}>Turn on the library</Button>
-			{:else}
-				<Button
-					variant="primary"
-					loading={requestRun.isPending}
-					disabled={requestRun.isPending}
-					onclick={startScan}
-				>
-					Start scan
-				</Button>
+<div class="py-8 sm:py-12">
+	<EmptyState
+		icon={Music}
+		title="Welcome to DroppedNeedle"
+		description={authStore.isAdmin
+			? 'Your library is empty. Add a library path and start a scan to fill it.'
+			: 'Your library is being prepared. An admin is setting things up - check back soon.'}
+	>
+		{#snippet actions()}
+			{#if authStore.isAdmin}
+				{#if !settings}
+					<Button variant="primary" href={libraryHref}>Library settings</Button>
+				{:else if settings.library_roots.length === 0}
+					<Button variant="primary" href={libraryHref}>Add a library folder</Button>
+				{:else if !settings.enabled}
+					<Button variant="primary" href={libraryHref}>Turn on the library</Button>
+				{:else}
+					<Button
+						variant="primary"
+						loading={requestRun.isPending}
+						disabled={requestRun.isPending}
+						onclick={startScan}
+					>
+						Start scan
+					</Button>
+				{/if}
 			{/if}
 			<Button variant="ghost" href={withBasePath('/library')}>Go to Library</Button>
-		</div>
-	{:else}
-		<p class="mb-6 max-w-md px-4 text-center text-sm text-muted sm:text-base">
-			Your library is being prepared. An admin is setting things up - check back soon.
-		</p>
-		<Button variant="ghost" href={withBasePath('/library')}>Go to Library</Button>
-	{/if}
+		{/snippet}
+	</EmptyState>
 </div>
