@@ -7,9 +7,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use futures_util::future::BoxFuture;
-
-use super::flows::seams::{ObservedRelease, PolledArtist, ReleasePoll};
+use super::flows::seams::{ObservedRelease, PolledArtist};
 use droppedneedle_catalog::discover::listening::fresh::{self, FreshFeed, STALE_AFTER_MS};
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_providers::musicbrainz::cache as mb_cache;
@@ -137,37 +135,30 @@ impl MusicBrainzReleasePoll {
         }
         Ok(polled)
     }
-}
-
-impl ReleasePoll for MusicBrainzReleasePoll {
-    fn poll_releases<'a>(
-        &'a self,
-        artist_mbid: &'a str,
-    ) -> BoxFuture<'a, Result<PolledArtist, String>> {
-        Box::pin(async move {
-            let followed = artist_mbid.to_lowercase();
-            let mut polled = self.browse_musicbrainz(artist_mbid).await?;
-            // Overlay Discover's daily fresh_feed on top of the 7-day cached
-            // MusicBrainz browse so new releases surface immediately while
-            // keeping all cached MusicBrainz rows (including upcoming pending
-            // releases) intact.
-            if let Some(fresh_polled) = self.fresh_feed_releases(&followed).await {
-                if polled.artist_name.is_none() {
-                    polled.artist_name = fresh_polled.artist_name;
-                }
-                let mut seen: HashSet<String> = polled
-                    .releases
-                    .iter()
-                    .map(|row| row.rg_mbid.to_lowercase())
-                    .collect();
-                for row in fresh_polled.releases {
-                    if seen.insert(row.rg_mbid.to_lowercase()) {
-                        polled.releases.push(row);
-                    }
+    /// Fetch every release group of the artist, with its name.
+    pub async fn poll_releases(&self, artist_mbid: &str) -> Result<PolledArtist, String> {
+        let followed = artist_mbid.to_lowercase();
+        let mut polled = self.browse_musicbrainz(artist_mbid).await?;
+        // Overlay Discover's daily fresh_feed on top of the 7-day cached
+        // MusicBrainz browse so new releases surface immediately while
+        // keeping all cached MusicBrainz rows (including upcoming pending
+        // releases) intact.
+        if let Some(fresh_polled) = self.fresh_feed_releases(&followed).await {
+            if polled.artist_name.is_none() {
+                polled.artist_name = fresh_polled.artist_name;
+            }
+            let mut seen: HashSet<String> = polled
+                .releases
+                .iter()
+                .map(|row| row.rg_mbid.to_lowercase())
+                .collect();
+            for row in fresh_polled.releases {
+                if seen.insert(row.rg_mbid.to_lowercase()) {
+                    polled.releases.push(row);
                 }
             }
-            Ok(polled)
-        })
+        }
+        Ok(polled)
     }
 }
 

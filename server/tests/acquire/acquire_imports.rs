@@ -221,7 +221,7 @@ fn rig_with(
         resolver,
         spotify_imports,
         syncs,
-        probes: Arc::new(LiveProbes::bundle(&probes)),
+        probes,
         base_path: String::new(),
         trusted_proxies: Default::default(),
         stated: StatedAddresses::new(platform.settings.live()),

@@ -25,8 +25,9 @@ use droppedneedle_providers::RequestPriority;
 use droppedneedle_providers::musicbrainz::is_valid_mbid;
 use droppedneedle_providers::musicbrainz::models::Relation;
 
+use crate::discover::facts::job::CountedReads;
 use crate::discover::facts::{FactKind, FactSource, KeptFacts, WantOrder};
-use crate::discover::ports::BoxFuture;
+use crate::discover::listening::ListeningError;
 
 /// An artist's band links, from the MusicBrainz source.
 const LINKS: (FactKind, FactSource) = (FactKind::BandLinks, FactSource::MusicBrainz);
@@ -144,18 +145,6 @@ pub fn links(artist: &str, relations: &[Relation]) -> Vec<BandLink> {
     found
 }
 
-/// The one outside read behind band links.
-pub(crate) trait BandLinkReads: Send + Sync + 'static {
-    /// How a read fails.
-    type Error: std::fmt::Display + Send + Sync + 'static;
-    /// The artist's band links, `None` when MusicBrainz has no such artist.
-    fn band_links<'a>(
-        &'a self,
-        artist_mbid: &'a str,
-        priority: RequestPriority,
-    ) -> BoxFuture<'a, Result<Option<Vec<BandLink>>, Self::Error>>;
-}
-
 /// Read `artist`'s band links and keep them: found ones replace the rows
 /// kept, none (or no such artist) is kept as nothing there.
 ///
@@ -163,12 +152,12 @@ pub(crate) trait BandLinkReads: Send + Sync + 'static {
 ///
 /// The read's failure; the links kept before stay and the next try backs
 /// off.
-pub(crate) async fn fetch<R: BandLinkReads + ?Sized>(
+pub(crate) async fn fetch(
     facts: &KeptFacts,
-    reads: &R,
+    reads: &CountedReads,
     artist: &str,
     priority: RequestPriority,
-) -> Result<(), R::Error> {
+) -> Result<(), ListeningError> {
     match reads.band_links(artist, priority).await {
         Ok(found) => {
             let kept = facts

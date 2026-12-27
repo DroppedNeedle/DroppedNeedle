@@ -2235,7 +2235,6 @@ async fn stop_task_tombstones_before_wanted_sweep() {
 
 #[tokio::test]
 async fn canonical_mb_cache_shared_across_catalog_acquire_identify_and_follow_poll() {
-    use droppedneedle_acquire::flows::seams::ReleasePoll as _;
     use droppedneedle_acquire::search::MusicBrainzReleasePoll;
     use droppedneedle_acquire::target::lookup::{AlbumLookup as _, MusicBrainzAlbums};
     use droppedneedle_catalog::enrichment::library::LiveEnrichment;

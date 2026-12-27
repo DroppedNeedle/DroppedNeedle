@@ -407,7 +407,7 @@ impl VerificationWorker {
             id: uuid::Uuid::new_v4().to_string(),
             local_album_id: contribution.local_album_id.clone(),
             requested_by_user_id: contribution.updated_by_user_id.clone(),
-            matcher_version: self.service.evidence().matcher_version(),
+            matcher_version: super::attachment::MATCHER_VERSION.to_owned(),
             state: "needs_review".to_string(),
             terminal_reason_code: Some(failure_code.to_string()),
             selected_candidate_key: None,

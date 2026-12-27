@@ -6,9 +6,7 @@ use std::time::{Duration, Instant};
 use super::{DownloadWorker, Pass};
 use crate::downloads::recovery::{FAILOVER_CLAIM_LIMIT, FAILOVER_LEASE_SECONDS};
 use crate::downloads::source_tag::SourceTag;
-use crate::downloads::sources::{
-    OrphanOwnership, SourceHandle, soulseek_scopes, soulseek_scopes_conflict,
-};
+use crate::downloads::sources::{SourceHandle, soulseek_scopes, soulseek_scopes_conflict};
 use crate::downloads::state::{AttemptDisposition, AttemptState, TaskStatus};
 use crate::downloads::store::{AttemptRow, StoreError};
 use crate::reason::Reason;

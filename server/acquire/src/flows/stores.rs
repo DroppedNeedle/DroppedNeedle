@@ -9,7 +9,6 @@
 use std::collections::HashSet;
 use std::sync::Mutex;
 
-use futures_util::future::BoxFuture;
 use rusqlite::{Connection, OptionalExtension, Params, params_from_iter};
 
 use super::sql;
@@ -85,28 +84,6 @@ pub struct UpgradeItem {
     pub year: Option<i64>,
     /// The album artist's MusicBrainz id, when identified.
     pub artist_mbid: Option<String>,
-}
-
-/// Where the upgrade sweep reads its worklist.
-pub trait CutoffList: Send + Sync {
-    /// Albums whose worst file sits below `cutoff`.
-    fn cutoff_unmet<'a>(
-        &'a self,
-        cutoff: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<UpgradeItem>, StoreFailure>>;
-
-    /// Release groups the sweep leaves alone at `now` (unix seconds): an
-    /// open held entry awaits a decision, or the last upgrade finished less
-    /// than its back-off ago.
-    fn resting(&self, now: i64) -> BoxFuture<'_, Result<HashSet<String>, StoreFailure>>;
-
-    /// Release groups whose copy, the one the group opens, carries a match
-    /// flag: an upgrade there would only be held for a person.
-    fn flagged(&self) -> BoxFuture<'_, Result<HashSet<String>, StoreFailure>>;
-
-    /// When the newest upgrade task was made (unix seconds), the sweep's
-    /// last run across a restart.
-    fn last_upgrade_at(&self) -> BoxFuture<'_, Result<Option<i64>, StoreFailure>>;
 }
 
 const DAY: i64 = 86_400;
@@ -317,32 +294,15 @@ impl UpgradeWorklist {
         })
         .await
     }
-}
 
-impl CutoffList for UpgradeWorklist {
-    fn cutoff_unmet<'a>(
-        &'a self,
-        cutoff: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<UpgradeItem>, StoreFailure>> {
-        Box::pin(self.list_cutoff_unmet(cutoff))
-    }
-
-    fn resting(&self, now: i64) -> BoxFuture<'_, Result<HashSet<String>, StoreFailure>> {
-        Box::pin(self.list_resting(now))
-    }
-
-    fn flagged(&self) -> BoxFuture<'_, Result<HashSet<String>, StoreFailure>> {
-        Box::pin(async move {
-            let groups: Vec<String> = read(self.db.db(), "upgrades.flagged_groups", |conn| {
-                read_rows(conn, sql::FLAGGED_GROUPS.text(), [], |row| row.get(0))
-            })
-            .await?;
-            Ok(groups.into_iter().collect())
+    /// Release groups whose copy, the one the group opens, carries a match
+    /// flag: an upgrade there would only be held for a person.
+    pub async fn flagged(&self) -> Result<HashSet<String>, StoreFailure> {
+        let groups: Vec<String> = read(self.db.db(), "upgrades.flagged_groups", |conn| {
+            read_rows(conn, sql::FLAGGED_GROUPS.text(), [], |row| row.get(0))
         })
-    }
-
-    fn last_upgrade_at(&self) -> BoxFuture<'_, Result<Option<i64>, StoreFailure>> {
-        Box::pin(self.newest_upgrade_at())
+        .await?;
+        Ok(groups.into_iter().collect())
     }
 }
 

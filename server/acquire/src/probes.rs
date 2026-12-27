@@ -1,8 +1,8 @@
 //! Live acquisition-health probes over config snapshots plus cached
 //! verdicts.
 //!
-//! The imports health traits are sync, but reachability needs HTTP. The
-//! split: [`LiveProbes`] implements both traits over a [`ProbeCache`]
+//! Status reads stay synchronous while reachability needs HTTP. The
+//! split: [`LiveProbes`] reads cached verdicts from a [`ProbeCache`]
 //! snapshot, and [`refresh_probes`] recomputes the snapshot with real
 //! client health checks. Wiring runs one refresh at boot, again after a
 //! client's settings are saved, and on a slow loop, so the
@@ -33,10 +33,7 @@ use super::deemix::session::{DeemixSession, NotNow, SignIn, sign_in_if_needed};
 use super::downloads::source_tag::SourceTag;
 use super::downloads::worker::DownloadWorker;
 use super::folder_overlap::folder_clear;
-use super::imports::health::{
-    ClientProbe, DeemixProbe, DeemixQuality, DeemixStatusResponse, DeemixWarning, HealthProbes,
-    SlskdProbe, UsenetProbe,
-};
+use super::imports::health::{ClientProbe, DeemixQuality, DeemixStatusResponse, DeemixWarning};
 use super::imports::mount::{self, SlskdMountReport};
 use super::landing::confine::{FolderFault, open_beneath};
 use super::slskd::{ReqwestSlskdHttp, SlskdRepository};
@@ -201,7 +198,7 @@ impl ProbeCache {
     }
 }
 
-/// All five health traits over one shared cache.
+/// Cached health verdicts for the download clients over one shared cache.
 #[derive(Clone)]
 pub struct LiveProbes {
     cache: Arc<ProbeCache>,
@@ -213,56 +210,29 @@ impl LiveProbes {
         Self { cache }
     }
 
-    /// Bundle for the imports deps. One struct serves both traits.
-    pub fn bundle(probes: &Arc<LiveProbes>) -> HealthProbes {
-        HealthProbes {
-            slskd: probes.clone(),
-            sabnzbd: Arc::new(LiveUsenetProbe {
-                cache: probes.cache.clone(),
-                read: |probes| probes.sabnzbd,
-            }),
-            nzbget: Arc::new(LiveUsenetProbe {
-                cache: probes.cache.clone(),
-                read: |probes| probes.nzbget,
-            }),
-            deemix: probes.clone(),
-        }
-    }
-}
-
-impl DeemixProbe for LiveProbes {
-    fn status(&self) -> DeemixStatusResponse {
-        self.cache.snapshot().deemix
-    }
-}
-
-impl SlskdProbe for LiveProbes {
-    fn status(&self) -> ClientProbe {
+    /// Cached slskd client verdict.
+    pub fn slskd_status(&self) -> ClientProbe {
         self.cache.snapshot().slskd
     }
 
-    fn mount(&self) -> Option<SlskdMountReport> {
+    /// Cached slskd downloads mount report, once a probe pass made one.
+    pub fn slskd_mount(&self) -> Option<SlskdMountReport> {
         self.cache.snapshot().slskd_mount
     }
-}
 
-/// One Usenet client's probe over the shared cache.
-struct LiveUsenetProbe {
-    cache: Arc<ProbeCache>,
-    read: fn(CachedProbes) -> UsenetVerdict,
-}
-
-impl UsenetProbe for LiveUsenetProbe {
-    fn status(&self) -> ClientProbe {
-        (self.read)(self.cache.snapshot()).status
+    /// Cached SABnzbd verdict.
+    pub fn sabnzbd(&self) -> UsenetVerdict {
+        self.cache.snapshot().sabnzbd
     }
 
-    fn categories(&self) -> Vec<String> {
-        (self.read)(self.cache.snapshot()).categories
+    /// Cached NZBGet verdict.
+    pub fn nzbget(&self) -> UsenetVerdict {
+        self.cache.snapshot().nzbget
     }
 
-    fn complete_dir(&self) -> Option<String> {
-        (self.read)(self.cache.snapshot()).complete_dir
+    /// Cached Deemix verdict from the last check of the saved config.
+    pub fn deemix_status(&self) -> DeemixStatusResponse {
+        self.cache.snapshot().deemix
     }
 }
 

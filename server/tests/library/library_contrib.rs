@@ -21,7 +21,6 @@ use contrib::worker::{Claim, SPEC, VERIFY, Verdict, VerificationWorker};
 use droppedneedle_kernel::db::{Db, Lane};
 use droppedneedle_kernel::jobs::queue::{JobQueue, Outcome};
 use droppedneedle_kernel::test_support::ManualClock;
-use droppedneedle_library::contrib::attachment::MatchingAttachmentEvidence;
 use droppedneedle_library::test_support::*;
 use droppedneedle_providers::RequestPriority;
 use futures_util::future::BoxFuture;
@@ -138,7 +137,6 @@ impl Rig {
         let catalog = Arc::new(RecordingCatalog::default());
         let service = Arc::new(ContributionService::new(
             store.clone(),
-            Arc::new(MatchingAttachmentEvidence),
             contrib::ContribProviders {
                 discogs: discogs.clone(),
                 musicbrainz: musicbrainz.clone(),

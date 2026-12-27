@@ -4,16 +4,15 @@
 
 use std::collections::HashMap;
 
-use futures_util::future::BoxFuture;
-
 use super::models::{ContributionRecord, MusicBrainzVerifiedRelease, ReleaseTrackDraft};
-use super::seams::{
-    AttachmentCandidate, AttachmentDecision, AttachmentEvidence, AttachmentOutcome, TrackEvidence,
-};
+use super::seams::{AttachmentCandidate, AttachmentDecision, AttachmentOutcome, TrackEvidence};
 use crate::matching::decide::{ACCEPT_ALBUM, ACCEPT_TRACK};
 use crate::matching::{
     CreditedArtist, LocalAlbum, LocalTrack, Release, ReleaseMedium, ReleaseTrack, match_release,
 };
+
+/// Engine version stamped on verification attempts.
+pub(crate) const MATCHER_VERSION: &str = "v3-matching-1";
 
 /// Attachment evidence over the library matcher: the album's files, as
 /// the contribution describes them (draft titles where the curator edited,
@@ -26,26 +25,7 @@ use crate::matching::{
 /// accept only a clean fit, and send everything else to review with a
 /// catalogued reason. An accepted decision carries the file-to-track
 /// pairing, which the link writes as track identities.
-pub struct MatchingAttachmentEvidence;
-
-impl AttachmentEvidence for MatchingAttachmentEvidence {
-    fn matcher_version(&self) -> String {
-        "v3-matching-1".to_owned()
-    }
-
-    fn decide_attachment<'a>(
-        &'a self,
-        contribution: &'a ContributionRecord,
-        verified: &'a MusicBrainzVerifiedRelease,
-        recording_mbids: &'a HashMap<String, Option<String>>,
-        _relative_paths: &'a HashMap<String, String>,
-    ) -> BoxFuture<'a, AttachmentDecision> {
-        let decision = attachment_decision(contribution, verified, recording_mbids);
-        Box::pin(async move { decision })
-    }
-}
-
-fn attachment_decision(
+pub(crate) fn decide_attachment(
     contribution: &ContributionRecord,
     verified: &MusicBrainzVerifiedRelease,
     recording_mbids: &HashMap<String, Option<String>>,

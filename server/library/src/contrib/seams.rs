@@ -1,9 +1,7 @@
 //! Local seams: the narrow traits contributions need from code they do not
 //! own, and the types their store takes.
 //!
-//! Owned elsewhere (implemented in [`super::attachment`] and [`super::live`]):
-//! - [`AttachmentEvidence`] - the identification evidence decision for
-//!   attach/verify, from identify.
+//! Owned elsewhere (implemented in [`super::live`]):
 //! - [`ContributionCatalog`] - catalog invalidation + identified hook, from
 //!   the catalog.
 //! - Provider reads (`DiscogsContrib`, `MusicBrainzContrib`) sit on the
@@ -12,8 +10,6 @@
 //!   each call site states its lane.
 //!
 //! Futures are boxed by hand per repo idiom (no async-trait dependency).
-
-use std::collections::HashMap;
 
 use droppedneedle_providers::RequestPriority;
 use futures_util::future::BoxFuture;
@@ -161,24 +157,6 @@ pub struct TrackEvidence {
     pub release_track_mbid: Option<String>,
     pub medium_position: Option<i64>,
     pub track_position: Option<i64>,
-}
-
-/// Decides whether a verified MusicBrainz release safely matches the current
-/// draft. `AlbumEvidenceEngine.decide` runs with `require_lone_quorum =
-/// false` here (the curator verified this exact release; the engine keeps
-/// only contradiction detection). Identify owns the engine;
-/// this trait is the seam.
-pub trait AttachmentEvidence: Send + Sync {
-    /// Engine version stamped on verification attempts.
-    fn matcher_version(&self) -> String;
-
-    fn decide_attachment<'a>(
-        &'a self,
-        contribution: &'a ContributionRecord,
-        verified: &'a MusicBrainzVerifiedRelease,
-        recording_mbids: &'a HashMap<String, Option<String>>,
-        relative_paths: &'a HashMap<String, String>,
-    ) -> BoxFuture<'a, AttachmentDecision>;
 }
 
 // ---------------------------------------------------------------------------

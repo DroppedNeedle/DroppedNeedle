@@ -29,7 +29,7 @@ use crate::flows::loops::{
     FOLLOW_JOB, PRUNE_JOB, PruneDeps, SYNC_JOB, UPGRADE_JOB, WANTED_JOB, spawn_follow_loop,
     spawn_prune_loop, spawn_sweep_loop, spawn_sync_loop, spawn_wanted_loop,
 };
-use crate::flows::seams::{ReleasePoll, TickSink};
+use crate::flows::seams::TickSink;
 pub use crate::folder_overlap::app_dirs;
 use crate::folder_overlap::{deemix_tree, download_trees, slskd_trees};
 use crate::held::{HeldFolders, HeldService};
@@ -57,6 +57,7 @@ use crate::requests::{
     sqlite::WantedStore,
     state::{AcquireReadiness, MixRoutes, RequestsPorts, RequestsState},
 };
+use crate::search::MusicBrainzReleasePoll;
 use crate::search_jobs::{SearchJobs, store::JobStore};
 use crate::settings::{ConfigLidarrSettings, ConfigSpotifySettings};
 use crate::setup_folders::SetupFolders;
@@ -370,7 +371,7 @@ pub struct AcquirePorts {
     /// prefers the edition its album page shows.
     pub catalog: droppedneedle_catalog::metadata::Catalog,
     /// The follow poll's MusicBrainz reader.
-    pub release_poll: Arc<dyn ReleasePoll>,
+    pub release_poll: Arc<MusicBrainzReleasePoll>,
     /// Plugin download sources, plugin indexers that feed usenet, and
     /// plugin events.
     pub plugins: Arc<PluginHost>,
@@ -393,7 +394,7 @@ pub struct AcquirePorts {
 /// What the durable core reaches outside acquisition.
 struct CorePorts {
     requests: RequestsPorts,
-    release_poll: Arc<dyn ReleasePoll>,
+    release_poll: Arc<MusicBrainzReleasePoll>,
     /// MusicBrainz reads the wanted watcher dates its watches with.
     targets: Arc<Targets>,
     /// What the Weekly Mix builder reads: ListenBrainz through the shared
@@ -944,7 +945,7 @@ impl AcquireSetup {
             resolver,
             spotify_imports,
             syncs: sync_store,
-            probes: Arc::new(LiveProbes::bundle(&probes)),
+            probes: probes.clone(),
             base_path: config.base_path.clone(),
             trusted_proxies: config.trusted_proxies.clone(),
             stated: StatedAddresses::new(config_store.live()),

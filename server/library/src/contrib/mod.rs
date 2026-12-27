@@ -11,8 +11,8 @@
 //! citations at the code that preserves them.
 //!
 //! Boundaries (see `seams` for the traits):
-//! - Identity reads, the evidence engine, and catalog invalidation are
-//!   owned elsewhere; contributions consume them through narrow traits.
+//! - Catalog invalidation and the post-identify hook are owned elsewhere;
+//!   contributions consume them through narrow traits.
 //! - Provider contact is reads-only with explicit priorities; the submission
 //!   itself is a browser POST to the MusicBrainz release editor, which sends
 //!   the curator back to the callback route - no live provider writes, ever.
@@ -25,7 +25,7 @@
 //!   ([`worker::VERIFY`]); the server registers [`worker::VerificationWorker`]
 //!   as its handler. [`worker::start_upkeep`] runs the hourly upkeep loop.
 
-pub mod attachment;
+pub(crate) mod attachment;
 pub mod error;
 pub mod live;
 pub mod models;
@@ -67,11 +67,7 @@ pub fn assemble(
     let store = Arc::new(sqlite::SqliteContributions::new(db.clone(), queue));
     let musicbrainz = providers.musicbrainz.clone();
     let service = Arc::new(service::ContributionService::new(
-        store,
-        Arc::new(attachment::MatchingAttachmentEvidence),
-        providers,
-        catalog,
-        clock,
+        store, providers, catalog, clock,
     ));
     let worker = Arc::new(worker::VerificationWorker::new(
         service.clone(),

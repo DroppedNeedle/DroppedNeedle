@@ -6,11 +6,12 @@ use crate::db::AcquireDb;
 use crate::dispatch::DownloadDispatch;
 use crate::downloads::worker::WorkerSettings;
 use crate::flows::loops::{FollowDeps, SweepDeps, SyncDeps, WantedDeps};
-use crate::flows::seams::{ReleasePoll, TickSink};
+use crate::flows::seams::TickSink;
 use crate::flows::stores::{AdminDirectory, LibraryPresence, UpgradeWorklist};
 use crate::follows::Follows;
 use crate::requests::sqlite::{RequestStore, WantedStore};
 use crate::requests::state::RequestsState;
+use crate::search::MusicBrainzReleasePoll;
 use crate::target::Targets;
 use droppedneedle_kernel::runtime_config::ConfigStore;
 
@@ -50,7 +51,7 @@ pub(crate) fn flows_bundle(
     dispatch: Arc<DownloadDispatch>,
     settings: &ConfigStore,
     ticks: Arc<dyn TickSink>,
-    release_poll: Arc<dyn ReleasePoll>,
+    release_poll: Arc<MusicBrainzReleasePoll>,
     targets: Arc<Targets>,
 ) -> FlowsBundle {
     let watches = requests.wanted.clone();

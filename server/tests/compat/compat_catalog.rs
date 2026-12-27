@@ -1594,7 +1594,7 @@ impl Rig {
 #[tokio::test]
 async fn native_playlists_export_to_m3u_with_their_files() {
     use droppedneedle_kernel::jobs::playlist_export::M3uPlaylistExporter;
-    use droppedneedle_kernel::jobs::playlist_sync::{PlaylistExporter as _, PlaylistSyncConfig};
+    use droppedneedle_kernel::jobs::playlist_sync::PlaylistSyncConfig;
 
     let rig = Rig::open().await;
     let native = CollectionsService::new(&rig.catalog_setup.collections);

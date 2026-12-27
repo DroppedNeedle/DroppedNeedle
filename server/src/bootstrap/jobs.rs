@@ -46,7 +46,7 @@ use droppedneedle_kernel::platform::Platform;
 use droppedneedle_kernel::runtime_config::secret_sections::EventsSettings;
 use droppedneedle_kernel::runtime_config::secret_sections::NavidromeConnection;
 use droppedneedle_kernel::runtime_config::{ConfigStore, Live};
-use droppedneedle_media::remotes::playlist_sync::{PlaylistSyncState, ProdPlaylistSync};
+use droppedneedle_media::remotes::playlist_sync::PlaylistSyncState;
 use droppedneedle_media::remotes::presence_feed::{MediaJobs, RegistryFeed, RemoteSessionPollers};
 use droppedneedle_media::remotes::warmup::{self, Warmups};
 use droppedneedle_providers::ProviderCacheStore;
@@ -259,7 +259,7 @@ pub struct JobsSetup {
     supervisor: Supervisor,
     checkpoint: CheckpointService,
     analyze: AnalyzeService,
-    playlist: ProdPlaylistSync,
+    playlist: PlaylistSyncState,
     presence: (RegistryFeed, RemoteSessionPollers),
     warmups: Warmups,
     poll_time: EventsPollTime,
@@ -419,7 +419,7 @@ impl JobsSetup {
     }
 
     /// The playlist sync route's state, shared with the sync loop.
-    pub fn playlist_sync(&self) -> ProdPlaylistSync {
+    pub fn playlist_sync(&self) -> PlaylistSyncState {
         self.playlist.clone()
     }
 

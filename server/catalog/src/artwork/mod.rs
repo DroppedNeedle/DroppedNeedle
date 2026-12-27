@@ -83,13 +83,14 @@ use crate::local::stores::StoreError;
 use droppedneedle_providers::coverart::{
     ArtworkBytes, DownloadSize, EntityKind, ORIGINAL_DEADLINE,
 };
+use droppedneedle_providers::images::ImageClient;
 use droppedneedle_providers::musicbrainz::is_valid_mbid;
 use droppedneedle_providers::wikidata::CommonsImage;
 use droppedneedle_providers::{PayloadKind, ProviderError, RequestPriority, Singleflight};
 
 use self::cache::{ArtworkCache, CreditSource, ImageCredit, KeyEntry, sha256_hex};
 use self::local::{LocalArt, LocalArtwork, local_art_stamp, read_local_art};
-use self::remote::{ImageFetch, RemoteCovers, RemoteImages};
+use self::remote::{ImageFetch, RemoteCovers, fetch_image};
 use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::secret_sections::AdvancedSettings;
 
@@ -303,7 +304,7 @@ pub struct ArtworkService {
     mosaics: Singleflight<MosaicBuild>,
     resize_permits: Arc<tokio::sync::Semaphore>,
     original_permits: Arc<tokio::sync::Semaphore>,
-    images: Arc<dyn RemoteImages>,
+    images: Arc<ImageClient>,
     artist_source: Arc<dyn ArtistImageSource>,
     pub(crate) artist_flights: Singleflight<Fetched>,
     artist_permits: Arc<tokio::sync::Semaphore>,
@@ -377,7 +378,7 @@ impl ArtworkService {
         local: LocalArtwork,
         remote: Arc<dyn RemoteCovers>,
         settings: Live<AdvancedSettings>,
-        images: Arc<dyn RemoteImages>,
+        images: Arc<ImageClient>,
         artist_source: Arc<dyn ArtistImageSource>,
     ) -> Self {
         Self {
@@ -913,11 +914,7 @@ impl ArtworkService {
             self.cache.put_miss(&key, MISS_TTL_SECS).await;
             return;
         };
-        match self
-            .images
-            .fetch(url, RequestPriority::BackgroundSync)
-            .await
-        {
+        match fetch_image(&self.images, url, RequestPriority::BackgroundSync).await {
             ImageFetch::Found(art) => {
                 self.cache
                     .put(Some(&key), art.bytes, &art.content_type)
@@ -1904,7 +1901,7 @@ async fn shrink_artist_image(art: ArtworkBytes) -> ArtworkBytes {
 /// cached. With none, a miss marker, or an unreachable marker when a
 /// source could not answer.
 async fn resolve_artist(
-    (source, images): (&dyn ArtistImageSource, &dyn RemoteImages),
+    (source, images): (&dyn ArtistImageSource, &ImageClient),
     cache: &ArtworkCache,
     mbid: &str,
     key: &str,
@@ -1913,7 +1910,7 @@ async fn resolve_artist(
     let candidates = source.candidates(mbid, priority).await;
     let mut failed = candidates.incomplete;
     for candidate in &candidates.images {
-        match images.fetch(&candidate.url, priority).await {
+        match fetch_image(images, &candidate.url, priority).await {
             ImageFetch::Found(art) => {
                 let art = shrink_artist_image(art).await;
                 let hash = cache
@@ -2137,17 +2134,6 @@ mod tests {
         }
     }
 
-    struct NoopRemoteImages;
-    impl RemoteImages for NoopRemoteImages {
-        fn fetch<'a>(
-            &'a self,
-            _url: &'a str,
-            _priority: RequestPriority,
-        ) -> BoxFuture<'a, ImageFetch> {
-            Box::pin(async { ImageFetch::Unusable })
-        }
-    }
-
     struct NoopArtistImages;
     impl ArtistImageSource for NoopArtistImages {
         fn candidates<'a>(
@@ -2239,7 +2225,7 @@ mod tests {
             LocalArtwork::new(db),
             Arc::new(NoopRemoteCovers),
             settings.live(),
-            Arc::new(NoopRemoteImages),
+            Arc::new(droppedneedle_providers::Providers::closed().images),
             Arc::new(NoopArtistImages),
         );
 
@@ -2281,7 +2267,7 @@ mod tests {
             LocalArtwork::new(db),
             Arc::new(NoopRemoteCovers),
             settings.live(),
-            Arc::new(NoopRemoteImages),
+            Arc::new(droppedneedle_providers::Providers::closed().images),
             Arc::new(NoopArtistImages),
         );
 

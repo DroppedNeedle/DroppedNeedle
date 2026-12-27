@@ -29,14 +29,12 @@ pub struct ContributionService {
     discogs: Arc<dyn DiscogsContrib>,
     musicbrainz: Arc<dyn MusicBrainzContrib>,
     catalog: Arc<dyn ContributionCatalog>,
-    evidence: Arc<dyn AttachmentEvidence>,
     clock: Arc<dyn Clock>,
 }
 
 impl ContributionService {
     pub fn new(
         store: Arc<SqliteContributions>,
-        evidence: Arc<dyn AttachmentEvidence>,
         providers: ContribProviders,
         catalog: Arc<dyn ContributionCatalog>,
         clock: Arc<dyn Clock>,
@@ -46,17 +44,12 @@ impl ContributionService {
             discogs: providers.discogs,
             musicbrainz: providers.musicbrainz,
             catalog,
-            evidence,
             clock,
         }
     }
 
     pub fn store(&self) -> &Arc<SqliteContributions> {
         &self.store
-    }
-
-    pub fn evidence(&self) -> &Arc<dyn AttachmentEvidence> {
-        &self.evidence
     }
 
     pub fn now(&self) -> f64 {
@@ -882,15 +875,8 @@ impl ContributionService {
                 )
             })
             .collect();
-        let relative_paths: HashMap<String, String> = context
-            .tracks
-            .iter()
-            .map(|t| (t.id.clone(), t.relative_path.clone()))
-            .collect();
-        let decision = self
-            .evidence
-            .decide_attachment(contribution, verified, &recording_mbids, &relative_paths)
-            .await;
+        let decision =
+            super::attachment::decide_attachment(contribution, verified, &recording_mbids);
         Ok((decision, context))
     }
 
@@ -910,7 +896,7 @@ impl ContributionService {
             id: uuid::Uuid::new_v4().to_string(),
             local_album_id: contribution.local_album_id.clone(),
             requested_by_user_id: requested_by.map(str::to_string),
-            matcher_version: self.evidence.matcher_version(),
+            matcher_version: super::attachment::MATCHER_VERSION.to_owned(),
             state: state.to_string(),
             terminal_reason_code: reason_code.or_else(|| decision.reason_code.clone()),
             selected_candidate_key: decision.selected_candidate_key.clone(),

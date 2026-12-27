@@ -6,7 +6,6 @@
 //! [`DownloadSource`]; the watchdog, recovery, and orphan logic below
 //! never touch a client directly.
 
-use std::future::Future;
 use std::path::PathBuf;
 
 use futures_util::future::BoxFuture;
@@ -366,32 +365,6 @@ pub enum LeftoverCheck {
     /// folder is read-only, say). Reading them again would not help, so the
     /// caller does not hand it over again until it starts anew.
     Failed,
-}
-
-/// Ownership lookups the orphan reconciler needs. Kept as a trait (rather
-/// than store methods) because publisher-bundle state belongs to the
-/// library module, not downloads.
-pub trait OrphanOwnership: Send + Sync {
-    /// True when any attempt journal still references this job.
-    fn has_cleanup_debt(
-        &self,
-        source: &str,
-        task_id: &str,
-        job_name: &str,
-    ) -> impl Future<Output = Result<bool, SourceError>> + Send;
-
-    /// Owning task status, when the task row still exists.
-    fn task_status(
-        &self,
-        task_id: &str,
-    ) -> impl Future<Output = Result<Option<String>, SourceError>> + Send;
-
-    /// True when every publisher bundle for the task settled (or none
-    /// exist). Any other bundle state keeps the folder.
-    fn bundles_settled(
-        &self,
-        task_id: &str,
-    ) -> impl Future<Output = Result<bool, SourceError>> + Send;
 }
 
 #[cfg(test)]

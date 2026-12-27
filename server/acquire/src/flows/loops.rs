@@ -19,8 +19,8 @@ use droppedneedle_kernel::jobs::{
     AlreadyRunning, Next, Schedule, Supervisor, Tick, TickCtx, TickError, TickResult,
 };
 
-use super::seams::{FlowEvent, ObservedRelease, ReleasePoll, TickSink};
-use super::stores::{AdminDirectory, CutoffList, LibraryPresence, UpgradePolicy};
+use super::seams::{FlowEvent, ObservedRelease, TickSink};
+use super::stores::{AdminDirectory, LibraryPresence, UpgradePolicy, UpgradeWorklist};
 use crate::dispatch::{
     DispatchOrigin, DispatchOutcome, DispatchRequest, DispatchTarget, DownloadDispatch,
 };
@@ -35,6 +35,7 @@ use crate::requests::models::RequestKind;
 use crate::requests::service::{FollowIntake, FollowRelease, RequestsService};
 use crate::requests::settle::announce_fulfilled;
 use crate::requests::sqlite::{RequestStore, WantedStore, WatchCheck};
+use crate::search::MusicBrainzReleasePoll;
 use crate::search_jobs::review::{Verdict, look};
 use crate::search_jobs::store::JobStore;
 use crate::target::Targets;
@@ -732,8 +733,8 @@ pub struct FollowSummary {
 pub struct FollowDeps {
     /// Cursors, auto-download followers and the feed.
     pub follows: Follows,
-    /// Release-page provider seam.
-    pub poll: Arc<dyn ReleasePoll>,
+    /// Release-page provider.
+    pub poll: Arc<MusicBrainzReleasePoll>,
     /// Download dispatch.
     pub downloads: Arc<DownloadDispatch>,
     /// Request intake: a follow download is a request of the follower's.
@@ -1179,7 +1180,7 @@ pub struct SweepDeps {
     /// restart.
     pub policy: Live<DownloadPolicy>,
     /// Cutoff-unmet worklist.
-    pub worklist: Arc<dyn CutoffList>,
+    pub worklist: Arc<UpgradeWorklist>,
     /// Admin directory for sweep ownership.
     pub admins: AdminDirectory,
     /// Download dispatch.
@@ -1214,7 +1215,7 @@ pub async fn sweep_tick(now: i64, deps: &SweepDeps) -> SweepSummary {
         };
     };
     let mut summary = SweepSummary::default();
-    let items = match deps.worklist.cutoff_unmet(&policy.cutoff).await {
+    let items = match deps.worklist.list_cutoff_unmet(&policy.cutoff).await {
         Ok(items) => items,
         Err(error) => {
             tracing::warn!(?error, "upgrade sweep could not read the worklist");
@@ -1222,7 +1223,7 @@ pub async fn sweep_tick(now: i64, deps: &SweepDeps) -> SweepSummary {
             return summary;
         }
     };
-    let mut resting = match deps.worklist.resting(now).await {
+    let mut resting = match deps.worklist.list_resting(now).await {
         Ok(resting) => resting,
         Err(error) => {
             tracing::warn!(?error, "upgrade sweep could not read its back-off");
@@ -1542,7 +1543,7 @@ impl Tick for IntervalTick<SweepDeps> {
         };
         let hours = UpgradePolicy::from_policy(&policy).interval_hours.max(1);
         if self.last.is_none() {
-            match self.deps.worklist.last_upgrade_at().await {
+            match self.deps.worklist.newest_upgrade_at().await {
                 Ok(last) => self.last = last,
                 Err(error) => {
                     tracing::warn!(?error, "upgrade sweep could not read its last run");

@@ -36,7 +36,7 @@ use droppedneedle_providers::listenbrainz::{
 use super::plan::{self, RUN_READS};
 use super::{DAY_MS, FactKind, FactRef, KeptFacts, MeteredSource, ReadError};
 use crate::discover::listening::albums::{self, AlbumReads};
-use crate::discover::listening::band_links::{self, BandLink, BandLinkReads};
+use crate::discover::listening::band_links::{self, BandLink};
 use crate::discover::listening::similar::{self, SimilarReads};
 use crate::discover::listening::{ListeningError, ListeningNetwork, SourceContext};
 use crate::discover::ports::BoxFuture;
@@ -65,7 +65,7 @@ const ROUNDS: usize = 3;
 /// The job's reads through the listening network, each one that went out
 /// counted. A discography read is counted by the catalog, page by page, as
 /// it sends them: one the catalog answers from what it holds sends none.
-struct CountedReads {
+pub(crate) struct CountedReads {
     network: Arc<dyn ListeningNetwork>,
     facts: KeptFacts,
     /// Whether discography reads go to the official MusicBrainz service.
@@ -83,6 +83,20 @@ impl CountedReads {
             self.facts.count_read(source, calls).await;
         }
         result
+    }
+
+    /// The artist's band links, `None` when MusicBrainz has no such artist.
+    pub(crate) async fn band_links(
+        &self,
+        artist_mbid: &str,
+        priority: RequestPriority,
+    ) -> Result<Option<Vec<BandLink>>, ListeningError> {
+        let read = self.network.band_links(artist_mbid, priority).await;
+        if self.musicbrainz_metered {
+            self.counted(MeteredSource::MusicBrainz, 1, read).await
+        } else {
+            read
+        }
     }
 }
 
@@ -142,25 +156,6 @@ impl AlbumReads for CountedReads {
                 .release_group_counts(release_group_mbids, priority)
                 .await;
             self.counted(MeteredSource::ListenBrainz, calls, read).await
-        })
-    }
-}
-
-impl BandLinkReads for CountedReads {
-    type Error = ListeningError;
-
-    fn band_links<'a>(
-        &'a self,
-        artist_mbid: &'a str,
-        priority: RequestPriority,
-    ) -> BoxFuture<'a, Result<Option<Vec<BandLink>>, ListeningError>> {
-        Box::pin(async move {
-            let read = self.network.band_links(artist_mbid, priority).await;
-            if self.musicbrainz_metered {
-                self.counted(MeteredSource::MusicBrainz, 1, read).await
-            } else {
-                read
-            }
         })
     }
 }

@@ -42,7 +42,7 @@ use serde::Deserialize;
 use utoipa::IntoParams;
 
 use super::error::ImportsError;
-use super::health::{DeemixStatusResponse, HealthProbes};
+use super::health::DeemixStatusResponse;
 use super::jobs::{ImportState, SpotifyImports};
 use super::lidarr::{LIDARR_NOT_CONNECTED, LidarrClient, LidarrImportService, ServiceError};
 use super::models::{
@@ -63,6 +63,7 @@ use super::spotify_store::{CollectionsPlaylistBridge, SqliteSpotifyLinks, Sqlite
 use super::{FOLLOWED_ARTISTS_REF, LIKED_SONGS_NAME, LIKED_SONGS_REF, SAVED_ALBUMS_REF};
 use crate::client_error::ClientError;
 use crate::follows::Follows;
+use crate::probes::LiveProbes;
 use crate::requests::error::RequestsError;
 use crate::settings::{ConfigLidarrSettings, ConfigSpotifySettings, settings_failed};
 use crate::spotify_sync::store::SyncStore;
@@ -94,7 +95,7 @@ pub struct ImportsDeps {
     /// instead, and a reconnect wakes the syncs a missing link held.
     pub syncs: SyncStore,
     /// Probes behind the download client status reads.
-    pub probes: Arc<HealthProbes>,
+    pub probes: Arc<LiveProbes>,
     /// Deployment base path (between origin and callback, exactly once).
     pub base_path: String,
     /// Reverse proxies whose forwarded headers name this server's address.
@@ -959,7 +960,7 @@ pub async fn get_slskd_status(
     State(deps): State<ImportsDeps>,
     _user: User,
 ) -> Json<SlskdStatusResponse> {
-    Json(super::health::slskd_status(deps.probes.slskd.as_ref()))
+    Json(super::health::slskd_status(deps.probes.as_ref()))
 }
 
 /// Live SABnzbd status against the saved config (admin only).
@@ -969,7 +970,7 @@ pub async fn get_sabnzbd_status(
     State(deps): State<ImportsDeps>,
     _admin: Admin,
 ) -> Json<UsenetStatusResponse> {
-    Json(super::health::usenet_status(deps.probes.sabnzbd.as_ref()))
+    Json(super::health::usenet_status(deps.probes.sabnzbd()))
 }
 
 /// Live NZBGet status against the saved config (admin only).
@@ -979,7 +980,7 @@ pub async fn get_nzbget_status(
     State(deps): State<ImportsDeps>,
     _admin: Admin,
 ) -> Json<UsenetStatusResponse> {
-    Json(super::health::usenet_status(deps.probes.nzbget.as_ref()))
+    Json(super::health::usenet_status(deps.probes.nzbget()))
 }
 
 /// Deemix's status from the last check of the saved config (admin only).
@@ -989,5 +990,5 @@ pub async fn get_deemix_status(
     State(deps): State<ImportsDeps>,
     _admin: Admin,
 ) -> Json<DeemixStatusResponse> {
-    Json(deps.probes.deemix.status())
+    Json(deps.probes.deemix_status())
 }

@@ -37,8 +37,7 @@ use super::downloads::plan::ExpectedTrack;
 use super::downloads::quarantine::{Blocklist, QUARANTINE_TTL_SECONDS, QuarantineReason};
 use super::downloads::source_tag::SourceTag;
 use super::downloads::sources::{
-    DownloadSource, LeftoverCheck, Materialization, OrphanOwnership, SourceError, SourceHandle,
-    TransferProgress,
+    DownloadSource, LeftoverCheck, Materialization, SourceError, SourceHandle, TransferProgress,
 };
 use super::downloads::store::{TaskOutcome, TaskRow};
 use super::landing::ports::LandingLibrary;
@@ -2313,10 +2312,9 @@ impl JournalOwnership {
     pub fn new(journal: Arc<Journal>, library: Arc<dyn LandingLibrary>) -> Self {
         Self { journal, library }
     }
-}
 
-impl OrphanOwnership for JournalOwnership {
-    async fn has_cleanup_debt(
+    /// True when any attempt journal still references this job.
+    pub async fn has_cleanup_debt(
         &self,
         source: &str,
         task_id: &str,
@@ -2338,7 +2336,8 @@ impl OrphanOwnership for JournalOwnership {
             .map_err(|error| SourceError::LocalFault(error.to_string()))
     }
 
-    async fn task_status(&self, task_id: &str) -> Result<Option<String>, SourceError> {
+    /// Owning task status, when the task row still exists.
+    pub async fn task_status(&self, task_id: &str) -> Result<Option<String>, SourceError> {
         let task_id = task_id.to_owned();
         self.journal
             .read_task(&task_id)
@@ -2347,8 +2346,9 @@ impl OrphanOwnership for JournalOwnership {
             .map(|row| row.map(|task| task.status.as_str().to_owned()))
     }
 
+    /// True when every publisher bundle for the task settled (or none exist).
     /// A journal that cannot be asked is not settled: the folder stays.
-    async fn bundles_settled(&self, task_id: &str) -> Result<bool, SourceError> {
+    pub async fn bundles_settled(&self, task_id: &str) -> Result<bool, SourceError> {
         match self.library.publish_settled(task_id).await {
             Ok(settled) => Ok(settled),
             Err(error) => {
