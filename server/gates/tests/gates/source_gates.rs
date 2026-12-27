@@ -494,7 +494,7 @@ fn only_reviewed_code_writes_ratings() {
 /// caller is reviewed against those rules first.
 const HOLDINGS_CALLERS: &[Place] = &[
     place(
-        "library/src/identify/sqlite.rs",
+        "library/src/identify/sqlite/queue.rs",
         "retarget_marks: an album gives way to another, and its holders follow (follow_album)",
     ),
     place(
