@@ -5,7 +5,6 @@
 <script lang="ts">
 	import { getRecentProblemsQuery } from '$lib/features/settings/queries/diagnostics.svelte';
 	import type { components } from '$lib/api/v3/openapi';
-	import Card from '$lib/ui/Card.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import TextField from '$lib/ui/TextField.svelte';
@@ -27,7 +26,8 @@
 	}
 </script>
 
-<Card variant="bordered" padding="md" title="Recent problems">
+<section class="space-y-4 border-t border-line pt-4">
+	<h4 class="dn-set-kicker">Recent problems</h4>
 	<div class="space-y-4">
 		<TextField label="Ref" type="search" placeholder="4f1c2a9e" mono bind:value={reference} />
 		<QueryBoundary
@@ -44,7 +44,9 @@
 				<ul class="divide-y divide-line">
 					{#each data.problems as problem, index (index)}
 						<li class="flex flex-wrap items-start gap-3 py-3">
-							<span class="w-40 shrink-0 text-sm text-muted">{when(problem.last_at)}</span>
+							<span class="w-40 shrink-0 text-sm tabular-nums text-muted">
+								{when(problem.last_at)}
+							</span>
 							<StatusChip tone={problem.level === 'error' ? 'error' : 'warning'}>
 								{problem.level === 'error' ? 'Error' : 'Warning'}
 							</StatusChip>
@@ -53,7 +55,7 @@
 								<span class="font-mono text-xs text-muted">{problem.location}</span>
 							{/if}
 							{#if problem.count > 1}
-								<span class="text-sm text-muted">×{problem.count}</span>
+								<span class="text-sm tabular-nums text-muted">×{problem.count}</span>
 							{/if}
 						</li>
 					{/each}
@@ -61,4 +63,4 @@
 			{/snippet}
 		</QueryBoundary>
 	</div>
-</Card>
+</section>

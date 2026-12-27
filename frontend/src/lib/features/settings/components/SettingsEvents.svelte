@@ -15,7 +15,6 @@
 	} from '$lib/features/settings/queries/SectionSettingsQueries.svelte';
 	import { ChevronDown, ChevronUp, CircleAlert, CircleCheck, ExternalLink } from 'lucide-svelte';
 	import Button from '$lib/ui/Button.svelte';
-	import Card from '$lib/ui/Card.svelte';
 	import Field from '$lib/ui/Field.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Input from '$lib/ui/Input.svelte';
@@ -158,7 +157,11 @@
 						When two sources list the same gig, the one matched by MusicBrainz ID wins, then the
 						higher one. Off hides a source's gigs at once.
 					</p>
-					<ol class="space-y-3" aria-label="Event sources" aria-describedby="{listId}-intro">
+					<ol
+						class="divide-y divide-line border-t border-line"
+						aria-label="Event sources"
+						aria-describedby="{listId}-intro"
+					>
 						{#each draft.source_order as source, index (source)}
 							{@const meta = SOURCES[source]}
 							{@const test = tests[source]}
@@ -166,95 +169,93 @@
 								test.message && test.key === draft[meta.key] && testedOver[source] === section.saved
 									? test
 									: null}
-							<li animate:flip={{ duration: 180 }}>
-								<Card variant="bordered" padding="md">
-									<div class="space-y-3">
-										<div class="space-y-1">
-											<div class="flex flex-wrap items-center gap-x-3 gap-y-2">
-												<h4 class="min-w-0 flex-1 text-base font-semibold text-base-content">
-													<span class="font-mono tabular-nums text-muted" aria-hidden="true">
-														{index + 1}.
-													</span>
-													{meta.label}
-												</h4>
-												<div class="flex items-center gap-3 max-sm:w-full max-sm:justify-between">
-													<div class="flex items-center gap-1">
-														<IconButton
-															id="{listId}-{source}-up"
-															label="Move {meta.label} up"
-															icon={ChevronUp}
-															size="sm"
-															shape="square"
-															class="max-sm:size-11 pointer-coarse:size-11"
-															disabled={index === 0}
-															onclick={() => move(draft, source, -1)}
-														/>
-														<IconButton
-															id="{listId}-{source}-down"
-															label="Move {meta.label} down"
-															icon={ChevronDown}
-															size="sm"
-															shape="square"
-															class="max-sm:size-11 pointer-coarse:size-11"
-															disabled={index === draft.source_order.length - 1}
-															onclick={() => move(draft, source, 1)}
-														/>
-													</div>
-													<ToggleRow
-														bare
-														label="Enable {meta.label}"
-														bind:checked={draft[meta.enabled]}
+							<li animate:flip={{ duration: 180 }} class="py-4 first:pt-3 last:pb-0">
+								<div class="space-y-3">
+									<div class="space-y-1">
+										<div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+											<h4 class="min-w-0 flex-1 text-base font-semibold text-base-content">
+												<span class="font-mono tabular-nums text-muted" aria-hidden="true">
+													{index + 1}.
+												</span>
+												{meta.label}
+											</h4>
+											<div class="flex items-center gap-3 max-sm:w-full max-sm:justify-between">
+												<div class="flex items-center gap-1">
+													<IconButton
+														id="{listId}-{source}-up"
+														label="Move {meta.label} up"
+														icon={ChevronUp}
+														size="sm"
+														shape="square"
+														class="max-sm:size-11 pointer-coarse:size-11"
+														disabled={index === 0}
+														onclick={() => move(draft, source, -1)}
+													/>
+													<IconButton
+														id="{listId}-{source}-down"
+														label="Move {meta.label} down"
+														icon={ChevronDown}
+														size="sm"
+														shape="square"
+														class="max-sm:size-11 pointer-coarse:size-11"
+														disabled={index === draft.source_order.length - 1}
+														onclick={() => move(draft, source, 1)}
 													/>
 												</div>
+												<ToggleRow
+													bare
+													label="Enable {meta.label}"
+													bind:checked={draft[meta.enabled]}
+												/>
 											</div>
-											<p class="text-sm text-muted">{meta.blurb}</p>
 										</div>
-
-										<SecretField
-											label={meta.keyLabel}
-											mask={SECRET_MASK}
-											placeholder={meta.placeholder}
-											bind:value={draft[meta.key]}
-											error={section.fieldError(meta.key, meta.keyLabel)}
-										/>
-
-										<div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-											<Button
-												variant="outline"
-												size="sm"
-												class="max-sm:min-h-11 pointer-coarse:min-h-11"
-												aria-label="Test {meta.label} key"
-												loading={test.testing}
-												locked={draft[meta.key] ? null : 'Add a key first.'}
-												onclick={() => runTest(source, draft)}
-											>
-												Test
-											</Button>
-											<p
-												role="status"
-												class="flex min-w-0 flex-1 items-center gap-1.5 text-sm"
-												class:text-success={verdict?.valid}
-												class:text-error={verdict && !verdict.valid}
-											>
-												{#if verdict}
-													{@const Icon = verdict.valid ? CircleCheck : CircleAlert}
-													<Icon class="size-4 shrink-0" aria-hidden="true" />
-													<span class="min-w-0">{verdict.message}</span>
-												{/if}
-											</p>
-										</div>
-
-										<a
-											href={outsideLink(meta.signup)}
-											target="_blank"
-											rel="noopener noreferrer"
-											class="inline-flex min-h-6 w-fit items-center gap-1 text-xs text-muted transition-colors hover:text-title max-sm:min-h-11 pointer-coarse:min-h-11"
-										>
-											<ExternalLink class="size-3" aria-hidden="true" />
-											Get a free {meta.label} key
-										</a>
+										<p class="text-sm text-muted">{meta.blurb}</p>
 									</div>
-								</Card>
+
+									<SecretField
+										label={meta.keyLabel}
+										mask={SECRET_MASK}
+										placeholder={meta.placeholder}
+										bind:value={draft[meta.key]}
+										error={section.fieldError(meta.key, meta.keyLabel)}
+									/>
+
+									<div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+										<Button
+											variant="outline"
+											size="sm"
+											class="max-sm:min-h-11 pointer-coarse:min-h-11"
+											aria-label="Test {meta.label} key"
+											loading={test.testing}
+											locked={draft[meta.key] ? null : 'Add a key first.'}
+											onclick={() => runTest(source, draft)}
+										>
+											Test
+										</Button>
+										<p
+											role="status"
+											class="flex min-w-0 flex-1 items-center gap-1.5 text-sm"
+											class:text-success={verdict?.valid}
+											class:text-error={verdict && !verdict.valid}
+										>
+											{#if verdict}
+												{@const Icon = verdict.valid ? CircleCheck : CircleAlert}
+												<Icon class="size-4 shrink-0" aria-hidden="true" />
+												<span class="min-w-0">{verdict.message}</span>
+											{/if}
+										</p>
+									</div>
+
+									<a
+										href={outsideLink(meta.signup)}
+										target="_blank"
+										rel="noopener noreferrer"
+										class="inline-flex min-h-6 w-fit items-center gap-1 text-xs text-muted transition-colors hover:text-title max-sm:min-h-11 pointer-coarse:min-h-11"
+									>
+										<ExternalLink class="size-3" aria-hidden="true" />
+										Get a free {meta.label} key
+									</a>
+								</div>
 							</li>
 						{/each}
 					</ol>

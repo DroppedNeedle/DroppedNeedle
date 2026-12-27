@@ -90,6 +90,41 @@ describe('SettingsNotifications', () => {
 			)
 			.toBe(true);
 	});
+
+	it('keeps the ntfy access token field visible when clearing ntfy_server while a token is saved', async () => {
+		let stored: NotificationSettings = {
+			enabled: true,
+			ntfy_server: 'https://ntfy.example.com',
+			ntfy_allow_lan: false,
+			ntfy_token: '********'
+		};
+
+		const api = fakeApi({
+			'GET /api/v3/settings/notifications': () => stored,
+			'PUT /api/v3/settings/notifications': (req) => {
+				stored = req.body as NotificationSettings;
+				return { settings: stored, paused_user_ntfy_count: 0 };
+			}
+		});
+
+		await renderWithQuery(SettingsNotifications, {}, { client: queryClient });
+
+		const serverInput = page.getByLabelText('ntfy server');
+		await serverInput.fill('');
+
+		// Token field remains mounted so the admin can clear the masked token before saving.
+		const tokenInput = page.getByLabelText('ntfy access token', { exact: true });
+		await expect.element(tokenInput).toBeVisible();
+		await expect.element(page.getByLabelText('Allow private / LAN server')).not.toBeInTheDocument();
+
+		await tokenInput.fill('');
+		await page.getByRole('button', { name: 'Save' }).click();
+		await expect.poll(() => api.calls('PUT /api/v3/settings/notifications').length).toBe(1);
+		expect(api.calls('PUT /api/v3/settings/notifications')[0]?.body).toMatchObject({
+			ntfy_server: '',
+			ntfy_token: ''
+		});
+	});
 });
 
 describe('AdminNotificationTargetsCard', () => {

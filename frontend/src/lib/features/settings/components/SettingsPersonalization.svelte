@@ -16,7 +16,6 @@
 	} from '$lib/features/home/queries/layouts.svelte';
 	import { toastStore } from '$lib/stores/toast';
 	import Button from '$lib/ui/Button.svelte';
-	import Card from '$lib/ui/Card.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import RadioCards from '$lib/ui/RadioCards.svelte';
@@ -90,7 +89,7 @@
 			options={MODES}
 			bind:value={() => draft.mode ?? 'allow', (mode) => (draft.mode = mode)}
 		/>
-		<Card variant="bordered" padding="md">
+		<section class="border-t border-line pt-4">
 			<p class="dn-set-kicker">
 				<LayoutDashboard class="size-4" aria-hidden="true" />
 				House layout
@@ -118,7 +117,7 @@
 					</Button>
 				{/if}
 			</div>
-		</Card>
+		</section>
 		<SaveBar {...section.bar} />
 	{/snippet}
 </QueryBoundary>

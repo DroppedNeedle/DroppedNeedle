@@ -12,6 +12,7 @@
 	import type { LidarrImportResult } from '$lib/features/settings/queries/lidarr-import.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
 
 	interface Props {
 		unlocked: boolean;
@@ -82,7 +83,7 @@
 	}
 </script>
 
-<section class="flex flex-col gap-3 rounded-field border border-line p-4">
+<section class="flex flex-col gap-3 border-t border-line pt-4">
 	<h4 class="dn-set-kicker">Artist sync</h4>
 	{#if !unlocked}
 		<p class="text-sm text-muted">Save the Lidarr address and key to choose artists.</p>
@@ -91,7 +92,7 @@
 			{#snippet loading()}
 				<div class="space-y-1.5" aria-busy="true" aria-label="Loading monitored artists">
 					{#each Array(4) as _, i (`lidarr-sync-skel-${i}`)}
-						<div class="flex animate-pulse items-center gap-3 rounded-box bg-base-300/40 p-2.5">
+						<div class="flex animate-pulse items-center gap-3 rounded-box bg-base-100 p-2.5">
 							<div class="size-5 rounded bg-base-300"></div>
 							<div class="size-10 rounded-full bg-base-300"></div>
 							<div class="h-3.5 w-40 rounded bg-base-300"></div>
@@ -155,10 +156,10 @@
 							</div>
 							<span class="min-w-0 flex-1 truncate text-sm font-medium">{candidate.name}</span>
 							{#if candidate.would_auto_download}
-								<span class="badge badge-ghost badge-sm shrink-0">Auto-download</span>
+								<StatusChip size="xs" tone="neutral" class="shrink-0">Auto-download</StatusChip>
 							{/if}
 							{#if candidate.already_following}
-								<span class="badge badge-ghost badge-sm shrink-0">Following</span>
+								<StatusChip size="xs" tone="neutral" class="shrink-0">Following</StatusChip>
 							{/if}
 						</label>
 					{/each}

@@ -212,7 +212,7 @@
 			{#if target.url_display}
 				<span class="font-mono text-xs text-muted">{target.url_display}</span>
 			{/if}
-			<span class="font-mono text-xs text-muted">
+			<span class="font-mono text-xs tabular-nums text-muted">
 				Last sent {formatLastSent(target.last_sent_at)}
 			</span>
 			{#if !target.enabled && allowReEnable}
@@ -279,7 +279,7 @@
 		{:else}
 			{@render healthLine(data.ntfy, 'ntfy', true)}
 			<div class="dn-my-notify__input-row">
-				<div class="min-w-0 flex-1">
+				<div class="dn-my-notify__field">
 					<TextField
 						label="ntfy topic"
 						mono
@@ -327,7 +327,7 @@
 		</p>
 		{@render healthLine(data.discord, 'discord', true)}
 		<div class="dn-my-notify__input-row">
-			<div class="min-w-0 flex-1">
+			<div class="dn-my-notify__field">
 				<SecretField
 					label="Discord webhook URL"
 					placeholder={data.discord.configured
@@ -407,18 +407,19 @@
 		<p class="dn-set-kicker">Events</p>
 		{#if !data.has_targets}
 			<p class="text-sm text-muted">Add ntfy or Discord above first.</p>
+		{:else}
+			{#each EVENT_ITEMS as item (item.key)}
+				<ToggleRow
+					label={item.label}
+					description={item.description}
+					disabled={patchEvents.isPending}
+					bind:checked={
+						() => shownEvents[item.key] ?? data.events[item.key],
+						(next: boolean) => handleToggleEvent(item.key, next)
+					}
+				/>
+			{/each}
 		{/if}
-		{#each EVENT_ITEMS as item (item.key)}
-			<ToggleRow
-				label={item.label}
-				description={item.description}
-				disabled={!data.has_targets || patchEvents.isPending}
-				bind:checked={
-					() => shownEvents[item.key] ?? data.events[item.key],
-					(next: boolean) => handleToggleEvent(item.key, next)
-				}
-			/>
-		{/each}
 	</div>
 </div>
 
@@ -440,6 +441,10 @@
 		flex-wrap: wrap;
 		align-items: flex-end;
 		gap: 0.5rem;
+	}
+	.dn-my-notify__field {
+		flex: 1 1 14rem;
+		min-width: min(14rem, 100%);
 	}
 	.dn-my-notify__btns {
 		display: flex;

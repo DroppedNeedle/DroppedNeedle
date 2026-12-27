@@ -6,6 +6,7 @@
 	fields go back as last read.
 -->
 <script lang="ts">
+	import { browser } from '$app/environment';
 	import {
 		createAdminUserMutation,
 		createDeleteUserMutation,
@@ -55,7 +56,6 @@
 	import { getAuthProvidersQuery } from '$lib/features/auth/queries/AuthProvidersQuery.svelte';
 	import { getApiUrl } from '$lib/api/api-utils';
 	import Button from '$lib/ui/Button.svelte';
-	import Card from '$lib/ui/Card.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import Field from '$lib/ui/Field.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
@@ -78,9 +78,43 @@
 
 	const PAGE_SIZE = 20;
 
+	function readPageFromUrl(): number {
+		if (!browser) return 1;
+		const raw = new URLSearchParams(window.location.search).get('page');
+		if (!raw || !/^\d+$/.test(raw)) return 1;
+		const parsed = Number.parseInt(raw, 10);
+		return Number.isSafeInteger(parsed) && parsed > 1 ? parsed : 1;
+	}
+
+	function syncPageUrl(target: number) {
+		if (!browser) return;
+		const url = new URL(window.location.href);
+		if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+		if (target > 1) url.searchParams.set('page', String(target));
+		else url.searchParams.delete('page');
+		const next = `${url.pathname}${url.search}${url.hash}`;
+		const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+		if (next !== current) window.history.replaceState(window.history.state, '', next);
+	}
+
 	let savingRole = $state<string | null>(null);
 	let roleError = $state<string | null>(null);
-	let page = $state(1);
+	let page = $state(readPageFromUrl());
+
+	function setPage(target: number) {
+		const next = Math.max(1, target);
+		page = next;
+		syncPageUrl(next);
+	}
+
+	$effect(() => {
+		if (!browser) return;
+		const onPopState = () => {
+			page = readPageFromUrl();
+		};
+		window.addEventListener('popstate', onPopState);
+		return () => window.removeEventListener('popstate', onPopState);
+	});
 
 	const usersQuery = getAdminUsersQuery(() => ({
 		limit: PAGE_SIZE,
@@ -145,6 +179,17 @@
 	const totalPages = $derived(Math.max(1, Math.ceil(total / PAGE_SIZE)));
 	const rangeStart = $derived(total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1);
 	const rangeEnd = $derived(Math.min(page * PAGE_SIZE, total));
+
+	$effect(() => {
+		if (
+			usersQuery.data !== undefined &&
+			!usersQuery.isPlaceholderData &&
+			totalPages >= 1 &&
+			page > totalPages
+		) {
+			setPage(totalPages);
+		}
+	});
 
 	let showImport = $state(false);
 
@@ -217,7 +262,7 @@
 	let createSuccess = $state<string | null>(null);
 
 	function goToPage(target: number) {
-		if (target !== page) confirmDiscard(quotaForms(quotaOpen), () => (page = target));
+		if (target !== page) confirmDiscard(quotaForms(quotaOpen), () => setPage(target));
 	}
 
 	function loadUsers(targetPage = page) {
@@ -302,7 +347,7 @@
 			throw new Error(msg ?? 'Could not delete user', { cause: e });
 		}
 		userToDelete = null;
-		if (wasLastOnPage) page -= 1;
+		if (wasLastOnPage) setPage(page - 1);
 	}
 
 	function openRecoveryDialog(user: UserRecord) {
@@ -410,8 +455,8 @@
 			<SettingsImportUsers bind:open={showImport} onImported={() => void loadUsers(page)} />
 
 			{#if showCreateForm}
-				<Card variant="bordered" padding="md">
-					<h4 class="dn-set-kicker mb-1">Create user</h4>
+				<section class="rounded-box border border-line bg-base-100 p-4">
+					<h4 class="dn-set-kicker mb-2">Create user</h4>
 					<form
 						onsubmit={(e) => {
 							e.preventDefault();
@@ -420,7 +465,7 @@
 						class="grid grid-cols-1 sm:grid-cols-2 gap-3"
 					>
 						<TextField
-							label="Display Name"
+							label="Display name"
 							bind:value={newName}
 							required
 							placeholder="Jane Smith"
@@ -478,7 +523,7 @@
 							<Button type="submit" variant="primary" size="sm" loading={creating}>Create</Button>
 						</div>
 					</form>
-				</Card>
+				</section>
 			{/if}
 
 			{#if createSuccess}
@@ -489,154 +534,177 @@
 				<div class="alert alert-error py-2 text-sm">{roleError}</div>
 			{/if}
 
-			{#if error}
-				<div class="alert alert-error py-2 text-sm">{error}</div>
+			{#if usersQuery.isError && usersQuery.data !== undefined}
+				<div
+					class="alert alert-error flex flex-wrap items-center justify-between gap-2 py-2 text-sm"
+					role="alert"
+				>
+					<span>Couldn't refresh the user list.</span>
+					<Button variant="outline" size="xs" onclick={() => void usersQuery.refetch()}>
+						Retry
+					</Button>
+				</div>
 			{/if}
 
-			{#if loading && users.length === 0}
-				<div class="space-y-2">
-					{#each Array(3) as _, i (`user-skel-${i}`)}
-						<div class="flex items-center gap-3 px-2 py-3 animate-pulse">
-							<div class="w-9 h-9 rounded-full bg-base-300"></div>
-							<div class="flex-1">
-								<div class="h-3.5 bg-base-300 rounded w-32 mb-1.5"></div>
-								<div class="h-3 bg-base-300 rounded w-48"></div>
-							</div>
-							<div class="h-6 bg-base-300 rounded-full w-16"></div>
-						</div>
-					{/each}
-				</div>
-			{:else}
-				<div class="divide-y divide-line">
-					{#each users as user (user.id)}
-						{@const canRecover = user.providers.includes('local')}
-						{@const isSelf = user.id === authStore.user?.id}
-						<div class="users-row">
-							<div class="users-row__avatar">
-								{#if user.avatar_url}
-									<img
-										src={getApiUrl(user.avatar_url)}
-										alt={user.display_name}
-										class="h-full w-full object-cover"
-									/>
-								{:else}
-									<UserRound class="h-5 w-5" aria-hidden="true" />
-								{/if}
-							</div>
-							<div class="flex-1 min-w-32">
-								<p class="font-bold truncate">{user.display_name}</p>
-								<p class="font-mono text-xs text-muted truncate">
-									{#if user.username_display ?? user.username}
-										@{user.username_display ?? user.username} ·
-									{/if}
-									<span class="uppercase">
-										{user.library_mode === 'own' ? 'Own library' : 'Whole library'}{user.role ===
-											'user' && user.adds_need_approval
-											? ' · Adds need approval'
-											: ''}
-									</span>
-								</p>
-								{#if user.email}
-									<p class="text-xs text-muted truncate">{user.email}</p>
-								{/if}
-							</div>
-							{#if user.providers.length > 0}
-								<div class="flex items-center gap-1.5 shrink-0">
-									{#each user.providers as provider (provider)}
-										<div class="tooltip" data-tip={providerLabel[provider] ?? provider}>
-											{#if provider === 'jellyfin'}
-												<JellyfinIcon class="h-4 w-4 text-info" />
-											{:else if provider === 'plex'}
-												<PlexIcon class="h-4 w-4 text-plex" />
-											{:else if provider === 'oidc'}
-												<KeyRound class="h-4 w-4 text-muted" />
-											{:else}
-												<Mail class="h-4 w-4 text-muted" />
-											{/if}
-										</div>
-									{/each}
+			<QueryBoundary query={usersQuery} what="the user list">
+				{#snippet loading()}
+					<div class="space-y-2">
+						{#each Array(3) as _, i (`user-skel-${i}`)}
+							<div class="flex items-center gap-3 px-2 py-3 animate-pulse">
+								<div class="w-9 h-9 rounded-full bg-base-300"></div>
+								<div class="flex-1">
+									<div class="h-3.5 bg-base-300 rounded w-32 mb-1.5"></div>
+									<div class="h-3 bg-base-300 rounded w-48"></div>
 								</div>
-							{/if}
-							<div
-								class="flex w-full flex-wrap items-center justify-start gap-2 max-sm:pl-13 sm:w-auto sm:shrink-0 sm:justify-end"
-							>
-								{#if savingRole === user.id}
-									<span class="loading loading-spinner loading-xs"></span>
-								{:else}
-									<SelectField
-										bare
-										size="sm"
-										label="Change role"
-										class="w-28 shrink-0"
-										options={roleOptions}
-										bind:value={
-											() => user.role as 'admin' | 'trusted' | 'user',
-											(next) => void setRole(user.id, next)
-										}
-									/>
+								<div class="h-6 bg-base-300 rounded-full w-16"></div>
+							</div>
+						{/each}
+					</div>
+				{/snippet}
+				{#snippet children(data)}
+					<div class="divide-y divide-line">
+						{#each data.users as user (user.id)}
+							{@const canRecover = user.providers.includes('local')}
+							{@const isSelf = user.id === authStore.user?.id}
+							<div class="users-row">
+								<div class="users-row__avatar">
+									{#if user.avatar_url}
+										<img
+											src={getApiUrl(user.avatar_url)}
+											alt={user.display_name}
+											class="h-full w-full object-cover"
+										/>
+									{:else}
+										<UserRound class="h-5 w-5" aria-hidden="true" />
+									{/if}
+								</div>
+								<div class="flex-1 min-w-32">
+									<p class="font-bold truncate">{user.display_name}</p>
+									<p class="font-mono text-xs text-muted truncate">
+										{#if user.username_display ?? user.username}
+											@{user.username_display ?? user.username}<span aria-hidden="true">
+												&nbsp;·&nbsp;
+											</span>
+										{/if}
+										<span class="uppercase">
+											{user.library_mode === 'own'
+												? 'Own library'
+												: 'Whole library'}{#if user.role === 'user' && user.adds_need_approval}<span
+													aria-hidden="true"
+												>
+													&nbsp;·&nbsp;
+												</span>Adds need approval{/if}
+										</span>
+									</p>
+									{#if user.email}
+										<p class="text-xs text-muted truncate">{user.email}</p>
+									{/if}
+								</div>
+								{#if user.providers.length > 0}
+									<div class="flex items-center gap-1.5 shrink-0">
+										{#each user.providers as provider (provider)}
+											<div class="tooltip" data-tip={providerLabel[provider] ?? provider}>
+												<span class="sr-only">{providerLabel[provider] ?? provider}</span>
+												{#if provider === 'jellyfin'}
+													<JellyfinIcon class="h-4 w-4 text-info" />
+												{:else if provider === 'plex'}
+													<PlexIcon class="h-4 w-4 text-plex" />
+												{:else if provider === 'oidc'}
+													<KeyRound class="h-4 w-4 text-muted" aria-hidden="true" />
+												{:else}
+													<Mail class="h-4 w-4 text-muted" aria-hidden="true" />
+												{/if}
+											</div>
+										{/each}
+									</div>
 								{/if}
-								<div class="flex items-center gap-2 max-sm:w-full max-sm:justify-between">
-									<IconButton
-										size="sm"
-										icon={PencilLine}
-										label={`Rename ${user.display_name}`}
-										onclick={() => openRename(user)}
-									/>
-									<IconButton
-										size="sm"
-										icon={Gauge}
-										label="Library, quota and custom CSS"
-										active={quotaOpen.has(user.id)}
-										aria-expanded={quotaOpen.has(user.id)}
-										onclick={() => toggleQuota(user.id)}
-									/>
-									{#if passwordLogin}
-										<span
-											title={canRecover ? undefined : 'This account does not have a local password'}
-										>
+								<div
+									class="flex w-full flex-wrap items-center justify-start gap-2 max-sm:pl-13 sm:w-auto sm:shrink-0 sm:justify-end"
+								>
+									{#if savingRole === user.id}
+										<span class="loading loading-spinner loading-xs"></span>
+									{:else}
+										<SelectField
+											bare
+											size="sm"
+											label="Change role"
+											class="w-28 shrink-0"
+											options={roleOptions}
+											bind:value={
+												() => user.role as 'admin' | 'trusted' | 'user',
+												(next) => void setRole(user.id, next)
+											}
+										/>
+									{/if}
+									<div class="flex items-center gap-2 max-sm:w-full max-sm:justify-between">
+										<IconButton
+											size="sm"
+											icon={PencilLine}
+											label={`Rename ${user.display_name}`}
+											onclick={() => openRename(user)}
+										/>
+										<IconButton
+											size="sm"
+											icon={Gauge}
+											label="Library, quota and custom CSS"
+											active={quotaOpen.has(user.id)}
+											aria-expanded={quotaOpen.has(user.id)}
+											onclick={() => toggleQuota(user.id)}
+										/>
+										{#if passwordLogin}
+											<span
+												title={canRecover
+													? undefined
+													: 'This account does not have a local password'}
+											>
+												<IconButton
+													size="sm"
+													icon={KeyRound}
+													label={`Create recovery code for ${user.display_name}`}
+													disabled={!canRecover}
+													onclick={() => openRecoveryDialog(user)}
+												/>
+											</span>
+										{/if}
+										<span title={isSelf ? 'Sign yourself out from your profile' : undefined}>
 											<IconButton
 												size="sm"
-												icon={KeyRound}
-												label={`Create recovery code for ${user.display_name}`}
-												disabled={!canRecover}
-												onclick={() => openRecoveryDialog(user)}
+												icon={LogOut}
+												label="Sign out everywhere"
+												disabled={isSelf}
+												onclick={() => confirmSignOut(user)}
 											/>
 										</span>
-									{/if}
-									<span title={isSelf ? 'Sign yourself out from your profile' : undefined}>
-										<IconButton
-											size="sm"
-											icon={LogOut}
-											label="Sign out everywhere"
-											disabled={isSelf}
-											onclick={() => confirmSignOut(user)}
-										/>
-									</span>
-									<span title={isSelf ? 'You cannot delete your own account' : undefined}>
-										<IconButton
-											size="sm"
-											variant="danger-ghost"
-											icon={Trash2}
-											label="Delete user"
-											disabled={isSelf}
-											onclick={() => confirmDelete(user)}
-										/>
-									</span>
+										<span title={isSelf ? 'You cannot delete your own account' : undefined}>
+											<IconButton
+												size="sm"
+												variant="danger-ghost"
+												icon={Trash2}
+												label="Delete user"
+												disabled={isSelf}
+												onclick={() => confirmDelete(user)}
+											/>
+										</span>
+									</div>
 								</div>
 							</div>
-						</div>
-						{#if quotaOpen.has(user.id)}
-							<UserLibraryEditor bind:this={libraryEditors[user.id]} {user} />
-							<UserQuotaEditor
-								bind:this={quotaEditors[user.id]}
-								userId={user.id}
-								displayName={user.display_name}
-							/>
-							<UserCustomCssRow userId={user.id} displayName={user.display_name} />
-						{/if}
-					{/each}
-				</div>
-			{/if}
+							{#if quotaOpen.has(user.id)}
+								<div
+									class="mb-3 flex flex-col divide-y divide-line rounded-box border border-line bg-base-100 px-4 py-1"
+								>
+									<UserLibraryEditor bind:this={libraryEditors[user.id]} {user} />
+									<UserQuotaEditor
+										bind:this={quotaEditors[user.id]}
+										userId={user.id}
+										displayName={user.display_name}
+									/>
+									<UserCustomCssRow userId={user.id} displayName={user.display_name} />
+								</div>
+							{/if}
+						{/each}
+					</div>
+				{/snippet}
+			</QueryBoundary>
 
 			{#if total > PAGE_SIZE}
 				<div class="flex items-center justify-between">
@@ -648,7 +716,7 @@
 					>
 						Previous
 					</Button>
-					<span class="text-sm text-muted">
+					<span class="text-sm tabular-nums text-muted">
 						Showing {rangeStart}-{rangeEnd} of {total} users (page {page} of {totalPages})
 					</span>
 					<Button
@@ -779,7 +847,7 @@
 
 <ConfirmDialog
 	bind:open={deleteOpen}
-	title="Delete User"
+	title="Delete user"
 	confirmLabel="Delete"
 	tone="danger"
 	onconfirm={handleDeleteUser}
@@ -861,7 +929,7 @@
 				Share this code privately. It can be used once and will not be shown again after you close
 				this window.
 			</p>
-			<Card variant="bordered" padding="md" class="text-center">
+			<div class="rounded-box border border-line bg-base-100 p-4 text-center">
 				<code class="block break-all font-mono text-lg font-semibold tracking-wider text-primary">
 					{recoveryCode}
 				</code>
@@ -874,9 +942,9 @@
 				>
 					{recoveryCopied ? 'Copied' : 'Copy code'}
 				</Button>
-			</Card>
+			</div>
 			<div class="flex items-center gap-2 text-xs text-muted">
-				<Clock3 class="h-4 w-4 text-accent" aria-hidden="true" />
+				<Clock3 class="h-4 w-4 text-muted" aria-hidden="true" />
 				Expires at {recoveryExpiryLabel(recoveryExpiresAt)}. Creating another code will replace this
 				one.
 			</div>

@@ -88,21 +88,25 @@
 					bind:value={draft.ntfy_server}
 					error={section.fieldError('ntfy_server', 'ntfy server')}
 				/>
-				<SecretField
-					label="ntfy access token"
-					mask={SECRET_MASK}
-					placeholder="tk_... (optional)"
-					help="Sent as a Bearer token when your ntfy server requires auth."
-					bind:value={draft.ntfy_token}
-					error={section.fieldError('ntfy_token', 'ntfy access token')}
-				/>
+				{#if draft.ntfy_server.trim() || draft.ntfy_token || section.fieldError('ntfy_token', 'ntfy access token')}
+					<SecretField
+						label="ntfy access token"
+						mask={SECRET_MASK}
+						placeholder="tk_... (optional)"
+						help="Sent as a Bearer token when your ntfy server requires auth."
+						bind:value={draft.ntfy_token}
+						error={section.fieldError('ntfy_token', 'ntfy access token')}
+					/>
+				{/if}
 			</div>
 
-			<ToggleRow
-				label="Allow private / LAN server"
-				description="Allow a self-hosted ntfy server on your local network or over plain http://."
-				bind:checked={draft.ntfy_allow_lan}
-			/>
+			{#if draft.ntfy_server.trim()}
+				<ToggleRow
+					label="Allow private / LAN server"
+					description="Allow a self-hosted ntfy server on your local network or over plain http://."
+					bind:checked={draft.ntfy_allow_lan}
+				/>
+			{/if}
 
 			{#if hostChanged}
 				<Card variant="note" tone="warning" padding="sm">

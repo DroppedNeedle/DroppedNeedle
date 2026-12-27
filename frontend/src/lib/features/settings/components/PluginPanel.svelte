@@ -7,7 +7,6 @@
 		PANEL_METHODS,
 		probePanelPage
 	} from '$lib/features/settings/queries/plugins/PluginPanelRequests';
-	import Card from '$lib/ui/Card.svelte';
 
 	interface Props {
 		pluginName: string;
@@ -91,22 +90,20 @@
 	});
 </script>
 
-<Card variant="bordered" padding="sm">
-	<div>
-		<p class="mb-2 text-xs font-semibold text-muted">{displayName} panel</p>
-		{#if loading}
-			<div class="skeleton h-24 w-full rounded-lg"></div>
-		{:else if loadError}
-			<p class="text-xs text-muted">Panel unavailable: {loadError}</p>
-		{:else}
-			<iframe
-				bind:this={frame}
-				title="{displayName} panel"
-				sandbox="allow-scripts"
-				{src}
-				class="h-48 w-full rounded-lg border border-base-content/10 bg-base-200"
-			></iframe>
-			<p class="mt-1 text-[11px] text-muted">Sandboxed: no access to this page or your session.</p>
-		{/if}
-	</div>
-</Card>
+<div class="space-y-2">
+	<p class="text-xs font-semibold text-muted">{displayName} panel</p>
+	{#if loading}
+		<div class="skeleton h-24 w-full rounded-lg"></div>
+	{:else if loadError}
+		<p class="text-xs text-muted">Panel unavailable: {loadError}</p>
+	{:else}
+		<iframe
+			bind:this={frame}
+			title="{displayName} panel"
+			sandbox="allow-scripts"
+			{src}
+			class="h-48 w-full rounded-lg border border-line bg-base-100"
+		></iframe>
+		<p class="text-xs text-muted">Sandboxed: no access to this page or your session.</p>
+	{/if}
+</div>

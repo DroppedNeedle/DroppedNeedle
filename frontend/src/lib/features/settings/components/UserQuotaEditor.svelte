@@ -6,7 +6,6 @@
 		type UserQuotaResponse
 	} from '$lib/features/settings/queries/UserQuotaQueries.svelte';
 	import Button from '$lib/ui/Button.svelte';
-	import Card from '$lib/ui/Card.svelte';
 	import Field from '$lib/ui/Field.svelte';
 	import Input from '$lib/ui/Input.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
@@ -76,7 +75,7 @@
 	}
 </script>
 
-<Card variant="bordered" padding="sm">
+<div class="space-y-3 py-3">
 	<QueryBoundary query={section} what="this user's quota">
 		{#snippet children(draft)}
 			{@const d = quotaQuery.data}
@@ -88,7 +87,7 @@
 			{:else if d}
 				<div class="grid gap-3 sm:grid-cols-2">
 					<div class="space-y-1">
-						<p class="text-xs text-muted">
+						<p class="text-xs tabular-nums text-muted">
 							Requests: {d.requests_in_window}
 							{#if d.effective_request_quota_count > 0}
 								of {d.effective_request_quota_count} per {d.effective_request_quota_days} days
@@ -106,11 +105,12 @@
 									: 'progress-primary'}"
 								value={usedPercent(d.requests_in_window, d.effective_request_quota_count)}
 								max="100"
+								aria-label="Request quota used"
 							></progress>
 						{/if}
 					</div>
 					<div class="space-y-1">
-						<p class="text-xs text-muted">
+						<p class="text-xs tabular-nums text-muted">
 							Downloads: {storageGbUsed(d).toFixed(1)} GB
 							{#if d.effective_storage_quota_gb > 0}
 								of {d.effective_storage_quota_gb} GB
@@ -128,6 +128,7 @@
 									: 'progress-primary'}"
 								value={usedPercent(storageGbUsed(d), d.effective_storage_quota_gb)}
 								max="100"
+								aria-label="Storage quota used"
 							></progress>
 						{/if}
 					</div>
@@ -195,7 +196,7 @@
 					{section.status.message}
 				</p>
 			{/if}
-			<p class="text-[11px] text-muted">Blank = use the global default. 0 = unlimited.</p>
+			<p class="text-xs text-muted">Blank = use the global default. 0 = unlimited.</p>
 		{/snippet}
 	</QueryBoundary>
-</Card>
+</div>

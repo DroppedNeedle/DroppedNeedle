@@ -19,7 +19,6 @@
 	import { toastStore } from '$lib/stores/toast';
 	import AsyncButton from '$lib/ui/AsyncButton.svelte';
 	import Button, { type KitIcon } from '$lib/ui/Button.svelte';
-	import Card from '$lib/ui/Card.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
@@ -114,7 +113,7 @@
 	/>
 {/snippet}
 
-<Card variant="bordered" padding="md">
+<div>
 	{#if testNote}
 		<div class="mb-3 flex flex-wrap items-center gap-2" role="status">
 			<StatusChip size="xs" tone={testNote.ok ? 'success' : 'error'}>{testNote.name}</StatusChip>
@@ -149,11 +148,15 @@
 											>
 												<KindIcon class="size-3.5 shrink-0" aria-hidden="true" />
 												<span class="truncate">
-													{kindLabel(target.kind)} · {targetDetail(target)}
+													{kindLabel(target.kind)}<span aria-hidden="true">
+														&nbsp;·&nbsp;
+													</span>{targetDetail(target)}
 												</span>
 											</span>
 											<span class="dn-targets__facts">
-												{chip.label} · {eventSummary(target)} · Last sent {formatLastSent(
+												{chip.label}<span aria-hidden="true">&nbsp;·&nbsp;</span>{eventSummary(
+													target
+												)}<span aria-hidden="true">&nbsp;·&nbsp;</span>Last sent {formatLastSent(
 													target.last_sent_at
 												)}
 											</span>
@@ -281,7 +284,7 @@
 			</div>
 		{/snippet}
 	</QueryBoundary>
-</Card>
+</div>
 
 <ConfirmDialog
 	bind:open={
@@ -307,7 +310,7 @@
 		padding: 0.375rem 0.5rem;
 		border-bottom: 1px solid var(--dn-line);
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 700;
 		letter-spacing: 0.1em;
 		text-align: left;
@@ -365,7 +368,7 @@
 	}
 	.dn-targets__facts {
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		letter-spacing: 0.04em;
 		color: var(--dn-muted);
 	}

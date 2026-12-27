@@ -486,7 +486,7 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 		settings: [
 			['Issuer URL'],
 			['Client ID'],
-			['Client Secret'],
+			['Client secret'],
 			['Redirect URI'],
 			['Scopes'],
 			['Allow login with SSO'],
@@ -634,7 +634,7 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 		label: 'HTTPS only (HSTS)',
 		icon: Lock,
 		words: 'http strict transport security https hsts',
-		settings: [['Max-Age (seconds)'], ['Include Subdomains'], ['Preload']]
+		settings: [['Max-Age (seconds)'], ['Include subdomains'], ['Preload']]
 	},
 	'installed-plugins': {
 		label: 'Installed',

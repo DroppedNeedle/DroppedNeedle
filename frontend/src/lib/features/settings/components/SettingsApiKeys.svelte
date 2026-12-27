@@ -18,7 +18,6 @@
 	import { toastStore } from '$lib/stores/toast';
 	import AsyncButton from '$lib/ui/AsyncButton.svelte';
 	import Button from '$lib/ui/Button.svelte';
-	import Card from '$lib/ui/Card.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import EmptyState from '$lib/ui/EmptyState.svelte';
 	import Field from '$lib/ui/Field.svelte';
@@ -195,7 +194,7 @@
 		</div>
 
 		{#if showCreate}
-			<Card variant="bordered" padding="md">
+			<section class="rounded-box border border-line bg-base-100 p-4">
 				<form class="flex flex-col gap-4" onsubmit={handleCreate}>
 					<h4 class="dn-set-kicker">Create API key</h4>
 
@@ -249,10 +248,10 @@
 						</AsyncButton>
 					</div>
 				</form>
-			</Card>
+			</section>
 		{/if}
 
-		<Card variant="bordered" padding="md">
+		<section class="flex flex-col gap-3 border-t border-line pt-4">
 			<div class="flex items-center justify-between gap-2">
 				<h4 class="dn-set-kicker">Keys</h4>
 				{#if keysQuery.data}
@@ -323,7 +322,7 @@
 					</div>
 				{/snippet}
 			</QueryBoundary>
-		</Card>
+		</section>
 	</div>
 
 	<Modal

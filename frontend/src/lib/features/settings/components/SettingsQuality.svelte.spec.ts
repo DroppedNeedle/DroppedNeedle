@@ -89,10 +89,11 @@ describe('Settings > Quality and upgrades', () => {
 		await renderWithQuery(SettingsQuality, {});
 		await row('Quality').click();
 		await page.getByText('Add a custom step').click();
-		await page.getByRole('radio', { name: 'Custom' }).nth(1).click();
-		await page.getByRole('spinbutton', { name: 'Custom MP3 minimum bitrate' }).fill('16');
-		await page.getByRole('spinbutton', { name: 'Custom MP3 maximum bitrate' }).fill('191');
-		await page.getByRole('button', { name: 'Add MP3 recipe entry' }).click();
+		await page.getByRole('radio', { name: 'MP3', exact: true }).click();
+		await page.getByRole('radio', { name: /Custom/ }).click();
+		await page.getByRole('spinbutton', { name: 'Minimum (kbps)' }).fill('16');
+		await page.getByRole('spinbutton', { name: 'Maximum (kbps)' }).fill('191');
+		await page.getByRole('button', { name: 'Add MP3 step' }).click();
 		await page.getByRole('button', { name: 'Move MP3 · Custom · 16-191 kbps up' }).click();
 		await row('Upgrades').click();
 		await page.getByRole('checkbox', { name: 'Allow automatic upgrades' }).click();

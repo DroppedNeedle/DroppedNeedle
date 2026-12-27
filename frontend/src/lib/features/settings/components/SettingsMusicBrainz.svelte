@@ -462,7 +462,7 @@
 						</Button>
 					</div>
 				{:else if pendingBrainzMash}
-					<div class="flex flex-col gap-3 rounded-field border border-line p-4">
+					<div class="flex flex-col gap-3 rounded-box border border-line bg-base-100 p-4">
 						<p class="text-sm font-semibold">
 							Privacy notice {pendingBrainzMash.disclosure_version}
 						</p>

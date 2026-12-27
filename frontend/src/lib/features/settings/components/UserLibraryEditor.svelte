@@ -9,7 +9,6 @@
 		type AccountLibrary,
 		type AdminUser
 	} from '$lib/features/settings/queries/AdminUsersQueries.svelte';
-	import Card from '$lib/ui/Card.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
@@ -53,7 +52,7 @@
 	export const form = section;
 </script>
 
-<Card variant="bordered" padding="sm">
+<div class="space-y-3 py-3">
 	<QueryBoundary query={section} what="this person's library">
 		{#snippet children(draft)}
 			<div class="space-y-1">
@@ -85,4 +84,4 @@
 			/>
 		{/snippet}
 	</QueryBoundary>
-</Card>
+</div>

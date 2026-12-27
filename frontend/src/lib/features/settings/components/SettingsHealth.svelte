@@ -107,7 +107,8 @@
 						{#each SECTIONS as section (section.severity)}
 							{@const rows = data.problems.filter((p) => p.severity === section.severity)}
 							{#if rows.length}
-								<Card variant="bordered" padding="md" title={section.title}>
+								<section class="border-t border-line pt-4 first:border-t-0 first:pt-0">
+									<h4 class="dn-set-kicker mb-2">{section.title}</h4>
 									<ul class="divide-y divide-line">
 										{#each rows as problem (rowKey(problem))}
 											{@const view = describeProblem(problem)}
@@ -127,7 +128,7 @@
 														</p>
 													{/if}
 												</div>
-												{#if since}<span class="text-sm text-muted">{since}</span>{/if}
+												{#if since}<span class="text-sm tabular-nums text-muted">{since}</span>{/if}
 												{#if problem.accept_folder}
 													<RecycleBinFolderAccept path={problem.accept_folder} />
 												{/if}
@@ -139,7 +140,7 @@
 											</li>
 										{/each}
 									</ul>
-								</Card>
+								</section>
 							{/if}
 						{/each}
 					{/snippet}

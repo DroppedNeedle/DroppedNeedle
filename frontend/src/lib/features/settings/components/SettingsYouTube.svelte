@@ -46,7 +46,7 @@
 				bind:checked={draft.enabled}
 			/>
 			{#if draft.enabled}
-				<section class="flex flex-col gap-3 rounded-field border border-line p-4">
+				<section class="flex flex-col gap-3 border-t border-line pt-4">
 					<h4 class="dn-set-kicker">YouTube API (optional)</h4>
 					<p class="text-sm text-muted">
 						Finds album and track links by itself. A free key comes from the
@@ -71,21 +71,41 @@
 					{#if section.bar.joined}<SaveBar {...section.bar} testLabel="Test key" />{/if}
 					<ToggleRow
 						label="Find links automatically"
-						description={apiLocked ? 'Test the key first.' : 'About 100 lookups a day are free.'}
+						description={apiLocked
+							? 'Test the key first.'
+							: 'About 100 lookups a day are free. Default 80.'}
 						bind:checked={draft.api_enabled}
 						disabled={apiLocked}
-					/>
-					<div class="max-w-xs">
-						<NumberField
-							label="Lookups a day"
-							help="Default 80."
-							min={1}
-							max={10000}
-							bind:value={draft.daily_quota_limit}
-							error={section.fieldError('daily_quota_limit', 'Lookups a day')}
-						/>
-					</div>
+						reserveControl
+					>
+						{#snippet control()}
+							{#if draft.api_enabled}
+								<span class="text-xs text-muted">Lookups a day</span>
+								<div class="w-28 shrink-0">
+									<NumberField
+										bare
+										size="sm"
+										label="Lookups a day"
+										min={1}
+										max={10000}
+										bind:value={draft.daily_quota_limit}
+										error={section.fieldError('daily_quota_limit', 'Lookups a day')}
+									/>
+								</div>
+							{/if}
+							{#if section.fieldError('daily_quota_limit', 'Lookups a day')}
+								<p class="w-full text-sm text-error" role="alert">
+									{section.fieldError('daily_quota_limit', 'Lookups a day')}
+								</p>
+							{/if}
+						{/snippet}
+					</ToggleRow>
 				</section>
+			{:else if section.fieldError('api_key', 'YouTube API key') || section.fieldError('daily_quota_limit', 'Lookups a day')}
+				<p class="text-sm text-error" role="alert">
+					{section.fieldError('api_key', 'YouTube API key') ??
+						section.fieldError('daily_quota_limit', 'Lookups a day')}
+				</p>
 			{/if}
 			{#if !section.bar.joined}<SaveBar {...section.bar} testLabel="Test key" />{/if}
 		</div>

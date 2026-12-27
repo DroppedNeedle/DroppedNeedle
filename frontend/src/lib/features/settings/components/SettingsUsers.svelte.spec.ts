@@ -321,3 +321,37 @@ describe('SettingsUsers password recovery', () => {
 		await expect.element(page.getByText('2222-2222-2222-2222-2222')).toBeVisible();
 	});
 });
+
+describe('SettingsUsers pagination and error recovery', () => {
+	it('clamps an out-of-range ?page= query param back to page 1 and retries after a refresh error', async () => {
+		const originalUrl = window.location.href;
+		window.history.replaceState(window.history.state, '', '?page=99');
+		let failNext = false;
+		try {
+			serveUsers({
+				'GET /api/v3/admin/users': () => {
+					if (failNext) return apiError(500, 'INTERNAL', 'boom');
+					return USERS;
+				}
+			});
+
+			await renderWithQuery(SettingsUsers, {}, { client: queryClient });
+			await openAccounts();
+
+			await expect.element(page.getByText('Local Listener')).toBeVisible();
+			await expect.poll(() => new URL(window.location.href).searchParams.get('page')).toBeNull();
+
+			failNext = true;
+			await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+			await expect.element(page.getByText("Couldn't refresh the user list.")).toBeVisible();
+
+			failNext = false;
+			await page.getByRole('button', { name: 'Retry', exact: true }).click();
+			await expect
+				.element(page.getByText("Couldn't refresh the user list."))
+				.not.toBeInTheDocument();
+		} finally {
+			window.history.replaceState(window.history.state, '', originalUrl);
+		}
+	});
+});

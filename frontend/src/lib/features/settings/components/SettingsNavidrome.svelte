@@ -134,7 +134,7 @@
 				{@render useSwitch(draft)}
 			{/if}
 
-			<section class="flex flex-col gap-3 rounded-field border border-line p-4">
+			<section class="flex flex-col gap-3 border-t border-line pt-4">
 				<h4 class="dn-set-kicker">Playlist export</h4>
 				<ToggleRow
 					label="Export playlists to Navidrome"

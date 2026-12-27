@@ -39,7 +39,6 @@
 		getEditionPreferencesQuery,
 		type EditionPreferences
 	} from '$lib/features/settings/queries/SectionSettingsQueries.svelte';
-	import Card from '$lib/ui/Card.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Input from '$lib/ui/Input.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
@@ -134,79 +133,81 @@
 			Used when two editions fit equally well, or for an album you request. An edition you pick
 			yourself always wins.
 		</p>
-		<div class="grid gap-4 lg:grid-cols-3">
-			{#each lists as list (list.key)}
-				{@const refusal = section.fieldError(list.key, list.title)}
-				<Card as="section" variant="bordered" padding="md">
-					<h3 class="font-semibold">{list.title}</h3>
-					<p class="grow-0 text-xs text-muted">{list.hint}</p>
-					<ol class="mt-3 space-y-1">
-						{#each draft[list.key] as entry, index (entry)}
-							{@const displayLabel = formatEntryLabel(list.key, entry)}
-							<li class="flex items-center gap-2 rounded-lg bg-base-200/60 px-2 py-1 text-sm">
-								<span class="w-5 text-xs text-muted">{index + 1}.</span>
-								<span class="min-w-0 flex-1 truncate">{displayLabel}</span>
-								<IconButton
-									size="xs"
-									shape="square"
-									icon={ArrowUp}
-									label={`Move ${displayLabel} up`}
-									disabled={index === 0}
-									onclick={() => move(draft, list.key, index, -1)}
-								/>
-								<IconButton
-									size="xs"
-									shape="square"
-									icon={ArrowDown}
-									label={`Move ${displayLabel} down`}
-									disabled={index === draft[list.key].length - 1}
-									onclick={() => move(draft, list.key, index, 1)}
-								/>
-								<IconButton
-									size="xs"
-									shape="square"
-									icon={X}
-									label={`Remove ${displayLabel}`}
-									onclick={() => remove(draft, list.key, index)}
-								/>
-							</li>
-						{:else}
-							<li class="text-xs text-muted">
-								{list.key === 'countries'
-									? 'Using store region, then worldwide.'
-									: 'No preference.'}
-							</li>
-						{/each}
-					</ol>
-					<form
-						class="join mt-3 w-full"
-						onsubmit={(event) => {
-							event.preventDefault();
-							add(draft, list.key);
-						}}
-					>
-						<Input
-							size="sm"
-							class="join-item w-full"
-							placeholder={list.placeholder}
-							label={`Add to ${list.title}`}
-							bind:value={adding[list.key]}
-						/>
-						<IconButton
-							type="submit"
-							variant="neutral"
-							size="sm"
-							shape="square"
-							class="join-item"
-							icon={Plus}
-							label="Add"
-						/>
-					</form>
-					{#if refusal}
-						<p class="mt-2 text-sm text-error" role="alert">{refusal}</p>
-					{/if}
-				</Card>
-			{/each}
+		<div class="dn-editions-wrap">
+			<div class="dn-editions-grid">
+				{#each lists as list (list.key)}
+					{@const refusal = section.fieldError(list.key, list.title)}
+					<section class="flex min-w-0 flex-col rounded-box border border-line bg-base-100 p-4">
+						<h4 class="font-semibold">{list.title}</h4>
+						<p class="grow-0 text-xs text-muted">{list.hint}</p>
+						<ol class="mt-3 divide-y divide-line border-y border-line">
+							{#each draft[list.key] as entry, index (entry)}
+								{@const displayLabel = formatEntryLabel(list.key, entry)}
+								<li class="flex items-center gap-2 py-1.5 text-sm">
+									<span class="w-5 font-mono text-xs tabular-nums text-muted">{index + 1}.</span>
+									<span class="min-w-0 flex-1 truncate">{displayLabel}</span>
+									<IconButton
+										size="xs"
+										shape="square"
+										icon={ArrowUp}
+										label={`Move ${displayLabel} up`}
+										disabled={index === 0}
+										onclick={() => move(draft, list.key, index, -1)}
+									/>
+									<IconButton
+										size="xs"
+										shape="square"
+										icon={ArrowDown}
+										label={`Move ${displayLabel} down`}
+										disabled={index === draft[list.key].length - 1}
+										onclick={() => move(draft, list.key, index, 1)}
+									/>
+									<IconButton
+										size="xs"
+										shape="square"
+										icon={X}
+										label={`Remove ${displayLabel}`}
+										onclick={() => remove(draft, list.key, index)}
+									/>
+								</li>
+							{:else}
+								<li class="py-2 text-xs text-muted">
+									{list.key === 'countries'
+										? 'Using store region, then worldwide.'
+										: 'No preference.'}
+								</li>
+							{/each}
+						</ol>
+						<form
+							class="join mt-3 w-full"
+							onsubmit={(event) => {
+								event.preventDefault();
+								add(draft, list.key);
+							}}
+						>
+							<Input
+								size="sm"
+								class="join-item w-full"
+								placeholder={list.placeholder}
+								label={`Add to ${list.title}`}
+								bind:value={adding[list.key]}
+							/>
+							<IconButton
+								type="submit"
+								variant="neutral"
+								size="sm"
+								shape="square"
+								class="join-item"
+								icon={Plus}
+								label="Add"
+							/>
+						</form>
+						{#if refusal}
+							<p class="mt-2 text-sm text-error" role="alert">{refusal}</p>
+						{/if}
+					</section>
+				{/each}
+			</div>
 		</div>
 
 		<div class="grid gap-4 md:grid-cols-2">
@@ -256,3 +257,24 @@
 		<SaveBar {...section.bar} />
 	{/snippet}
 </QueryBoundary>
+
+<style>
+	.dn-editions-wrap {
+		container-type: inline-size;
+	}
+	.dn-editions-grid {
+		display: grid;
+		gap: 1rem;
+		grid-template-columns: minmax(0, 1fr);
+	}
+	@container (min-width: 36rem) {
+		.dn-editions-grid {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
+	}
+	@container (min-width: 52rem) {
+		.dn-editions-grid {
+			grid-template-columns: repeat(3, minmax(0, 1fr));
+		}
+	}
+</style>

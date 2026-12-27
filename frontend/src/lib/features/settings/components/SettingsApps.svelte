@@ -8,6 +8,7 @@
 <script lang="ts">
 	import { profileHref } from '$lib/features/settings/state/settingsPages';
 	import { Trash2 } from 'lucide-svelte';
+	import { MediaQuery } from 'svelte/reactivity';
 	import { getApiKeysQuery } from '$lib/features/settings/queries/apiKeys.svelte';
 	import {
 		createAdminRevokeAppPasswordMutation,
@@ -40,6 +41,7 @@
 	const keysQuery = getApiKeysQuery();
 	const wrappedQuery = getWrappedSettingsQuery();
 	const adminRevoke = createAdminRevokeAppPasswordMutation();
+	const phone = new MediaQuery('max-width: 639px');
 
 	let pendingRevoke = $state<AdminAppPasswordView | null>(null);
 
@@ -151,45 +153,80 @@
 					<p class="text-sm text-muted">No app-passwords have been created yet.</p>
 				{/snippet}
 				{#snippet children(roster)}
-					<div class="overflow-x-auto">
-						<table class="table table-sm">
-							<thead>
-								<tr>
-									<th>Owner</th>
-									<th>Name</th>
-									<th>Created</th>
-									<th>Last used</th>
-									<th>Last client</th>
-									<th class="text-right">Action</th>
-								</tr>
-							</thead>
-							<tbody>
-								{#each roster as pw (pw.id)}
+					{#if phone.current}
+						<ul class="dn-app-pw__list">
+							{#each roster as pw (pw.id)}
+								<li class="dn-app-pw__row">
+									<div class="min-w-0 flex-1 space-y-0.5">
+										<p class="truncate text-sm font-medium">{pw.name}</p>
+										<p class="truncate text-xs text-muted">
+											{pw.owner_display_name}<span aria-hidden="true">
+												&nbsp;·&nbsp;
+											</span>@{pw.owner_username}
+										</p>
+										<p class="font-mono text-xs tabular-nums text-muted">
+											Created {formatDate(pw.created_at)}<span aria-hidden="true">
+												&nbsp;·&nbsp;
+											</span>Used {formatDate(pw.last_used_at)}
+										</p>
+										{#if pw.last_client}
+											<p class="truncate text-xs text-muted">Client: {pw.last_client}</p>
+										{/if}
+									</div>
+									<Button
+										variant="danger-ghost"
+										size="sm"
+										icon={Trash2}
+										class="shrink-0 max-sm:min-h-11 pointer-coarse:min-h-11"
+										aria-label={`Revoke ${pw.name} for ${pw.owner_username}`}
+										onclick={() => (pendingRevoke = pw)}
+									>
+										Revoke
+									</Button>
+								</li>
+							{/each}
+						</ul>
+					{:else}
+						<div class="overflow-x-auto">
+							<table class="table table-sm">
+								<thead>
 									<tr>
-										<td>
-											<span class="font-medium">{pw.owner_display_name}</span>
-											<span class="block text-xs text-muted">@{pw.owner_username}</span>
-										</td>
-										<td class="font-medium">{pw.name}</td>
-										<td>{formatDate(pw.created_at)}</td>
-										<td>{formatDate(pw.last_used_at)}</td>
-										<td>{pw.last_client ?? '-'}</td>
-										<td class="text-right">
-											<Button
-												variant="danger-ghost"
-												size="xs"
-												icon={Trash2}
-												aria-label={`Revoke ${pw.name} for ${pw.owner_username}`}
-												onclick={() => (pendingRevoke = pw)}
-											>
-												Revoke
-											</Button>
-										</td>
+										<th>Owner</th>
+										<th>Name</th>
+										<th>Created</th>
+										<th>Last used</th>
+										<th>Last client</th>
+										<th class="text-right">Action</th>
 									</tr>
-								{/each}
-							</tbody>
-						</table>
-					</div>
+								</thead>
+								<tbody>
+									{#each roster as pw (pw.id)}
+										<tr>
+											<td>
+												<span class="font-medium">{pw.owner_display_name}</span>
+												<span class="block text-xs text-muted">@{pw.owner_username}</span>
+											</td>
+											<td class="font-medium">{pw.name}</td>
+											<td class="font-mono text-xs tabular-nums">{formatDate(pw.created_at)}</td>
+											<td class="font-mono text-xs tabular-nums">{formatDate(pw.last_used_at)}</td>
+											<td>{pw.last_client ?? '-'}</td>
+											<td class="text-right">
+												<Button
+													variant="danger-ghost"
+													size="xs"
+													icon={Trash2}
+													aria-label={`Revoke ${pw.name} for ${pw.owner_username}`}
+													onclick={() => (pendingRevoke = pw)}
+												>
+													Revoke
+												</Button>
+											</td>
+										</tr>
+									{/each}
+								</tbody>
+							</table>
+						</div>
+					{/if}
 				{/snippet}
 			</QueryBoundary>
 		</SettingsRow>
@@ -248,3 +285,21 @@
 	pending={adminRevoke.isPending}
 	onconfirm={confirmRevoke}
 />
+
+<style>
+	.dn-app-pw__list {
+		display: grid;
+		margin: 0;
+		padding: 0;
+		list-style: none;
+		border-top: 1px solid var(--dn-line);
+	}
+	.dn-app-pw__row {
+		display: flex;
+		align-items: flex-start;
+		justify-content: space-between;
+		gap: 0.75rem;
+		padding: 0.625rem 0;
+		border-bottom: 1px solid var(--dn-line);
+	}
+</style>

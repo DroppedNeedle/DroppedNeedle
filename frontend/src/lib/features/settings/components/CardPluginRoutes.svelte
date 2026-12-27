@@ -6,7 +6,6 @@
 	draft; its SaveBar saves them with the rest.
 -->
 <script lang="ts">
-	import Card from '$lib/ui/Card.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
@@ -35,7 +34,7 @@
 	const writes = (route: PluginCardRouteView) => route.method !== 'GET';
 </script>
 
-<Card variant="bordered" padding="md">
+<section class="border-t border-line pt-4">
 	<p class="dn-set-kicker">Plugin routes for cards</p>
 	<QueryBoundary query={routes} what="the plugin routes">
 		{#snippet children(answer)}
@@ -81,7 +80,7 @@
 			{/if}
 		{/snippet}
 	</QueryBoundary>
-</Card>
+</section>
 
 <style>
 	.dn-card-routes {
@@ -91,7 +90,7 @@
 	.dn-card-routes__plugin {
 		margin: 0.75rem 0 0.25rem;
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 700;
 		letter-spacing: 0.12em;
 		text-transform: uppercase;
@@ -123,9 +122,9 @@
 		border: 1px solid var(--dn-line);
 		border-radius: 0.25rem;
 		font-family: var(--font-mono);
-		font-size: 0.625rem;
+		font-size: 0.75rem;
 		font-weight: 700;
-		letter-spacing: 0.1em;
+		letter-spacing: 0.08em;
 	}
 	.dn-card-routes__path {
 		font-family: var(--font-mono);

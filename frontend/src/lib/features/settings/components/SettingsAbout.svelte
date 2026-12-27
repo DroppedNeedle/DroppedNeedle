@@ -21,7 +21,6 @@
 	import GitHubIcon from '$lib/media/icons/GitHubIcon.svelte';
 	import KofiIcon from '$lib/media/icons/KofiIcon.svelte';
 	import Button from '$lib/ui/Button.svelte';
-	import Card from '$lib/ui/Card.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 
@@ -153,7 +152,8 @@
 			</QueryBoundary>
 
 			{#if updateCheck?.update_available && updateCheck.latest_release?.body}
-				<Card variant="bordered" padding="md">
+				{@const notes = splitNotes(updateCheck.latest_release.body)}
+				<section class="rounded-box border border-line bg-base-100 p-4">
 					<h4 class="dn-set-kicker">
 						<Tag class="size-4" aria-hidden="true" />
 						What's new in {updateCheck.latest_version}
@@ -163,21 +163,20 @@
 							Released {formatDate(updateCheck.latest_release.published_at)}
 						</p>
 					{/if}
-					{@const notes = splitNotes(updateCheck.latest_release.body)}
 					<SafeHtml
 						markdown={notes.lead}
 						class="release-notes-prose prose prose-sm mt-2 max-w-none"
 					/>
 					{#if notes.rest}
-						<details class="dn-set-details mt-3">
-							<summary>Read the full notes</summary>
+						<details class="mt-3 border-t border-line pt-2">
+							<summary class="cursor-pointer py-1 text-sm text-muted">Read the full notes</summary>
 							<SafeHtml
 								markdown={notes.rest}
-								class="release-notes-prose prose prose-sm max-w-none"
+								class="release-notes-prose prose prose-sm mt-2 max-w-none"
 							/>
 						</details>
 					{/if}
-				</Card>
+				</section>
 			{/if}
 
 			<details class="dn-set-details">
@@ -193,19 +192,25 @@
 						<p class="text-sm text-muted">No releases found.</p>
 					{/snippet}
 					{#snippet children(history)}
-						<div class="flex flex-col gap-2">
+						<div class="divide-y divide-line border-t border-line">
 							{#each history as release (release.tag_name)}
-								<details class="dn-set-details">
-									<summary>
+								<details class="py-2">
+									<summary class="cursor-pointer py-1 text-sm text-muted">
 										<span class="font-mono text-base-content">{release.tag_name}</span>
-										{#if release.prerelease}· pre-release{/if}
-										{#if release.name && release.name !== release.tag_name}· {release.name}{/if}
-										{#if release.published_at}· {formatDate(release.published_at)}{/if}
+										{#if release.prerelease}<span aria-hidden="true">
+												&nbsp;·&nbsp;
+											</span>pre-release{/if}
+										{#if release.name && release.name !== release.tag_name}<span aria-hidden="true">
+												&nbsp;·&nbsp;
+											</span>{release.name}{/if}
+										{#if release.published_at}<span aria-hidden="true">
+												&nbsp;·&nbsp;
+											</span>{formatDate(release.published_at)}{/if}
 									</summary>
 									{#if release.body}
 										<SafeHtml
 											markdown={release.body}
-											class="release-notes-prose prose prose-sm max-w-none"
+											class="release-notes-prose prose prose-sm mt-2 max-w-none"
 										/>
 									{/if}
 									{#if outsideLink(release.html_url)}

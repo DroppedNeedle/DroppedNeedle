@@ -56,7 +56,7 @@ afterEach(() => {
 });
 
 describe('NotificationsRow on Profile', () => {
-	it('shows Off on this server and locks event switches until a target is added', async () => {
+	it('shows Off on this server and hides event switches until a target is added', async () => {
 		fakeApi({
 			'GET /api/v3/me/notifications': view({ available: false, has_targets: false })
 		});
@@ -66,7 +66,7 @@ describe('NotificationsRow on Profile', () => {
 		await page.getByRole('button', { name: 'Notifications' }).click();
 		await expect.element(page.getByText('Add ntfy or Discord above first.')).toBeVisible();
 		await expect.element(page.getByRole('button', { name: 'Send test' })).toBeDisabled();
-		await expect.element(page.getByLabelText('Request ready')).toBeDisabled();
+		await expect.element(page.getByLabelText('Request ready')).not.toBeInTheDocument();
 	});
 
 	it('surfaces paused server_changed health, re-enables ntfy, toggles an event, and runs test', async () => {

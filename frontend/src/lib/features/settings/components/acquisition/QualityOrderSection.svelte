@@ -14,7 +14,10 @@
 	import Card from '$lib/ui/Card.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
-	import Input from '$lib/ui/Input.svelte';
+	import NumberField from '$lib/ui/NumberField.svelte';
+	import RadioCards from '$lib/ui/RadioCards.svelte';
+	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
 
 	import {
 		FLAC_OPTIONS,
@@ -43,6 +46,11 @@
 	type Mp3Quality = 'below_192' | '192_255' | '256_319' | '320_plus' | 'custom';
 
 	const FORMAT_ICONS = { flac: Disc3, mp3: Music2 } as const;
+	const FORMAT_CHOICES: { value: 'flac' | 'mp3'; label: string }[] = [
+		{ value: 'flac', label: 'FLAC' },
+		{ value: 'mp3', label: 'MP3' }
+	];
+
 	interface Props {
 		qualityRecipe: RecipeDraftEntry[];
 		baseline?: string | null;
@@ -64,14 +72,14 @@
 		refused = null
 	}: Props = $props();
 
+	let addFormat = $state<'flac' | 'mp3'>('flac');
 	let flacQuality = $state<FlacQuality>('cd');
 	let mp3Quality = $state<Mp3Quality>('320_plus');
-	let customFlacBitDepth = $state('');
-	let customFlacSampleRate = $state('');
-	let customMp3Min = $state('');
-	let customMp3Max = $state('');
+	let customFlacBitDepth = $state<number | null>(null);
+	let customFlacSampleRate = $state<number | null>(null);
+	let customMp3Min = $state<number | null>(null);
+	let customMp3Max = $state<number | null>(null);
 	let editingId = $state<string | null>(null);
-	let editingFormat = $state<'flac' | 'mp3' | null>(null);
 	let pendingPresetKey = $state<PresetKey | null>(null);
 	let presetConfirmOpen = $state(false);
 	let dragId = $state<string | null>(null);
@@ -100,8 +108,8 @@
 			return {
 				format: 'flac',
 				quality: 'custom',
-				bit_depth: Number(customFlacBitDepth),
-				sample_rate_hz: Number(customFlacSampleRate)
+				bit_depth: customFlacBitDepth ?? Number.NaN,
+				sample_rate_hz: customFlacSampleRate ?? Number.NaN
 			};
 		}
 		return standardRecipeEntry('flac', flacQuality);
@@ -111,26 +119,52 @@
 			return {
 				format: 'mp3',
 				quality: 'custom',
-				min_bitrate_kbps: Number(customMp3Min),
-				max_bitrate_kbps: Number(customMp3Max)
+				min_bitrate_kbps: customMp3Min ?? Number.NaN,
+				max_bitrate_kbps: customMp3Max ?? Number.NaN
 			};
 		}
 		return standardRecipeEntry('mp3', mp3Quality);
 	});
 	const flacFormError = $derived(
-		validateRecipeEntry(
-			flacCandidate,
-			qualityRecipe,
-			editingFormat === 'flac' ? (editingId ?? undefined) : undefined
-		)
+		validateRecipeEntry(flacCandidate, qualityRecipe, editingId ?? undefined)
 	);
 	const mp3FormError = $derived(
-		validateRecipeEntry(
-			mp3Candidate,
-			qualityRecipe,
-			editingFormat === 'mp3' ? (editingId ?? undefined) : undefined
-		)
+		validateRecipeEntry(mp3Candidate, qualityRecipe, editingId ?? undefined)
 	);
+	const activeError = $derived(addFormat === 'flac' ? flacFormError : mp3FormError);
+	const isUpdatingActive = $derived(editingId !== null);
+
+	const flacOptions = $derived([
+		...FLAC_OPTIONS.map((option) => {
+			const position = duplicatePosition('flac', option.quality);
+			return {
+				value: option.quality as FlacQuality,
+				label: option.label,
+				description: position ? `Already at position ${position}` : option.detail
+			};
+		}),
+		{
+			value: 'custom' as const,
+			label: 'Custom',
+			description: 'Exact bit depth and sample rate'
+		}
+	]);
+
+	const mp3Options = $derived([
+		...MP3_OPTIONS.map((option) => {
+			const position = duplicatePosition('mp3', option.quality);
+			return {
+				value: option.quality as Mp3Quality,
+				label: `${option.label} kbps`,
+				description: position ? `Already at position ${position}` : option.detail
+			};
+		}),
+		{
+			value: 'custom' as const,
+			label: 'Custom',
+			description: 'Inclusive minimum and maximum'
+		}
+	]);
 
 	$effect(() => {
 		const id = focusId;
@@ -154,7 +188,6 @@
 		const preset = PRESETS[key];
 		qualityRecipe = recipeWithIds(preset.recipe);
 		editingId = null;
-		editingFormat = null;
 		resetForm();
 	}
 
@@ -166,27 +199,27 @@
 	function resetForm() {
 		flacQuality = 'cd';
 		mp3Quality = '320_plus';
-		customFlacBitDepth = '';
-		customFlacSampleRate = '';
-		customMp3Min = '';
-		customMp3Max = '';
+		customFlacBitDepth = null;
+		customFlacSampleRate = null;
+		customMp3Min = null;
+		customMp3Max = null;
 	}
 
 	function beginEdit(entry: RecipeDraftEntry) {
 		editingId = entry.id;
-		editingFormat = entry.format;
+		addFormat = entry.format;
 		addOpen = true;
 		if (entry.format === 'flac') {
 			flacQuality = entry.quality as FlacQuality;
 			if (entry.quality === 'custom') {
-				customFlacBitDepth = String(entry.bit_depth ?? '');
-				customFlacSampleRate = String(entry.sample_rate_hz ?? '');
+				customFlacBitDepth = entry.bit_depth ?? null;
+				customFlacSampleRate = entry.sample_rate_hz ?? null;
 			}
 		} else {
 			mp3Quality = entry.quality as Mp3Quality;
 			if (entry.quality === 'custom') {
-				customMp3Min = String(entry.min_bitrate_kbps ?? '');
-				customMp3Max = String(entry.max_bitrate_kbps ?? '');
+				customMp3Min = entry.min_bitrate_kbps ?? null;
+				customMp3Max = entry.max_bitrate_kbps ?? null;
 			}
 		}
 		focusId = entry.id;
@@ -194,7 +227,6 @@
 
 	function cancelEdit() {
 		editingId = null;
-		editingFormat = null;
 		resetForm();
 	}
 
@@ -210,7 +242,7 @@
 	function saveEntry(format: 'flac' | 'mp3') {
 		const candidate = format === 'flac' ? flacCandidate : mp3Candidate;
 		const error = format === 'flac' ? flacFormError : mp3FormError;
-		const shouldUpdate = editingId !== null && editingFormat === format;
+		const shouldUpdate = editingId !== null;
 		if (error || saving) return;
 		if (shouldUpdate) {
 			const id = editingId;
@@ -218,7 +250,6 @@
 				entry.id === id ? { ...candidate, id } : entry
 			);
 			editingId = null;
-			editingFormat = null;
 			resetForm();
 			focusId = id;
 			return;
@@ -256,7 +287,6 @@
 		qualityRecipe = next;
 		if (editingId === removedId) {
 			editingId = null;
-			editingFormat = null;
 		}
 		const focusEntry = next[Math.min(index, next.length - 1)];
 		if (focusEntry) focusId = focusEntry.id;
@@ -266,8 +296,11 @@
 		format: QualityRecipeEntry['format'],
 		quality: QualityRecipeQuality
 	): number | null {
-		const excludeId = editingFormat === format ? (editingId ?? undefined) : undefined;
-		const duplicate = standardEntryDuplicate({ format, quality }, qualityRecipe, excludeId);
+		const duplicate = standardEntryDuplicate(
+			{ format, quality },
+			qualityRecipe,
+			editingId ?? undefined
+		);
 		if (!duplicate) return null;
 		return qualityRecipe.indexOf(duplicate) + 1;
 	}
@@ -276,7 +309,7 @@
 		if (error) return error;
 		return format === 'flac'
 			? 'Adds this FLAC detail at the end.'
-			: 'Adds this MP3 region at the end.';
+			: 'Adds this MP3 range at the end.';
 	}
 </script>
 
@@ -294,29 +327,31 @@
 		</Card>
 	{/if}
 
-	<fieldset class="fieldset min-w-0 border-t border-base-300 pt-4">
+	<fieldset class="fieldset min-w-0">
 		<legend class="fieldset-legend">Presets</legend>
-		<div class="grid gap-2 sm:grid-cols-2" role="group" aria-label="Quality presets">
+		<div class="grid gap-2.5 sm:grid-cols-2" role="group" aria-label="Quality presets">
 			{#each PRESET_KEYS as key (key)}
 				{@const preset = PRESETS[key]}
 				<Button
-					variant="ghost"
-					class="h-auto min-h-16 items-start justify-between gap-3 px-3 py-2 text-start"
+					variant="outline"
+					active={selectedPreset === key}
+					aria-pressed={selectedPreset === key}
+					class="h-auto min-h-16 items-start justify-between gap-3 px-3.5 py-2.5 text-start font-normal"
 					data-preset={key}
 					aria-label={`Apply ${preset.label} preset`}
 					onclick={() => requestPreset(key)}
 				>
 					<span class="min-w-0">
-						<span class="block font-medium">{preset.label}</span>
-						<span class="mt-0.5 block text-xs font-normal leading-4 text-muted">
+						<span class="block font-medium text-base-content">{preset.label}</span>
+						<span class="mt-0.5 block text-xs leading-4 text-muted">
 							{preset.descriptor}
 						</span>
 					</span>
 					<span class="flex shrink-0 flex-col items-end gap-1">
 						{#if savedPreset === key}
-							<span class="badge badge-primary badge-sm">Current</span>
+							<StatusChip size="xs" tone="action">Current</StatusChip>
 						{:else if selectedPreset === key}
-							<span class="badge badge-outline badge-sm">Selected</span>
+							<StatusChip size="xs" tone="neutral">Selected</StatusChip>
 						{/if}
 					</span>
 				</Button>
@@ -324,7 +359,7 @@
 		</div>
 	</fieldset>
 
-	<section aria-label="Ordered quality recipe">
+	<section class="border-t border-line pt-4" aria-label="Quality order">
 		<div class="mb-3 flex flex-wrap items-end justify-between gap-2">
 			<div>
 				<h4 class="font-semibold">Try in this order</h4>
@@ -333,26 +368,31 @@
 					here is only downloaded if you pick it.
 				</p>
 			</div>
-			<span class="text-xs uppercase tracking-[0.12em] text-muted">First to last resort</span>
+			<span class="font-mono text-xs uppercase tracking-[0.12em] text-muted">
+				First to last resort
+			</span>
 		</div>
 
 		{#if qualityRecipe.length}
-			<ol class="space-y-3" aria-label="Ordered quality recipe entries">
+			<ol
+				class="divide-y divide-line rounded-box border border-line bg-base-100"
+				aria-label="Quality order entries"
+			>
 				{#each qualityRecipe as entry, index (entry.id)}
 					{@const Icon = FORMAT_ICONS[entry.format]}
 					<li
-						class="quality-recipe-row min-w-0 rounded-box border border-base-300 bg-base-100 p-3 transition-[transform,opacity] duration-150 ease-out motion-reduce:transition-none"
+						class="quality-recipe-row min-w-0 px-3 py-2.5 transition-[transform,opacity] duration-150 ease-out motion-reduce:transition-none"
 						data-recipe-id={entry.id}
 						role="listitem"
 						ondragover={(event) => event.preventDefault()}
 						ondrop={() => onDrop(index)}
 					>
-						<div class="flex min-w-0 flex-wrap items-start gap-3">
+						<div class="flex min-w-0 flex-wrap items-center gap-2.5">
 							<span
-								class="grid size-7 shrink-0 self-center place-items-center rounded-full bg-primary font-mono text-xs font-semibold text-primary-content"
+								class="w-6 shrink-0 text-right font-mono text-xs font-semibold tabular-nums text-muted"
 								aria-hidden="true"
 							>
-								{index + 1}
+								{index + 1}.
 							</span>
 							<IconButton
 								label={`Drag to reorder ${recipeEntrySummary(entry)}`}
@@ -374,28 +414,24 @@
 								}}
 							/>
 							<span
-								class="mt-1 grid size-9 shrink-0 place-items-center rounded-lg bg-base-200 text-primary"
+								class="grid size-8 shrink-0 place-items-center rounded-lg bg-base-200 text-muted"
 								aria-hidden="true"
 							>
-								<Icon class="size-5" />
+								<Icon class="size-4" />
 							</span>
 							<div class="min-w-0 flex-1 basis-40">
-								<div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-									<span class="text-xs font-semibold uppercase tracking-[0.12em] text-muted">
+								<div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+									<span
+										class="font-mono text-xs font-semibold uppercase tracking-[0.1em] text-muted"
+									>
 										{entry.format}
 									</span>
-									<span class="break-words font-medium">{recipeEntryLabel(entry)}</span>
-									{#if index === 0}<span class="badge badge-primary badge-sm">
-											First choice
-										</span>{/if}
-									{#if index === qualityRecipe.length - 1}<span class="badge badge-ghost badge-sm">
-											Last resort
-										</span>{/if}
+									<span class="break-words text-sm font-medium">{recipeEntryLabel(entry)}</span>
 								</div>
 								{#if entry.format === 'mp3' && entry.quality === 'custom'}
-									<p class="mt-1 text-xs text-muted">Inclusive range</p>
+									<p class="text-xs text-muted">Inclusive range</p>
 								{:else if entry.format === 'flac' && entry.quality === 'custom'}
-									<p class="mt-1 text-xs text-muted">Exact detail match</p>
+									<p class="text-xs text-muted">Exact detail match</p>
 								{/if}
 							</div>
 							<div class="flex shrink-0 flex-wrap items-center gap-1">
@@ -441,7 +477,7 @@
 			</ol>
 		{:else}
 			<div
-				class="rounded-box border border-dashed border-warning/60 bg-warning/5 p-4 text-sm text-muted"
+				class="rounded-box border border-dashed border-warning bg-base-100 p-4 text-sm text-muted"
 			>
 				No valid entries yet. Choose a preset or add at least one format below.
 			</div>
@@ -450,206 +486,109 @@
 
 	<details class="dn-set-details" bind:open={addOpen}>
 		<summary>{editingId ? 'Edit a step' : 'Add a custom step'}</summary>
-		<div class="grid min-w-0 gap-4 pt-2 lg:grid-cols-2">
-			<fieldset class="fieldset flex h-full min-w-0 flex-col border-t border-base-300 pt-4">
-				<legend class="fieldset-legend">Add FLAC</legend>
-				<div class="grid min-w-0 gap-2 sm:grid-cols-2">
-					{#each FLAC_OPTIONS as option (option.quality)}
-						<label
-							class="flex min-w-0 cursor-pointer items-start gap-2 rounded-lg border border-base-300 px-3 py-2 min-h-11 transition-colors motion-reduce:transition-none hover:border-primary/50"
-						>
-							<input
-								type="radio"
-								class="radio radio-sm mt-0.5"
-								name="flac-quality"
-								value={option.quality}
-								checked={flacQuality === option.quality}
-								onchange={() => (flacQuality = option.quality as FlacQuality)}
-							/>
-							<span class="min-w-0">
-								<span class="block text-sm font-medium">{option.label}</span>
-								<span class="block text-xs leading-4 text-muted">{option.detail}</span>
-							</span>
-						</label>
-					{/each}
-					<label
-						class="flex min-w-0 cursor-pointer items-start gap-2 rounded-lg border border-base-300 px-3 py-2 min-h-11 transition-colors motion-reduce:transition-none hover:border-primary/50 sm:col-span-2"
-					>
-						<input
-							type="radio"
-							class="radio radio-sm mt-0.5"
-							name="flac-quality"
-							value="custom"
-							checked={flacQuality === 'custom'}
-							onchange={() => (flacQuality = 'custom')}
-						/>
-						<span class="min-w-0">
-							<span class="block text-sm font-medium">Custom</span><span
-								class="block text-xs leading-4 text-muted"
-							>
-								Exact bit depth and sample rate
-							</span>
-						</span>
-					</label>
-				</div>
-				{#if flacQuality === 'custom'}
-					<div class="grid min-w-0 gap-2 sm:grid-cols-2">
-						<label class="flex min-w-0 flex-col gap-1">
-							<span class="text-xs text-muted">Bit depth</span>
-							<Input
-								label="Custom FLAC bit depth"
-								type="number"
-								size="sm"
-								class="w-full"
-								min="1"
-								max="64"
-								step="1"
-								placeholder="1-64"
-								bind:value={customFlacBitDepth}
-							/>
-						</label>
-						<label class="flex min-w-0 flex-col gap-1">
-							<span class="text-xs text-muted">Sample rate (Hz)</span>
-							<Input
-								label="Custom FLAC sample rate"
-								type="number"
-								size="sm"
-								class="w-full"
-								min="8000"
-								max="768000"
-								step="1"
-								placeholder="8000-768000"
-								bind:value={customFlacSampleRate}
-							/>
-						</label>
-					</div>
+		<div class="flex min-w-0 flex-col gap-4 pt-2">
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<SegmentedChoice
+					label="Step format"
+					size="sm"
+					options={FORMAT_CHOICES}
+					bind:value={addFormat}
+				/>
+				{#if editingId}
+					<Button variant="ghost" size="sm" icon={X} onclick={cancelEdit}>Cancel edit</Button>
 				{/if}
-				<div class="mt-auto flex flex-wrap items-center justify-between gap-2 pt-2">
-					<p
-						class="text-xs leading-4 {flacFormError ? 'text-error' : 'text-muted'}"
-						role={flacFormError ? 'alert' : undefined}
-					>
-						{addHelpText('flac', flacFormError)}
-					</p>
-					<Button
-						variant="primary"
-						size="sm"
-						disabled={saving || flacFormError !== null}
-						aria-label={editingFormat === 'flac'
-							? 'Update FLAC recipe entry'
-							: 'Add FLAC recipe entry'}
-						onclick={() => saveEntry('flac')}
-					>
-						{editingFormat === 'flac' ? 'Update FLAC' : 'Add FLAC'}
-					</Button>
-				</div>
-			</fieldset>
-
-			<fieldset class="fieldset flex h-full min-w-0 flex-col border-t border-base-300 pt-4">
-				<legend class="fieldset-legend">Add MP3</legend>
-				<div class="grid min-w-0 gap-2 sm:grid-cols-2">
-					{#each MP3_OPTIONS as option (option.quality)}
-						{@const position = duplicatePosition('mp3', option.quality)}
-						<label
-							class="flex min-w-0 cursor-pointer items-start gap-2 rounded-lg border border-base-300 px-3 py-2 min-h-11 transition-colors motion-reduce:transition-none hover:border-primary/50"
-						>
-							<input
-								type="radio"
-								class="radio radio-sm mt-0.5"
-								name="mp3-quality"
-								value={option.quality}
-								checked={mp3Quality === option.quality}
-								onchange={() => (mp3Quality = option.quality as Mp3Quality)}
-							/>
-							<span class="min-w-0">
-								<span class="block text-sm font-medium">{option.label} kbps</span><span
-									class="block text-xs leading-4 text-muted"
-								>
-									{position ? `Already at position ${position}` : option.detail}
-								</span>
-							</span>
-						</label>
-					{/each}
-					<label
-						class="flex min-w-0 cursor-pointer items-start gap-2 rounded-lg border border-base-300 px-3 py-2 min-h-11 transition-colors motion-reduce:transition-none hover:border-primary/50 sm:col-span-2"
-					>
-						<input
-							type="radio"
-							class="radio radio-sm mt-0.5"
-							name="mp3-quality"
-							value="custom"
-							checked={mp3Quality === 'custom'}
-							onchange={() => (mp3Quality = 'custom')}
-						/>
-						<span class="min-w-0">
-							<span class="block text-sm font-medium">Custom</span><span
-								class="block text-xs leading-4 text-muted"
-							>
-								Inclusive minimum and maximum
-							</span>
-						</span>
-					</label>
-				</div>
-				{#if mp3Quality === 'custom'}
-					<div class="grid min-w-0 gap-2 sm:grid-cols-2">
-						<label class="flex min-w-0 flex-col gap-1">
-							<span class="text-xs text-muted">Minimum (kbps)</span><Input
-								label="Custom MP3 minimum bitrate"
-								type="number"
-								size="sm"
-								class="w-full"
-								min="16"
-								max="2048"
-								step="1"
-								placeholder="16-2048"
-								bind:value={customMp3Min}
-							/>
-						</label>
-						<label class="flex min-w-0 flex-col gap-1">
-							<span class="text-xs text-muted">Maximum (kbps)</span><Input
-								label="Custom MP3 maximum bitrate"
-								type="number"
-								size="sm"
-								class="w-full"
-								min="16"
-								max="2048"
-								step="1"
-								placeholder="16-2048"
-								bind:value={customMp3Max}
-							/>
-						</label>
-					</div>
-				{/if}
-				<div class="mt-auto flex flex-wrap items-center justify-between gap-2 pt-2">
-					<p
-						class="text-xs leading-4 {mp3FormError ? 'text-error' : 'text-muted'}"
-						role={mp3FormError ? 'alert' : undefined}
-					>
-						{addHelpText('mp3', mp3FormError)}
-					</p>
-					<Button
-						variant="primary"
-						size="sm"
-						disabled={saving || mp3FormError !== null}
-						aria-label={editingFormat === 'mp3'
-							? 'Update MP3 recipe entry'
-							: 'Add MP3 recipe entry'}
-						onclick={() => saveEntry('mp3')}
-					>
-						{editingFormat === 'mp3' ? 'Update MP3' : 'Add MP3'}
-					</Button>
-				</div>
-			</fieldset>
-		</div>
-
-		{#if editingId}
-			<div
-				class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-box border border-line p-3"
-			>
-				<p class="text-sm text-muted">The step keeps its place in the order.</p>
-				<Button variant="ghost" size="sm" icon={X} onclick={cancelEdit}>Cancel edit</Button>
 			</div>
-		{/if}
+
+			{#if addFormat === 'flac'}
+				<RadioCards
+					label="FLAC quality"
+					class="sm:grid-cols-2"
+					options={flacOptions}
+					bind:value={flacQuality}
+				/>
+				{#if flacQuality === 'custom'}
+					<div class="grid min-w-0 gap-3 sm:grid-cols-2">
+						<NumberField
+							label="Bit depth"
+							size="sm"
+							nullable
+							min={1}
+							max={64}
+							step={1}
+							placeholder="1-64"
+							bind:value={customFlacBitDepth}
+						/>
+						<NumberField
+							label="Sample rate (Hz)"
+							size="sm"
+							nullable
+							min={8000}
+							max={768000}
+							step={1}
+							placeholder="8000-768000"
+							bind:value={customFlacSampleRate}
+						/>
+					</div>
+				{/if}
+			{:else}
+				<RadioCards
+					label="MP3 quality"
+					class="sm:grid-cols-2"
+					options={mp3Options}
+					bind:value={mp3Quality}
+				/>
+				{#if mp3Quality === 'custom'}
+					<div class="grid min-w-0 gap-3 sm:grid-cols-2">
+						<NumberField
+							label="Minimum (kbps)"
+							size="sm"
+							nullable
+							min={16}
+							max={2048}
+							step={1}
+							placeholder="16-2048"
+							bind:value={customMp3Min}
+						/>
+						<NumberField
+							label="Maximum (kbps)"
+							size="sm"
+							nullable
+							min={16}
+							max={2048}
+							step={1}
+							placeholder="16-2048"
+							bind:value={customMp3Max}
+						/>
+					</div>
+				{/if}
+			{/if}
+
+			<div class="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+				<p
+					class="text-xs leading-4 {activeError ? 'text-error' : 'text-muted'}"
+					role={activeError ? 'alert' : undefined}
+				>
+					{#if activeError}
+						{activeError}
+					{:else if editingId}
+						The step keeps its place in the order.
+					{:else}
+						{addHelpText(addFormat, null)}
+					{/if}
+				</p>
+				<Button
+					variant="outline"
+					size="sm"
+					disabled={saving || activeError !== null}
+					aria-label={isUpdatingActive
+						? `Update ${addFormat.toUpperCase()} step`
+						: `Add ${addFormat.toUpperCase()} step`}
+					onclick={() => saveEntry(addFormat)}
+				>
+					{isUpdatingActive ? 'Update step' : 'Add step'}
+				</Button>
+			</div>
+		</div>
 	</details>
 	{#if problem || refused}
 		<p class="text-sm text-error" role="alert">{problem ?? refused}</p>
@@ -657,13 +596,13 @@
 
 	<ConfirmDialog
 		bind:open={presetConfirmOpen}
-		title="Replace this quality recipe?"
+		title="Replace this quality order?"
 		confirmLabel="Apply preset"
 		onconfirm={confirmPreset}
 	>
 		<p class="text-sm text-muted">
-			You have unsaved recipe changes. Applying <strong>{pendingPresetLabel}</strong> replaces the current
-			order and quality entries.
+			You have unsaved quality order changes. Applying <strong>{pendingPresetLabel}</strong> replaces
+			the current order and quality entries.
 		</p>
 	</ConfirmDialog>
 </div>
