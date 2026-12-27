@@ -12,7 +12,6 @@
 	import type { TrackView } from '$lib/features/library/queries/types';
 	import { artistHref, libraryAlbumHref } from '$lib/utils/entityRoutes';
 	import { withBasePath } from '$lib/utils/basePath';
-	import { hasOpenModal, hasShortcutModifier, isTypingOrScopedTarget } from '$lib/utils/keyboard';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Input from '$lib/ui/Input.svelte';
 
@@ -72,20 +71,6 @@
 			window.removeEventListener('focusin', onAway, true);
 		};
 	});
-
-	// "/" focuses the bar globally, unless a dialog is open or typing in a field
-	$effect(() => {
-		const onKey = (e: KeyboardEvent) => {
-			if (e.key !== '/' || hasShortcutModifier(e) || hasOpenModal()) return;
-			if (isTypingOrScopedTarget(document.activeElement) || isTypingOrScopedTarget(e.target)) {
-				return;
-			}
-			e.preventDefault();
-			inputEl?.focus();
-		};
-		window.addEventListener('keydown', onKey);
-		return () => window.removeEventListener('keydown', onKey);
-	});
 </script>
 
 <div class="relative z-30" bind:this={rootEl}>
@@ -118,8 +103,6 @@
 			</label>
 			{#if term}
 				<IconButton label="Clear search" icon={X} class="shrink-0" onclick={clear} />
-			{:else}
-				<kbd class="lib-search__key">/</kbd>
 			{/if}
 		</div>
 	</div>
@@ -145,14 +128,14 @@
 				<div class="max-h-[58vh] overflow-y-auto p-2">
 					{#if results.artists.length}
 						<div
-							class="px-2 pt-2 pb-1 text-[11px] font-semibold tracking-wider text-muted uppercase"
+							class="px-2.5 pt-2 pb-1 font-mono text-[11px] font-semibold tracking-widest text-muted uppercase"
 						>
 							Artists
 						</div>
 						{#each results.artists as artist (artist.id)}
 							<a
 								href={artistHref(artist.artist_mbid ?? artist.id)}
-								class="flex items-center gap-3 rounded-xl px-2 py-2 transition-colors hover:bg-base-content/5"
+								class="flex min-h-11 items-center gap-3 rounded-field border border-transparent px-2.5 py-2 transition-colors hover:border-action-edge hover:bg-selected"
 							>
 								<div class="h-10 w-10 shrink-0 overflow-hidden rounded-full">
 									<ArtistImage
@@ -165,9 +148,11 @@
 								</div>
 								<div class="min-w-0 flex-1">
 									<div class="truncate text-sm font-semibold">{artist.name}</div>
-									<div class="truncate text-xs text-muted">
+									<div class="truncate font-mono text-xs text-muted">
 										{artist.album_count}
-										{artist.album_count === 1 ? 'album' : 'albums'} · {artist.led_track_count}
+										{artist.album_count === 1 ? 'album' : 'albums'}<span aria-hidden="true">
+											&nbsp;·&nbsp;
+										</span>{artist.led_track_count}
 										{artist.led_track_count === 1 ? 'track' : 'tracks'}
 									</div>
 								</div>
@@ -178,16 +163,16 @@
 
 					{#if results.albums.length}
 						<div
-							class="px-2 pt-3 pb-1 text-[11px] font-semibold tracking-wider text-muted uppercase"
+							class="px-2.5 pt-3 pb-1 font-mono text-[11px] font-semibold tracking-widest text-muted uppercase"
 						>
 							Albums
 						</div>
 						{#each results.albums as album (album.id)}
 							<a
 								href={libraryAlbumHref(album)}
-								class="flex items-center gap-3 rounded-xl px-2 py-2 transition-colors hover:bg-base-content/5"
+								class="flex min-h-11 items-center gap-3 rounded-field border border-transparent px-2.5 py-2 transition-colors hover:border-action-edge hover:bg-selected"
 							>
-								<div class="h-10 w-10 shrink-0 overflow-hidden rounded-md">
+								<div class="h-10 w-10 shrink-0 overflow-hidden rounded-sm">
 									<AlbumImage
 										albumId={album.id}
 										mbid={album.release_group_mbid ?? ''}
@@ -201,11 +186,13 @@
 								</div>
 								<div class="min-w-0 flex-1">
 									<div class="truncate text-sm font-semibold">{album.title}</div>
-									<div class="truncate text-xs text-muted">
-										{album.year ?? 'Unknown'}{album.artist_name ? ` · ${album.artist_name}` : ''}
+									<div class="truncate font-mono text-xs text-muted">
+										{album.year ?? 'Unknown'}{#if album.artist_name}<span aria-hidden="true">
+												&nbsp;·&nbsp;
+											</span>{album.artist_name}{/if}
 									</div>
 								</div>
-								<span class="shrink-0 text-xs text-muted">
+								<span class="shrink-0 font-mono text-xs text-muted">
 									{album.track_count}
 									{album.track_count === 1 ? 'track' : 'tracks'}
 								</span>
@@ -215,16 +202,16 @@
 
 					{#if results.tracks.length}
 						<div
-							class="px-2 pt-3 pb-1 text-[11px] font-semibold tracking-wider text-muted uppercase"
+							class="px-2.5 pt-3 pb-1 font-mono text-[11px] font-semibold tracking-widest text-muted uppercase"
 						>
 							Tracks
 						</div>
 						{#each results.tracks as track (track.id)}
 							<button
 								onclick={() => playTrack(track)}
-								class="group/track flex w-full items-center gap-3 rounded-xl px-2 py-2 text-left transition-colors hover:bg-base-content/5"
+								class="group/track flex min-h-11 w-full items-center gap-3 rounded-field border border-transparent px-2.5 py-2 text-left transition-colors hover:border-action-edge hover:bg-selected"
 							>
-								<div class="relative h-10 w-10 shrink-0 overflow-hidden rounded-md">
+								<div class="relative h-10 w-10 shrink-0 overflow-hidden rounded-sm">
 									<AlbumImage
 										albumId={track.album_id}
 										mbid={track.release_group_mbid ?? ''}
@@ -243,8 +230,10 @@
 								</div>
 								<div class="min-w-0 flex-1">
 									<div class="truncate text-sm font-semibold">{track.title}</div>
-									<div class="truncate text-xs text-muted">
-										{track.artist_name}{track.album_title ? ` · ${track.album_title}` : ''}
+									<div class="truncate font-mono text-xs text-muted">
+										{track.artist_name}{#if track.album_title}<span aria-hidden="true">
+												&nbsp;·&nbsp;
+											</span>{track.album_title}{/if}
 									</div>
 								</div>
 								<Music2 class="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />
@@ -262,7 +251,7 @@
 
 			<a
 				href={discoverHref}
-				class="flex items-center justify-between gap-2 border-t border-base-content/10 bg-base-100/40 px-4 py-3 text-sm transition-colors hover:bg-base-100/70"
+				class="flex items-center justify-between gap-2 border-t border-line bg-base-100 px-4 py-3 text-sm transition-colors hover:bg-base-300"
 			>
 				<span class="text-muted">Not in your library?</span>
 				<span class="flex items-center gap-1.5 font-semibold text-primary">
@@ -303,19 +292,6 @@
 		min-height: 2.25rem;
 	}
 
-	.lib-search__key {
-		display: grid;
-		flex: none;
-		place-items: center;
-		width: 2.25rem;
-		height: 2.25rem;
-		border: 1px solid var(--dn-edge);
-		border-radius: 0.5rem;
-		background-color: var(--color-base-100);
-		font-family: var(--font-mono);
-		font-size: 1rem;
-		color: var(--color-base-content);
-	}
 	@media (max-width: 639px) {
 		.lib-search__well {
 			width: 2.5rem;
@@ -323,10 +299,6 @@
 		}
 		.lib-search__line {
 			min-height: 2.25rem;
-		}
-		.lib-search__key {
-			width: 1.875rem;
-			height: 1.875rem;
 		}
 	}
 </style>

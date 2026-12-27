@@ -236,8 +236,9 @@
 		"queries/connect-apps.svelte.ts",
 		"queries/listening-history.svelte.ts",
 		"queries/profile.svelte.ts",
+		"queries/scrobble-preferences.svelte.ts",
 		"queries/shares.svelte.ts",
-		"queries/scrobble-preferences.svelte.ts"
+		"state/appearance.svelte.ts"
 	],
 	"remote-library": [
 		"queries/RemoteMutations.svelte.ts",
@@ -264,8 +265,11 @@
 	"settings": [
 		"components/SettingsRow.svelte",
 		"components/SettingsValue.svelte",
+		"components/blockSearch.ts",
+		"components/profileSearch.ts",
 		"components/profileSection.svelte.ts",
 		"components/qualityTiers.ts",
+		"components/settingsSearch.ts",
 		"components/soundAnalysisStatus.ts",
 		"queries/AdminUsersQueries.svelte.ts",
 		"queries/SectionSettingsQueries.svelte.ts",

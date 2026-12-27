@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { playerStore } from '$lib/features/player/state/player.svelte';
-import { handlePlayerShortcut } from './playerSession';
+import { handlePlayerShortcut, matchCommandSlipShortcut } from './playerSession';
 
 function dispatchKey(
 	target: EventTarget,
@@ -236,6 +236,40 @@ describe('handlePlayerShortcut', () => {
 			expect(seekTo).toHaveBeenCalledWith(40);
 		} finally {
 			window.removeEventListener('keydown', onWindowKeydown);
+		}
+	});
+});
+
+describe('matchCommandSlipShortcut', () => {
+	it('ignores Ctrl+Shift+K, repeated events, IME keyCode 229, and page-claimed /', () => {
+		const root = document.createElement('div');
+		document.body.append(root);
+		try {
+			const make = (key: string, init: KeyboardEventInit = {}) =>
+				new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init });
+
+			expect(matchCommandSlipShortcut(make('k', { ctrlKey: true }), false)).toBe('toggle');
+			expect(
+				matchCommandSlipShortcut(make('k', { ctrlKey: true, shiftKey: true }), false)
+			).toBeNull();
+			expect(
+				matchCommandSlipShortcut(make('k', { ctrlKey: true, repeat: true }), false)
+			).toBeNull();
+			expect(matchCommandSlipShortcut(make('/', { repeat: true }), false)).toBeNull();
+
+			const imeEvent = make('k', { ctrlKey: true });
+			Object.defineProperty(imeEvent, 'keyCode', { value: 229 });
+			expect(matchCommandSlipShortcut(imeEvent, false)).toBeNull();
+
+			const claimer = document.createElement('div');
+			claimer.dataset.keyboardKeys = '/';
+			root.append(claimer);
+			expect(matchCommandSlipShortcut(make('/'), false)).toBeNull();
+
+			delete claimer.dataset.keyboardKeys;
+			expect(matchCommandSlipShortcut(make('/'), false)).toBe('open');
+		} finally {
+			root.remove();
 		}
 	});
 });

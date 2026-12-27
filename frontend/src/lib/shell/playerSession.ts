@@ -9,6 +9,32 @@ import {
 	resolveEventTarget
 } from '$lib/utils/keyboard';
 
+/**
+ * Matches global Command Slip shortcuts:
+ * - Cmd/Ctrl+K toggles the slip (works inside inputs unless another modal is open).
+ * - Bare `/` opens the slip when not typing in a field or inside an open modal.
+ */
+export function matchCommandSlipShortcut(
+	e: KeyboardEvent,
+	isOpen: boolean
+): 'toggle' | 'open' | null {
+	if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat) return null;
+	if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
+		if (!isOpen && hasOpenModal()) return null;
+		return 'toggle';
+	}
+	if (
+		e.key === '/' &&
+		!hasShortcutModifier(e) &&
+		!hasOpenModal() &&
+		!isKeyClaimedByPage(e.key) &&
+		!isTypingOrScopedTarget(resolveEventTarget(e))
+	) {
+		return 'open';
+	}
+	return null;
+}
+
 /** Space plays or pauses, the arrows seek by 10 seconds and step the volume by 5. */
 export function handlePlayerShortcut(e: KeyboardEvent): void {
 	if (e.defaultPrevented || hasShortcutModifier(e)) return;

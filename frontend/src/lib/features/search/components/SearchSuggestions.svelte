@@ -251,16 +251,16 @@
 			class="absolute top-full left-0 right-0 z-60 mt-1 overflow-hidden rounded-box border border-edge bg-base-200 shadow-xl"
 		>
 			{#if hasListbox}
-				<ul role="listbox" id={listboxId} aria-label="Search suggestions">
+				<ul role="listbox" id={listboxId} aria-label="Search suggestions" class="space-y-0.5 p-1.5">
 					{#each suggestions as result, i (result.musicbrainz_id)}
 						<li
 							role="option"
 							id="{id}-option-{i}"
 							aria-selected={i === activeIndex}
-							class="flex items-center gap-3 p-3 cursor-pointer hover:bg-base-300 transition-colors {i ===
+							class="flex cursor-pointer items-center gap-3 rounded-field border px-2.5 py-2 transition-colors {i ===
 							activeIndex
-								? 'bg-base-300'
-								: ''}"
+								? 'border-action-edge bg-selected ring-1 ring-action-edge'
+								: 'border-transparent hover:bg-base-300'}"
 							onclick={() => handleSelect(result)}
 							onkeydown={(e) => {
 								if (e.key === 'Enter' || e.key === ' ') handleSelect(result);

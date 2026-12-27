@@ -70,7 +70,7 @@
 	import TopBar from '$lib/shell/TopBar.svelte';
 	import SidebarNav from '$lib/shell/SidebarNav.svelte';
 	import BottomNav from '$lib/shell/BottomNav.svelte';
-	import { handlePlayerShortcut } from '$lib/shell/playerSession';
+	import { handlePlayerShortcut, matchCommandSlipShortcut } from '$lib/shell/playerSession';
 
 	let { children }: { children: Snippet } = $props();
 	type PlaylistModalComponent = Component<Record<string, never>, PlaylistModalHandle>;
@@ -193,6 +193,16 @@
 		return () => clearTimeout(id);
 	}
 
+	function handleShellKeydown(e: KeyboardEvent) {
+		const slip = matchCommandSlipShortcut(e, searchOpen);
+		if (slip) {
+			e.preventDefault();
+			searchOpen = slip === 'open' ? true : !searchOpen;
+			return;
+		}
+		handlePlayerShortcut(e);
+	}
+
 	onMount(() => {
 		if (deckA && deckB) {
 			setAudioDecks([deckA, deckB]);
@@ -226,7 +236,7 @@
 		if (browser) {
 			currentPath = withoutBasePath(window.location.pathname);
 		}
-		document.addEventListener('keydown', handlePlayerShortcut);
+		document.addEventListener('keydown', handleShellKeydown);
 	});
 
 	$effect(() => {
@@ -539,7 +549,7 @@
 		cleanupResumeListeners?.();
 		cleanupResumeListeners = null;
 		if (browser) {
-			document.removeEventListener('keydown', handlePlayerShortcut);
+			document.removeEventListener('keydown', handleShellKeydown);
 		}
 		syncStatus.disconnect();
 		muxEventStream.disconnect();
@@ -629,7 +639,7 @@
 	/>
 {/if}
 {#if SearchDialog}
-	<SearchDialog bind:open={searchOpen} />
+	<SearchDialog bind:open={searchOpen} {viewer} />
 {/if}
 <Toaster abovePlayer={playerStore.isPlayerVisible} />
 

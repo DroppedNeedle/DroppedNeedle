@@ -54,6 +54,10 @@
 	const compactWordmark = $derived(hasJam || hasHealth);
 
 	const saveTheme = createThemeSaver();
+	const shortcutKey =
+		typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
+			? '⌘K'
+			: 'Ctrl K';
 
 	// Saved to the account like the theme cards, so the account's theme does not
 	// undo the choice on the next load.
@@ -118,13 +122,24 @@
 		class:hidden={!onSearchPage}
 		class:flex={onSearchPage}
 	>
-		<div class="w-full max-w-2xl">
-			<SearchSuggestions
-				bind:query
-				onSearch={handleSearch}
-				onSelect={handleSelect}
-				id="navbar-suggest"
-			/>
+		<div class="flex w-full max-w-2xl items-center gap-2">
+			<div class="min-w-0 flex-1">
+				<SearchSuggestions
+					bind:query
+					onSearch={handleSearch}
+					onSelect={handleSelect}
+					id="navbar-suggest"
+				/>
+			</div>
+			<Button
+				variant="neutral"
+				size="md"
+				class="hidden shrink-0 sm:inline-flex"
+				aria-label="Open quick jump (Cmd/Ctrl+K or /)"
+				onclick={onsearch}
+			>
+				<kbd class="font-mono text-xs text-muted">{shortcutKey}</kbd>
+			</Button>
 		</div>
 	</div>
 	<div class="navbar-end w-auto gap-1 pr-1 sm:pr-2">
