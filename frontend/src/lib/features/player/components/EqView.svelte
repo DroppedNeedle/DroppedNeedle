@@ -31,6 +31,7 @@
 	import { CircleAlert, RotateCcw } from 'lucide-svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Knob from '$lib/ui/Knob.svelte';
+	import SelectField from '$lib/ui/SelectField.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 
 	const id = $props.id();
@@ -88,10 +89,10 @@
 		eqStore.setBandGain(index, yToGain(e.clientY - track.getBoundingClientRect().top));
 	}
 
-	function handlePresetChange(e: Event): void {
-		const value = (e.target as HTMLSelectElement).value;
-		if (value) eqStore.applyPreset(value as EqPresetName);
-	}
+	const presetOptions = $derived([
+		...(eqStore.activePreset === null ? [{ value: '', label: 'Custom', disabled: true }] : []),
+		...EQ_PRESET_NAMES.map((name) => ({ value: name, label: name }))
+	]);
 
 	// Arrow keys step a band by half a decibel, Home and End jump to the limits.
 	function handleBandKeydown(index: number, e: KeyboardEvent): void {
@@ -159,17 +160,17 @@
 	<hr class="border-line" />
 
 	<h3 class="dn-sound-head">Equalizer</h3>
-	<div class="flex items-center gap-3">
-		<input
-			type="checkbox"
-			class="toggle toggle-primary"
-			checked={eqStore.enabled}
-			disabled={eqBypassed}
-			onchange={() => eqStore.toggleEq()}
-			aria-label="Toggle equalizer"
-		/>
-		<span class="dn-eq-state" aria-hidden="true">{eqStore.enabled ? 'On' : 'Off'}</span>
-	</div>
+	<ToggleRow
+		leading
+		label="Enable equalizer"
+		disabled={eqBypassed}
+		bind:checked={
+			() => eqStore.enabled,
+			(on) => {
+				if (on !== eqStore.enabled) eqStore.toggleEq();
+			}
+		}
+	/>
 
 	{#if isYouTube}
 		<p
@@ -180,7 +181,7 @@
 		</p>
 	{:else if isPreview}
 		<p
-			class="flex items-center gap-2 rounded-field border border-secondary/50 bg-secondary/12 px-3 py-2 text-xs font-semibold text-secondary"
+			class="flex items-center gap-2 rounded-field border border-info/50 bg-info/12 px-3 py-2 text-xs font-semibold text-info"
 		>
 			<CircleAlert class="size-4 shrink-0" aria-hidden="true" />
 			EQ is bypassed during 30s previews.
@@ -189,20 +190,20 @@
 
 	<div class="flex items-center gap-2" class:dn-eq-locked={locked}>
 		<span class="shrink-0 text-sm font-semibold" aria-hidden="true">Equalizer preset</span>
-		<select
-			class="select select-sm min-w-0 flex-1"
-			aria-label="Equalizer preset"
-			value={eqStore.activePreset ?? ''}
-			onchange={handlePresetChange}
+		<SelectField
+			bare
+			size="sm"
+			label="Equalizer preset"
+			options={presetOptions}
 			disabled={locked}
-		>
-			{#if eqStore.activePreset === null}
-				<option value="" disabled>Custom</option>
-			{/if}
-			{#each EQ_PRESET_NAMES as name (name)}
-				<option value={name}>{name}</option>
-			{/each}
-		</select>
+			class="min-w-0 flex-1"
+			bind:value={
+				() => eqStore.activePreset ?? '',
+				(value) => {
+					if (value) eqStore.applyPreset(value as EqPresetName);
+				}
+			}
+		/>
 		<IconButton
 			size="sm"
 			icon={RotateCcw}
@@ -257,29 +258,27 @@
 <style>
 	.dn-sound-head {
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
-		font-weight: 600;
-		letter-spacing: 0.2em;
-		text-transform: uppercase;
-		color: var(--dn-muted);
-	}
-	.dn-eq-state {
-		font-family: var(--font-mono);
 		font-size: 0.75rem;
-		font-weight: 700;
-		letter-spacing: 0.18em;
+		font-weight: 600;
+		letter-spacing: 0.16em;
 		text-transform: uppercase;
 		color: var(--dn-muted);
 	}
 	.dn-eq-locked {
-		opacity: 0.45;
+		color: var(--dn-muted);
 		pointer-events: none;
+	}
+	.dn-eq-locked .dn-eq-fill {
+		background: var(--dn-line);
+	}
+	.dn-eq-locked .dn-eq-thumb {
+		border-color: var(--dn-edge);
+		background: var(--color-base-300);
 	}
 	.dn-eq-bands {
 		display: flex;
 		gap: 0;
 		padding-top: 0.25rem;
-		transition: opacity 200ms;
 	}
 	.dn-eq-scale {
 		display: flex;
@@ -287,10 +286,10 @@
 		justify-content: space-between;
 		width: 2rem;
 		flex-shrink: 0;
-		margin-top: 1.375rem;
+		margin-top: 1.5rem;
 		padding-right: 0.375rem;
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		line-height: 0;
 		font-variant-numeric: tabular-nums;
 		text-align: right;
@@ -309,9 +308,9 @@
 	.dn-eq-value,
 	.dn-eq-hz {
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-variant-numeric: tabular-nums;
-		line-height: 0.875rem;
+		line-height: 1rem;
 	}
 	.dn-eq-value {
 		font-weight: 700;

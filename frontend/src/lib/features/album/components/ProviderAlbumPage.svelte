@@ -4,13 +4,16 @@
 	import { readonlySet } from '$lib/utils/collections';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { GitMerge } from 'lucide-svelte';
+	import { Disc3, GitMerge, Music } from 'lucide-svelte';
 	import { createShareLink } from '$lib/features/profile/queries/shares.svelte';
 	import ShareLinkModal from '$lib/features/profile/components/ShareLinkModal.svelte';
 	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 	import BackButton from '$lib/ui/BackButton.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
+	import EmptyState from '$lib/ui/EmptyState.svelte';
+	import SectionHead from '$lib/ui/SectionHead.svelte';
+	import ServiceErrorState from '$lib/ui/ServiceErrorState.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import AlbumAboutCard from './AlbumAboutCard.svelte';
@@ -356,42 +359,41 @@
 	{#if albumNotFound}
 		<div class="dn-album-page">
 			{@render back()}
-			<div class="flex min-h-[50vh] items-center justify-center">
-				<div class="alert alert-error">
-					<span>Album not found.</span>
-				</div>
+			<div class="py-12">
+				<EmptyState
+					icon={Disc3}
+					title="Album not found"
+					description="We couldn't find an album for that link."
+				/>
 			</div>
 		</div>
 	{:else if providerUnavailable && fallbackAlbum}
 		<div class="dn-album-page pb-0">
-			<div class="alert alert-info text-sm">
-				<span>
+			<Card variant="note" padding="sm">
+				<p class="text-sm">
 					MusicBrainz is unreachable right now, so this page is built from your local files. Some
 					extras are hidden until it returns.
-				</span>
-			</div>
+				</p>
+			</Card>
 		</div>
 		<LocalAlbumPage albumId={fallbackAlbum.id} />
 	{:else if providerUnavailable}
 		<div class="dn-album-page">
 			{@render back()}
-			<div class="flex min-h-[50vh] items-center justify-center">
-				<div class="alert alert-error">
-					<span>MusicBrainz is temporarily unavailable.</span>
-					<Button variant="ghost" size="sm" onclick={() => void albumState.refreshAll()}>
-						Retry
-					</Button>
-				</div>
-			</div>
+			<ServiceErrorState
+				error={primaryError}
+				what="This album"
+				onretry={() => void albumState.refreshAll()}
+			/>
 		</div>
 	{:else if albumState.error || primaryError}
 		<div class="dn-album-page">
 			{@render back()}
-			<div class="flex min-h-[50vh] items-center justify-center">
-				<div class="alert alert-error">
-					<span>{albumState.error ?? 'Error loading album'}</span>
-				</div>
-			</div>
+			<ServiceErrorState
+				error={primaryError ?? new Error(albumState.error ?? 'Error loading album')}
+				what="This album"
+				onretry={() => void albumState.refreshAll()}
+			/>
 		</div>
 	{:else if albumState.loadingBasic || !albumState.album}
 		<AlbumHeroSkeleton tracks />
@@ -467,38 +469,36 @@
 			{/if}
 
 			{#if displayedCopies.length > 1}
-				<Card variant="bordered" padding="md" as="section" aria-label="Copies in your library">
-					<div class="flex flex-wrap items-start justify-between gap-3">
-						<div class="min-w-0">
-							<h2 class="text-lg font-bold">Copies in your library</h2>
-							<p class="mt-1 max-w-2xl text-sm text-muted">
-								This MusicBrainz release matches more than one local album. Choose the copy you want
-								to open.
-							</p>
-						</div>
-						{#if authStore.isAdmin && localAlbumQuery.data}
-							<Button
-								variant="outline"
-								size="sm"
-								icon={GitMerge}
-								onclick={() => void startOrganization('merge')}
-							>
-								Merge copies...
-							</Button>
-						{/if}
-					</div>
-					<div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+				<section aria-label="Copies in your library">
+					<SectionHead title="Copies in your library">
+						{#snippet actions()}
+							{#if authStore.isAdmin && localAlbumQuery.data}
+								<Button
+									variant="outline"
+									size="sm"
+									icon={GitMerge}
+									onclick={() => void startOrganization('merge')}
+								>
+									Merge copies...
+								</Button>
+							{/if}
+						{/snippet}
+					</SectionHead>
+					<p class="mb-4 max-w-2xl text-sm text-muted">
+						More than one copy in your library matches this album. Choose the copy you want to open.
+					</p>
+					<div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
 						{#each displayedCopies as localCopy (localCopy.id)}
 							{@const isActive = localCopy.id === localAlbumId}
 							{@const copyUrl = albumCopyHref(album.musicbrainz_id, localCopy.id)}
 							<Card
-								variant="flat"
+								variant="bordered"
 								padding="sm"
+								selected={isActive}
 								href={copyUrl}
 								data-sveltekit-noscroll
 								aria-current={isActive ? 'true' : undefined}
 								aria-label={formatCopyLabel(localCopy)}
-								class={isActive ? 'ring-2 ring-action' : ''}
 								onclick={(event) => openCopy(event, copyUrl)}
 							>
 								<div class="flex min-w-0 items-start gap-3">
@@ -545,7 +545,7 @@
 										{/if}
 										{#if localCopy.folder_path}
 											<p
-												class="mt-1.5 truncate rounded border border-line/60 bg-base-200 px-1.5 py-0.5 font-mono text-[11px] text-base-content"
+												class="mt-1.5 truncate font-mono text-xs text-muted"
 												title={localCopy.folder_path}
 											>
 												{localCopy.folder_path}
@@ -556,7 +556,7 @@
 							</Card>
 						{/each}
 					</div>
-				</Card>
+				</section>
 			{/if}
 
 			<LazySection minHeight="5rem">
@@ -564,21 +564,7 @@
 			</LazySection>
 
 			<section class="space-y-3" aria-labelledby="album-tracks-title">
-				<div class="flex flex-wrap items-center justify-between gap-2">
-					<h2 id="album-tracks-title" class="text-2xl text-base-content sm:text-3xl">Tracks</h2>
-					{#if albumState.quota}
-						<div class="flex items-center gap-2">
-							<progress
-								class="progress progress-accent h-1.5 w-20"
-								value={albumState.quota.used}
-								max={albumState.quota.limit}
-							></progress>
-							<span class="text-xs text-muted">
-								{albumState.quota.remaining}/{albumState.quota.limit}
-							</span>
-						</div>
-					{/if}
-				</div>
+				<h2 id="album-tracks-title" class="text-2xl text-base-content sm:text-3xl">Tracks</h2>
 				{#if albumState.loadingTracks}
 					<PaperPanel>
 						<ul class="divide-y divide-paper-border" aria-busy="true">
@@ -677,21 +663,21 @@
 						/>
 					</PaperPanel>
 				{:else if albumState.tracksError}
-					<div class="alert alert-warning">
-						<span>Couldn't load the track list.</span>
-						<Button variant="ghost" size="sm" onclick={albumState.retryTracks}>Retry</Button>
-					</div>
+					<ServiceErrorState
+						error={albumState.tracksError}
+						what="The track list"
+						onretry={albumState.retryTracks}
+					/>
 				{:else}
-					<div class="alert alert-warning">
-						<span>No tracks available.</span>
-						<Button variant="ghost" size="sm" onclick={albumState.retryTracks}>Retry</Button>
-					</div>
-				{/if}
-				{#if album.release_date}
-					<p class="text-xs text-muted">
-						<span class="font-semibold">Release Date:</span>
-						{album.release_date}
-					</p>
+					<EmptyState
+						icon={Music}
+						title="No tracks available"
+						description="No track listing was returned for this album."
+					>
+						{#snippet actions()}
+							<Button variant="outline" size="sm" onclick={albumState.retryTracks}>Retry</Button>
+						{/snippet}
+					</EmptyState>
 				{/if}
 			</section>
 

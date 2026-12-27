@@ -187,11 +187,11 @@
 			const addedCount = trackData.length;
 			if (existingIndices.size > 0) {
 				showStatus(
-					`Filed ${addedCount} track${addedCount === 1 ? '' : 's'} in "${playlist.name}". ${existingIndices.size} ${existingIndices.size === 1 ? 'track was' : 'tracks were'} already in it.`,
+					`Added ${addedCount} track${addedCount === 1 ? '' : 's'} to "${playlist.name}". ${existingIndices.size} ${existingIndices.size === 1 ? 'track was' : 'tracks were'} already in it.`,
 					'success'
 				);
 			} else {
-				showStatus(`Filed the tracks in "${playlist.name}".`, 'success');
+				showStatus(`Added to "${playlist.name}".`, 'success');
 			}
 		} catch {
 			showStatus("Couldn't add those tracks.", 'error');
@@ -216,7 +216,7 @@
 			membership = { ...membership, [detail.id]: allIndices };
 			playlists = [{ ...detail, track_count: pendingTracks.length }, ...playlists];
 			newName = '';
-			showStatus(`Pressed "${name}" and filed the tracks.`, 'success');
+			showStatus(`Created "${name}" and added tracks.`, 'success');
 		} catch {
 			showStatus("Couldn't create that playlist.", 'error');
 		} finally {
@@ -259,8 +259,8 @@
 
 <Modal
 	bind:open={shown}
-	title="Add to the crate"
-	description="{trackLabel} ready to file"
+	title="Add to playlist"
+	description="{trackLabel} selected"
 	icon={Disc3}
 	size="lg"
 	closeButton
@@ -292,8 +292,8 @@
 			<Input
 				size="sm"
 				icon={Search}
-				label="Search your crate"
-				placeholder="Search your crate…"
+				label="Filter playlists"
+				placeholder="Filter playlists..."
 				class="w-full"
 				bind:value={search}
 			/>
@@ -321,7 +321,7 @@
 					<Disc3 class="mb-1 size-10 text-muted" aria-hidden="true" />
 					<p class="text-sm font-semibold text-muted">You haven't created any playlists yet.</p>
 					<p class="max-w-[16rem] text-xs text-muted">
-						Name one above and press your first record.
+						Name one above to create your first playlist.
 					</p>
 				</div>
 			{:else}
@@ -514,8 +514,9 @@
 		gap: 0.375rem;
 		margin-top: 0.125rem;
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 600;
+		font-variant-numeric: tabular-nums;
 		letter-spacing: 0.1em;
 		text-transform: uppercase;
 		color: var(--dn-muted);
@@ -546,8 +547,8 @@
 		color: var(--dn-action-content);
 	}
 	.is-partial .crate-badge {
-		border-color: color-mix(in oklab, var(--color-warning) 60%, transparent);
-		color: var(--color-warning);
+		border-color: var(--dn-edge);
+		color: var(--color-info);
 	}
 
 	.status-strip {

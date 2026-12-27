@@ -147,14 +147,12 @@ describe('search page song links', () => {
 			.toBeInTheDocument();
 	});
 
-	it('says when MusicBrainz has no song for a link', async () => {
+	it('says when no song matches a link', async () => {
 		fakeApi({ 'GET /api/v3/search': { ...empty, link: 'no_match' } });
 		await renderWithQuery(SearchPage, {
 			data: { query: 'https://music.apple.com/us/song/1' }
 		});
 
-		await expect
-			.element(page.getByText('No MusicBrainz song matches this link'))
-			.toBeInTheDocument();
+		await expect.element(page.getByText('No song matches this link')).toBeInTheDocument();
 	});
 });

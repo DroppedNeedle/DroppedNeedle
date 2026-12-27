@@ -5,7 +5,7 @@
 	The sleeves and dots are decoration.
 -->
 <script lang="ts">
-	import { WandSparkles } from 'lucide-svelte';
+	import { ListMusic } from 'lucide-svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import FritEdge from '$lib/ui/FritEdge.svelte';
@@ -46,7 +46,7 @@
 
 	<div class="dn-pband__body">
 		<p class="text-sm">Get album suggestions based on any playlist.</p>
-		<Button variant="outline" size="display-sm" icon={WandSparkles} onclick={onopen}>
+		<Button variant="outline" size="display-sm" icon={ListMusic} onclick={onopen}>
 			Discover for a Playlist
 		</Button>
 	</div>

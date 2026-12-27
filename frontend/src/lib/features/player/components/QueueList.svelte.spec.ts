@@ -1,7 +1,9 @@
+import { get } from 'svelte/store';
 import { page } from 'vitest/browser';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiError, fakeApi, type FakeRequest } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
+import { toastStore } from '$lib/stores/toast';
 import type { QueueItem } from '$lib/features/player/playback/types';
 
 // Keep album covers on their initial source: these specs have no image server.
@@ -226,5 +228,41 @@ describe('dragging a song in the queue', () => {
 			'Song 5',
 			'Song 3'
 		]);
+	});
+});
+
+describe('clearing the queue', () => {
+	it('restores upcoming tracks on Undo and refuses to mutate after playback changes', async () => {
+		fakeApi({
+			'GET /api/v3/library/tracks/{id}/loudness': UNMEASURED,
+			'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} }
+		});
+		const oncleared = vi.fn();
+		playerStore.playQueue([0, 1, 2, 3].map(item), 0);
+		const view = await renderWithQuery(QueueList, { oncleared }, { client: queryClient });
+
+		await page.getByRole('button', { name: 'Clear' }).click();
+		expect(oncleared).toHaveBeenCalledTimes(1);
+		expect(playerStore.queue.map((song) => song.trackName)).toEqual(['Song 0']);
+
+		const toast = get(toastStore);
+		expect(toast?.action?.label).toBe('Undo');
+		toast?.action?.run();
+		expect(playerStore.queue.map((song) => song.trackName)).toEqual([
+			'Song 0',
+			'Song 1',
+			'Song 2',
+			'Song 3'
+		]);
+
+		// Clearing again and switching playback must leave the new queue untouched.
+		await page.getByRole('button', { name: 'Clear' }).click();
+		const staleUndo = get(toastStore)?.action;
+		playerStore.playQueue([{ ...item(9), trackName: 'Other Song' }], 0);
+		staleUndo?.run();
+		expect(playerStore.queue.map((song) => song.trackName)).toEqual(['Other Song']);
+		expect(get(toastStore)?.message).toBe("Playback changed, couldn't restore the previous queue.");
+		toastStore.hide();
+		view.unmount();
 	});
 });

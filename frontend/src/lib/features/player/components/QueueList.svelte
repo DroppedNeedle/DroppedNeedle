@@ -68,6 +68,9 @@
 		playerStore.shuffleEnabled ? playerStore.shuffleOrder : queue.map((_, i) => i)
 	);
 	const items = $derived(displayOrder.map((index) => queue[index]));
+	const allLocal = $derived(
+		items.every((item) => item?.sourceType === 'local' && item.libraryPlace !== 'on_server')
+	);
 	const current = $derived.by(() => {
 		const position = displayOrder.indexOf(currentIndex);
 		return position >= 0 ? position : currentIndex;
@@ -91,8 +94,32 @@
 	}
 
 	function handleClearQueue() {
+		const clearedPlayId = playerStore.playId;
+		const anchorEntryId = items[current]?.entryId;
+		const upcoming = items.slice(current + 1).filter((item): item is QueueItem => Boolean(item));
 		playerStore.clearQueue();
-		toastStore.notify('Upcoming queue cleared', 'info');
+		if (upcoming.length > 0) {
+			toastStore.show({
+				message: 'Upcoming queue cleared',
+				type: 'info',
+				action: {
+					label: 'Undo',
+					run: () => {
+						if (playerStore.playId !== clearedPlayId || playerStore.queue.length === 0) {
+							toastStore.notify("Playback changed, couldn't restore the previous queue.", 'info');
+							return;
+						}
+						playerStore.applyQueueEdit({
+							...(anchorEntryId ? { insertAfterEntryId: anchorEntryId } : { insertAt: 1 }),
+							insert: upcoming,
+							recordUndo: false
+						});
+					}
+				}
+			});
+		} else {
+			toastStore.notify('Upcoming queue cleared', 'info');
+		}
 		oncleared();
 	}
 
@@ -190,13 +217,11 @@
 		{/snippet}
 		{#snippet source(position)}
 			{@const item = items[position]}
-			<StatusChip size="xs" tone={item.sourceType === 'preview' ? 'sound' : 'neutral'}>
-				{item.libraryPlace === 'on_server' ? 'Server' : sourceLabels[item.sourceType]}
-			</StatusChip>
+			{#if !allLocal}
+				<StatusChip size="xs" tone={item.sourceType === 'preview' ? 'info' : 'neutral'}>
+					{item.libraryPlace === 'on_server' ? 'Server' : sourceLabels[item.sourceType]}
+				</StatusChip>
+			{/if}
 		{/snippet}
 	</QueueRows>
-
-	<p class="border-t border-line px-4 py-3 text-center font-mono text-xs text-muted">
-		{upcomingCount} track{upcomingCount === 1 ? '' : 's'} upcoming
-	</p>
 {/if}

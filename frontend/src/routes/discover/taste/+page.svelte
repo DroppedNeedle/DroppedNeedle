@@ -7,6 +7,8 @@
 	header says so; this week's set never changes.
 -->
 <script lang="ts">
+	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
 	import DiscoverTabs from '$lib/features/discover/components/DiscoverTabs.svelte';
 	import ListenBrainzHistoryPrompt from '$lib/features/discover/components/ListenBrainzHistoryPrompt.svelte';
 	import StatedArtists from '$lib/features/discover/components/StatedArtists.svelte';
@@ -45,12 +47,22 @@
 		})),
 		{ id: NAMED, label: 'Named by you' }
 	]);
-	let chosen = $state<string | null>(null);
+	let chosen = $derived<string | null>(page.url.searchParams.get('chosen'));
 	// The first group is open until another tab is chosen, and again once
 	// the chosen group has left.
 	const selected = $derived(
 		chosen && tabs.some((tab) => tab.id === chosen) ? chosen : (tabs[0]?.id ?? NAMED)
 	);
+
+	function selectTab(id: string) {
+		chosen = id;
+		const nextUrl = new URL(page.url);
+		if (id === tabs[0]?.id) nextUrl.searchParams.delete('chosen');
+		else nextUrl.searchParams.set('chosen', id);
+		if (nextUrl.href !== page.url.href) {
+			void goto(nextUrl, { replaceState: true, noScroll: true, keepFocus: true });
+		}
+	}
 
 	const open = $derived(taste?.groups.find((group) => String(group.group_no) === selected) ?? null);
 	const named = $derived((statedQuery.data?.items ?? []).map((artist) => artist.artist_name));
@@ -127,7 +139,7 @@
 						<Tabs
 							{tabs}
 							{selected}
-							onselect={(id) => (chosen = id)}
+							onselect={selectTab}
 							label="Your tastes"
 							idPrefix="taste"
 							look="folder"
@@ -159,14 +171,6 @@
 					</div>
 
 					<aside class="dn-taste-page__aside">
-						<Card variant="torn" padding="md">
-							<h2 class="dn-taste-page__note-head">What the buttons do</h2>
-							<p><b>More</b> and <b>Less</b>: more or fewer picks start from this artist.</p>
-							<p>
-								<b>That was a phase</b>: its plays stop counting. Hearts, follows and requests still
-								do.
-							</p>
-						</Card>
 						<TasteChanges />
 					</aside>
 				</div>
@@ -204,7 +208,7 @@
 		border: 1px solid var(--dn-edge);
 		border-radius: 4px;
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 700;
 		letter-spacing: 0.14em;
 		text-transform: uppercase;
@@ -235,19 +239,6 @@
 		gap: 1.25rem;
 		width: 19rem;
 	}
-	.dn-taste-page__aside p {
-		margin: 0.5rem 0 0;
-		font-size: 0.875rem;
-		line-height: 1.5;
-	}
-	.dn-taste-page__note-head {
-		margin: 0;
-		font-family: var(--font-mono);
-		font-size: 0.6875rem;
-		font-weight: 700;
-		letter-spacing: 0.16em;
-		text-transform: uppercase;
-	}
 	.dn-taste-page__named {
 		padding: 1.25rem 1.5rem;
 	}
@@ -266,7 +257,7 @@
 		gap: 1rem;
 		min-width: 11rem;
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 700;
 		letter-spacing: 0.1em;
 		text-transform: uppercase;
@@ -276,11 +267,11 @@
 		max-width: 12rem;
 		overflow: hidden;
 		font-family: var(--font-mono);
-		font-size: 0.625rem;
+		font-size: 0.75rem;
 		text-overflow: ellipsis;
 		text-transform: uppercase;
 		white-space: nowrap;
-		opacity: 0.8;
+		color: var(--dn-muted);
 	}
 
 	@media (max-width: 1023px) {
@@ -303,7 +294,7 @@
 			display: block;
 			margin: 0 0.5rem 0.75rem;
 			font-family: var(--font-mono);
-			font-size: 0.6875rem;
+			font-size: 0.75rem;
 			letter-spacing: 0.12em;
 			text-transform: uppercase;
 			color: var(--dn-muted);

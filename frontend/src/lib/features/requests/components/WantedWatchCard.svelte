@@ -7,7 +7,7 @@
 		Play,
 		Radar,
 		RefreshCw,
-		Sparkles,
+		Search,
 		Trash2,
 		X
 	} from 'lucide-svelte';
@@ -117,7 +117,6 @@
 		</a>
 		{#if item.state === 'watching'}
 			<span class="rq-pill rq-pill--info">
-				<span class="watch-dot" aria-hidden="true"></span>
 				<Radar aria-hidden="true" />
 				Watching
 			</span>
@@ -164,7 +163,7 @@
 			class="rq-pill rq-pill--action mt-3"
 			onclick={() => onseen?.(item)}
 		>
-			<Sparkles aria-hidden="true" />
+			<Search aria-hidden="true" />
 			{item.new_candidate_count} new {item.new_candidate_count === 1 ? 'candidate' : 'candidates'} to
 			review
 		</a>
@@ -188,34 +187,6 @@
 		.rq-watch-actions :global(.btn[aria-label]) {
 			width: var(--size);
 			padding: 0;
-		}
-	}
-
-	.watch-dot {
-		width: 7px;
-		height: 7px;
-		border-radius: 50%;
-		background-color: currentColor;
-		animation: watch-dot-pulse 2.5s ease-in-out infinite;
-	}
-
-	@keyframes watch-dot-pulse {
-		0%,
-		100% {
-			opacity: 0.3;
-			transform: scale(0.8);
-		}
-		50% {
-			opacity: 1;
-			transform: scale(1.2);
-		}
-	}
-
-	@media (prefers-reduced-motion: reduce) {
-		.watch-dot {
-			animation: none !important;
-			opacity: 0.8;
-			transform: none;
 		}
 	}
 </style>

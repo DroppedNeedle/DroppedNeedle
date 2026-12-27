@@ -1,4 +1,4 @@
-import { ChartPie, Clock, Disc3, History, MessageSquare, Sparkles } from 'lucide-svelte';
+import { CalendarPlus, ChartPie, Clock, Disc3, History, MessageSquare } from 'lucide-svelte';
 import type { KitIcon } from '$lib/ui/Button.svelte';
 
 export type DiscoverPageId = 'week' | 'weeks' | 'later' | 'new-releases' | 'taste' | 'told';
@@ -21,7 +21,7 @@ export const DISCOVER_PAGES: readonly DiscoverPage[] = [
 		id: 'new-releases',
 		label: 'New from your artists',
 		path: '/discover/new-releases',
-		icon: Sparkles
+		icon: CalendarPlus
 	},
 	{ id: 'taste', label: 'Your taste', path: '/discover/taste', icon: ChartPie },
 	{ id: 'told', label: 'What you told Discover', path: '/discover/told', icon: MessageSquare }

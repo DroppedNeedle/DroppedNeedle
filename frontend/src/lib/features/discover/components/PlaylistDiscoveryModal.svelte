@@ -5,7 +5,7 @@
 	go-to and ignore buttons, and a tile opens to list its tracks.
 -->
 <script lang="ts">
-	import { X, Sparkles, ListMusic, RefreshCw, Check, ExternalLink } from 'lucide-svelte';
+	import { X, Compass, Check, ExternalLink } from 'lucide-svelte';
 	import AlbumRequestButton from '$lib/features/requests/components/AlbumRequestButton.svelte';
 	import GenreAlbumCard from '$lib/features/genre/components/GenreAlbumCard.svelte';
 	import SampleButton from '$lib/features/discover/components/SampleButton.svelte';
@@ -25,10 +25,11 @@
 	import { libraryStore } from '$lib/stores/library';
 	import { albumHrefOrNull } from '$lib/utils/entityRoutes';
 	import PlaylistMosaic from '$lib/media/PlaylistMosaic.svelte';
-	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
+	import ServiceErrorState from '$lib/ui/ServiceErrorState.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import { untrack } from 'svelte';
 	import { readonlyMap, readonlySet } from '$lib/utils/collections';
 
@@ -217,7 +218,7 @@
 	);
 </script>
 
-<Modal bind:open size="sheet" icon={Sparkles} iconTone="action" title="Playlist suggestions">
+<Modal bind:open size="sheet" icon={Compass} iconTone="action" title="Playlist suggestions">
 	<div class="pl-sheet h-full overflow-y-auto px-4 py-5 md:px-6">
 		{#if showPicker}
 			<div class="pl-sheet__picker">
@@ -231,12 +232,11 @@
 								<span class="text-sm text-muted">Loading playlists…</span>
 							</div>
 						{:else if playlistListQuery.isError}
-							<p class="pl-sheet__label">Playlist</p>
-							<p class="py-2 text-sm text-error">
-								{playlistListQuery.error instanceof Error
-									? playlistListQuery.error.message
-									: 'Failed to load playlists'}
-							</p>
+							<ServiceErrorState
+								error={playlistListQuery.error}
+								what="Your playlists"
+								onretry={() => void playlistListQuery.refetch()}
+							/>
 						{:else if playlists.length === 0}
 							<p class="pl-sheet__label">Playlist</p>
 							<p class="py-2 text-sm text-muted">No playlists found. Create one first.</p>
@@ -300,27 +300,11 @@
 						</div>
 					</div>
 				{:else if isError}
-					<div class="flex flex-col items-center justify-center gap-3 px-8 py-12 text-center">
-						{#if errorStatus === 400}
-							<ListMusic class="size-10 text-warning" aria-hidden="true" />
-							<p class="max-w-md text-muted">{queryError?.message}</p>
-						{:else}
-							{#if errorStatus === 404}
-								<p class="text-muted">Playlist not found.</p>
-							{:else}
-								<p class="text-muted">Couldn't load suggestions. Try again.</p>
-							{/if}
-							<Button
-								variant="primary"
-								size="display-sm"
-								icon={RefreshCw}
-								class="mt-2"
-								onclick={() => suggestionsQuery.refetch()}
-							>
-								Try Again
-							</Button>
-						{/if}
-					</div>
+					<ServiceErrorState
+						error={queryError}
+						what="Playlist suggestions"
+						onretry={errorStatus === 400 ? undefined : () => void suggestionsQuery.refetch()}
+					/>
 				{:else if allIgnored}
 					<p class="px-8 py-12 text-center text-muted">
 						No more suggestions left. Add more tracks or more varied artists for better results.
@@ -427,15 +411,7 @@
 												/>
 											</div>
 										{:else if album.in_library}
-											<div class="tooltip tooltip-bottom" data-tip="In library">
-												<span
-													class="inline-flex size-9 items-center justify-center rounded-full border border-success/40 text-success"
-													role="img"
-													aria-label="In library"
-												>
-													<Check class="size-3.5" />
-												</span>
-											</div>
+											<StatusChip size="xs" tone="action" icon={Check}>In library</StatusChip>
 										{/if}
 
 										<SampleButton
@@ -482,9 +458,9 @@
 	.pl-sheet :global(.fieldset-legend),
 	.pl-sheet__label {
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 600;
-		letter-spacing: 0.16em;
+		letter-spacing: 0.14em;
 		text-transform: uppercase;
 		color: var(--dn-muted);
 	}
@@ -537,7 +513,7 @@
 	.pl-sheet__meta {
 		margin-top: 0.125rem;
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 600;
 		letter-spacing: 0.1em;
 		text-transform: uppercase;

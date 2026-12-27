@@ -246,7 +246,7 @@
 		if (!s || !s.enabled) return 'Map, bridge and tune your library by how it sounds';
 		const trackWord = s.analysed_count === 1 ? 'analysed track' : 'analysed tracks';
 		const albumWord = s.albums_mapped === 1 ? 'album' : 'albums';
-		return `${s.analysed_count.toLocaleString()} ${trackWord} · ${s.albums_mapped.toLocaleString()} ${albumWord} · ${s.model_label}`;
+		return `${s.analysed_count.toLocaleString()} ${trackWord} · ${s.albums_mapped.toLocaleString()} ${albumWord}`;
 	});
 
 	const seedTrackState = $derived(page.state.soundSeedTrack ?? null);
@@ -260,7 +260,7 @@
 		}
 		return {
 			analysis_version: 1,
-			model: statusQuery.data?.model_label ?? 'MSD MusiCNN',
+			model: statusQuery.data?.model_label ?? '',
 			seed: null
 		};
 	});

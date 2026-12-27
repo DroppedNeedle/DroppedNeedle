@@ -1,8 +1,15 @@
 import { page } from 'vitest/browser';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('$app/state', async () => ({ page: (await import('$lib/test/page.svelte')).testPage }));
+vi.mock('$app/navigation', async () => ({
+	goto: (await import('$lib/test/page.svelte')).testGoto
+}));
+
 import { queryClient } from '$lib/queries/QueryClient';
 import { fakeApi, type RouteData } from '$lib/test/api';
 import { signInAs } from '$lib/test/fixtures';
+import { testGoto, testPage } from '$lib/test/page.svelte';
 import { renderWithQuery } from '$lib/test/render';
 import TastePage from './+page.svelte';
 
@@ -134,6 +141,11 @@ function server(groups: Group[]) {
 }
 
 describe('Your taste page', () => {
+	beforeEach(() => {
+		testPage.url = new URL('http://localhost/discover/taste');
+		testGoto.mockClear();
+	});
+
 	it('lists the groups and opens one under its tab', async () => {
 		signIn();
 		server(GROUPS);

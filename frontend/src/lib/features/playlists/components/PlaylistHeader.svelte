@@ -23,19 +23,18 @@
 	import { formatTotalDurationSec, formatRelativeTime } from '$lib/utils/formatting';
 	import { getSourceColor, getSourceLabel, playlistSourceType } from '$lib/utils/sources';
 	import { changeDay } from './rotationIdeas';
-	import { withBasePath } from '$lib/utils/basePath';
 	import PlaylistMosaic from '$lib/media/PlaylistMosaic.svelte';
+	import BackButton from '$lib/ui/BackButton.svelte';
 	import ContextMenu from '$lib/ui/ContextMenu.svelte';
 	import type { MenuItem } from '$lib/ui/ContextMenu.svelte';
 	import {
-		ArrowLeft,
 		Play,
 		Shuffle,
 		Pencil,
 		PencilLine,
 		Check,
 		X,
-		Sparkles,
+		Compass,
 		Globe,
 		Lock,
 		LogOut,
@@ -241,6 +240,7 @@
 	}
 
 	async function removeCover() {
+		if (removeCoverMutation.isPending) return;
 		try {
 			await removeCoverMutation.mutateAsync(playlist.id);
 			onplaylistupdate(buildUpdatedPlaylist({ custom_cover_url: null }));
@@ -326,12 +326,7 @@
 
 	<div class="pl-hero__inner">
 		<div class="pl-hero__top">
-			<IconButton
-				variant="outline"
-				icon={ArrowLeft}
-				label="Back to Playlists"
-				href={withBasePath('/playlists')}
-			/>
+			<BackButton fallback="/playlists" />
 			<ContextMenu items={menuItems} position="end" trigger="button" label="Playlist actions" />
 		</div>
 
@@ -368,6 +363,7 @@
 									size="sm"
 									icon={X}
 									label="Remove custom cover"
+									disabled={removeCoverMutation.isPending}
 									onclick={() => void removeCover()}
 								/>
 							{/if}
@@ -495,7 +491,7 @@
 					<Button
 						variant="outline"
 						size="display"
-						icon={Sparkles}
+						icon={Compass}
 						class="pl-hero__suggest"
 						onclick={() => (discoverModalOpen = true)}
 						disabled={playlist.track_count === 0}
@@ -625,6 +621,7 @@
 		font-family: var(--font-mono);
 		font-size: 0.8125rem;
 		font-weight: 600;
+		font-variant-numeric: tabular-nums;
 		letter-spacing: 0.14em;
 		text-transform: uppercase;
 	}
@@ -634,8 +631,8 @@
 		width: 1.375rem;
 		height: 1.375rem;
 		border-radius: 0.3125rem;
-		background-color: color-mix(in oklab, var(--pl-source) 82%, #000);
-		color: #fff;
+		background-color: color-mix(in oklab, var(--pl-source) 82%, var(--dn-paper-tile));
+		color: var(--dn-paper-tile-content);
 	}
 	.pl-hero__initials {
 		display: grid;
@@ -645,7 +642,7 @@
 		border-radius: 9999px;
 		background-color: var(--dn-action);
 		color: var(--dn-action-content);
-		font-size: 0.625rem;
+		font-size: 0.75rem;
 		letter-spacing: 0.02em;
 	}
 

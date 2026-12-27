@@ -258,6 +258,17 @@
 	const keepWhat = $derived(keepTargetFor(actionableItem, Boolean(scoutItem)));
 	const keepActions = createKeepActions();
 	const kept = $derived(keepActions.isKept(keepWhat));
+	let steering = $state<'more_like' | 'not_this' | null>(null);
+
+	async function steer(kind: 'more_like' | 'not_this'): Promise<void> {
+		if (!stationItem || steering) return;
+		steering = kind;
+		try {
+			await steerRadio(kind, stationItem);
+		} finally {
+			steering = null;
+		}
+	}
 
 	function keep(): void {
 		keepActions.trigger(actionableItem, keepWhat);
@@ -317,7 +328,7 @@
 					<span class="size-1.5 rounded-full bg-secondary" aria-hidden="true"></span>
 				{/if}
 				{#if shared?.count && !isOpenOn('queue')}
-					<span class="font-mono text-[0.6875rem] font-bold">{shared.count}</span>
+					<span class="font-mono text-xs font-bold tabular-nums">{shared.count}</span>
 				{/if}
 			</Button>
 			<Button
@@ -394,8 +405,10 @@
 									variant="neutral"
 									size="xs"
 									icon={Plus}
+									loading={steering === 'more_like'}
+									disabled={steering !== null}
 									class="dn-player__tab"
-									onclick={() => stationItem && void steerRadio('more_like', stationItem)}
+									onclick={() => void steer('more_like')}
 								>
 									More like this
 								</Button>
@@ -403,8 +416,10 @@
 									variant="neutral"
 									size="xs"
 									icon={Ban}
+									loading={steering === 'not_this'}
+									disabled={steering !== null}
 									class="dn-player__tab"
-									onclick={() => stationItem && void steerRadio('not_this', stationItem)}
+									onclick={() => void steer('not_this')}
 								>
 									Not this
 								</Button>
@@ -455,7 +470,7 @@
 								Track {playerStore.currentTrackNumber} of {playerStore.queue.length}
 							</p>
 							{#if isPreview && !isError && !serverNote}
-								<StatusChip size="xs" tone="sound" class="mt-0.5 sm:hidden">30s Preview</StatusChip>
+								<StatusChip size="xs" tone="info" class="mt-0.5 sm:hidden">30s Preview</StatusChip>
 							{/if}
 						{/if}
 						{#if isError}
@@ -489,7 +504,7 @@
 							<div class="dn-player__marks hidden items-center gap-1.5 sm:flex">
 								<PlayerTrackMarks class="-ml-1.5 shrink-0" />
 								{#if isPreview}
-									<StatusChip size="xs" tone="sound">30s Preview</StatusChip>
+									<StatusChip size="xs" tone="info">30s Preview</StatusChip>
 								{/if}
 								{#if np.format}
 									<AudioQualityBadge
@@ -502,15 +517,11 @@
 									/>
 								{/if}
 								{#if scrobbleManager.enabled && scrobbleManager.status !== 'idle'}
-									<span class="tooltip tooltip-top" data-tip={scrobbleManager.tooltip}>
+									<span class="inline-flex" title={scrobbleManager.tooltip}>
 										{#if scrobbleManager.status === 'scrobbled'}
-											<StatusChip size="xs" tone="success" icon={Check}>
-												<span class="sr-only">{scrobbleManager.tooltip}</span>
-											</StatusChip>
+											<StatusChip size="xs" tone="success" icon={Check}>Scrobbled</StatusChip>
 										{:else if scrobbleManager.status === 'error'}
-											<StatusChip size="xs" tone="error" icon={CircleX}>
-												<span class="sr-only">{scrobbleManager.tooltip}</span>
-											</StatusChip>
+											<StatusChip size="xs" tone="error" icon={CircleX}>Scrobble failed</StatusChip>
 										{:else}
 											<StatusChip size="xs" icon={Check}>Tracking</StatusChip>
 										{/if}
@@ -643,9 +654,7 @@
 					<span class="dn-player__time">{formatTime(playerStore.duration)}</span>
 				</div>
 				{#if !playerStore.isSeekable}
-					<p class="hidden text-[0.6875rem] text-muted sm:block">
-						This stream doesn't support seeking.
-					</p>
+					<p class="hidden text-xs text-muted sm:block">This stream doesn't support seeking.</p>
 				{/if}
 			</div>
 
@@ -747,7 +756,7 @@
 							<span class="dn-player__source-name">Plex</span>
 						</span>
 					{:else if np.sourceType === 'preview'}
-						<span class="dn-player__source text-secondary">
+						<span class="dn-player__source text-info">
 							<AudioWaveform class="size-4" aria-hidden="true" />
 							<span class="dn-player__source-name">Preview</span>
 						</span>
@@ -792,7 +801,7 @@
 		right: 0.5rem;
 		bottom: calc(var(--ms-bottom-nav-offset) + 0.375rem);
 		height: calc(var(--ms-player-height) - 0.75rem);
-		border: 1px solid var(--dn-line);
+		border: 1px solid var(--dn-edge);
 		border-radius: var(--radius-box);
 		background: var(--color-base-200);
 		box-shadow: 0 -10px 36px -12px rgb(0 0 0 / 0.55);
@@ -859,7 +868,7 @@
 
 	.dn-player__mono {
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 600;
 		letter-spacing: 0.14em;
 		text-transform: uppercase;
@@ -980,8 +989,9 @@
 		background: var(--dn-action);
 		color: var(--dn-action-content);
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 700;
+		font-variant-numeric: tabular-nums;
 		pointer-events: none;
 	}
 	.dn-player__count--on {

@@ -13,6 +13,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import type { components } from '$lib/api/v3/openapi';
+	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import ArtistDescription from './ArtistDescription.svelte';
 	import ArtistLinks from './ArtistLinks.svelte';
@@ -23,6 +24,9 @@
 		name: string;
 		description?: string | null;
 		descriptionLoading?: boolean;
+		descriptionError?: unknown;
+		descriptionRetrying?: boolean;
+		onretrydescription?: () => void;
 		facts: AboutFact[];
 		links: ExternalLink[];
 		musicbrainzUrl?: string | null;
@@ -36,6 +40,9 @@
 		name,
 		description = null,
 		descriptionLoading = false,
+		descriptionError = null,
+		descriptionRetrying = false,
+		onretrydescription,
 		facts,
 		links,
 		musicbrainzUrl = null,
@@ -58,7 +65,23 @@
 		<div class="dn-about__main">
 			<h2 id="artist-about-title" class="dn-about__title">About {name}</h2>
 			<div class="dn-about__text mt-4 text-[0.9375rem] text-base-content">
-				<ArtistDescription {description} loading={descriptionLoading} />
+				{#if descriptionError && !description}
+					<div class="flex flex-wrap items-center gap-2 text-sm text-muted" role="status">
+						<span>Couldn't load the biography right now.</span>
+						{#if onretrydescription}
+							<Button
+								variant="outline"
+								size="xs"
+								loading={descriptionRetrying}
+								onclick={onretrydescription}
+							>
+								Try again
+							</Button>
+						{/if}
+					</div>
+				{:else}
+					<ArtistDescription {description} loading={descriptionLoading} />
+				{/if}
 			</div>
 		</div>
 
@@ -147,7 +170,7 @@
 	.dn-about__facts dt {
 		padding-top: 0.125rem;
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 600;
 		letter-spacing: 0.12em;
 		text-transform: uppercase;

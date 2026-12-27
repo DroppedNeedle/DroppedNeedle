@@ -120,7 +120,7 @@
 	let loadingAlbums = $derived(searchQuery.isPending && albums.length === 0);
 	let hasSearched = $derived(normalizedQuery.length >= 2);
 
-	let isSearching = $derived(searchQuery.isFetching && !songsOnTheWay);
+	let isSearching = $derived(searchQuery.isPending && !searchQuery.data && !songsOnTheWay);
 	let hasTopResult = $derived(topArtist != null || topAlbum != null);
 	let displayedArtists = $derived(
 		topArtist ? artists.filter((a) => a.musicbrainz_id !== topArtist?.musicbrainz_id) : artists
@@ -239,7 +239,7 @@
 			{#if link === 'no_match'}
 				<SearchEmpty
 					icon={Link2}
-					title="No MusicBrainz song matches this link"
+					title="No song matches this link"
 					text="Try searching for the song's title and artist instead."
 				/>
 			{:else if link === 'unreadable'}

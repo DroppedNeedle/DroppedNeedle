@@ -8,6 +8,13 @@
 	import Logo from '$lib/ui/Logo.svelte';
 	import { getVersionQuery } from '$lib/shell/version.svelte';
 
+	interface Props {
+		/** Whether the page shows the shell's bottom dot frame. */
+		framed?: boolean;
+	}
+
+	let { framed = true }: Props = $props();
+
 	const GITHUB_URL = 'https://github.com/DroppedNeedle/DroppedNeedle';
 
 	const versionQuery = getVersionQuery();
@@ -16,7 +23,7 @@
 </script>
 
 <footer class="ms-footer" aria-label="Site footer">
-	<div class="ms-footer__edge"></div>
+	<div class="ms-footer__edge" class:ms-footer__edge--plain={!framed}></div>
 	<div class="ms-footer__bar" data-frit-floor>
 		<div class="ms-footer__inner">
 			<div class="ms-footer__brand">
@@ -45,6 +52,10 @@
 	.ms-footer__edge {
 		height: 8rem;
 		margin-top: 1rem;
+	}
+	.ms-footer__edge--plain {
+		height: 1.5rem;
+		margin-top: 0;
 	}
 
 	.ms-footer__bar {
@@ -108,7 +119,7 @@
 
 	/* a phone stacks two aligned rows: the brand, then the links */
 	@media (max-width: 639px) {
-		.ms-footer__edge {
+		.ms-footer__edge:not(.ms-footer__edge--plain) {
 			height: 5rem;
 		}
 		.ms-footer__inner {

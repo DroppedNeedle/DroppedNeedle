@@ -15,7 +15,7 @@
 		TrackRef
 	} from '$lib/features/discover/queries/types';
 	import type { Snippet } from 'svelte';
-	import { X, Check, Sparkles, Search } from 'lucide-svelte';
+	import { X, Check, Disc3, Search } from 'lucide-svelte';
 	import SectionHead from '$lib/ui/SectionHead.svelte';
 	import PlaceMark from '$lib/features/album/components/PlaceMark.svelte';
 	import AddToLibraryButton from '$lib/features/library/components/AddToLibraryButton.svelte';
@@ -153,7 +153,7 @@
 			kind="artist"
 			title={item.name}
 			href={artistHref ?? undefined}
-			class="{tileWidth} shrink-0 {artistHref ? '' : 'opacity-80'}"
+			class="{tileWidth} shrink-0 {artistHref ? '' : 'text-muted'}"
 		>
 			{#snippet art()}
 				<ArtistImage
@@ -167,7 +167,9 @@
 			{/snippet}
 			{#snippet meta()}
 				{#if item.album_count != null}{item.album_count}
-					{item.album_count === 1 ? 'album' : 'albums'}{:else if item.listen_count}{formatListenCount(
+					{item.album_count === 1
+						? 'album'
+						: 'albums'}{:else if item.listen_count}{formatListenCount(
 						item.listen_count
 					)}{:else}&nbsp;{/if}
 			{/snippet}
@@ -196,7 +198,7 @@
 			<MediaTile
 				title={item.title}
 				href={albumHref ?? undefined}
-				class="w-full {albumHref ? '' : 'opacity-90'}"
+				class="w-full {albumHref ? '' : 'text-muted'}"
 			>
 				{#snippet art()}
 					<AlbumImage
@@ -282,7 +284,7 @@
 				variant="raised"
 				padding="none"
 				href={trackLink ?? undefined}
-				class="w-full {trackLink ? '' : 'cursor-default opacity-90'}"
+				class="w-full {trackLink ? '' : 'cursor-default text-muted'}"
 			>
 				<div class="flex items-center">
 					<figure class="w-16 h-16 shrink-0 rounded-l-box">
@@ -374,7 +376,7 @@
 		<Card variant="bordered" class="border-dashed">
 			<div class="flex flex-col items-center gap-2 text-center">
 				<div class="mb-2">
-					<Sparkles class="h-5 w-5" />
+					<Disc3 class="h-5 w-5 text-muted" aria-hidden="true" />
 				</div>
 				<p class="text-muted text-sm">{section.fallback_message}</p>
 			</div>

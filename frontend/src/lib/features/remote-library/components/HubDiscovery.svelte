@@ -6,7 +6,7 @@
 	import GenreSongsBrowser, {
 		type BrowseTrack
 	} from '$lib/features/remote-library/components/GenreSongsBrowser.svelte';
-	import { Box, Radio, Sparkles } from 'lucide-svelte';
+	import { Box, Compass, Radio } from 'lucide-svelte';
 	import type { Snippet } from 'svelte';
 	import {
 		fetchRemoteGenreSongs,
@@ -195,7 +195,7 @@
 	{#if caps.recommendations}
 		<DiscoveryShelf
 			title="Recommended for you"
-			icon={Sparkles}
+			icon={Compass}
 			bare
 			loading={discoveryQuery.isFetching}
 			empty={!discoveryQuery.isFetching && recommended.length === 0}

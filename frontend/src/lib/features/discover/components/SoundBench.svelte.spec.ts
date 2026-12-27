@@ -117,9 +117,9 @@ describe('the sound bench', () => {
 		await expect
 			.element(page.getByRole('img', { name: 'King Park: sounds close to Supernatural' }))
 			.toBeVisible();
-		// The model and version are the server's, as it sent them.
-		await expect.element(page.getByText(/Sound model Test model 9/)).toBeVisible();
-		await expect.element(page.getByText(/analysis version 7/)).toBeVisible();
+		// Internal ML model/version jargon stays out of listener-facing plates.
+		await expect.element(page.getByText(/Sound model Test model 9/)).not.toBeInTheDocument();
+		await expect.element(page.getByText(/analysis version 7/)).not.toBeInTheDocument();
 		const bench = page.getByRole('region', { name: 'By ear' }).element();
 		expect(bench.textContent ?? '').not.toMatch(/0\.\d/);
 	});

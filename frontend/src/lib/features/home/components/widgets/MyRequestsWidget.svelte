@@ -29,10 +29,10 @@
 
 	// The request's state in the Requests page's words.
 	const STATUS: Record<Request['status'], { label: string; tone: Tone }> = {
-		pending: { label: 'Searching', tone: 'warning' },
-		queued: { label: 'Queued', tone: 'warning' },
+		pending: { label: 'Searching', tone: 'neutral' },
+		queued: { label: 'Queued', tone: 'neutral' },
 		downloading: { label: 'Downloading', tone: 'info' },
-		awaiting_approval: { label: 'Waiting for approval', tone: 'warning' },
+		awaiting_approval: { label: 'Waiting for approval', tone: 'info' },
 		cancelling: { label: 'Cancelling', tone: 'neutral' },
 		cancelled: { label: 'Cancelled', tone: 'neutral' },
 		failed: { label: 'Failed', tone: 'error' },

@@ -127,7 +127,6 @@
 											toggleFolder(draft, folder.id, event.currentTarget.checked)}
 									/>
 									<span class="min-w-0 flex-1 truncate text-sm">{folder.name}</span>
-									<span class="pf-meta">{folder.id}</span>
 								</label>
 							{/each}
 							{#each staleIds as folderId (folderId)}
@@ -141,7 +140,6 @@
 										onchange={(event) => toggleFolder(draft, folderId, event.currentTarget.checked)}
 									/>
 									<span class="min-w-0 flex-1 text-sm">Unavailable folder</span>
-									<span class="pf-meta">{folderId}</span>
 								</label>
 							{/each}
 						{/if}

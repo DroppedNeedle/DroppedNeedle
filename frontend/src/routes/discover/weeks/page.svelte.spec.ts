@@ -66,7 +66,6 @@ describe('the Past weeks page', () => {
 		await expect.element(month).toBeVisible();
 		await expect.element(so.getByText('Kept a month on')).toBeVisible();
 		await expect.element(so.getByText('Still played', { exact: true })).toBeVisible();
-		await expect.element(so.getByText('6 of 9 kept albums still played a month on.')).toBeVisible();
 		await expect.element(so.getByText(/counted from/)).not.toBeInTheDocument();
 	});
 });

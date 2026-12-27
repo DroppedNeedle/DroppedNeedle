@@ -5,11 +5,11 @@
 <script lang="ts">
 	import {
 		CircleAlert,
+		Compass,
 		LayoutGrid,
 		Library,
 		Music,
-		SlidersHorizontal,
-		Sparkles
+		SlidersHorizontal
 	} from 'lucide-svelte';
 	import GenreGrid from '$lib/features/genre/components/GenreGrid.svelte';
 	import { getSectionPrefsQuery } from '$lib/features/settings/queries/section-prefs.svelte';
@@ -131,7 +131,7 @@
 	);
 
 	const ZONES: Partial<Record<SectionZone, { id: string; nav: string } & Kicker>> = {
-		made_for_you: { id: 'zone-made', nav: 'Made For You', label: 'Made For You', icon: Sparkles },
+		made_for_you: { id: 'zone-made', nav: 'Made For You', label: 'Made For You', icon: Compass },
 		new_and_fresh: { id: 'zone-fresh', nav: 'New', label: 'New & Fresh', icon: Music },
 		from_your_library: {
 			id: 'zone-library',

@@ -112,21 +112,18 @@
 			label: 'Albums',
 			value: hub?.stats?.total_albums ?? null,
 			href: withBasePath(`${base}/albums`),
-			subtitle: 'in your library',
 			icon: 'disc'
 		},
 		{
 			label: 'Artists',
 			value: hub?.stats?.total_artists ?? null,
 			href: withBasePath(`${base}/artists`),
-			subtitle: 'in your library',
 			icon: 'users'
 		},
 		{
 			label: 'Tracks',
 			value: hub?.stats?.total_tracks ?? null,
 			href: withBasePath(`${base}/tracks`),
-			subtitle: 'in your library',
 			icon: 'music'
 		}
 	]);
@@ -157,7 +154,7 @@
 
 	// Plex's amber takes dark ink; the others light.
 	const brandInk = $derived(
-		remote.source === 'plex' ? 'var(--dn-action-content)' : 'var(--dn-paper)'
+		remote.source === 'plex' ? 'var(--dn-action-content)' : 'var(--dn-paper-tile-content)'
 	);
 </script>
 
@@ -234,7 +231,7 @@
 							{#if caps.favorites}
 								<HubFavorites
 									favorites={favoritesQuery.data}
-									loading={favoritesQuery.isFetching}
+									loading={favoritesQuery.isPending && !favoritesQuery.data}
 									onopen={openAlbum}
 								/>
 							{/if}
@@ -291,7 +288,11 @@
 						<HubHistory {remote} />
 					{/if}
 
-					<HubShelf title="Artists A-Z" icon={LibraryBig} loading={artistIndexQuery.isFetching}>
+					<HubShelf
+						title="Artists A-Z"
+						icon={LibraryBig}
+						loading={artistIndexQuery.isPending && !artistIndexQuery.data}
+					>
 						{#if artistIndex.length > 0}
 							<ArtistIndexSidebar
 								index={artistIndex}
@@ -309,7 +310,7 @@
 							/>
 						{:else if artistIndexQuery.isError}
 							<p class="text-sm text-muted">Couldn't load the artists.</p>
-						{:else if !artistIndexQuery.isFetching}
+						{:else if !artistIndexQuery.isPending}
 							<p class="text-sm text-muted">No artists found.</p>
 						{/if}
 					</HubShelf>

@@ -61,8 +61,6 @@
 				<StatusChip tone="action" icon={ShieldCheck}>Admin</StatusChip>
 			{:else if authStore.user?.role === 'trusted'}
 				<StatusChip tone="info" icon={UserCheck}>Trusted</StatusChip>
-			{:else if authStore.user}
-				<StatusChip>User</StatusChip>
 			{/if}
 		</div>
 		{#if editingName}

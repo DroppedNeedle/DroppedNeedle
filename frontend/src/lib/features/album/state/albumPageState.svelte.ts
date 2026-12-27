@@ -10,11 +10,7 @@ import type {
 	LibraryStatusTrack,
 	HeldFileInEntry
 } from '$lib/features/album/queries/types';
-import type {
-	YouTubeTrackLink,
-	YouTubeLink,
-	YouTubeQuotaStatus
-} from '$lib/features/youtube/queries/types';
+import type { YouTubeTrackLink, YouTubeLink } from '$lib/features/youtube/queries/types';
 import type { LibraryAlbumStatus } from '$lib/features/library/queries/types';
 import type { DownloadTask } from '$lib/features/downloads/queries/types';
 import type { RemoteTrack } from '$lib/features/remote-library/queries/types';
@@ -139,7 +135,6 @@ export function createAlbumPageState(
 	const integrations = $derived(integrationStatus.current);
 	let requesting = $state(false);
 	let showDeleteModal = $state(false);
-	let quota = $state<YouTubeQuotaStatus | null>(null);
 	let externalRecheckTimers: ReturnType<typeof setTimeout>[] = [];
 	// task ids we've watched go active this session, and the ones whose completion we've already
 	// handled - so an already-finished download present on first load doesn't trigger a spurious refresh
@@ -283,8 +278,8 @@ export function createAlbumPageState(
 		});
 	});
 
-	const trackLinkMap = $derived.by(
-		() => readonlyMap(trackLinks.map((tl) => [getDiscTrackKey(tl), tl]))
+	const trackLinkMap = $derived.by(() =>
+		readonlyMap(trackLinks.map((tl) => [getDiscTrackKey(tl), tl]))
 	);
 	const jellyfinTracks = $derived([...(jellyfinMatch?.tracks ?? [])].sort(compareDiscTrack));
 	const navidromeTracks = $derived([...(navidromeMatch?.tracks ?? [])].sort(compareDiscTrack));
@@ -420,7 +415,11 @@ export function createAlbumPageState(
 		if (editionStatusQuery.data.edition_kind !== 'release') return true;
 		return editionPlanQuery.data?.album_id === localAlbumId || editionPlanQuery.isError;
 	});
-	const tracksError = $derived(tracksQuery.isError && !tracksInfo);
+	const tracksError = $derived<unknown>(
+		tracksQuery.isError && !tracksInfo
+			? (tracksQuery.error ?? new Error("Couldn't load the track list."))
+			: null
+	);
 	const renderedTrackSections = $derived(
 		tracksInfo ? buildRenderedTrackSections(tracksInfo.tracks) : []
 	);
@@ -535,7 +534,6 @@ export function createAlbumPageState(
 		if (!albumId) return;
 		untrack(() => {
 			pickedRelease = null;
-			quota = null;
 			clearExternalRecheck();
 			seenActiveTaskIds.clear();
 			settledTaskIds.clear();
@@ -613,7 +611,6 @@ export function createAlbumPageState(
 				undefined,
 				client
 			),
-		setQuota: (q) => (quota = q),
 		setRequesting: (v) => (requesting = v),
 		getRequesting: () => requesting,
 		setShowDeleteModal: (v) => (showDeleteModal = v),
@@ -869,9 +866,6 @@ export function createAlbumPageState(
 		},
 		get albumLink() {
 			return youtubeLinkQuery.data ?? null;
-		},
-		get quota() {
-			return quota;
 		},
 		get jellyfinMatch() {
 			return jellyfinMatch;

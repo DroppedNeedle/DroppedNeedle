@@ -597,7 +597,7 @@
 			<main id="main-content" tabindex="-1" class="flex min-h-0 min-w-0 flex-1 flex-col">
 				{@render children()}
 			</main>
-			{#if !isSettingsPane}<Footer />{/if}
+			{#if !isSettingsPane}<Footer {framed} />{/if}
 		</div>
 	</div>
 

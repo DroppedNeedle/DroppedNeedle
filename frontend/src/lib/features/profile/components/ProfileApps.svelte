@@ -215,5 +215,3 @@
 		</SettingsRow>
 	</div>
 {/if}
-
-<p class="text-sm text-muted">Choices save by themselves, for you only.</p>

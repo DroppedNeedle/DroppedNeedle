@@ -1,7 +1,7 @@
 <!--
 	The strip of Discover's pages (`DISCOVER_PAGES`), the same under the
 	title on Discover and on each of its pages, the one shown filled. Later
-	always shows its count, 0 included.
+	shows its count when non-zero.
 -->
 <script lang="ts">
 	import PageTabs, { type PageTab } from '$lib/ui/PageTabs.svelte';
@@ -26,7 +26,7 @@
 			label: page.label,
 			href: withBasePath(page.path),
 			icon: page.icon,
-			count: page.id === 'later' ? laterCount : null
+			count: page.id === 'later' && laterCount > 0 ? laterCount : null
 		}))
 	);
 </script>

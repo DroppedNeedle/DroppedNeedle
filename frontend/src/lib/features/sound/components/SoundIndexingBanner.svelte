@@ -61,9 +61,9 @@
 				<div class="space-y-1">
 					<h2 class="text-xl text-base-content">Listening to your library</h2>
 					<p class="text-sm text-muted">
-						Reading local files with {status.model_label}. Tabs unlock automatically as tracks
-						finish - By Ear and Sound Tags after your first track, Journeys after two, and the Sound
-						Map after five albums.
+						Analysing your local files. Tabs unlock automatically as tracks finish - By Ear and
+						Sound Tags after your first track, Journeys after two, and the Sound Map after five
+						albums.
 					</p>
 				</div>
 				{#if status.paused}

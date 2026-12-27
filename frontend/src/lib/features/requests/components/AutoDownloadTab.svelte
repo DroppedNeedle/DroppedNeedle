@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { fade, fly } from '$lib/ui/motion';
-	import { Check, CircleCheck, CloudDownload, RefreshCw, Sparkles, Undo2, X } from 'lucide-svelte';
+	import { Check, CircleCheck, CloudDownload, ListMusic, RefreshCw, Undo2, X } from 'lucide-svelte';
 	import ArtistImage from '$lib/media/ArtistImage.svelte';
 	import {
 		getAutoDownloadApprovalBatchesQuery,
@@ -101,7 +101,7 @@
 		{:else if kind === 'sync'}
 			<RefreshCw class="size-8" aria-hidden="true" />
 		{:else}
-			<Sparkles class="size-8" aria-hidden="true" />
+			<ListMusic class="size-8" aria-hidden="true" />
 		{/if}
 	</span>
 {/snippet}

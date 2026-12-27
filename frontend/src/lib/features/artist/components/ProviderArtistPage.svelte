@@ -10,9 +10,11 @@
 	import Card from '$lib/ui/Card.svelte';
 	import BackButton from '$lib/ui/BackButton.svelte';
 	import ContextMenu, { type MenuItem } from '$lib/ui/ContextMenu.svelte';
+	import EmptyState from '$lib/ui/EmptyState.svelte';
 	import JumpTabs, { type JumpSection } from '$lib/ui/JumpTabs.svelte';
 	import RatingStars from '$lib/ui/RatingStars.svelte';
 	import SectionHead from '$lib/ui/SectionHead.svelte';
+	import ServiceErrorState from '$lib/ui/ServiceErrorState.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import type { Stat } from '$lib/ui/StatRow.svelte';
 	import ArtistHero from '$lib/features/artist/components/ArtistHero.svelte';
@@ -57,6 +59,7 @@
 		ExternalLink,
 		FingerprintPattern,
 		ListMusic,
+		Mic,
 		Play,
 		Radio,
 		RefreshCw,
@@ -183,9 +186,6 @@
 		if (artistNotFound) return 'Artist not found.';
 		if (artistBasicQuery.error && !providerUnavailable) {
 			return 'Failed to load artist information.';
-		}
-		if (artistExtendedQuery.error) {
-			return 'Failed to load extended artist information.';
 		}
 		return null;
 	});
@@ -453,15 +453,13 @@
 		if (!artist) return [];
 		const person = artist.type === 'Person';
 		const facts: AboutFact[] = [];
-		if (artist.life_span?.begin)
+		// Hero already shows 4-digit years, country, type and genres; only add full dates here.
+		if (artist.life_span?.begin && artist.life_span.begin.length > 4) {
 			facts.push({ label: person ? 'Born' : 'Formed', value: artist.life_span.begin });
-		if (artist.life_span?.end)
+		}
+		if (artist.life_span?.end && artist.life_span.end.length > 4) {
 			facts.push({ label: person ? 'Died' : 'Ended', value: artist.life_span.end });
-		if (artist.country) facts.push({ label: 'Origin', value: artist.country });
-		if (genreTags.length > 0)
-			facts.push({ label: 'Genres', value: genreTags.slice(0, 3).join(', ') });
-		const type = typeLabel(artist.type);
-		if (type) facts.push({ label: 'Type', value: type });
+		}
 		return facts;
 	});
 
@@ -501,42 +499,41 @@
 	{#if artistNotFound}
 		<div class="dn-artist-page">
 			{@render back()}
-			<div class="flex min-h-[50vh] items-center justify-center">
-				<div class="alert alert-error">
-					<span>Artist not found.</span>
-				</div>
+			<div class="py-12">
+				<EmptyState
+					icon={Mic}
+					title="Artist not found"
+					description="We couldn't find an artist for that link."
+				/>
 			</div>
 		</div>
 	{:else if providerUnavailable && localArtist}
 		<div class="dn-artist-page pb-0">
-			<div class="alert alert-info text-sm">
-				<span>
+			<Card variant="note" padding="sm">
+				<p class="text-sm">
 					MusicBrainz is unreachable right now, so this page is built from your local files. Some
 					extras are hidden until it returns.
-				</span>
-			</div>
+				</p>
+			</Card>
 		</div>
 		<LocalArtistPage artistId={localArtist.id} />
 	{:else if providerUnavailable}
 		<div class="dn-artist-page">
 			{@render back()}
-			<div class="flex min-h-[50vh] items-center justify-center">
-				<div class="alert alert-error">
-					<span>MusicBrainz is temporarily unavailable.</span>
-					<Button variant="ghost" size="sm" onclick={() => void artistBasicQuery.refetch()}>
-						Retry
-					</Button>
-				</div>
-			</div>
+			<ServiceErrorState
+				error={artistBasicQuery.error}
+				what="This artist"
+				onretry={() => void artistBasicQuery.refetch()}
+			/>
 		</div>
 	{:else if error}
 		<div class="dn-artist-page">
 			{@render back()}
-			<div class="flex min-h-[50vh] items-center justify-center">
-				<div class="alert alert-error">
-					<span>{error}</span>
-				</div>
-			</div>
+			<ServiceErrorState
+				error={artistBasicQuery.error}
+				what="This artist"
+				onretry={() => void artistBasicQuery.refetch()}
+			/>
 		</div>
 	{:else if loadingBasic && !artist}
 		<ArtistHeaderSkeleton />
@@ -614,7 +611,7 @@
 					/>
 				{/if}
 				{#if allPlayback.progressText}
-					<p class="dn-artist-note animate-pulse" aria-live="polite">{allPlayback.progressText}</p>
+					<p class="dn-artist-note" aria-live="polite">{allPlayback.progressText}</p>
 				{/if}
 				{#if refreshingArtist}
 					<p class="dn-artist-note" aria-live="polite">Refreshing artist info…</p>
@@ -651,6 +648,9 @@
 					name={artist.name}
 					description={artist.description}
 					descriptionLoading={loadingExtended && !artistExtended}
+					descriptionError={artistExtendedQuery.isError ? artistExtendedQuery.error : null}
+					descriptionRetrying={artistExtendedQuery.isRefetching}
+					onretrydescription={() => void artistExtendedQuery.refetch()}
 					facts={aboutFacts}
 					links={artist.external_links.filter((link) => link.url && link.url.trim() !== '')}
 					{musicbrainzUrl}
@@ -680,20 +680,19 @@
 					</div>
 
 					{#if sourceNotice}
-						<div
-							role="status"
-							class="alert alert-warning alert-soft mb-4 flex items-center gap-2 text-sm"
-						>
-							<CircleAlert class="h-4 w-4 shrink-0" />
-							<span>
-								{sourceNoticeParts[0]}{#if sourceNoticeParts.length > 1}<a
-										class="link font-semibold"
-										href={profileHref('my-listenbrainz')}
-									>
-										{SCROBBLING_PLACE}
-									</a>{sourceNoticeParts[1]}{/if}
-							</span>
-						</div>
+						<Card variant="note" tone="warning" padding="sm" role="status" class="mb-4">
+							<div class="flex items-center gap-2 text-sm">
+								<CircleAlert class="h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+								<span>
+									{sourceNoticeParts[0]}{#if sourceNoticeParts.length > 1}<a
+											class="link font-semibold"
+											href={profileHref('my-listenbrainz')}
+										>
+											{SCROBBLING_PLACE}
+										</a>{sourceNoticeParts[1]}{/if}
+								</span>
+							</div>
+						</Card>
 					{/if}
 
 					<Card variant="bordered" padding="none">

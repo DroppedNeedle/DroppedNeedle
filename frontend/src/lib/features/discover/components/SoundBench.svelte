@@ -355,9 +355,6 @@
 					<Button variant="caps-link" size="sm" onclick={useNowPlaying}>Use now playing</Button>
 				{/if}
 			</div>
-			<p class="dn-bench__model">
-				Sound model {bench.model}<br />analysis version {bench.analysis_version}
-			</p>
 		</div>
 
 		<div class="dn-bench__middle">
@@ -375,7 +372,6 @@
 				<p class="dn-bench__legend" aria-hidden="true">
 					<span class="dn-bench__key" data-trace="seed">{seed.title || 'Seed track'}</span>
 					{#if tuned}<span class="dn-bench__key" data-trace="tuned">{tuned.title}</span>{/if}
-					<span class="dn-bench__legend-note">200 measures a track, from your files</span>
 				</p>
 				<QueryBoundary
 					query={similarQuery}
@@ -556,7 +552,6 @@
 	.dn-bench__lede,
 	.dn-bench__label,
 	.dn-bench__small,
-	.dn-bench__model,
 	.dn-bench__legend {
 		font-family: var(--font-mono);
 		text-transform: uppercase;
@@ -564,8 +559,8 @@
 	}
 	.dn-bench__lede {
 		margin: 0;
-		font-size: 0.6875rem;
-		line-height: 1.7;
+		font-size: 0.75rem;
+		line-height: 1.6;
 		color: var(--color-muted);
 	}
 	.dn-bench__rule {
@@ -576,7 +571,7 @@
 	}
 	.dn-bench__label {
 		margin: 0;
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 600;
 	}
 	.dn-bench__seed,
@@ -600,18 +595,12 @@
 	}
 	.dn-bench__small {
 		margin: 0;
-		font-size: 0.625rem;
+		font-size: 0.75rem;
 		color: var(--color-muted);
 	}
 	.dn-bench__note {
 		margin: 0;
 		font-size: 0.875rem;
-		color: var(--color-muted);
-	}
-	.dn-bench__model {
-		margin: 0.75rem 0 0;
-		font-size: 0.625rem;
-		line-height: 1.6;
 		color: var(--color-muted);
 	}
 
@@ -630,7 +619,7 @@
 		align-items: center;
 		gap: 0.375rem 1.25rem;
 		margin: 0;
-		font-size: 0.625rem;
+		font-size: 0.75rem;
 		color: var(--color-muted);
 	}
 	.dn-bench__key {
@@ -650,9 +639,6 @@
 	}
 	.dn-bench__key[data-trace='tuned']::before {
 		background: currentColor;
-	}
-	.dn-bench__legend-note {
-		margin-left: auto;
 	}
 
 	.dn-bench__right {
