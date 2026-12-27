@@ -29,7 +29,8 @@
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import MediaTile from '$lib/media/MediaTile.svelte';
-	import ContextMenu, { menuTrigger, type MenuPoint } from '$lib/ui/ContextMenu.svelte';
+	import ContextMenu from '$lib/ui/ContextMenu.svelte';
+	import { menuTrigger, type MenuPoint } from '$lib/ui/menuTrigger';
 	import {
 		getLocalRecentV3Query,
 		getLocalAlbumsV3Query,

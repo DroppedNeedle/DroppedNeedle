@@ -182,7 +182,6 @@
 	],
 	"player": [
 		"components/AudioQualityBadge.svelte",
-		"components/LyricsPanel.svelte",
 		"components/NowPlayingIndicator.svelte",
 		"components/NowPlayingWidget.svelte",
 		"components/PlayerTrackMarks.svelte",

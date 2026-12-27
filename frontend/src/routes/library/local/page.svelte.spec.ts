@@ -1,6 +1,6 @@
 import '../../../app.css';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 
 import Player from '$lib/features/player/components/Player.svelte';
 import { deckFocus } from '$lib/features/player/state/deckFocus.svelte';
@@ -43,6 +43,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	playerDrawer.open = false;
+	playerDrawer.tab = 'queue';
 	playerStore.stop();
 	deckFocus.set(false);
 	vi.useRealTimers();
@@ -110,4 +111,27 @@ it('sits still between mixes and loads the next one every 35 seconds, a failed o
 	await expect.element(queueDialog).toBeVisible();
 	deckFocus.set(false);
 	await expect.element(queueDialog).toBeVisible();
+
+	// Close the Queue drawer, then open the same single PlayerDrawer on Lyrics from the Turntable.
+	await userEvent.keyboard('{Escape}');
+	await expect.element(queueDialog).not.toBeInTheDocument();
+
+	deckFocus.set(true);
+	const lyricsBtn = page.getByRole('button', { name: 'Toggle lyrics' });
+	await expect.element(lyricsBtn).toBeVisible();
+	await expect.element(lyricsBtn).toHaveAttribute('aria-expanded', 'false');
+	await lyricsBtn.click();
+	const lyricsDialog = page.getByRole('dialog', { name: 'Lyrics' });
+	await expect.element(lyricsDialog).toBeVisible();
+	await expect
+		.element(lyricsDialog.getByRole('tab', { name: 'Lyrics', selected: true }))
+		.toBeVisible();
+	expect(page.getByRole('dialog').elements()).toHaveLength(1);
+	await expect.element(lyricsBtn).toHaveAttribute('aria-expanded', 'true');
+
+	// Escape closes the shared Lyrics drawer and restores focus to the Turntable button.
+	await userEvent.keyboard('{Escape}');
+	await expect.element(lyricsDialog).not.toBeInTheDocument();
+	await expect.element(lyricsBtn).toHaveAttribute('aria-expanded', 'false');
+	await expect.element(lyricsBtn).toHaveFocus();
 });

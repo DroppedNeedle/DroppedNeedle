@@ -26,7 +26,12 @@
 
 <svelte:window onkeydown={counter.onkeydown} />
 
-<div class="dn-discover">
+<div
+	class="dn-discover"
+	data-keyboard-keys={setEnabled && counter.current && !counter.done
+		? 'ArrowLeft ArrowRight'
+		: undefined}
+>
 	<div class="dn-discover-col">
 		<WeekHeader
 			week={setEnabled ? counter.week : null}

@@ -1,14 +1,25 @@
 // The player's keyboard shortcuts.
 import { playerStore } from '$lib/features/player/state/player.svelte';
+import {
+	hasOpenModal,
+	hasShortcutModifier,
+	isKeyClaimedByPage,
+	isSpaceInteractiveTarget,
+	isTypingOrScopedTarget,
+	resolveEventTarget
+} from '$lib/utils/keyboard';
 
 /** Space plays or pauses, the arrows seek by 10 seconds and step the volume by 5. */
 export function handlePlayerShortcut(e: KeyboardEvent): void {
-	const tag = (e.target as HTMLElement)?.tagName;
-	if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+	if (e.defaultPrevented || hasShortcutModifier(e)) return;
 	if (!playerStore.isPlayerVisible) return;
+	if (hasOpenModal() || isKeyClaimedByPage(e.key)) return;
+	const target = resolveEventTarget(e);
+	if (isTypingOrScopedTarget(target)) return;
 
 	switch (e.key) {
 		case ' ':
+			if (e.repeat || isSpaceInteractiveTarget(target)) return;
 			e.preventDefault();
 			playerStore.togglePlay();
 			break;

@@ -315,3 +315,55 @@ describe('songs outside your library', () => {
 		});
 	});
 });
+
+describe('modal-safe keyboard deletion', () => {
+	it('ignores Backspace and Delete while a modal dialog or side drawer is open over selected tracks', async () => {
+		const api = fakeApi({
+			'POST /api/v3/playlists/{playlist_id}/tracks/remove': {
+				message: 'Removed',
+				removed: 1,
+				status: 'ok'
+			}
+		});
+		await renderWithQuery(PlaylistTrackList, {
+			playlist: playlist(),
+			ontrackchange: () => {}
+		});
+
+		await page.getByRole('checkbox', { name: 'Select Paper Lanterns' }).click();
+		await expect.element(page.getByText('1 selected')).toBeVisible();
+
+		// Simulate an open modal <dialog> and verify Backspace/Delete do not remove tracks.
+		const modal = document.createElement('dialog');
+		document.body.append(modal);
+		modal.showModal();
+		try {
+			window.dispatchEvent(
+				new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true })
+			);
+			window.dispatchEvent(
+				new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true })
+			);
+		} finally {
+			modal.close();
+			modal.remove();
+		}
+
+		// Simulate an open SideDrawer ([aria-modal="true"]).
+		const drawer = document.createElement('div');
+		drawer.setAttribute('role', 'dialog');
+		drawer.setAttribute('aria-modal', 'true');
+		document.body.append(drawer);
+		try {
+			window.dispatchEvent(
+				new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true })
+			);
+		} finally {
+			drawer.remove();
+		}
+
+		expect(api.calls('POST /api/v3/playlists/{playlist_id}/tracks/remove')).toHaveLength(0);
+		await expect.element(page.getByText('Paper Lanterns')).toBeVisible();
+		await expect.element(page.getByText('1 selected')).toBeVisible();
+	});
+});

@@ -137,6 +137,7 @@ const SHELL_CORE_PATHS = new Set([
 	'/src/lib/utils/entityRoutes.ts',
 	'/src/lib/utils/errorHandling.ts',
 	'/src/lib/utils/formatting.ts',
+	'/src/lib/utils/keyboard.ts',
 	'/src/lib/utils/logout.ts',
 	'/src/lib/utils/serverClock.ts'
 ]);

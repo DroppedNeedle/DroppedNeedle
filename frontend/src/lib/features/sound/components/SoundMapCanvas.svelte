@@ -10,6 +10,7 @@
 	import { Crosshair, Minus, Plus, RotateCcw } from 'lucide-svelte';
 	import { onMount, untrack } from 'svelte';
 	import { readonlyMap, readonlySet } from '$lib/utils/collections';
+	import { hasShortcutModifier } from '$lib/utils/keyboard';
 	import {
 		CURATED_SOUND_TAG_BITS,
 		isCuratedSoundTag
@@ -776,9 +777,10 @@
 	}
 
 	function handleKeydown(event: KeyboardEvent) {
-		if (map.album_ids.length === 0) return;
+		if (event.defaultPrevented || hasShortcutModifier(event) || map.album_ids.length === 0) return;
 		if (event.key === 'Enter' && selectedAlbumId) {
 			event.preventDefault();
+			event.stopPropagation();
 			onfocusinspector();
 			return;
 		}
@@ -791,6 +793,7 @@
 		const vec = dir[event.key];
 		if (!vec) return;
 		event.preventDefault();
+		event.stopPropagation();
 
 		const curIdx = selectedAlbumId ? (albumIndexById.get(selectedAlbumId) ?? 0) : 0;
 		const targetIdx = findDirectionalAlbumIndex(map, curIdx, vec[0], vec[1]);
@@ -811,6 +814,7 @@
 			class="dn-map-canvas"
 			class:is-lasso={mode === 'lasso'}
 			class:is-pin={mode === 'pin'}
+			data-keyboard-scope
 			role="application"
 			aria-roledescription="interactive sound map"
 			tabindex="0"

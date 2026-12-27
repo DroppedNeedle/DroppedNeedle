@@ -5,6 +5,8 @@ import { queryClient } from '$lib/queries/QueryClient';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { pickSlip } from '$lib/features/discover/state/passLine.svelte';
 import { deckSampler } from '$lib/features/discover/state/deckSampler.svelte';
+import { playerStore } from '$lib/features/player/state/player.svelte';
+import { handlePlayerShortcut } from '$lib/shell/playerSession';
 import { apiError, fakeApi, type FakeRoutes, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 
@@ -374,6 +376,28 @@ describe('the Discover page', () => {
 			const button = bar.getByRole('button', { name, exact: true });
 			await expect.element(button).toBeVisible();
 			expect(inFirstScreen(button.element())).toBe(true);
+		}
+	});
+
+	it('advances the pick on ArrowRight from document.body without seeking the visible player', async () => {
+		fakeApi(routes(ready()));
+		const visibleSpy = vi.spyOn(playerStore, 'isPlayerVisible', 'get').mockReturnValue(true);
+		const seekSpy = vi.spyOn(playerStore, 'seekTo').mockImplementation(() => {});
+		document.addEventListener('keydown', handlePlayerShortcut);
+		try {
+			await renderWithQuery(Discover, PROPS, { client: queryClient });
+			await expect.element(pickCard().getByRole('heading', { name: 'Album 1' })).toBeVisible();
+
+			document.body.dispatchEvent(
+				new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })
+			);
+
+			await expect.element(pickCard().getByRole('heading', { name: 'Album 2' })).toBeVisible();
+			expect(seekSpy).not.toHaveBeenCalled();
+		} finally {
+			document.removeEventListener('keydown', handlePlayerShortcut);
+			visibleSpy.mockRestore();
+			seekSpy.mockRestore();
 		}
 	});
 });

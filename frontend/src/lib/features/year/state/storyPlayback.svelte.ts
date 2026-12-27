@@ -2,6 +2,12 @@
 // navigation for YearStory.
 import { untrack } from 'svelte';
 import { prefersReducedMotion } from 'svelte/motion';
+import {
+	hasShortcutModifier,
+	isSpaceInteractiveTarget,
+	isTypingOrScopedTarget,
+	resolveEventTarget
+} from '$lib/utils/keyboard';
 import type { StoryCard } from './storyCards';
 
 /** How long a card shows before the next, in milliseconds. */
@@ -177,16 +183,21 @@ export function createStoryPlayback(options: StoryPlaybackOptions) {
 	}
 
 	function onKeyDown(event: KeyboardEvent) {
-		if (!options.open()) return;
+		if (!options.open() || event.defaultPrevented || hasShortcutModifier(event)) return;
+		const target = resolveEventTarget(event);
+		if (isTypingOrScopedTarget(target)) return;
 		if (event.key === 'ArrowRight') next();
 		else if (event.key === 'ArrowLeft') back();
 		else if (event.key === ' ') {
-			if (reduced || isInteractive(event.target)) return;
+			if (reduced || event.repeat || isSpaceInteractiveTarget(target) || isInteractive(target)) {
+				return;
+			}
 			toggleStopped();
 		} else if (event.key === 'Enter') {
 			return;
 		} else return;
 		event.preventDefault();
+		event.stopPropagation();
 	}
 
 	return {

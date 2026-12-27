@@ -20,11 +20,8 @@
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
-	import ContextMenu, {
-		menuTrigger,
-		type MenuItem,
-		type MenuPoint
-	} from '$lib/ui/ContextMenu.svelte';
+	import ContextMenu, { type MenuItem } from '$lib/ui/ContextMenu.svelte';
+	import { menuTrigger, type MenuPoint } from '$lib/ui/menuTrigger';
 
 	interface Props {
 		tracks: CrateTrack[];

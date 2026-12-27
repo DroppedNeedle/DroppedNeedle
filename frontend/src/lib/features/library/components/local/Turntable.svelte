@@ -11,7 +11,7 @@
 	import { playerStore, REPEAT_LABELS } from '$lib/features/player/state/player.svelte';
 	import { eqStore } from '$lib/features/player/state/eq.svelte';
 	import { scrobbleManager } from '$lib/features/player/state/scrobble.svelte';
-	import LyricsPanel from '$lib/features/player/components/LyricsPanel.svelte';
+	import { playerDrawer } from '$lib/features/player/state/playerDrawer.svelte';
 	import AudioQualityBadge from '$lib/features/player/components/AudioQualityBadge.svelte';
 	import { formatDurationSec } from '$lib/utils/formatting';
 	import PlayerTrackMarks from '$lib/features/player/components/PlayerTrackMarks.svelte';
@@ -118,7 +118,6 @@
 	const djLabel = $derived(`Queue DJ: ${djState?.activeLabel ?? 'Off'}`);
 
 	let dragOver = $state(false);
-	let lyricsPanelOpen = $state(false);
 
 	const lyricsQuery = getLyricsQuery(
 		() => playerStore.nowPlaying,
@@ -126,11 +125,16 @@
 		() => navidromeFolderScope(authStore.user?.id)
 	);
 	const supportsLyrics = $derived(lyricsQuery.isSuccess && lyricsQuery.data !== null);
+	const lyricsOpen = $derived(playerDrawer.open && playerDrawer.tab === 'lyrics' && supportsLyrics);
 
-	$effect(() => {
-		void playerStore.nowPlaying;
-		lyricsPanelOpen = false;
-	});
+	function toggleLyrics(): void {
+		if (lyricsOpen) {
+			playerDrawer.open = false;
+			return;
+		}
+		playerDrawer.tab = 'lyrics';
+		playerDrawer.open = true;
+	}
 
 	// The glow and coloured record take the playing cover's colour. Track the
 	// cover URL with each tint so the record turns black while the next album's
@@ -519,9 +523,9 @@
 											size="sm"
 											icon={Music2}
 											label="Toggle lyrics"
-											active={lyricsPanelOpen}
-											aria-expanded={lyricsPanelOpen}
-											onclick={() => (lyricsPanelOpen = !lyricsPanelOpen)}
+											active={lyricsOpen}
+											aria-expanded={lyricsOpen}
+											onclick={toggleLyrics}
 										/>
 									</div>
 								{/if}
@@ -586,19 +590,6 @@
 		</div>
 	</div>
 </Panel>
-
-<LyricsPanel
-	bind:open={lyricsPanelOpen}
-	lyricsText={lyricsQuery.data?.text ?? ''}
-	lines={lyricsQuery.data?.lines ?? []}
-	isSynced={lyricsQuery.data?.is_synced ?? false}
-	isLoading={lyricsQuery.isFetching}
-	hasError={lyricsQuery.isError}
-	currentTime={playerStore.progress}
-	trackName={playerStore.nowPlaying?.trackName ?? ''}
-	artistName={playerStore.nowPlaying?.artistName ?? ''}
-	onclose={() => (lyricsPanelOpen = false)}
-/>
 
 <style>
 	/* ---- the deck on its panel: a container its parts size to ---- */

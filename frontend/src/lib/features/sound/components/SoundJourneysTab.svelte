@@ -24,6 +24,7 @@
 	import { toastStore } from '$lib/stores/toast';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { formatDurationSec, isValidMbid } from '$lib/utils/formatting';
+	import { hasShortcutModifier } from '$lib/utils/keyboard';
 	import {
 		createBuildSoundJourneyMutation,
 		createInspectSoundMapMutation,
@@ -137,6 +138,7 @@
 	}
 
 	function handleSparkKeydown(event: KeyboardEvent, idx: number) {
+		if (event.defaultPrevented || hasShortcutModifier(event)) return;
 		const count = sparkline?.bars.length ?? 0;
 		if (count === 0) return;
 		let nextIdx: number | null = null;
@@ -151,6 +153,7 @@
 		}
 		if (nextIdx === null) return;
 		event.preventDefault();
+		event.stopPropagation();
 		activeSparkIdx = nextIdx;
 		sparkBtnEls[nextIdx]?.focus();
 	}
@@ -616,6 +619,7 @@
 								</svg>
 								<div
 									class="dn-journey-spark__hits"
+									data-keyboard-scope
 									role="group"
 									aria-label="Jump to journey transition"
 								>

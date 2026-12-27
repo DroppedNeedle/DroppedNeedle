@@ -11,6 +11,7 @@
 -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import { FOCUSABLE_SELECTOR, getFocusableElements, trapFocusKeydown } from '$lib/utils/focusTrap';
 	import { fade, fly } from './motion';
 
 	interface Props {
@@ -38,28 +39,34 @@
 	let scrim = $state<HTMLElement | null>(null);
 	let returnTo: HTMLElement | null = null;
 
-	const FOCUSABLE =
-		'button:not([disabled]):not([tabindex="-1"]), a[href], input:not([disabled]), select:not([disabled]), [tabindex="0"]';
-	const PAGE_KEYS = new Set([' ', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
-
 	function close(): void {
 		open = false;
 		onclose();
 	}
 
 	function onWindowKeydown(event: KeyboardEvent): void {
-		// A dialog over the drawer takes its own Escape.
-		if (open && event.key === 'Escape' && !document.querySelector('dialog:modal')) close();
+		// A dialog or open menu/popover over the drawer takes its own Escape.
+		if (
+			open &&
+			event.key === 'Escape' &&
+			!event.defaultPrevented &&
+			!document.querySelector('dialog:modal')
+		) {
+			event.preventDefault();
+			close();
+		}
 	}
 
 	function keepKeys(event: KeyboardEvent): void {
-		if (PAGE_KEYS.has(event.key)) event.stopPropagation();
+		if (event.key === 'Tab' && panel && !document.querySelector('dialog:modal')) {
+			trapFocusKeydown(event, panel, FOCUSABLE_SELECTOR);
+		}
 	}
 
 	$effect(() => {
 		if (!open || !panel) return;
 		returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-		(panel.querySelector<HTMLElement>(FOCUSABLE) ?? panel).focus();
+		(getFocusableElements(panel, FOCUSABLE_SELECTOR)[0] ?? panel).focus();
 		document.body.classList.add('overflow-hidden');
 		const node = panel;
 		return () => {
@@ -67,7 +74,7 @@
 			// Only when the drawer held focus: a bar button that closed it keeps it.
 			const active = document.activeElement;
 			if (!active || active === document.body || active === scrim || node.contains(active)) {
-				if (returnTo?.isConnected) returnTo.focus();
+				if (returnTo && document.contains(returnTo)) returnTo.focus();
 			}
 			returnTo = null;
 		};
@@ -91,6 +98,7 @@
 		class="dn-side-drawer"
 		style:bottom="calc(var(--dn-drawer-floor, {bottom}) + var(--dn-video-above, 0px))"
 		role="dialog"
+		aria-modal="true"
 		aria-label={label}
 		tabindex="-1"
 		onkeydown={keepKeys}
@@ -121,7 +129,7 @@
 		width: min(28rem, 100vw - 1.5rem - var(--dn-video-beside, 0px));
 		flex-direction: column;
 		overflow: hidden;
-		border: 1px solid var(--dn-line);
+		border: 1px solid var(--dn-edge);
 		border-radius: var(--radius-box);
 		background: var(--color-base-200);
 		box-shadow: 0 24px 60px -24px rgb(0 0 0 / 0.6);

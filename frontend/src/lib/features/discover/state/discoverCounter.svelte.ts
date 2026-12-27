@@ -9,6 +9,12 @@ import { authStore } from '$lib/stores/authStore.svelte';
 import { createUserChoice } from '$lib/stores/userChoice.svelte';
 import type { StateLook } from '$lib/ui/StatusChip.svelte';
 import { readonlyMap } from '$lib/utils/collections';
+import {
+	hasOpenModal,
+	hasShortcutModifier,
+	isTypingOrScopedTarget,
+	resolveEventTarget
+} from '$lib/utils/keyboard';
 import { createPickEventMutation } from '../queries/DiscoverV3Mutations.svelte';
 import { createMarkLaterMutation, createRemoveLaterMutation } from '../queries/later.svelte';
 import { getStatedArtistsQuery } from '../queries/statedArtists.svelte';
@@ -395,17 +401,16 @@ export function createDiscoverCounter(enabled: () => boolean) {
 	// ---------- keys ----------
 
 	function onkeydown(event: KeyboardEvent) {
-		if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
-		const target = event.target as HTMLElement | null;
-		if (target?.closest('input, textarea, select, [contenteditable], dialog')) return;
-		if (document.querySelector('dialog[open]')) return;
+		if (event.defaultPrevented || hasShortcutModifier(event)) return;
+		if (hasOpenModal()) return;
+		if (isTypingOrScopedTarget(resolveEventTarget(event))) return;
 		if (!current) return;
 		const desktop = window.matchMedia('(min-width: 640px)').matches;
 		const keys: Record<string, () => void> = {
 			ArrowLeft: () => go(() => deck.previous()),
 			ArrowRight: () => go(() => deck.next())
 		};
-		if (desktop) {
+		if (desktop && !event.repeat) {
 			keys.k = () => void handleKeep();
 			keys.l = () => void handleLater();
 			keys.x = handleNo;
@@ -414,6 +419,7 @@ export function createDiscoverCounter(enabled: () => boolean) {
 		const run = keys[event.key.length === 1 ? event.key.toLowerCase() : event.key];
 		if (!run) return;
 		event.preventDefault();
+		event.stopPropagation();
 		run();
 	}
 

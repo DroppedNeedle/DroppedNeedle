@@ -30,6 +30,12 @@
 	import { isAlreadyInLibrary } from '$lib/api/errors';
 	import type { QueueItem, SourceType } from '$lib/features/player/playback/types';
 	import { formatDurationSec, isValidMbid } from '$lib/utils/formatting';
+	import {
+		hasOpenModal,
+		hasShortcutModifier,
+		isTypingOrScopedTarget,
+		resolveEventTarget
+	} from '$lib/utils/keyboard';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { outsideLink } from '$lib/ui/outsideLink';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
@@ -272,8 +278,14 @@
 
 	function handleWindowKeydown(e: KeyboardEvent) {
 		if (!selectionMode) return;
-		const tag = (e.target as HTMLElement)?.tagName;
-		if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+		if (
+			e.defaultPrevented ||
+			hasShortcutModifier(e) ||
+			hasOpenModal() ||
+			isTypingOrScopedTarget(resolveEventTarget(e))
+		) {
+			return;
+		}
 		if (e.key === 'Delete' || e.key === 'Backspace') {
 			e.preventDefault();
 			void removeSelectedTracks();
