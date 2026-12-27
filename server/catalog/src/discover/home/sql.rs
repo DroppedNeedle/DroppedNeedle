@@ -11,7 +11,9 @@ use droppedneedle_kernel::db::time::Millis;
 use droppedneedle_library::{hidden_from_whole, member_rows};
 
 use crate::artwork::local::art_tracks_column;
-use crate::local::sql::{ALBUM_RELEASE_KEY, ALBUM_RELEASE_YEAR, musicbrainz, owned_album};
+use crate::local::sql::{
+    ALBUM_RELEASE_KEY, ALBUM_RELEASE_YEAR, musicbrainz, owned_album, owned_album_indexed,
+};
 use crate::local::view::sql::MineRule;
 
 droppedneedle_kernel::sql! {
@@ -64,13 +66,18 @@ droppedneedle_kernel::sql! {
     /// The newest albums with an indexed track; an own library's by when
     /// each joined it.
     family RECENT_ALBUMS = recent_albums;
+    /// Owned album ids for the daily crate shuffle.
+    family CRATE_ALBUM_IDS = crate_album_ids;
+    /// Hydrate a bounded set of owned album ids (`?1` JSON array) into
+    /// `HomeAlbumColumns`.
+    family HOME_ALBUMS_BY_IDS = home_albums_by_ids;
     /// Library albums with an indexed track, walking
     /// `idx_local_albums_release_sort_newest` in original release date order.
     family LATEST_RELEASE_ALBUMS = latest_release_albums;
     /// Albums with tracks tagged with one genre, recently changed first.
     family GENRE_ALBUMS = genre_albums;
     pub(super) row HomeAlbumColumns for family
-        [recent_albums, latest_release_albums, genre_albums] {
+        [recent_albums, home_albums_by_ids, latest_release_albums, genre_albums] {
         id: String,
         title: String,
         artist_name: Option<String>,
@@ -214,6 +221,38 @@ pub(in crate::discover) fn recent_albums(rule: MineRule) -> String {
         )
     };
     rule.text(text)
+}
+
+/// `CRATE_ALBUM_IDS`: owned album ids in `view`'s library for the daily crate
+/// shuffle. Reads only ids off the owned-album index before Rust selects up to
+/// 24 winners to hydrate by primary key.
+pub(super) fn crate_album_ids(rule: MineRule) -> String {
+    let text = if rule == MineRule::WalkOwn {
+        format!(
+            "SELECT mine.local_album_id \
+             FROM library_user_albums mine \
+             CROSS JOIN local_albums a ON a.id = mine.local_album_id \
+             WHERE {} AND {}",
+            member_rows!("mine"),
+            owned_album!("a"),
+        )
+    } else {
+        format!(
+            "SELECT a.id FROM local_albums a \
+             WHERE {} {}",
+            owned_album_indexed!("a"),
+            rule.on("a", "id")
+        )
+    };
+    rule.text(text)
+}
+
+/// `HOME_ALBUMS_BY_IDS`: binds a JSON array of album ids.
+pub(super) fn home_albums_by_ids(rule: MineRule) -> String {
+    rule.text(format!(
+        "{HOME_ALBUM_SELECT}{} AND a.id IN (SELECT value FROM json_each(?1))",
+        rule.on("a", "id")
+    ))
 }
 
 /// `LATEST_RELEASE_ALBUMS`: binds the limit.

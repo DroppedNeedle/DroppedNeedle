@@ -69,7 +69,7 @@ impl From<UsersError> for ApiError {
 
 /// 409 code for a Last.fm link route while the admin has Last.fm switched
 /// off. A missing key pair answers `PROVIDER_NOT_CONFIGURED` instead.
-pub const LASTFM_OFF: &str = "LASTFM_OFF";
+pub use droppedneedle_kernel::error::LASTFM_OFF;
 
 impl From<LastFmLinkError> for ApiError {
     fn from(error: LastFmLinkError) -> Self {

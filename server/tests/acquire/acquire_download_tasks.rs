@@ -4331,3 +4331,40 @@ async fn idle_worker_pass_skips_writer_lane_and_library_check() {
         "idle recovery pass must clear LibraryWait once the folder returns"
     );
 }
+
+#[tokio::test]
+async fn list_tasks_hoists_retry_ladder_and_validates_status_enum() {
+    let db = AcquireDb::scratch().unwrap();
+    db.add_user("u-ada", "Ada", "user").await.unwrap();
+    let journal = Arc::new(Journal::new(db.clone(), quiet_ticks()));
+    journal
+        .run("test.seed", |store| {
+            store.insert_task(&task("t-1"), 1_000.0)
+        })
+        .await
+        .unwrap();
+
+    let (status, body) = send(&journal, get("/api/v3/downloads/tasks?status=queued", USER)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body["retry_ladder_minutes"].is_array(),
+        "retry_ladder_minutes hoisted onto DownloadListResponse: {body}"
+    );
+    assert_eq!(body["items"].as_array().unwrap().len(), 1);
+    assert!(
+        body["items"][0].get("retry_ladder_minutes").is_none(),
+        "retry_ladder_minutes must not be duplicated on per-row DownloadTaskResponse: {body}"
+    );
+
+    let (empty_status, empty_body) =
+        send(&journal, get("/api/v3/downloads/tasks?status=", USER)).await;
+    assert_eq!(empty_status, StatusCode::OK, "{empty_body}");
+    assert_eq!(empty_body["items"].as_array().unwrap().len(), 1);
+
+    let (bad_status, bad_body) = send(
+        &journal,
+        get("/api/v3/downloads/tasks?status=not_a_real_status", USER),
+    )
+    .await;
+    assert_eq!(bad_status, StatusCode::BAD_REQUEST, "{bad_body}");
+}

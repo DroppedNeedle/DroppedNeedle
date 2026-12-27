@@ -98,6 +98,10 @@ const CLOCK_DATA: ClockData = {
 					disc_number: 1,
 					track_number: 1,
 					duration_seconds: 240,
+					format: 'flac',
+					bit_rate: 980,
+					sample_rate: 44100,
+					channels: 2,
 					kind: 'history',
 					place: 'yours',
 					playable: true
@@ -139,6 +143,10 @@ const TAG_TRACKS: TagTracksData = {
 			disc_number: 1,
 			track_number: 2,
 			duration_seconds: 215,
+			format: 'flac',
+			bit_rate: 940,
+			sample_rate: 44100,
+			channels: 2,
 			place: 'yours',
 			playable: true,
 			score_pct: 92
@@ -301,6 +309,7 @@ describe('SoundHub', () => {
 							disc_number: 1,
 							track_number: 1,
 							duration_seconds: 200,
+							format: 'flac',
 							place: 'yours' as const,
 							playable: true,
 							smoothness_pct: null
@@ -316,6 +325,7 @@ describe('SoundHub', () => {
 							disc_number: 1,
 							track_number: 2,
 							duration_seconds: 210,
+							format: 'flac',
 							place: 'yours' as const,
 							playable: true,
 							smoothness_pct: 82
@@ -331,6 +341,7 @@ describe('SoundHub', () => {
 							disc_number: 1,
 							track_number: 3,
 							duration_seconds: 220,
+							format: 'flac',
 							place: 'yours' as const,
 							playable: true,
 							smoothness_pct: 58
@@ -356,8 +367,6 @@ describe('SoundHub', () => {
 			'GET /api/v3/discover': {
 				generated_at: 1735000000,
 				refreshing: false,
-				genre_artwork: {},
-				genre_artwork_schema_version: '1',
 				section_states: [],
 				sections: [],
 				service_prompts: [],

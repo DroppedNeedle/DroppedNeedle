@@ -317,6 +317,7 @@ fn built_for() -> Variant {
     Variant {
         source: "source-1:g3".to_owned(),
         listenbrainz: true,
+        reads_enabled: true,
     }
 }
 

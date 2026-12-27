@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import type { WeeklyExploration as SectionType } from '$lib/features/discover/queries/types';
 	import { CalendarDays, ExternalLink } from 'lucide-svelte';
 	import HorizontalCarousel from '$lib/ui/HorizontalCarousel.svelte';
@@ -22,9 +23,10 @@
 		madeFrom: MadeFrom;
 		/** On Home's board: covers per row, and 2 or 3 rows as a grid. */
 		board?: { look: BoardLook; rows: number; perRow: number } | null;
+		stateLine?: Snippet;
 	}
 
-	let { section, updating = false, madeFrom, board = null }: Props = $props();
+	let { section, updating = false, madeFrom, board = null, stateLine }: Props = $props();
 	const trackKey = (track: SectionType['tracks'][number]) => track.artist_name + track.title;
 	const sourceLink = $derived(outsideLink(section.source_url));
 
@@ -86,6 +88,7 @@
 			{/if}
 		{/snippet}
 	</SectionHead>
+	{@render stateLine?.()}
 
 	{#if board}
 		<WidgetShelf

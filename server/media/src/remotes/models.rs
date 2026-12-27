@@ -648,6 +648,16 @@ pub struct PageQuery {
     pub offset: Option<i64>,
 }
 
+/// Cursor-paged recently played query.
+#[derive(Debug, Clone, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct RecentQuery {
+    /// The previous page's `next_cursor`.
+    pub cursor: Option<String>,
+    /// Max items (1-500, default 50).
+    pub limit: Option<u32>,
+}
+
 impl PageQuery {
     /// Clamp to the adapter range.
     pub fn clamped(&self) -> (i64, i64) {

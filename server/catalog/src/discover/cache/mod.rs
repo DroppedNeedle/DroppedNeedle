@@ -51,10 +51,11 @@ droppedneedle_kernel::spelled!(PageKind {
 });
 
 /// Whether a page built for `saved` may be served to a user who now has
-/// `wanted`. Linking or unlinking a service starts the pages over. A page
-/// is served from the old MusicBrainz source while the new one builds.
+/// `wanted`. Linking or unlinking a service, or toggling ListenBrainz reads,
+/// starts the pages over. A page is served from the old MusicBrainz source
+/// while the new one builds.
 fn fits(saved: &Variant, wanted: &Variant) -> bool {
-    saved.listenbrainz == wanted.listenbrainz
+    saved.listenbrainz == wanted.listenbrainz && saved.reads_enabled == wanted.reads_enabled
 }
 
 /// What a page was built for.
@@ -64,6 +65,8 @@ pub struct Variant {
     pub source: String,
     /// Whether the user had ListenBrainz linked.
     pub listenbrainz: bool,
+    /// Whether ListenBrainz reads were enabled on the server.
+    pub reads_enabled: bool,
 }
 
 impl Variant {
@@ -77,6 +80,7 @@ impl Variant {
         Self {
             source: listening.namespace(),
             listenbrainz: music.listenbrainz.is_some(),
+            reads_enabled: listening.listenbrainz_on(),
         }
     }
 }

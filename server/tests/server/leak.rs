@@ -327,7 +327,7 @@ async fn held_recheck_and_import_decision_never_leak_internal_errors() {
         !held_text.contains("/srv/secret/music-root"),
         "GET /api/v3/held leaked reason_detail: {held_text}"
     );
-    let files = held_body["entries"][0]["files"].as_array().unwrap();
+    let files = held_body["items"][0]["files"].as_array().unwrap();
     let missing_file = files
         .iter()
         .find(|f| f["reason"] == "library_folder_missing")

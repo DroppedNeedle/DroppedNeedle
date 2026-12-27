@@ -269,17 +269,6 @@ pub struct BatchCancelResponse {
     pub message: String,
 }
 
-/// One grouped status detail behind the request card's expander. Intake
-/// has no producer for these yet, so views answer None until one exists.
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct RequestStatusMessage {
-    /// Group heading, when grouped.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    /// Detail lines.
-    pub messages: Vec<String>,
-}
-
 /// One request row in list views.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct RequestItem {
@@ -309,20 +298,12 @@ pub struct RequestItem {
     /// Download progress percent (0-100) from the linked task, when linked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress: Option<f64>,
-    /// Epoch seconds when the transfer should finish. None: no live ETA
-    /// source exists.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub eta: Option<u64>,
     /// Total transfer bytes from the linked task, once known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<f64>,
     /// Bytes still to transfer from the linked task, once known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size_remaining: Option<f64>,
-    /// Task status detail groups behind the card's expander. None until a
-    /// producer exists.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub status_messages: Option<Vec<RequestStatusMessage>>,
     /// Why a live request has not started, when it waits.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waiting_reason: Option<WaitingReason>,

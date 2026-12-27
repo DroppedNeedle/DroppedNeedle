@@ -85,8 +85,6 @@ const deckDetail = {
 const EMPTY_HOME = {
 	sections: [],
 	service_prompts: [],
-	genre_artwork: {},
-	genre_artwork_schema_version: '',
 	refreshing: false
 };
 const LOADING = () => new Promise<never>(() => {});

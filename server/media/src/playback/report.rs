@@ -9,11 +9,12 @@ use std::{
 
 use super::{
     PlaybackDeps,
+    events::PlaySource,
     forwarding::Service,
     listening::ScrobblePrefs,
     models::{ScrobbleNowPlayingRequest, ScrobbleResponse, ScrobbleSubmitRequest, ServiceResult},
     ports::{PlayRecord, ReportTrack, ScrobbleTargets, TrackInfo},
-    rules::{ServiceError, normalize_client},
+    rules::ServiceError,
 };
 
 /// Scrobble name-dedup window in seconds: one hour.
@@ -147,7 +148,10 @@ pub fn submit_scrobble(
     let Some(track_id) = request.track_id.as_deref().filter(|id| !id.is_empty()) else {
         return submit_named(deps, user_id, request, None);
     };
-    if normalize_client(request.source.as_deref()).is_some_and(|source| source != "local") {
+    if request
+        .source
+        .is_some_and(|source| source != PlaySource::Local)
+    {
         return Err(ServiceError::InvalidInput(
             "track_id is only for a play from the library".to_owned(),
         ));
@@ -207,7 +211,7 @@ fn submit_named(
         duration_ms,
         mbid: request.mbid.clone(),
         release_group_mbid: request.release_group_mbid.clone(),
-        source: normalize_client(request.source.as_deref()),
+        source: request.source.map(|source| source.as_str().to_owned()),
         played_at: Some(played_at),
     };
     // Each try of a play names the same start, while the difference between
@@ -257,7 +261,7 @@ pub fn forward_sink_now_playing(
             "duration_ms must be >= 0".to_owned(),
         ));
     }
-    let source = normalize_client(request.source.as_deref());
+    let source = request.source.map(|source| source.as_str().to_owned());
     let prefs = deps.store.scrobble_prefs(user_id);
     if source.as_deref() == Some("navidrome") && prefs.navidrome_handles_external_scrobbles {
         return Ok(ScrobbleResponse {

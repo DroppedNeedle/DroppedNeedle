@@ -137,7 +137,7 @@ function remoteRoutes(): FakeRoutes {
 		'GET /api/v3/remotes/{source}/albums': ({ params }) => page([album(src(params))]),
 		'GET /api/v3/remotes/{source}/artists': ({ params }) => page([artist(src(params))]),
 		'GET /api/v3/remotes/{source}/tracks': ({ params }) => page([track(src(params))]),
-		'GET /api/v3/remotes/{source}/recent': [],
+		'GET /api/v3/remotes/{source}/recent': { items: [], next_cursor: null, total: 0 },
 		'GET /api/v3/remotes/{source}/genres': ['Indie'],
 		'GET /api/v3/remotes/{source}/moods': [],
 		'GET /api/v3/remotes/{source}/filters': { years: [], tags: [], studios: [] },

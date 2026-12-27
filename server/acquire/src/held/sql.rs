@@ -66,6 +66,22 @@ droppedneedle_kernel::sql! {
              AND (?3 IS NULL OR EXISTS (SELECT 1 FROM acquire_held_files f \
                  WHERE f.entry_id = e.id AND f.state = 'held' AND f.source_task_id = ?3)) \
              ORDER BY e.created_at DESC, e.id DESC";
+    /// One page of open entries matching the [`LIST_ENTRIES`] filters after
+    /// keyset cursor `(?5, ?6)` (each NULL on the first page), capped at `?7`.
+    pub(super) LIST_ENTRIES_PAGE = ENTRY_ROW + " WHERE e.state IN " + OPEN + " \
+             AND (?1 IS NULL OR e.user_id = ?1 OR (e.user_id IS NULL AND ?4)) \
+             AND (?2 IS NULL OR e.release_group_mbid = lower(?2)) \
+             AND (?3 IS NULL OR EXISTS (SELECT 1 FROM acquire_held_files f \
+                 WHERE f.entry_id = e.id AND f.state = 'held' AND f.source_task_id = ?3)) \
+             AND (?5 IS NULL OR e.created_at < ?5 OR (e.created_at = ?5 AND e.id < ?6)) \
+             ORDER BY e.created_at DESC, e.id DESC LIMIT ?7";
+    /// Total open entries matching the [`LIST_ENTRIES`] filters.
+    pub(super) COUNT_LIST_ENTRIES = "SELECT COUNT(*) FROM acquire_held_entries e \
+             WHERE e.state IN " + OPEN + " \
+             AND (?1 IS NULL OR e.user_id = ?1 OR (e.user_id IS NULL AND ?4)) \
+             AND (?2 IS NULL OR e.release_group_mbid = lower(?2)) \
+             AND (?3 IS NULL OR EXISTS (SELECT 1 FROM acquire_held_files f \
+                 WHERE f.entry_id = e.id AND f.state = 'held' AND f.source_task_id = ?3))";
     /// One entry, whatever its state.
     pub(super) ENTRY_BY_ID = ENTRY_ROW + " WHERE e.id = ?1";
     /// The held files of entry `?1`, in album order.

@@ -203,8 +203,6 @@ pub struct ServicePrompt {
     pub description: String,
     /// Icon name.
     pub icon: String,
-    /// Accent color token.
-    pub color: String,
     /// Feature bullets.
     pub features: Vec<String>,
 }
@@ -352,10 +350,6 @@ pub struct HomeResponse {
     /// Integration availability behind the shelves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub integration_status: Option<IntegrationStatus>,
-    /// Mosaic art keyed by genre name.
-    pub genre_artwork: HashMap<String, GenreArtwork>,
-    /// Genre artwork schema version.
-    pub genre_artwork_schema_version: String,
     /// Discover teaser: the newest set's next pick. Not sent while the
     /// person has no set, nor while a new set is due and every pick of the
     /// last one is answered.
@@ -851,10 +845,6 @@ pub struct DiscoverResponse {
     pub integration_status: Option<IntegrationStatus>,
     /// Connect-a-service cards.
     pub service_prompts: Vec<ServicePrompt>,
-    /// Mosaic art keyed by genre name.
-    pub genre_artwork: HashMap<String, GenreArtwork>,
-    /// Genre artwork schema version.
-    pub genre_artwork_schema_version: String,
     /// Build timestamp (unix seconds), when built.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generated_at: Option<i64>,

@@ -39,6 +39,7 @@ import {
 	createQueueDj,
 	findBridgeBoundary,
 	isInTransitionFence,
+	pickToQueueItem,
 	type QueueDjPlayer
 } from './queueDj.svelte';
 
@@ -81,6 +82,10 @@ function soundTrack(
 		track_number: trackNumber,
 		disc_number: 1,
 		duration_seconds: 210,
+		format: 'flac',
+		bit_rate: 950,
+		sample_rate: 44100,
+		channels: 2,
 		place,
 		playable: true
 	};
@@ -1165,5 +1170,25 @@ describe('Queue DJ personalities and invariants', () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	it('forwards audio specs from SoundTrackItem onto QueueItem', () => {
+		const track: SoundTrackItem = {
+			...soundTrack('hi-res', 'alb-h', 1),
+			format: 'alac',
+			bit_rate: 1620,
+			sample_rate: 96000,
+			channels: 2
+		};
+		const item = pickToQueueItem(
+			{ kind: 'local', trace: 'Matches mood', track, discover: null },
+			'bridge',
+			'batch-1'
+		);
+		expect(item).not.toBeNull();
+		expect(item?.format).toBe('alac');
+		expect(item?.bitRate).toBe(1620);
+		expect(item?.sampleRate).toBe(96000);
+		expect(item?.audioChannels).toBe(2);
 	});
 });

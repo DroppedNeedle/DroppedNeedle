@@ -46,7 +46,6 @@ function makeTask(over: Partial<DownloadTask> = {}): DownloadTask {
 		completed_at: null,
 		next_retry_at: null,
 		retry_max: 0,
-		retry_ladder_minutes: [],
 		acquisition_cleanup_state: 'not_tracked',
 		quality_format: null,
 		quality_bit_depth: null,

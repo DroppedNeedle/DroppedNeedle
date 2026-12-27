@@ -394,6 +394,33 @@ impl HeldService {
         .await
     }
 
+    /// One page of open entries with their held files, newest first, plus the
+    /// total matching open entry count.
+    pub async fn list_page(
+        &self,
+        viewer: &Viewer,
+        release_group_mbid: Option<String>,
+        task_id: Option<String>,
+        all: bool,
+        after: Option<(i64, i64)>,
+        limit: usize,
+    ) -> Result<(Vec<Entry>, u64), HeldError> {
+        let owner = (!(all && viewer.admin)).then(|| viewer.user_id.clone());
+        let admin = viewer.admin;
+        self.read("held.list_page", move |rows| {
+            // One WAL snapshot so the page rows and total count agree.
+            rows.list_page(
+                owner.as_deref(),
+                admin,
+                release_group_mbid.as_deref(),
+                task_id.as_deref(),
+                after,
+                limit,
+            )
+        })
+        .await
+    }
+
     /// For each entry holding a better copy that waits on an album's match,
     /// the library album to check: the first copy of a held track whose
     /// album still refuses the replacement. An entry whose album has been

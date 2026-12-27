@@ -57,8 +57,6 @@ pub struct TaskView {
     pub next_retry_at: Option<f64>,
     /// Automatic retries allowed in all (0 when auto-retry is off).
     pub retry_max: i64,
-    /// The whole retry backoff schedule in minutes.
-    pub retry_ladder_minutes: Vec<i64>,
     /// Sources a task may try in all.
     pub attempt_total: i64,
     /// Why the task sits where it does, when it needs saying.
@@ -117,6 +115,15 @@ impl DownloadQueue {
         } else {
             (Vec::new(), paused)
         }
+    }
+
+    /// The whole retry backoff schedule in minutes, or empty while download
+    /// settings cannot be read.
+    pub fn retry_ladder_minutes(&self) -> Vec<i64> {
+        self.worker
+            .current_config()
+            .map(|config| config.retry.ladder_minutes())
+            .unwrap_or_default()
     }
 
     /// The viewer's tasks, active first then newest first, with their reasons,
@@ -433,10 +440,6 @@ impl DownloadQueue {
         let retry_max = config
             .as_ref()
             .map_or(0, |config| i64::from(config.retry.auto_retry_max()));
-        let ladder = config
-            .as_ref()
-            .map(|config| config.retry.ladder_minutes())
-            .unwrap_or_default();
         let attempt_total = config
             .as_ref()
             .map(|config| config.max_failover_attempts)
@@ -488,7 +491,6 @@ impl DownloadQueue {
                     facts,
                     next_retry_at,
                     retry_max,
-                    retry_ladder_minutes: ladder.clone(),
                     attempt_total,
                     reason,
                     reason_text,

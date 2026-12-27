@@ -8,7 +8,7 @@
 use droppedneedle_kernel::db::time::Millis;
 
 use crate::discover::listening::band_links::{BandLinkKind, LinkDirection};
-use crate::local::sql::{ALBUM_RELEASE_YEAR, musicbrainz, owned_album};
+use crate::local::sql::{ALBUM_RELEASE_YEAR, musicbrainz, owned_album, track_codec};
 use crate::local::view::sql::MineRule;
 
 droppedneedle_kernel::sql! {
@@ -39,6 +39,10 @@ droppedneedle_kernel::sql! {
         duration_seconds: Option<f64>,
         track_number: i64,
         disc_number: i64,
+        format: String,
+        bit_rate: Option<i64>,
+        sample_rate: Option<i64>,
+        channels: Option<i64>,
         release_group_mbid: Option<String>,
         cover_available: bool,
     }
@@ -133,6 +137,10 @@ pub(super) fn sound_tracks_by_ids(rule: MineRule) -> String {
          t.duration_seconds AS duration_seconds, \
          t.track_number AS track_number, \
          t.disc_number AS disc_number, \
+         COALESCE(LOWER({}), '') AS format, \
+         t.bit_rate AS bit_rate, \
+         t.sample_rate AS sample_rate, \
+         t.channels AS channels, \
          ae.release_group_mbid AS release_group_mbid, \
          COALESCE(w.source IN ('folder','embedded'), 0) AS cover_available \
          FROM local_tracks t \
@@ -143,6 +151,7 @@ pub(super) fn sound_tracks_by_ids(rule: MineRule) -> String {
          LEFT JOIN local_album_artwork w ON w.local_album_id = a.id \
          WHERE t.id IN (SELECT value FROM json_each(?1)) \
            AND t.availability = 'indexed' AND {}{}",
+        track_codec!("t"),
         musicbrainz!("ae"),
         owned_album!("a"),
         rule.on("a", "id")

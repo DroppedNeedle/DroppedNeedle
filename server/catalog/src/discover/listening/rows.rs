@@ -299,6 +299,68 @@ impl ListenedAlbum {
     }
 }
 
+/// `rows` with one row per album: deduplicates both by release-group MBID and
+/// by normalized `(artist, title)` so ListenBrainz rows without a release-group
+/// id never repeat on chart pages. When two rows match, keeps the one with an
+/// MBID over one without, breaking ties by the higher listen count, in the
+/// first row's position.
+pub fn one_per_album<T>(
+    rows: Vec<T>,
+    group: impl Fn(&T) -> Option<&str>,
+    name_key: impl Fn(&T) -> Option<(String, String)>,
+    listens: impl Fn(&T) -> i64,
+) -> Vec<T> {
+    let mut kept: Vec<T> = Vec::with_capacity(rows.len());
+    let mut by_group: HashMap<String, usize> = HashMap::new();
+    let mut by_name: HashMap<(String, String), usize> = HashMap::new();
+    for row in rows {
+        let gkey = group(&row)
+            .map(|id| id.trim().to_ascii_lowercase())
+            .filter(|id| !id.is_empty());
+        let nkey = name_key(&row).filter(|(_, title)| !title.is_empty());
+        let existing = gkey
+            .as_ref()
+            .and_then(|key| by_group.get(key).copied())
+            .or_else(|| {
+                nkey.as_ref()
+                    .and_then(|key| by_name.get(key).copied())
+                    .filter(|&index| {
+                        gkey.is_none()
+                            || kept.get(index).is_some_and(|first| {
+                                group(first).is_none_or(|id| id.trim().is_empty())
+                            })
+                    })
+            });
+        if let Some(index) = existing {
+            if let Some(first) = kept.get_mut(index) {
+                let first_has_group = group(first).is_some_and(|id| !id.trim().is_empty());
+                let row_has_group = gkey.is_some();
+                let replace = (row_has_group && !first_has_group)
+                    || (row_has_group == first_has_group && listens(&row) > listens(first));
+                if replace {
+                    *first = row;
+                }
+            }
+            if let Some(key) = gkey {
+                by_group.entry(key).or_insert(index);
+            }
+            if let Some(key) = nkey {
+                by_name.entry(key).or_insert(index);
+            }
+        } else {
+            let index = kept.len();
+            if let Some(key) = gkey {
+                by_group.insert(key, index);
+            }
+            if let Some(key) = nkey {
+                by_name.entry(key).or_insert(index);
+            }
+            kept.push(row);
+        }
+    }
+    kept
+}
+
 /// `rows` with one row per release group: of the rows that share one, the
 /// one with the most listens, in the first one's place. ListenBrainz's
 /// sitewide chart can list a release group twice. Rows without a group

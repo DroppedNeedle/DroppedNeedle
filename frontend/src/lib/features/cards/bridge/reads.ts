@@ -37,6 +37,7 @@ type ArtistListSort = Schemas['ArtistListSort'];
 type TrackListSort = Schemas['TrackListSort'];
 type ListOrder = Schemas['ListOrder'];
 type RatingMode = Schemas['RatingMode'];
+type TaskStatus = Schemas['TaskStatus'];
 
 export const MAX_CARD_READ_LIMIT = 24;
 
@@ -59,6 +60,15 @@ const ARTIST_SORTS = new Set<ArtistListSort>([
 	'date_added'
 ]);
 const TRACK_SORTS = new Set<TrackListSort>(['title', 'date_added', 'artist', 'album', 'random']);
+const TASK_STATUSES = new Set<TaskStatus>([
+	'queued',
+	'downloading',
+	'processing',
+	'completed',
+	'partial',
+	'failed',
+	'cancelled'
+]);
 
 function clampLimit(raw: unknown, fallback = 12, max = MAX_CARD_READ_LIMIT): number {
 	if (typeof raw !== 'number' || !Number.isFinite(raw)) return Math.min(fallback, max);
@@ -568,7 +578,11 @@ export async function executeCardRead(
 			throw new CardBridgeError('unavailable', 'Admin access is required to read downloads.');
 		}
 		const pageSize = clampLimit(params.limit, 20, MAX_CARD_READ_LIMIT);
-		const status = optionalString(params.status, 32);
+		const rawStatus = optionalString(params.status, 32);
+		const status: TaskStatus | undefined =
+			rawStatus && TASK_STATUSES.has(rawStatus as TaskStatus)
+				? (rawStatus as TaskStatus)
+				: undefined;
 		const taskQuery = { page: 1, page_size: pageSize, status };
 		const useRecentKey = pageSize === 20 && status === undefined;
 		const [summary, tasks] = await Promise.all([

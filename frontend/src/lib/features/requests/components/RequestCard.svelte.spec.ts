@@ -151,7 +151,6 @@ describe("an admin reviewing another user's download from Requests", () => {
 			completed_at: null,
 			next_retry_at: null,
 			retry_max: 0,
-			retry_ladder_minutes: [],
 			acquisition_cleanup_state: 'not_tracked',
 			quality_format: null,
 			quality_bit_depth: null,
@@ -231,7 +230,8 @@ describe("an admin reviewing another user's download from Requests", () => {
 				page: 1,
 				page_size: 100,
 				total: 1,
-				has_more: false
+				has_more: false,
+				retry_ladder_minutes: []
 			},
 			'GET /api/v3/downloads/search/{job_id}': job,
 			'GET /api/v3/plugins/sources': { sources: [] },
@@ -262,7 +262,8 @@ describe("an admin reviewing another user's download from Requests", () => {
 				page: 1,
 				page_size: 100,
 				total: 1,
-				has_more: false
+				has_more: false,
+				retry_ladder_minutes: []
 			},
 			'GET /api/v3/downloads/search/{job_id}': job,
 			'GET /api/v3/plugins/sources': { sources: [] }
@@ -281,6 +282,16 @@ describe("an admin reviewing another user's download from Requests", () => {
 			.toHaveAttribute('aria-expanded', 'false');
 		await expect.element(panel).not.toBeInTheDocument();
 		expect(api.calls('GET /api/v3/downloads/tasks')).toHaveLength(1);
+
+		// Re-open on the original task, then switch directly to a new awaiting_review task id:
+		// the review panel must close for the new task as well.
+		await page.getByRole('button', { name: 'Review', exact: true }).click();
+		await expect.element(panel).toBeVisible();
+		await view.rerender({ item: { ...parked, task_id: 'task-2' } });
+		await expect
+			.element(page.getByRole('button', { name: 'Review', exact: true }))
+			.toHaveAttribute('aria-expanded', 'false');
+		await expect.element(panel).not.toBeInTheDocument();
 	});
 
 	it('points a held download to Downloads instead of an empty review', async () => {
@@ -290,7 +301,8 @@ describe("an admin reviewing another user's download from Requests", () => {
 				page: 1,
 				page_size: 100,
 				total: 1,
-				has_more: false
+				has_more: false,
+				retry_ladder_minutes: []
 			}
 		});
 		// the admin's own request, which names no requester

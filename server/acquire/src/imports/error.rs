@@ -9,11 +9,10 @@
 
 use axum::http::StatusCode;
 use droppedneedle_kernel::error::ApiError;
+pub use droppedneedle_kernel::error::SPOTIFY_RECONNECT_NEEDED;
 
 /// No connection or settings stored for this import (Lidarr/Spotify).
 pub const IMPORT_NOT_CONFIGURED: &str = "IMPORT_NOT_CONFIGURED";
-/// The Spotify link was made before Liked Songs could be read.
-pub const SPOTIFY_RECONNECT_NEEDED: &str = "SPOTIFY_RECONNECT_NEEDED";
 /// Lidarr refused the stored key or the request, or is not at its address.
 pub const LIDARR_MISCONFIGURED: &str = "LIDARR_MISCONFIGURED";
 

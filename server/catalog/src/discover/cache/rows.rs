@@ -27,6 +27,22 @@ pub(super) async fn generation(db: &Db) -> Result<i64, String> {
     .map_err(|error: DbError| format!("page generation read: {error}"))
 }
 
+/// Delimiter encoding `reads_enabled` inside the existing `source` column so
+/// toggling ListenBrainz reads invalidates cached pages with zero migration.
+const READS_TAG: &str = "|lb_reads=";
+
+fn encode_source(source: &str, reads_enabled: bool) -> String {
+    format!("{source}{READS_TAG}{}", u8::from(reads_enabled))
+}
+
+fn decode_source(raw: String) -> (String, bool) {
+    if let Some((source, flag)) = raw.rsplit_once(READS_TAG) {
+        (source.to_owned(), flag == "1")
+    } else {
+        (raw, true)
+    }
+}
+
 /// The clear generation and the user's row, read together.
 pub(super) async fn load(
     db: &Db,
@@ -46,14 +62,18 @@ pub(super) async fn load(
         .await
         .map_err(|error: DbError| format!("cached page read: {error}"))?;
     let row = match (read.source, read.listenbrainz, read.payload, read.built_at) {
-        (Some(source), Some(listenbrainz), Some(payload), Some(built_at)) => Some(Row {
-            variant: Variant {
-                source,
-                listenbrainz,
-            },
-            payload,
-            built_at: built_at.0,
-        }),
+        (Some(raw_source), Some(listenbrainz), Some(payload), Some(built_at)) => {
+            let (source, reads_enabled) = decode_source(raw_source);
+            Some(Row {
+                variant: Variant {
+                    source,
+                    listenbrainz,
+                    reads_enabled,
+                },
+                payload,
+                built_at: built_at.0,
+            })
+        }
         _ => None,
     };
     Ok((read.generation, row))
@@ -76,12 +96,13 @@ pub(super) async fn save(
         if !forgets.holds(&user_id, generation) {
             return Ok(false);
         }
+        let stored_source = encode_source(&row.variant.source, row.variant.reads_enabled);
         let written = tx.execute(
             sql::SAVE_CACHED_PAGE.text(),
             rusqlite::params![
                 user_id,
                 kind.as_str(),
-                row.variant.source,
+                stored_source,
                 row.variant.listenbrainz,
                 row.payload,
                 row.built_at,

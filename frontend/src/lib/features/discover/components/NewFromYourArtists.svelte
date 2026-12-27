@@ -8,6 +8,7 @@
 	whole list.
 -->
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import { Check } from 'lucide-svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import Button from '$lib/ui/Button.svelte';
@@ -27,9 +28,10 @@
 		href?: string | null;
 		/** Two columns of rows, for a wide space. */
 		columns?: 1 | 2;
+		stateLine?: Snippet;
 	}
 
-	let { releases, updatedAt = null, href = null, columns = 1 }: Props = $props();
+	let { releases, updatedAt = null, href = null, columns = 1, stateLine }: Props = $props();
 
 	const request = createRequestAlbumMutation();
 	let keeping = $state<string | null>(null);
@@ -105,6 +107,7 @@
 		{/snippet}
 	</SectionHead>
 {/if}
+{@render stateLine?.()}
 
 <Card variant="bordered" padding="none">
 	<ul aria-label="New from your artists" class:dn-arrivals--two={columns === 2}>

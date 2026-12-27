@@ -677,17 +677,50 @@ pub async fn ranked(db: &Db, user_id: &str, now_ms: i64) -> Result<Vec<Candidate
     let feedback = Feedback::load(db, user_id, now_ms).await?;
     let later = later::albums(db, user_id).await?;
     let seeds = seed_ids(db, user_id).await?;
+    let (known_artists, library_artists) = known_artists_now(db, user_id).await?;
     Ok(pool
         .into_iter()
         .filter(|candidate| {
             let group = candidate.release_group_mbid.as_str();
+            let artist_now_known = matches!(
+                candidate.kind,
+                CandidateKind::NewArtist | CandidateKind::SourcePick | CandidateKind::Thread
+            ) && (known_artists.contains(&candidate.artist_mbid)
+                || library_artists.contains(&candidate.artist_mbid));
             !owned.contains(group)
                 && !fetching.contains(group)
                 && !later.contains(group)
+                && !artist_now_known
                 && !feedback.hides_album(Some(group), Some(&candidate.artist_mbid))
                 && reason::reason(candidate, &seeds).is_some()
         })
         .collect())
+}
+
+/// Current known artists (from the latest taste build) and current library
+/// artists for `user_id`, read in one snapshot so serve-time filtering drops
+/// new-artist candidates whose artist joined the library or taste since the
+/// pool was built.
+async fn known_artists_now(
+    db: &Db,
+    user_id: &str,
+) -> Result<(HashSet<String>, HashSet<String>), DbError> {
+    let user = user_id.to_owned();
+    db.read("discover.pool.knows", move |conn| {
+        // One snapshot so taste known artists and library artists agree.
+        let known_artists: HashSet<String> = column(conn, sql::POOL_KNOWN_ARTISTS.text(), &user)?
+            .into_iter()
+            .collect();
+        let library_artists: HashSet<String> =
+            account_rows(conn, &user, sources_sql::pool_library_artists, &[], |row| {
+                row.get::<_, String>(0)
+            })?
+            .into_iter()
+            .filter(|mbid| !placeholder(mbid))
+            .collect();
+        Ok((known_artists, library_artists))
+    })
+    .await
 }
 
 /// Forget `user_id`'s pool: its three tables' rows, in one write. Their

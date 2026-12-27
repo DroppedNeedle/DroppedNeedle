@@ -3050,3 +3050,73 @@ async fn playlist_summary_sync_attention_is_owner_only() {
         }
     }
 }
+
+#[tokio::test]
+async fn playlist_mosaic_covers_dedupe_repeated_albums_by_earliest_position() {
+    let rig = Rig::open().await;
+    let app = rig.app();
+    let (status, created) = call(
+        &app,
+        Method::POST,
+        "/api/v3/playlists",
+        Some(ADA),
+        Some(json!({"name": "Mosaic Mix"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let pl_id = created["id"].as_str().unwrap().to_owned();
+
+    // 3 tracks share cover A, followed by distinct covers B, C, D, and E.
+    let tracks = vec![
+        json!({"track_name": "A1", "artist_name": "Art A", "album_name": "Alb A", "cover_url": "/api/v3/covers/album/alb-a?size=250"}),
+        json!({"track_name": "A2", "artist_name": "Art A", "album_name": "Alb A", "cover_url": "/api/v3/covers/album/alb-a?size=250"}),
+        json!({"track_name": "A3", "artist_name": "Art A", "album_name": "Alb A", "cover_url": "/api/v3/covers/album/alb-a?size=250"}),
+        json!({"track_name": "B1", "artist_name": "Art B", "album_name": "Alb B", "cover_url": "/api/v3/covers/album/alb-b?size=250"}),
+        json!({"track_name": "C1", "artist_name": "Art C", "album_name": "Alb C", "cover_url": "/api/v3/covers/album/alb-c?size=250"}),
+        json!({"track_name": "D1", "artist_name": "Art D", "album_name": "Alb D", "cover_url": "/api/v3/covers/album/alb-d?size=250"}),
+        json!({"track_name": "E1", "artist_name": "Art E", "album_name": "Alb E", "cover_url": "/api/v3/covers/album/alb-e?size=250"}),
+    ];
+    let (status, added) = call(
+        &app,
+        Method::POST,
+        &format!("/api/v3/playlists/{pl_id}/tracks"),
+        Some(ADA),
+        Some(json!({"tracks": tracks})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{added}");
+
+    let expected = json!([
+        "/api/v3/covers/album/alb-a?size=250",
+        "/api/v3/covers/album/alb-b?size=250",
+        "/api/v3/covers/album/alb-c?size=250",
+        "/api/v3/covers/album/alb-d?size=250",
+    ]);
+
+    let (status, list) = call(&app, Method::GET, "/api/v3/playlists", Some(ADA), None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let row = list["playlists"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == pl_id)
+        .expect("playlist listed");
+    assert_eq!(
+        row["cover_urls"], expected,
+        "LIST_COVERS dedupes to 4 distinct tiles"
+    );
+
+    let (status, detail) = call(
+        &app,
+        Method::GET,
+        &format!("/api/v3/playlists/{pl_id}"),
+        Some(ADA),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(
+        detail["cover_urls"], expected,
+        "PLAYLIST_COVERS dedupes to 4 distinct tiles"
+    );
+}

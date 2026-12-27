@@ -24,7 +24,7 @@ use droppedneedle_kernel::db::Db;
 use super::engine::history;
 use super::ownership;
 use crate::discover::listening::{
-    ArtistRow, Ask, ListenSource, ListenedAlbum, ListeningData, StatsRange, one_per_group,
+    ArtistRow, Ask, ListenSource, ListenedAlbum, ListeningData, StatsRange, one_per_album,
 };
 use crate::discover::{
     models::{AlbumRef, ArtistRef, ChartPage},
@@ -89,28 +89,44 @@ impl LiveCharts {
         range: StatsRange,
         limit: i64,
         offset: i64,
-        mut albums: Vec<AlbumRef>,
+        albums: Vec<AlbumRef>,
+        slice_from_prefix: bool,
     ) -> Result<ChartPage<AlbumRef>, ProviderFailure> {
-        let mbids: Vec<&str> = albums
+        let mut albums = one_per_album(
+            albums,
+            |album| album.musicbrainz_id.as_deref(),
+            |album| {
+                let title = album.title.trim().to_ascii_lowercase();
+                let artist = album
+                    .artist_name
+                    .as_deref()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                (!title.is_empty()).then_some((artist, title))
+            },
+            |album| album.listen_count.unwrap_or(0),
+        );
+        let skip = if slice_from_prefix {
+            usize::try_from(offset.max(0)).unwrap_or(usize::MAX)
+        } else {
+            0
+        };
+        let take = usize::try_from(limit.max(0)).unwrap_or(0);
+        let has_more = albums.len() > skip.saturating_add(take);
+        let mut page_items: Vec<AlbumRef> = albums.drain(..).skip(skip).take(take).collect();
+        let mbids: Vec<&str> = page_items
             .iter()
             .filter_map(|a| a.musicbrainz_id.as_deref())
             .collect();
         let marks = best_effort(ownership::marks(&self.db, view, &mbids, &[], &[]).await);
-        for album in &mut albums {
+        for album in &mut page_items {
             marks.mark_album(album);
         }
-        let has_more = albums.len() as i64 > limit;
-        albums.truncate(usize::try_from(limit).unwrap_or(0));
-        // After the page is cut, so a repeated group never ends the list.
-        let albums = one_per_group(
-            albums,
-            |album| album.musicbrainz_id.as_deref(),
-            |album| album.listen_count.unwrap_or(0),
-        );
         Ok(ChartPage {
             range_key: range,
             label: range.label().to_owned(),
-            items: albums,
+            items: page_items,
             offset,
             limit,
             has_more,
@@ -128,6 +144,7 @@ fn listenbrainz_artists(rows: Vec<ArtistRow>) -> Vec<ArtistRef> {
                 local_id: None,
                 image_url: None,
                 listen_count: row.listen_count,
+                album_count: None,
                 in_library: false,
                 place: LibraryPlace::NotHeld,
             })
@@ -172,6 +189,22 @@ fn window(limit: i64, offset: i64) -> (u32, u32) {
     )
 }
 
+/// How many leading rows from offset 0 to read through [`ListeningData`]'s
+/// 100-row cached pages. Rounding up past `offset + limit + 1` to the next
+/// 100-row boundary costs zero extra upstream calls while giving
+/// [`one_per_album`] headroom so collapsed duplicates never truncate a page
+/// or produce a false `has_more = false`.
+fn prefix_window(limit: i64, offset: i64) -> u32 {
+    const CACHE_PAGE: i64 = 100;
+    let needed = offset
+        .max(0)
+        .saturating_add(limit.max(0))
+        .saturating_add(1)
+        .saturating_add(10);
+    let rounded = ((needed + CACHE_PAGE - 1) / CACHE_PAGE).saturating_mul(CACHE_PAGE);
+    u32::try_from(rounded).unwrap_or(u32::MAX)
+}
+
 impl LiveCharts {
     /// One trending-artists page for the user.
     pub fn trending_artists<'a>(
@@ -194,7 +227,10 @@ impl LiveCharts {
         })
     }
 
-    /// One popular-albums page.
+    /// One popular-albums page. Fetches from offset 0 through the requested
+    /// window so duplicate release groups and missing-MBID duplicates are
+    /// collapsed consistently across page boundaries (hitting the same cached
+    /// 100-row ListenBrainz pages in `ListeningData`).
     pub fn popular_albums<'a>(
         &'a self,
         view: &'a LibraryView,
@@ -205,13 +241,14 @@ impl LiveCharts {
     ) -> BoxFuture<'a, Result<ChartPage<AlbumRef>, ProviderFailure>> {
         Box::pin(async move {
             let ListenSource::Listenbrainz = source;
-            let (count, skip) = window(limit, offset);
+            let want = prefix_window(limit, offset);
             let albums = listenbrainz_albums(
                 self.listening
-                    .sitewide_albums(range, count, skip, &Ask::person())
+                    .sitewide_albums(range, want, 0, &Ask::person())
                     .await?,
             );
-            self.album_page(view, range, limit, offset, albums).await
+            self.album_page(view, range, limit, offset, albums, true)
+                .await
         })
     }
 
@@ -228,21 +265,25 @@ impl LiveCharts {
             let ListenSource::Listenbrainz = source;
             let user_id = view.user_id();
             let ask = Ask::person();
-            let albums = match self.listening.listenbrainz_account(user_id).await {
+            let (albums, from_prefix) = match self.listening.listenbrainz_account(user_id).await {
                 Some(listenbrainz) => {
                     let (count, skip) = window(limit, offset);
                     if let Some(played) = self.played_top(user_id, range, count, skip).await {
-                        return self.album_page(view, range, limit, offset, played).await;
+                        return self
+                            .album_page(view, range, limit, offset, played, false)
+                            .await;
                     }
+                    let want = prefix_window(limit, offset);
                     let rows = self
                         .listening
-                        .user_albums(&listenbrainz, range, count, skip, &ask)
+                        .user_albums(&listenbrainz, range, want, 0, &ask)
                         .await?;
-                    listenbrainz_albums(rows)
+                    (listenbrainz_albums(rows), true)
                 }
-                None => Vec::new(),
+                None => (Vec::new(), false),
             };
-            self.album_page(view, range, limit, offset, albums).await
+            self.album_page(view, range, limit, offset, albums, from_prefix)
+                .await
         })
     }
 

@@ -65,6 +65,7 @@
 		madeFrom: MadeFrom;
 		/** On Home's board: the widget's look, its rows and covers per row. */
 		board?: { look: BoardLook; rows: number; perRow: number } | null;
+		stateLine?: Snippet;
 	}
 
 	let {
@@ -77,7 +78,8 @@
 		eager = false,
 		compact = false,
 		madeFrom,
-		board = null
+		board = null,
+		stateLine
 	}: Props = $props();
 
 	const tileWidth = $derived(
@@ -164,7 +166,10 @@
 				/>
 			{/snippet}
 			{#snippet meta()}
-				{#if item.listen_count}{formatListenCount(item.listen_count)}{:else}&nbsp;{/if}
+				{#if item.album_count != null}{item.album_count}
+					{item.album_count === 1 ? 'album' : 'albums'}{:else if item.listen_count}{formatListenCount(
+						item.listen_count
+					)}{:else}&nbsp;{/if}
 			{/snippet}
 			{#snippet overlay()}
 				{#if !item.musicbrainz_id}
@@ -363,6 +368,7 @@
 			{/snippet}
 		</SectionHead>
 	{/if}
+	{@render stateLine?.()}
 
 	{#if section.items.length === 0 && section.fallback_message && showFallback}
 		<Card variant="bordered" class="border-dashed">

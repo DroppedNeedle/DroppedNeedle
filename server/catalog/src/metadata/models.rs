@@ -388,6 +388,9 @@ pub struct ArtistRef {
     /// Listen or play count behind the row, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen_count: Option<i64>,
+    /// Number of owned albums in the library behind the row, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_count: Option<i64>,
     /// True when the library holds this artist.
     pub in_library: bool,
     /// Where the artist stands in the caller's library: theirs when it
@@ -405,6 +408,7 @@ impl ArtistRef {
             local_id: None,
             image_url: None,
             listen_count: None,
+            album_count: None,
             in_library: false,
             place: LibraryPlace::NotHeld,
         }

@@ -322,7 +322,7 @@ export function createAlbumPageState(
 		() => !!albumIdGetter()
 	);
 	const heldFiles = $derived(
-		(heldQuery.data?.entries ?? []).flatMap((entry) =>
+		(heldQuery.data?.items ?? []).flatMap((entry) =>
 			entry.files.map((file): HeldFileInEntry => ({ entry, file }))
 		)
 	);

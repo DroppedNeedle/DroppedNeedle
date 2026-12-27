@@ -159,7 +159,7 @@ impl Catalog {
         section: Section,
         priority: RequestPriority,
     ) -> Result<Answer, CatalogError> {
-        let mbid = checked_mbid(raw_mbid, "artist")?;
+        let mbid = self.checked_artist_mbid(raw_mbid).await?;
         let source = asked.unwrap_or_default();
         let mut answer = self
             .section_from(source, user_id, &mbid, count, section, priority)
@@ -425,7 +425,7 @@ impl Catalog {
         count: u32,
         may_send: bool,
     ) -> Result<(Vec<TopSong>, u64), CatalogError> {
-        let mbid = checked_mbid(raw_mbid, "artist")?;
+        let mbid = self.checked_artist_mbid(raw_mbid).await?;
         let Some(client) = self.upstream().listenbrainz() else {
             return Ok((Vec::new(), 0));
         };
@@ -1061,7 +1061,7 @@ impl Catalog {
         count: u32,
         source: Option<ListenSource>,
     ) -> Result<TopSongsResponse, CatalogError> {
-        let artist = checked_mbid(mbid, "artist")?;
+        let artist = self.checked_artist_mbid(mbid).await?;
         let mut answer = self
             .top_songs_raw(
                 view.user_id(),
@@ -1404,7 +1404,7 @@ impl Catalog {
         count: u32,
     ) -> Result<SimilarAlbumsResponse, CatalogError> {
         let album = checked_mbid(raw_album, "album")?;
-        let artist = checked_mbid(raw_artist, "artist")?;
+        let artist = self.checked_artist_mbid(raw_artist).await?;
         let feedback = self.feedback(view.user_id()).await;
         let Some(mut albums) = self
             .similar_albums_listenbrainz(&album, &artist, count)
@@ -1532,7 +1532,7 @@ impl Catalog {
         raw_artist: &str,
         count: u32,
     ) -> Result<MoreByArtistResponse, CatalogError> {
-        let artist = checked_mbid(raw_artist, "artist")?;
+        let artist = self.checked_artist_mbid(raw_artist).await?;
         let album = raw_album.trim().to_ascii_lowercase();
         let list = match self
             .release_groups(&artist, RequestPriority::UserInitiated)
@@ -1552,10 +1552,24 @@ impl Catalog {
             .iter()
             .find_map(|item| item.artist_name.clone())
             .unwrap_or_default();
-        let mut albums: Vec<AlbumRef> = list
+        let mut ordered: Vec<_> = list
             .items
             .iter()
             .filter(|item| item.id.to_ascii_lowercase() != album)
+            .collect();
+        ordered.sort_by(|a, b| {
+            more_by_artist_tier(a)
+                .cmp(&more_by_artist_tier(b))
+                .then_with(|| {
+                    let a_date = a.first_release_date.as_deref().unwrap_or("");
+                    let b_date = b.first_release_date.as_deref().unwrap_or("");
+                    b_date.cmp(a_date)
+                })
+                .then_with(|| a.title.cmp(&b.title))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let mut albums: Vec<AlbumRef> = ordered
+            .into_iter()
             .take(count as usize)
             .map(|item| AlbumRef {
                 musicbrainz_id: Some(item.id.clone()),
@@ -1634,6 +1648,23 @@ fn album_ref_from_ranked(group: RankedAlbum) -> AlbumRef {
         release_type,
         listen_count,
         ..AlbumRef::titled(group.album.title)
+    }
+}
+
+/// Ordering tier for `GET /albums/{album_id}/more-by-artist`: primary studio
+/// albums first, then studio EPs, then secondary-typed albums/EPs (live,
+/// compilations, soundtracks, remixes), then singles, then everything else.
+fn more_by_artist_tier(item: &ReleaseGroupItem) -> u8 {
+    let primary = item.primary_type.as_deref().map(str::trim).unwrap_or("");
+    let has_secondary = !item.secondary_types.is_empty();
+    if primary.eq_ignore_ascii_case("Album") {
+        if has_secondary { 2 } else { 0 }
+    } else if primary.eq_ignore_ascii_case("EP") {
+        if has_secondary { 3 } else { 1 }
+    } else if primary.eq_ignore_ascii_case("Single") {
+        4
+    } else {
+        5
     }
 }
 

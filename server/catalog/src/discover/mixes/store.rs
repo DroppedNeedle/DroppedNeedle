@@ -148,6 +148,20 @@ pub(crate) async fn has_groups(db: &Db, user_id: &str) -> Result<bool, DbError> 
     .await
 }
 
+/// Whether `user_id`'s Daily Mixes job is queued or running right now.
+///
+/// # Errors
+///
+/// The read's failure.
+pub(crate) async fn job_pending(db: &Db, user_id: &str) -> Result<bool, DbError> {
+    let user = user_id.to_owned();
+    db.read("discover.mixes.job_pending", move |conn| {
+        conn.query_row(sql::MIX_JOB_PENDING.text(), [&user], |row| row.get(0))
+            .map_err(DbError::from)
+    })
+    .await
+}
+
 fn json(ids: &[String]) -> String {
     serde_json::to_string(ids).unwrap_or_else(|_| "[]".to_owned())
 }

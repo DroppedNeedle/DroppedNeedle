@@ -131,10 +131,10 @@ fn insert_album_track(
          (id, local_album_id, root_id, file_path, relative_path, path_hash, file_size_bytes, \
           file_mtime_ns, stat_revision, title, title_folded, artist_name, artist_name_folded, \
           album_title, album_title_folded, album_artist_name, album_artist_name_folded, \
-          disc_number, track_number, year, duration_seconds, file_format, availability, \
-          ingest_source, imported_at, membership_source) \
+          disc_number, track_number, year, duration_seconds, file_format, bit_rate, sample_rate, \
+          channels, availability, ingest_source, imported_at, membership_source) \
          VALUES (?1, ?2, 'r1', ?3, ?4, ?5, 1000, 1, 'rev1', ?6, ?7, ?8, ?9, ?10, ?11, ?8, ?9, \
-          ?12, ?13, 2021, ?14, 'flac', 'indexed', 'scan', 1, 'automatic')",
+          ?12, ?13, 2021, ?14, 'flac', 950, 44100, 2, 'indexed', 'scan', 1, 'automatic')",
         rusqlite::params![
             track_id,
             album_id,
@@ -825,6 +825,10 @@ async fn scout_respects_may_play_and_feedback() {
     assert_eq!(body["picks"][0]["kind"], json!("server_track"));
     assert_eq!(body["picks"][0]["track"]["place"], json!("on_server"));
     assert_eq!(body["picks"][0]["track"]["playable"], json!(true));
+    assert_eq!(body["picks"][0]["track"]["format"], json!("flac"));
+    assert_eq!(body["picks"][0]["track"]["bit_rate"], json!(950));
+    assert_eq!(body["picks"][0]["track"]["sample_rate"], json!(44100));
+    assert_eq!(body["picks"][0]["track"]["channels"], json!(2));
 
     // 3b. Unrestricted Own-mode ada with include_previews = false:
     //     MUST skip t_srv_fb (dismissed in Feedback) and return t_srv_ok!
@@ -1252,6 +1256,18 @@ async fn scout_respects_may_play_and_feedback() {
     let steps = body["steps"].as_array().expect("steps");
     assert!(steps.len() >= 3, "{body}");
     assert_eq!(steps[0]["track_id"], json!("t_seed"));
+    assert_eq!(
+        steps[0]["format"],
+        json!("flac"),
+        "flattened audio format: {body}"
+    );
+    assert_eq!(steps[0]["bit_rate"], json!(950));
+    assert_eq!(steps[0]["sample_rate"], json!(44100));
+    assert_eq!(steps[0]["channels"], json!(2));
+    assert!(
+        steps[0].get("track").is_none(),
+        "SoundTrackItem must be flattened: {body}"
+    );
     assert_eq!(steps.last().expect("last")["track_id"], json!("t_far"));
     assert!(body["avg_smoothness_pct"].as_u64().is_some(), "{body}");
     assert!(
@@ -1291,6 +1307,18 @@ async fn scout_respects_may_play_and_feedback() {
     assert!(
         tag_tracks[0]["score_pct"].as_u64().unwrap_or(0) > 0,
         "{body}"
+    );
+    assert_eq!(
+        tag_tracks[0]["format"],
+        json!("flac"),
+        "flattened audio format: {body}"
+    );
+    assert_eq!(tag_tracks[0]["bit_rate"], json!(950));
+    assert_eq!(tag_tracks[0]["sample_rate"], json!(44100));
+    assert_eq!(tag_tracks[0]["channels"], json!(2));
+    assert!(
+        tag_tracks[0].get("track").is_none(),
+        "SoundTrackItem must be flattened: {body}"
     );
 
     // Invalid tag returns 400.
@@ -1931,6 +1959,19 @@ async fn scout_respects_may_play_and_feedback() {
             .is_empty(),
         "Ready clock should include hydrated top-level mixes: {ada_clock_default}"
     );
+    let clock_track = &ada_clock_default["mixes"][0]["tracks"][0];
+    assert_eq!(
+        clock_track["format"],
+        json!("flac"),
+        "flattened clock track audio format: {clock_track}"
+    );
+    assert_eq!(clock_track["bit_rate"], json!(950));
+    assert_eq!(clock_track["sample_rate"], json!(44100));
+    assert_eq!(clock_track["channels"], json!(2));
+    assert!(
+        clock_track.get("track").is_none(),
+        "ClockMixTrackView must flatten SoundTrackItem: {clock_track}"
+    );
     for slot in ada_clock_default["slots"].as_array().expect("slots array") {
         assert!(
             slot.get("mix").is_none(),
@@ -2211,6 +2252,49 @@ async fn scout_respects_may_play_and_feedback() {
         !scout_titles.contains(&"Fresh Horizon"),
         "Scout must not mix in bare release-group album titles when real track candidates exist: {body}"
     );
+
+    // 14d. ALAC detection (`m4a` + `bit_depth IS NOT NULL` -> `"alac"`) via `track_codec!`.
+    app.state()
+        .catalog
+        .sound
+        .db
+        .write(
+            droppedneedle_kernel::db::Lane::Foreground,
+            "seed_alac_track",
+            |tx| {
+                tx.execute(
+                    "UPDATE local_tracks SET file_format = 'm4a', bit_depth = 16, bit_rate = 1024, \
+                 sample_rate = 48000, channels = 2 WHERE id = 't_smooth'",
+                    [],
+                )?;
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            },
+        )
+        .await
+        .expect("update t_smooth to alac");
+    let (status, body) = api(
+        &app,
+        &ada.authorization,
+        "POST",
+        "/api/v3/sound/dj/picks",
+        Some(json!({
+            "mode": "freeze",
+            "current_track_id": "t_seed",
+            "limit": 4
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let alac_pick = body["picks"]
+        .as_array()
+        .expect("smooth picks")
+        .iter()
+        .find(|p| p["track"]["track_id"] == json!("t_smooth"))
+        .expect("t_smooth pick present");
+    assert_eq!(alac_pick["track"]["format"], json!("alac"), "{alac_pick}");
+    assert_eq!(alac_pick["track"]["bit_rate"], json!(1024));
+    assert_eq!(alac_pick["track"]["sample_rate"], json!(48000));
+    assert_eq!(alac_pick["track"]["channels"], json!(2));
 
     // Zero outbound HTTP calls across all new DJ assertions too!
     assert_eq!(

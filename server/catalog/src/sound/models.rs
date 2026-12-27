@@ -49,6 +49,17 @@ pub struct SoundTrackItem {
     pub disc_number: Option<i64>,
     /// True when the server knows cover routes for this album answer 404.
     pub art_missing: bool,
+    /// Lowercase audio codec/container (e.g. `flac`, `mp3`, `alac`, `m4a`).
+    pub format: String,
+    /// Audio bitrate in kbps, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bit_rate: Option<i64>,
+    /// Sample rate in Hz, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_rate: Option<i64>,
+    /// Audio channel count, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channels: Option<i64>,
     /// Where the owning album stands in the caller's library.
     pub place: LibraryPlace,
     /// Whether the caller may directly play this track.
@@ -225,35 +236,9 @@ pub struct JourneyRequest {
 /// One step along an A-to-B sonic journey.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct JourneyStepItem {
-    /// Local track id.
-    pub track_id: String,
-    /// Owning local album id.
-    pub album_id: String,
-    /// Primary local track-artist id, when credited.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub artist_id: Option<String>,
-    /// Track title.
-    pub title: String,
-    /// Track artist display name.
-    pub artist_name: String,
-    /// Album title, when known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub album_title: Option<String>,
-    /// Track length in seconds, when known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub duration_seconds: Option<f64>,
-    /// Track number within the disc (> 0), when known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub track_number: Option<i64>,
-    /// Disc number (> 0), when known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub disc_number: Option<i64>,
-    /// True when the server knows cover routes for this album answer 404.
-    pub art_missing: bool,
-    /// Where the owning album stands in the caller's library.
-    pub place: LibraryPlace,
-    /// Whether the caller may directly play this track.
-    pub playable: bool,
+    /// Hydrated playable library track metadata.
+    #[serde(flatten)]
+    pub track: SoundTrackItem,
     /// Cosine distance from the previous step (`None` on step 0).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hop_distance: Option<f32>,
@@ -335,35 +320,9 @@ pub struct SoundTagTracksQuery {
 /// One track matching a curated multi-tag sound query.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct SoundTaggedTrackItem {
-    /// Local track id.
-    pub track_id: String,
-    /// Owning local album id.
-    pub album_id: String,
-    /// Primary local track-artist id, when credited.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub artist_id: Option<String>,
-    /// Track title.
-    pub title: String,
-    /// Track artist display name.
-    pub artist_name: String,
-    /// Album title, when known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub album_title: Option<String>,
-    /// Track length in seconds, when known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub duration_seconds: Option<f64>,
-    /// Track number within the disc (> 0), when known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub track_number: Option<i64>,
-    /// Disc number (> 0), when known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub disc_number: Option<i64>,
-    /// True when the server knows cover routes for this album answer 404.
-    pub art_missing: bool,
-    /// Where the owning album stands in the caller's library.
-    pub place: LibraryPlace,
-    /// Whether the caller may directly play this track.
-    pub playable: bool,
+    /// Hydrated playable library track metadata.
+    #[serde(flatten)]
+    pub track: SoundTrackItem,
     /// Tag match strength (`1..=100`).
     pub score_pct: u8,
 }
@@ -450,35 +409,9 @@ pub struct SoundClockQuery {
 pub struct ClockMixTrackView {
     /// Whether this track came from slot play history or sound proximity.
     pub kind: TimeMixTrackKind,
-    /// Local track id.
-    pub track_id: String,
-    /// Owning local album id.
-    pub album_id: String,
-    /// Primary local track-artist id, when credited.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub artist_id: Option<String>,
-    /// Track title.
-    pub title: String,
-    /// Track artist display name.
-    pub artist_name: String,
-    /// Album title, when known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub album_title: Option<String>,
-    /// Track length in seconds, when known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub duration_seconds: Option<f64>,
-    /// Track number within the disc (> 0), when known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub track_number: Option<i64>,
-    /// Disc number (> 0), when known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub disc_number: Option<i64>,
-    /// True when the server knows cover routes for this album answer 404.
-    pub art_missing: bool,
-    /// Where the owning album stands in the caller's library.
-    pub place: LibraryPlace,
-    /// Whether the caller may directly play this track.
-    pub playable: bool,
+    /// Hydrated playable library track metadata.
+    #[serde(flatten)]
+    pub track: SoundTrackItem,
 }
 
 /// One hydrated Time-of-Day mix returned by `GET /api/v3/sound/clock`.

@@ -7,6 +7,7 @@
 	made from the shelf), or a Requested chip.
 -->
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
@@ -20,9 +21,10 @@
 
 	interface Props {
 		gaps: Gap[];
+		stateLine?: Snippet;
 	}
 
-	let { gaps }: Props = $props();
+	let { gaps, stateLine }: Props = $props();
 
 	const request = createRequestAlbumMutation();
 	let keeping = $state<string | null>(null);
@@ -64,6 +66,7 @@
 </script>
 
 <SectionHead title="Gaps in artists you collect" />
+{@render stateLine?.()}
 
 <ul class="dn-gaps" aria-label="Gaps in artists you collect">
 	{#each gaps as gap (gap.album.musicbrainz_id)}

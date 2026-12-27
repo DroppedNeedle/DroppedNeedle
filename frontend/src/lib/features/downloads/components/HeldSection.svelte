@@ -20,13 +20,32 @@
 	interface Props {
 		/** Files waiting for a decision, one entry per download or upload. */
 		entries: HeldEntry[];
+		/** Total held entries across pages (defaults to loaded count). */
+		total?: number;
+		/** Whether another cursor page of held entries is available. */
+		hasMore?: boolean;
+		/** Whether the next page is currently loading. */
+		loadingMore?: boolean;
+		/** Whether the last load-more request failed. */
+		loadMoreError?: boolean;
+		/** Fetch the next page of held entries. */
+		onloadmore?: () => void;
 		/** The download an entry can hunt again from, when it grabbed the wrong edition. */
 		retryTaskOf?: (entry: HeldEntry) => string | null;
 		/** Optional section anchor id for jump links. */
 		id?: string;
 	}
 
-	let { entries, retryTaskOf = () => null, id }: Props = $props();
+	let {
+		entries,
+		total,
+		hasMore = false,
+		loadingMore = false,
+		loadMoreError = false,
+		onloadmore,
+		retryTaskOf = () => null,
+		id
+	}: Props = $props();
 
 	const recheckAll = createRecheckAllHeldMutation();
 	const recheckEntryIds = $derived(
@@ -173,7 +192,7 @@
 </script>
 
 <section {id} class="scroll-mt-24">
-	<QueueSectionHead title="To decide" aside="files kept" count={entries.length}>
+	<QueueSectionHead title="To decide" aside="files kept" count={total ?? entries.length}>
 		{#snippet actions()}
 			{#if recheckEntryIds.length > 0}
 				<Button
@@ -296,6 +315,29 @@
 			/>
 		{/each}
 	</div>
+
+	{#if (hasMore || loadMoreError) && onloadmore}
+		<div class="mt-4 flex flex-col items-center gap-2">
+			{#if total != null && total > entries.length}
+				<p class="font-mono text-xs text-muted">
+					{entries.length} of {total} loaded
+				</p>
+			{/if}
+			{#if loadMoreError}
+				<p role="alert" class="text-sm text-error">Couldn't load more held files - try again.</p>
+			{/if}
+			<Button
+				variant="outline"
+				size="sm"
+				class="max-sm:min-h-11"
+				loading={loadingMore}
+				loadingLabel="Loading..."
+				onclick={onloadmore}
+			>
+				Load more held files
+			</Button>
+		</div>
+	{/if}
 </section>
 
 <ConfirmDialog

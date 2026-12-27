@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+use droppedneedle_library::scan::naming::{UNKNOWN_ARTIST_ID, VARIOUS_ARTISTS_ID};
 use droppedneedle_providers::audiodb;
 use droppedneedle_providers::degradation::scoped;
 use droppedneedle_providers::musicbrainz::{
@@ -430,6 +431,24 @@ impl Catalog {
             .map(|lookup| ArtistDetail::from_wire(lookup.entity)))
     }
 
+    /// Validate an artist MBID and reject local-artist UUIDs and sentinel
+    /// placeholder ids (`VARIOUS_ARTISTS_ID`, `UNKNOWN_ARTIST_ID`) before
+    /// dialing MusicBrainz.
+    pub(super) async fn checked_artist_mbid(&self, raw_mbid: &str) -> Result<String, CatalogError> {
+        let mbid = checked_mbid(raw_mbid, "artist")?;
+        if mbid == VARIOUS_ARTISTS_ID
+            || mbid == UNKNOWN_ARTIST_ID
+            || self
+                .local()
+                .is_local_artist_id(&mbid)
+                .await
+                .map_err(CatalogError::database)?
+        {
+            return Err(CatalogError::NotFound);
+        }
+        Ok(mbid)
+    }
+
     /// `GET /artists/{artist_mbid}`: the header, the discography in three
     /// sections, and the caller's follow state.
     /// A dead MusicBrainz falls back to the library's own rows.
@@ -438,7 +457,7 @@ impl Catalog {
         view: &LibraryView,
         raw_mbid: &str,
     ) -> Result<ArtistInfo, CatalogError> {
-        let mbid = checked_mbid(raw_mbid, "artist")?;
+        let mbid = self.checked_artist_mbid(raw_mbid).await?;
         let (result, context) =
             scoped(self.build_artist(&mbid, RequestPriority::UserInitiated)).await;
         let mut info = result?;
@@ -722,7 +741,7 @@ impl Catalog {
         &self,
         raw_mbid: &str,
     ) -> Result<ArtistExtendedInfo, CatalogError> {
-        let mbid = checked_mbid(raw_mbid, "artist")?;
+        let mbid = self.checked_artist_mbid(raw_mbid).await?;
         let detail = match self
             .artist_detail(&mbid, RequestPriority::UserInitiated)
             .await
@@ -1191,7 +1210,7 @@ impl Catalog {
         offset: u32,
         limit: u32,
     ) -> Result<ArtistReleases, CatalogError> {
-        let mbid = checked_mbid(raw_mbid, "artist")?;
+        let mbid = self.checked_artist_mbid(raw_mbid).await?;
         let (result, context) = scoped(self.build_releases(&mbid, offset, limit)).await;
         let mut page = result?;
         page.service_status = mapping::service_status(&context);
@@ -1239,7 +1258,7 @@ impl Catalog {
         view: &LibraryView,
         raw_mbid: &str,
     ) -> Result<OwnedReleases, CatalogError> {
-        let mbid = checked_mbid(raw_mbid, "artist")?;
+        let mbid = self.checked_artist_mbid(raw_mbid).await?;
         let (listed, context) =
             scoped(self.release_groups(&mbid, RequestPriority::UserInitiated)).await;
         let Ok(list) = listed else {
@@ -1372,7 +1391,7 @@ impl Catalog {
         raw_mbid: &str,
         fallback_name: &str,
     ) -> Result<ArtistPurchaseOptionsResponse, CatalogError> {
-        let mbid = checked_mbid(raw_mbid, "artist")?;
+        let mbid = self.checked_artist_mbid(raw_mbid).await?;
         let detail = match self
             .artist_detail(&mbid, RequestPriority::UserInitiated)
             .await

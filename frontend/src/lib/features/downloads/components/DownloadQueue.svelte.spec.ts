@@ -107,7 +107,6 @@ function task(id: string, over: Partial<DownloadTask> = {}): DownloadTask {
 		completed_at: null,
 		next_retry_at: null,
 		retry_max: 0,
-		retry_ladder_minutes: [],
 		acquisition_cleanup_state: 'not_tracked',
 		quality_format: null,
 		quality_bit_depth: null,
@@ -143,14 +142,19 @@ function tasksPage(items: DownloadTask[] = [], extra: Partial<TasksResponse> = {
 		page_size: 100,
 		total: items.length,
 		has_more: false,
+		retry_ladder_minutes: [],
 		...extra
 	};
+}
+
+function heldPage(items: RouteData<'GET /api/v3/held'>['items'] = []) {
+	return { items, next_cursor: null, total: items.length };
 }
 
 function serve(overrides: FakeRoutes = {}) {
 	return fakeApi({
 		'GET /api/v3/downloads/tasks': tasksPage(),
-		'GET /api/v3/held': { entries: [] },
+		'GET /api/v3/held': heldPage(),
 		...overrides
 	});
 }
@@ -162,7 +166,7 @@ beforeEach(() => {
 
 describe('the held list on the Downloads queue', () => {
 	it('shows a held download and a held upload as two entries with the same actions', async () => {
-		const api = serve({ 'GET /api/v3/held': { entries: [download, upload] } });
+		const api = serve({ 'GET /api/v3/held': heldPage([download, upload]) });
 		await renderWithQuery(DownloadQueue, {});
 
 		await expect.element(page.getByText('2 to decide', { exact: true })).toBeVisible();
@@ -198,15 +202,13 @@ describe('a held file retried by itself', () => {
 		const day = at.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 		const time = at.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
 		serve({
-			'GET /api/v3/held': {
-				entries: [
-					{
-						...download,
-						next_retry_at: at.getTime(),
-						files: [file(1, { reason: 'target_occupied', actions: ['retry'] })]
-					}
-				]
-			}
+			'GET /api/v3/held': heldPage([
+				{
+					...download,
+					next_retry_at: at.getTime(),
+					files: [file(1, { reason: 'target_occupied', actions: ['retry'] })]
+				}
+			])
 		});
 		await renderWithQuery(DownloadQueue, {});
 
@@ -697,9 +699,7 @@ describe("an admin seeing another user's album-version hold", () => {
 					held_for_review: true
 				})
 			]),
-			'GET /api/v3/held': ({ query }) => ({
-				entries: query.get('all') === 'true' ? [albumOnly] : []
-			}),
+			'GET /api/v3/held': ({ query }) => heldPage(query.get('all') === 'true' ? [albumOnly] : []),
 			'POST /api/v3/requests/tracks/{musicbrainz_id}/from-album': {
 				success: true,
 				message: 'Getting it from the album'
@@ -782,5 +782,39 @@ describe('long download queues', () => {
 		await expect
 			.element(page.getByRole('button', { name: 'Load more downloads' }))
 			.not.toBeInTheDocument();
+	});
+
+	it('paginates held entries with total count and Load more held files', async () => {
+		const page2Entry: HeldEntry = {
+			...upload,
+			id: 99,
+			artist_name: 'Kiasmos',
+			album_title: 'Swept'
+		};
+		const api = serve({
+			'GET /api/v3/held': ({ query }) =>
+				query.get('cursor') === 'held-p2'
+					? { items: [page2Entry], next_cursor: null, total: 2 }
+					: { items: [download], next_cursor: 'held-p2', total: 2 }
+		});
+
+		await renderWithQuery(DownloadQueue, {});
+
+		await expect.element(page.getByText('2 to decide', { exact: true })).toBeVisible();
+		await expect.element(page.getByText('1 of 2 loaded')).toBeVisible();
+		await expect.element(page.getByText('Drift')).toBeVisible();
+		await expect.element(page.getByText('Swept')).not.toBeInTheDocument();
+
+		await page.getByRole('button', { name: 'Load more held files' }).click();
+
+		await expect.element(page.getByText('Swept')).toBeVisible();
+		await expect.element(page.getByText('1 of 2 loaded')).not.toBeInTheDocument();
+		await expect
+			.element(page.getByRole('button', { name: 'Load more held files' }))
+			.not.toBeInTheDocument();
+		expect(api.calls('GET /api/v3/held').map((call) => call.query.get('cursor'))).toEqual([
+			null,
+			'held-p2'
+		]);
 	});
 });

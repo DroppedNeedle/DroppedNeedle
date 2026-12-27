@@ -411,6 +411,7 @@ async fn a_forget_stops_only_that_persons_running_builds() {
     let built_for = Variant {
         source: "official".to_owned(),
         listenbrainz: false,
+        reads_enabled: true,
     };
     let ada = pages.claim("user-1").await.expect("Ada's build");
     let bob = pages.claim("user-2").await.expect("Bob's build");

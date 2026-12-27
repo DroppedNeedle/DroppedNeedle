@@ -1074,7 +1074,7 @@ async fn landing_name_and_tag_evidence_decides() {
     let ada = &test_principal("u-ada", Role::User, "sess-ada", SessionKind::Standard);
     let (status, body) = held_call(&acquire, "GET", "/api/v3/held", None, ada).await;
     assert_eq!(status, 200, "{case}: {body}");
-    let entry = &body["entries"][0];
+    let entry = &body["items"][0];
     let file = &entry["files"][0];
     assert_eq!(
         file["actions"],
@@ -1133,7 +1133,7 @@ async fn landing_name_and_tag_evidence_decides() {
     assert_eq!(decided[0].0, "held", "{case}: {decided:?}");
     let (status, body) = held_call(&acquire, "GET", "/api/v3/held", None, ada).await;
     assert_eq!(status, 200, "{case}: {body}");
-    let files = body["entries"][0]["files"]
+    let files = body["items"][0]["files"]
         .as_array()
         .cloned()
         .unwrap_or_default();
@@ -2314,7 +2314,7 @@ async fn held_files_import_as_upgrades_or_discard() {
 
     let (status, body) = held_call(&acquire, "GET", "/api/v3/held", None, ada).await;
     assert_eq!(status, 200);
-    let entries = body["entries"].as_array().cloned().unwrap_or_default();
+    let entries = body["items"].as_array().cloned().unwrap_or_default();
     assert_eq!(entries.len(), 1, "one entry for the album: {body}");
     let left: Vec<i64> = entries[0]["files"]
         .as_array()
@@ -2475,7 +2475,7 @@ async fn bulk_import_takes_only_the_files_it_may() {
 
     let (status, body) = held_call(&acquire, "GET", "/api/v3/held", None, ada).await;
     assert_eq!(status, 200);
-    let mut left: Vec<i64> = body["entries"]
+    let mut left: Vec<i64> = body["items"]
         .as_array()
         .into_iter()
         .flatten()
@@ -15749,4 +15749,87 @@ async fn placed_sources_uses_safe_name_staging_rel() {
         unsettled, None,
         "unsettled publish under safe_name folder must return Ok(None)"
     );
+}
+
+#[tokio::test]
+async fn held_list_paginates_by_cursor_with_total_and_rejects_bad_cursor() {
+    use axum::http::StatusCode;
+
+    let rig = LandingRig::new().await;
+    let acquire = rig.acquire_over(Arc::new(Releases(vec![])));
+    let ada = &test_principal("u-ada", Role::User, "sess-ada", SessionKind::Standard);
+
+    // Seed 3 open held entries with distinct timestamps.
+    acquire
+        .db
+        .write("test.seed_held_page", |tx| {
+            tx.execute(
+                "INSERT OR IGNORE INTO auth_users (id, display_name, role, created_at) \
+                 VALUES ('u-ada', 'Ada', 'user', 0)",
+                [],
+            )?;
+            for (idx, ts) in [(1_i64, 1_000_i64), (2, 2_000), (3, 3_000)] {
+                tx.execute(
+                    "INSERT INTO acquire_held_entries (id, user_id, origin, group_key,
+                     artist_name, album_title, state, created_at, expires_at)
+                     VALUES (?1, 'u-ada', 'download', ?2, 'Artist', ?3, 'held', ?4, ?5)",
+                    rusqlite::params![
+                        idx,
+                        format!("task:t-{idx}"),
+                        format!("Album {idx}"),
+                        ts,
+                        ts + 86_400_000,
+                    ],
+                )?;
+                tx.execute(
+                    "INSERT INTO acquire_held_files (id, entry_id, root, path, original_name,
+                     source, reason, state, created_at)
+                     VALUES (?1, ?1, 'held', ?2, ?3, 'soulseek', 'tag_mismatch', 'held', ?4)",
+                    rusqlite::params![
+                        idx,
+                        format!("t-{idx}/01.flac"),
+                        format!("01-{idx}.flac"),
+                        ts
+                    ],
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .expect("seed held entries");
+
+    let (status, p1) = held_call(&acquire, "GET", "/api/v3/held?limit=2", None, ada).await;
+    assert_eq!(status, StatusCode::OK, "{p1}");
+    assert_eq!(p1["total"], 3, "{p1}");
+    let p1_ids: Vec<i64> = p1["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(p1_ids, vec![3, 2], "newest first: {p1}");
+    let cursor = p1["next_cursor"].as_str().expect("next_cursor present");
+
+    let (status, p2) = held_call(
+        &acquire,
+        "GET",
+        &format!("/api/v3/held?limit=2&cursor={cursor}"),
+        None,
+        ada,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{p2}");
+    assert_eq!(p2["total"], 3, "{p2}");
+    let p2_ids: Vec<i64> = p2["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(p2_ids, vec![1], "second page has remaining entry: {p2}");
+    assert!(p2["next_cursor"].is_null(), "last page ends cursor: {p2}");
+
+    let (bad_status, bad_body) =
+        held_call(&acquire, "GET", "/api/v3/held?cursor=!!!bad!!!", None, ada).await;
+    assert_eq!(bad_status, StatusCode::BAD_REQUEST, "{bad_body}");
 }

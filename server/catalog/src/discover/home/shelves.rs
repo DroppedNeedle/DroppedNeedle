@@ -46,7 +46,8 @@ pub fn library_artist(row: &HomeArtist) -> ArtistRef {
         musicbrainz_id: row.mbid.clone(),
         local_id: Some(row.local_id.clone()),
         image_url: None,
-        listen_count: Some(row.album_count),
+        listen_count: None,
+        album_count: Some(row.album_count),
         in_library: true,
         place: LibraryPlace::Yours,
     }
@@ -66,15 +67,14 @@ pub fn recently_added(albums: &[HomeAlbum]) -> Option<ChartSection> {
     )
 }
 
-/// Your Albums: the same newest albums, newest release first.
+/// Your Albums: a deterministic per-user daily crate shuffle across the
+/// library (excluding Recently Added whenever other albums exist).
 pub fn your_albums(albums: &[HomeAlbum]) -> Option<ChartSection> {
-    let mut sorted: Vec<&HomeAlbum> = albums.iter().collect();
-    sorted.sort_by(|a, b| (b.year.unwrap_or(0), &b.title).cmp(&(a.year.unwrap_or(0), &a.title)));
     shelf(
         "Your Albums",
         SectionKind::Albums,
-        sorted
-            .into_iter()
+        albums
+            .iter()
             .take(HOME_SHELF_SIZE)
             .map(|row| SectionItem::Album(library_album(row)))
             .collect(),
@@ -291,7 +291,6 @@ fn prompt(
     title: &str,
     description: &str,
     icon: &str,
-    color: &str,
     features: [&str; 4],
 ) -> ServicePrompt {
     ServicePrompt {
@@ -299,7 +298,6 @@ fn prompt(
         title: title.to_owned(),
         description: description.to_owned(),
         icon: icon.to_owned(),
-        color: color.to_owned(),
         features: features.iter().map(|text| (*text).to_owned()).collect(),
     }
 }
@@ -319,7 +317,6 @@ pub fn service_prompts(
             "Connect a download client",
             "DroppedNeedle needs a download source (slskd for Soulseek, or SABnzbd with an indexer for Usenet) to fetch the albums and tracks you request. Add one in Settings to start downloading into your library.",
             "DL",
-            "accent",
             [
                 "Automatic downloads",
                 "Direct-to-library imports",
@@ -334,7 +331,6 @@ pub fn service_prompts(
             "Connect ListenBrainz",
             "Shows each artist's popular albums and songs, and recommends music from what you play.",
             "LB",
-            "primary",
             [
                 "Popular albums and songs",
                 "Personalized recommendations",

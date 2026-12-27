@@ -87,10 +87,6 @@ const TIMING: Timing = Timing {
 /// Past it the section is left out and says why.
 const CARRY_MS: i64 = 7 * 86_400_000;
 
-/// Genre artwork schema the frontend expects. Quirk (v2): the tag keeps v2's
-/// name.
-pub const GENRE_ARTWORK_SCHEMA: &str = "v2";
-
 /// A page with no shelves.
 pub fn empty_page() -> DiscoverResponse {
     DiscoverResponse {
@@ -99,8 +95,6 @@ pub fn empty_page() -> DiscoverResponse {
         weekly_set_enabled: true,
         integration_status: None,
         service_prompts: Vec::new(),
-        genre_artwork: HashMap::new(),
-        genre_artwork_schema_version: GENRE_ARTWORK_SCHEMA.to_owned(),
         generated_at: None,
         refresh_started_at: None,
         refreshing: false,
@@ -563,6 +557,7 @@ fn settle(
                 Some(state(SectionCondition::NeedsLink, Some(service), None))
             }
             Outcome::NeedsTaste => Some(state(SectionCondition::NeedsTaste, None, None)),
+            Outcome::Building => Some(state(SectionCondition::Building, None, None)),
             Outcome::Dated(since) => Some(state(
                 SectionCondition::Kept,
                 Some(ListenSource::Listenbrainz),

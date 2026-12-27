@@ -316,7 +316,6 @@ fn prompt(
     title: &str,
     description: &str,
     icon: &str,
-    color: &str,
     features: [&str; 4],
 ) -> ServicePrompt {
     ServicePrompt {
@@ -324,7 +323,6 @@ fn prompt(
         title: title.to_owned(),
         description: description.to_owned(),
         icon: icon.to_owned(),
-        color: color.to_owned(),
         features: features
             .iter()
             .map(|feature| (*feature).to_owned())
@@ -347,7 +345,6 @@ pub fn service_prompts(
             "Connect ListenBrainz",
             "Shows each artist's popular albums and songs, and recommends music from what you play.",
             "LB",
-            "primary",
             [
                 "Popular albums and songs",
                 "Personalized recommendations",
@@ -362,7 +359,6 @@ pub fn service_prompts(
             "Connect Jellyfin",
             "Uses your play history to improve recommendations.",
             "JF",
-            "secondary",
             [
                 "Seed artists from your plays",
                 "Play statistics",
@@ -377,7 +373,6 @@ pub fn service_prompts(
             "Connect Download Client",
             "Downloads the albums and tracks you request straight into your library.",
             "DL",
-            "accent",
             [
                 "Automatic downloads",
                 "Automatic import",

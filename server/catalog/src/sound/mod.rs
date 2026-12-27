@@ -226,18 +226,7 @@ pub(crate) async fn clock(
                 let item = hydrated.get(&track.local_track_id)?;
                 Some(ClockMixTrackView {
                     kind: track.kind,
-                    track_id: item.track_id.clone(),
-                    album_id: item.album_id.clone(),
-                    artist_id: item.artist_id.clone(),
-                    title: item.title.clone(),
-                    artist_name: item.artist_name.clone(),
-                    album_title: item.album_title.clone(),
-                    duration_seconds: item.duration_seconds,
-                    track_number: item.track_number,
-                    disc_number: item.disc_number,
-                    art_missing: item.art_missing,
-                    place: item.place,
-                    playable: item.playable,
+                    track: item.clone(),
                 })
             })
             .collect();

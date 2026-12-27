@@ -162,14 +162,19 @@ droppedneedle_kernel::sql! {
          AND (" + (not_app_kept!("p")) + " OR p.user_id = ?1)" + BY_NAME;
     /// The playlists the caller may read.
     pub(super) LIST_READABLE = PLAYLIST_COLUMNS + PLAYLIST_FROM + " WHERE " + READABLE + BY_NAME;
-    /// The first `?2` entry covers of each playlist the caller may read.
-    pub(super) LIST_COVERS = "SELECT r.playlist_id, r.cover_url FROM (SELECT t.playlist_id, "
+    /// The first `?2` distinct entry covers of each playlist the caller may read,
+    /// ordered by earliest entry position per cover URL.
+    pub(super) LIST_COVERS = "SELECT r.playlist_id, r.resolved_cover_url FROM (\
+         SELECT d.playlist_id, d.resolved_cover_url, \
+         ROW_NUMBER() OVER (PARTITION BY d.playlist_id ORDER BY d.first_pos) AS rank \
+         FROM (SELECT t.playlist_id, "
         + PLAYLIST_ENTRY_COVER
-        + " AS cover_url, ROW_NUMBER() OVER (PARTITION BY t.playlist_id ORDER BY t.position) AS rank \
+        + " AS resolved_cover_url, MIN(t.position) AS first_pos \
          FROM catalog_playlist_tracks t"
         + PLAYLIST_ENTRY_ART_JOINS
         + " WHERE t.playlist_id IN (SELECT p.id FROM catalog_playlists p WHERE " + READABLE + ") \
-         AND " + PLAYLIST_ENTRY_HAS_COVER + ") r \
+         AND " + PLAYLIST_ENTRY_HAS_COVER
+        + " GROUP BY t.playlist_id, resolved_cover_url) d) r \
          WHERE r.rank <= ?2 ORDER BY r.playlist_id, r.rank";
     /// Enabled Spotify sync rows for playlists owned by caller `?1` only.
     /// Scoped strictly to `p.user_id = ?1` so non-owners never read sync state.
@@ -203,12 +208,13 @@ droppedneedle_kernel::sql! {
     /// they may read.
     pub(super) READABLE_EDITOR = "SELECT " + EDITABLE + " FROM catalog_playlists p \
          WHERE p.id = ?2 AND " + READABLE;
-    /// The first `?2` entry covers of one playlist `?1`.
+    /// The first `?2` distinct entry covers of one playlist `?1`, ordered by
+    /// earliest entry position per cover URL.
     pub(super) PLAYLIST_COVERS = "SELECT " + PLAYLIST_ENTRY_COVER
-        + " AS cover_url FROM catalog_playlist_tracks t"
+        + " AS resolved_cover_url FROM catalog_playlist_tracks t"
         + PLAYLIST_ENTRY_ART_JOINS
         + " WHERE t.playlist_id = ?1 AND " + PLAYLIST_ENTRY_HAS_COVER
-        + " ORDER BY t.position LIMIT ?2";
+        + " GROUP BY resolved_cover_url ORDER BY MIN(t.position) LIMIT ?2";
     /// The entries of playlist `?2`, which the caller may read.
     pub(super) TRACKS_READABLE = TRACK_COLUMNS
         + " WHERE t.playlist_id = (SELECT p.id FROM catalog_playlists p WHERE p.id = ?2 AND "

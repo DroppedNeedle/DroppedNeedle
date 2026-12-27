@@ -57,12 +57,7 @@ pub const SPEC: KindSpec = KindSpec::new(REQUEST_TRACKS)
     .backoff(Duration::from_secs(30), Duration::from_secs(600))
     .run_timeout(Duration::from_secs(1800));
 
-/// MusicBrainz did not answer; the job retries with backoff.
-pub const MUSICBRAINZ_UNAVAILABLE: &str = "MUSICBRAINZ_UNAVAILABLE";
-/// Storage quota or disk budget refused the job's asks.
-pub const STORAGE_FULL: &str = "STORAGE_FULL";
-/// Request quota was spent before the job filed.
-pub const QUOTA_EXCEEDED: &str = "QUOTA_EXCEEDED";
+pub use droppedneedle_kernel::error::{MUSICBRAINZ_UNAVAILABLE, QUOTA_EXCEEDED, STORAGE_FULL};
 /// Unrecoverable failure while running the bulk song job.
 pub const TRACK_REQUEST_FAILED: &str = "TRACK_REQUEST_FAILED";
 

@@ -259,6 +259,10 @@ type SoundPlayableTrack = Pick<
 	| 'disc_number'
 	| 'track_number'
 	| 'duration_seconds'
+	| 'format'
+	| 'bit_rate'
+	| 'sample_rate'
+	| 'channels'
 >;
 
 /** Convert any Sound Hub track item to a player QueueItem, honoring `art_missing`. */
@@ -278,6 +282,10 @@ export function soundTrackToQueueItem(track: SoundPlayableTrack): QueueItem {
 		artistId: track.artist_id ?? undefined,
 		availableSources: ['local'] as SourceType[],
 		duration: track.duration_seconds ?? undefined,
+		format: track.format || undefined,
+		bitRate: track.bit_rate ?? undefined,
+		sampleRate: track.sample_rate ?? undefined,
+		audioChannels: track.channels ?? undefined,
 		playedFrom: { kind: 'library' },
 		localAlbumId: track.album_id,
 		artMissing: track.art_missing

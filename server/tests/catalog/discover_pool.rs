@@ -428,3 +428,79 @@ async fn discover_pool_an_artist_counted_with_no_listeners_is_under_the_floor() 
         .collect();
     assert_eq!(chosen, [unread_album.as_str()]);
 }
+
+#[tokio::test]
+async fn pool_store_ranked_drops_newly_known_discovery_candidates_but_keeps_fresh() {
+    let rig = AuthRig::new("discover-pool-known-recheck").await;
+    let db = rig.platform.db.clone();
+    let now = rig.clock().now_ms();
+    let seed = id(1, 1);
+    let known_artist = id(2, 10);
+    let unknown_artist = id(2, 11);
+    let rg_new = id(3, 1);
+    let rg_source = id(3, 2);
+    let rg_thread = id(3, 3);
+    let rg_fresh = id(3, 4);
+    let rg_keep = id(3, 5);
+    let mut rows = String::from(USERS);
+    rows += &taste(&[(&seed, 1.0, 0)], &[(0, 1.0)], &[&known_artist], now - DAY);
+    for (rank, (rg, artist_id, kind, path_kind, source)) in [
+        (
+            &rg_new,
+            &known_artist,
+            "new_artist",
+            "seed",
+            "listenbrainz_labs",
+        ),
+        (
+            &rg_source,
+            &known_artist,
+            "source_pick",
+            "source",
+            "listenbrainz",
+        ),
+        (&rg_thread, &known_artist, "thread", "seed", "musicbrainz"),
+        (&rg_fresh, &known_artist, "fresh", "source", "listenbrainz"),
+        (
+            &rg_keep,
+            &unknown_artist,
+            "new_artist",
+            "seed",
+            "listenbrainz_labs",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rank = rank as i64;
+        rows += &format!(
+            "INSERT INTO catalog_discover_candidates \
+             (user_id, release_group_mbid_lower, rank, kind, title, artist_mbid, artist_name, \
+              credited_artist_mbids, primary_type, first_release_date, album_listeners, \
+              artist_listeners, support, group_no, group_support) \
+             VALUES ('user-1', '{rg}', {rank}, '{kind}', 'Album {kind}', '{artist_id}', 'Artist', \
+              '[\"{artist_id}\"]', 'Album', '2026-01-01', 100, 500, 1.0, 0, 1.0); \
+             INSERT INTO catalog_discover_candidate_paths \
+             (user_id, release_group_mbid_lower, path_no, kind, source, fetched_at, artist_mbid, \
+              artist_name, artist_plays, artist_weight, artist_albums_owned, link_strength, \
+              link_rank, link_of, named_by_labs, known_credit_mbid, link_closest_new, fact_role, \
+              via_mbid, via_name, fact_artist_name) \
+             VALUES ('user-1', '{rg}', 0, '{path_kind}', '{source}', {now}, '{seed}', 'Seed', \
+              50, 1.0, 1, 0.9, 1, 10, 1, NULL, 0, NULL, NULL, NULL, NULL);"
+        );
+    }
+    insert(&db, rows).await;
+
+    let ranked = pool_store::ranked(&db, "user-1", now)
+        .await
+        .expect("ranked pool");
+    let kept: Vec<&str> = ranked
+        .iter()
+        .map(|c| c.release_group_mbid.as_str())
+        .collect();
+    assert_eq!(
+        kept,
+        vec![rg_fresh.as_str(), rg_keep.as_str()],
+        "newly known artist must drop new_artist/source_pick/thread while preserving fresh: {ranked:?}"
+    );
+}

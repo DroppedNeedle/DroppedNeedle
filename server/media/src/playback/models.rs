@@ -14,7 +14,8 @@ use droppedneedle_kernel::events::StreamHello;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use super::events::{PlayEnd, PlayOrigin, PlaySource};
+pub use super::events::PlaySource;
+use super::events::{PlayEnd, PlayOrigin};
 use super::ports::Visibility;
 use crate::remotes::models::SourceName;
 
@@ -223,6 +224,29 @@ pub struct PlaybackEventRequest {
 // Native scrobble submit / now-playing forward
 // ---------------------------------------------------------------------------
 
+/// Case-insensitive deserializer for optional [`PlaySource`] fields so clients
+/// sending `"Navidrome"` or `"Plex"` parse into the typed enum while invalid
+/// values still return 400.
+fn deserialize_optional_play_source<'de, D>(deserializer: D) -> Result<Option<PlaySource>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw: Option<String> = Option::deserialize(deserializer)?;
+    match raw {
+        None => Ok(None),
+        Some(value) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            let lower = trimmed.to_ascii_lowercase();
+            serde_json::from_value(serde_json::Value::String(lower))
+                .map(Some)
+                .map_err(serde::de::Error::custom)
+        }
+    }
+}
+
 /// One native scrobble, by name.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ScrobbleSubmitRequest {
@@ -251,8 +275,12 @@ pub struct ScrobbleSubmitRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_group_mbid: Option<String>,
     /// Playback source.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_play_source"
+    )]
+    pub source: Option<PlaySource>,
     /// The library track played. Files the play under that track, whose own
     /// recording and release group replace any sent. Only for a play from
     /// the library (source `local` or none).
@@ -280,8 +308,12 @@ pub struct ScrobbleNowPlayingRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_group_mbid: Option<String>,
     /// Playback source.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_play_source"
+    )]
+    pub source: Option<PlaySource>,
 }
 
 /// Per-service forwarding outcome. Delivery runs in the background, so this
@@ -531,4 +563,47 @@ pub struct ScrobbleStatus {
     pub lastfm: ServiceScrobbleStatus,
     /// ListenBrainz scrobble health.
     pub listenbrainz: ServiceScrobbleStatus,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn deserialize_optional_play_source_handles_blank_mixed_case_null_and_invalid() {
+        let parse = |body: serde_json::Value| serde_json::from_value::<ScrobbleSubmitRequest>(body);
+        let base = |source: Option<serde_json::Value>| {
+            let mut map = serde_json::Map::new();
+            map.insert("track_name".into(), json!("Roads"));
+            map.insert("artist_name".into(), json!("Portishead"));
+            map.insert("timestamp".into(), json!(1_700_000_000));
+            if let Some(val) = source {
+                map.insert("source".into(), val);
+            }
+            serde_json::Value::Object(map)
+        };
+
+        assert_eq!(parse(base(None)).unwrap().source, None);
+        assert_eq!(parse(base(Some(json!(null)))).unwrap().source, None);
+        assert_eq!(parse(base(Some(json!("")))).unwrap().source, None);
+        assert_eq!(parse(base(Some(json!("   ")))).unwrap().source, None);
+        assert_eq!(
+            parse(base(Some(json!("Navidrome")))).unwrap().source,
+            Some(PlaySource::Navidrome)
+        );
+        assert_eq!(
+            parse(base(Some(json!("Plex")))).unwrap().source,
+            Some(PlaySource::Plex)
+        );
+        assert!(parse(base(Some(json!("not_a_real_source")))).is_err());
+
+        let np: ScrobbleNowPlayingRequest = serde_json::from_value(json!({
+            "track_name": "Roads",
+            "artist_name": "Portishead",
+            "source": "Navidrome"
+        }))
+        .unwrap();
+        assert_eq!(np.source, Some(PlaySource::Navidrome));
+    }
 }

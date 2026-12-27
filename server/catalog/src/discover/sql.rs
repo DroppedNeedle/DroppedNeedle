@@ -424,10 +424,13 @@ droppedneedle_kernel::sql! {
                  PARTITION BY user_id ORDER BY used_at DESC, rowid DESC) AS n \
              FROM catalog_discover_activity) WHERE n > ?1)";
     /// Activity used after a time and due by another, least recently
-    /// serviced first, optionally for one user.
+    /// serviced first, optionally for one user. Only warmable features
+    /// (`home`, `discover`) are read so unregistered features such as `artist`
+    /// never trigger no-op warm cycles or DB updates.
     pub(super) DUE_ACTIVITY = "SELECT user_id, feature, artist_mbid, section, provider, source \
          FROM catalog_discover_activity \
          WHERE source = ?1 AND used_at > ?2 AND retry_at <= ?3 \
+           AND feature IN ('home', 'discover') \
            AND (?4 IS NULL OR user_id = ?4) \
          ORDER BY serviced_at, user_id, feature, artist_mbid LIMIT 100";
     pub(super) row ActivityColumns for [DUE_ACTIVITY] {
@@ -967,6 +970,10 @@ droppedneedle_kernel::sql! {
     /// Whether person `?1` has a taste group with a share.
     pub(super) MIX_HAS_GROUPS = "SELECT EXISTS (SELECT 1 FROM catalog_taste_groups \
          WHERE user_id = ?1 AND share > 0)";
+    /// Whether person `?1`'s Daily Mixes job is queued or running right now.
+    pub(super) MIX_JOB_PENDING = "SELECT EXISTS (SELECT 1 FROM durable_jobs \
+         WHERE kind = 'discover.mixes' AND idempotency_key = ?1 \
+           AND state IN ('queued', 'running'))";
     /// Owned, indexed tracks with their album, MusicBrainz ids and
     /// loudness: the ReplayGain track gain from the tags, and the blocks
     /// the loudness loop measured for the track's current bytes.

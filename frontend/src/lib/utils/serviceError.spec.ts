@@ -5,9 +5,12 @@ import { describeServiceError } from './serviceError';
 
 it('reads a not-configured answer as not set up, and names a service that is down and when to retry', () => {
 	{
-		// Shows a 409 NOT_CONFIGURED read as not set up, with the server sentence.
-		const sentence = 'Add a Last.fm key in Settings to see charts.';
-		const view = describeServiceError(new ApiError(409, sentence, 'NOT_CONFIGURED'), 'Discover');
+		// Shows a 409 PROVIDER_NOT_CONFIGURED read as not set up, with the server sentence.
+		const sentence = 'Add a YouTube key in Settings to search videos.';
+		const view = describeServiceError(
+			new ApiError(409, sentence, 'PROVIDER_NOT_CONFIGURED'),
+			'Discover'
+		);
 
 		expect(view.kind).toBe('not_configured');
 		expect(view.title).toBe('Not set up yet');

@@ -567,13 +567,29 @@ impl Catalog {
     async fn album_id(&self, raw_id: &str) -> Result<String, CatalogError> {
         let local = raw_id.trim();
         if !local.is_empty() && local.len() <= 128 {
-            let found = self
+            let local_lookup = if is_mbid(local) {
+                std::borrow::Cow::Owned(local.to_ascii_lowercase())
+            } else {
+                std::borrow::Cow::Borrowed(local)
+            };
+            match self
                 .local()
-                .group_for_album(local)
+                .group_for_album(local_lookup.as_ref())
                 .await
-                .map_err(CatalogError::database)?;
-            if let Some(group) = found.filter(|group| is_mbid(group)) {
-                return Ok(group.to_ascii_lowercase());
+                .map_err(CatalogError::database)?
+            {
+                super::library::LocalAlbumLookup::Matched(group) if is_mbid(&group) => {
+                    return Ok(group.to_ascii_lowercase());
+                }
+                super::library::LocalAlbumLookup::Matched(_)
+                | super::library::LocalAlbumLookup::Unmatched
+                    if is_mbid(local) =>
+                {
+                    return Err(CatalogError::NotFound);
+                }
+                super::library::LocalAlbumLookup::Matched(_)
+                | super::library::LocalAlbumLookup::Unmatched
+                | super::library::LocalAlbumLookup::NotLocal => {}
             }
         }
         checked_mbid(raw_id, "album")

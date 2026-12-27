@@ -72,18 +72,7 @@ pub(super) async fn journey(
             smoothness_count += 1;
         }
         steps.push(JourneyStepItem {
-            track_id: item.track_id,
-            album_id: item.album_id,
-            artist_id: item.artist_id,
-            title: item.title,
-            artist_name: item.artist_name,
-            album_title: item.album_title,
-            duration_seconds: item.duration_seconds,
-            track_number: item.track_number,
-            disc_number: item.disc_number,
-            art_missing: item.art_missing,
-            place: item.place,
-            playable: item.playable,
+            track: item,
             hop_distance: step.hop_distance,
             smoothness_pct: step.smoothness_pct,
         });

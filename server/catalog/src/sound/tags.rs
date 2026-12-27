@@ -153,18 +153,7 @@ pub(super) async fn tags_tracks(
             continue;
         };
         tracks.push(SoundTaggedTrackItem {
-            track_id: item.track_id,
-            album_id: item.album_id,
-            artist_id: item.artist_id,
-            title: item.title,
-            artist_name: item.artist_name,
-            album_title: item.album_title,
-            duration_seconds: item.duration_seconds,
-            track_number: item.track_number,
-            disc_number: item.disc_number,
-            art_missing: item.art_missing,
-            place: item.place,
-            playable: item.playable,
+            track: item,
             score_pct: lift_score_pct(hit.score),
         });
     }

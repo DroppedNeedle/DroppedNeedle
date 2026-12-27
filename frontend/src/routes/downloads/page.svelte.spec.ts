@@ -82,7 +82,7 @@ describe('the Downloads page with no download source on', () => {
 				youtube: false,
 				youtube_api: false
 			},
-			'GET /api/v3/held': { entries: [held] }
+			'GET /api/v3/held': { items: [held], next_cursor: null, total: 1 }
 		});
 		// The source switch is read through the app's own query client.
 		await renderWithQuery(Downloads, {}, { client: queryClient });

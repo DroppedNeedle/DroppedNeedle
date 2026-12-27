@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import { Download } from 'lucide-svelte';
 	import HomeSection from '$lib/features/discover/components/HomeSection.svelte';
 	import RadioPlayButton from '$lib/features/discover/components/RadioPlayButton.svelte';
@@ -19,6 +20,7 @@
 		downloadable?: boolean;
 		/** Smaller tiles, for a shelf that shares its row. */
 		compact?: boolean;
+		stateLine?: Snippet;
 	}
 
 	let {
@@ -26,7 +28,8 @@
 		headerLink = null,
 		sectionKey = '',
 		downloadable = true,
-		compact = false
+		compact = false,
+		stateLine
 	}: Props = $props();
 
 	let batchModalOpen = $state(false);
@@ -53,7 +56,7 @@
 	});
 </script>
 
-<HomeSection madeFrom="discover_shelf" {section} {headerLink} {compact}>
+<HomeSection madeFrom="discover_shelf" {section} {headerLink} {compact} {stateLine}>
 	{#snippet headerActions()}
 		<div class="flex items-center gap-1">
 			{#if seedItems.length > 0}

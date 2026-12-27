@@ -268,7 +268,7 @@ function routes(): FakeApi {
 		'GET /api/v3/covers/release-group/{release_group_id}': undefined,
 		'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} },
 		'GET /api/v3/library/retag-pairs': { items: [], next_cursor: null, total: 0 },
-		'GET /api/v3/held': { entries: [] },
+		'GET /api/v3/held': { items: [], next_cursor: null, total: 0 },
 		'DELETE /api/v3/library/tracks/{id}': ({ params }) => removed(params.id)
 	});
 }
@@ -752,7 +752,8 @@ describe('choosing the edition to request', () => {
 				page: 1,
 				page_size: 100,
 				total: 0,
-				has_more: false
+				has_more: false,
+				retry_ladder_minutes: []
 			},
 			'GET /api/v3/albums/{album_id}/basic': ({ params }) => ({
 				...basic(params.album_id),
@@ -973,7 +974,8 @@ describe('a copy the library holds under the same name', () => {
 				page: 1,
 				page_size: 100,
 				total: 0,
-				has_more: false
+				has_more: false,
+				retry_ladder_minutes: []
 			},
 			[unlinkedRoute]: {
 				copies: [{ id: 'local-only-1', title: 'Daylight Hours', track_count: 4, format: 'flac' }]
@@ -2072,7 +2074,8 @@ describe('track requests, video discs, and album cards', () => {
 				page: 1,
 				page_size: 100,
 				total: 0,
-				has_more: false
+				has_more: false,
+				retry_ladder_minutes: []
 			},
 			[requestTrackRoute]: {
 				status: 'pending',

@@ -1148,18 +1148,34 @@ droppedneedle_kernel::sql! {
     /// total counted at one revision holds until it moves.
     pub CATALOG_REVISION = "SELECT COALESCE((SELECT value \
         FROM library_catalog_revision WHERE singleton = 1), 0)";
-    /// The release group the album a local id or alias names now is
-    /// identified as, in [`CURRENT_ALBUM`]'s order. A v2 release-group
-    /// alias is left out: it is a real MusicBrainz id, asked as one.
-    pub GROUP_FOR_ALBUM = "SELECT e.release_group_mbid \
-        FROM local_album_external_identities e WHERE e.local_album_id = ( \
-        SELECT id FROM (" + ALBUM_ITSELF + " \
+    /// The resolved local album and, when identified, the release group it
+    /// maps to, in [`CURRENT_ALBUM`]'s order. A v2 release-group alias is
+    /// left out: it is a real MusicBrainz id, asked as one. Returning the
+    /// resolved local id alongside `LEFT JOIN` lets callers distinguish an
+    /// unmatched local album UUID from an unknown MusicBrainz id without
+    /// dialing MusicBrainz.
+    pub GROUP_FOR_ALBUM = "SELECT r.id, e.release_group_mbid \
+        FROM (SELECT id FROM (" + ALBUM_ITSELF + " \
         UNION ALL SELECT b.id, 1 FROM local_album_aliases x \
          JOIN local_albums b ON b.id = x.local_album_id \
          WHERE x.alias = lower(?1) AND x.kind <> 'legacy_release_group' \
          AND b.retired_into_album_id IS NULL \
-        UNION ALL " + ALBUM_RETIRED_INTO + ") ORDER BY rank LIMIT 1) AND "
+        UNION ALL " + ALBUM_RETIRED_INTO + ") ORDER BY rank LIMIT 1) r \
+        LEFT JOIN local_album_external_identities e \
+         ON e.local_album_id = r.id AND "
         + (musicbrainz!("e")) + " LIMIT 1";
+    /// Whether `?1` is a local artist primary key (live or retired) that is
+    /// not simultaneously its own MusicBrainz artist MBID.
+    pub IS_LOCAL_ARTIST_ID = "SELECT EXISTS ( \
+        SELECT 1 FROM local_artists a \
+        WHERE a.id = ?1 \
+          AND NOT EXISTS ( \
+            SELECT 1 FROM local_artist_external_identities e \
+            WHERE e.local_artist_id = a.id \
+              AND " + (musicbrainz!("e")) + " \
+              AND lower(e.provider_artist_id) = lower(?1) \
+          ) \
+    )";
 
     /// A player track's columns over [`PLAYER_TRACK_JOINS`]: every tag a
     /// player shows, all genres joined by the unit separator.

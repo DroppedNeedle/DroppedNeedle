@@ -30,7 +30,10 @@
 
 	import CueCountdown from './CueCountdown.svelte';
 
-	let { task }: { task: DownloadTask } = $props();
+	let {
+		task,
+		retryLadderMinutes = []
+	}: { task: DownloadTask; retryLadderMinutes?: readonly number[] } = $props();
 
 	const retry = createRetryDownloadMutation();
 	const stopRetry = createStopAutoRetryMutation();
@@ -42,7 +45,7 @@
 	$effect(() => startSharedClock());
 
 	// recomputes every tick because retryLadderState reads the shared clock
-	const ladder = $derived(retryLadderState(task, nowSeconds()));
+	const ladder = $derived(retryLadderState(task, retryLadderMinutes, nowSeconds()));
 	// Under reduced motion the time left is whole minutes, so it does not tick each second.
 	const countdown = $derived.by(() => {
 		if (!ladder) return '';

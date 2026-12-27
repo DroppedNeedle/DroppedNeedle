@@ -30,6 +30,7 @@ use droppedneedle_kernel::beneath::RootLinks;
 use droppedneedle_kernel::error::ApiError;
 use droppedneedle_kernel::extract::{ValidJson, ValidQuery};
 use droppedneedle_kernel::mount::{Routes, routes};
+use droppedneedle_kernel::page::{Page, PageRequest};
 use droppedneedle_media::stream::engine::content_type_for_extension;
 use droppedneedle_media::stream::framing::{DirectSpan, open_file_range, range_header};
 use droppedneedle_media::stream::local_files::LocatedFile;
@@ -240,13 +241,7 @@ impl From<Entry> for HeldEntryResponse {
     }
 }
 
-/// Entries waiting for a decision, newest first.
-#[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct HeldListResponse {
-    pub entries: Vec<HeldEntryResponse>,
-}
-
-/// Held list filter.
+/// Held list filter and cursor paging.
 #[derive(Debug, Clone, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct HeldListQuery {
@@ -257,7 +252,14 @@ pub struct HeldListQuery {
     /// Admins: every user's entries.
     #[serde(default)]
     pub all: bool,
+    /// The previous page's `next_cursor`.
+    pub cursor: Option<String>,
+    /// Entries per page, 1 to 200 (default 50); more is read as 200.
+    pub limit: Option<u32>,
 }
+
+const HELD_PAGE_DEFAULT: usize = 50;
+const HELD_PAGE_MAX: usize = 200;
 
 /// The files an action takes; every held file of the entry when left out.
 #[derive(Debug, Clone, Default, Deserialize, ToSchema)]
@@ -440,34 +442,39 @@ fn id_of(text: &str) -> Result<i64, ApiError> {
     tag = "held",
     path = "/api/v3/held",
     params(HeldListQuery),
-    responses((status = 200, body = HeldListResponse))
+    responses((status = 200, body = Page<HeldEntryResponse>))
 )]
 pub async fn list_handler(
     State(service): State<Arc<HeldService>>,
     User(principal): User,
     ValidQuery(query): ValidQuery<HeldListQuery>,
-) -> Result<Json<HeldListResponse>, ApiError> {
-    let entries = service
-        .list(
+) -> Result<Json<Page<HeldEntryResponse>>, ApiError> {
+    let paging = PageRequest::<(i64, i64)>::read(
+        query.limit,
+        query.cursor.as_deref(),
+        HELD_PAGE_DEFAULT,
+        HELD_PAGE_MAX,
+    )?;
+    let (entries, total) = service
+        .list_page(
             &viewer(&principal),
             query.release_group_mbid.filter(|mbid| !mbid.is_empty()),
             query.task_id.filter(|id| !id.is_empty()),
             query.all,
+            paging.after,
+            paging.limit.saturating_add(1),
         )
         .await?;
-    let mut check = service.albums_to_check(&entries).await;
-    Ok(Json(HeldListResponse {
-        entries: entries
-            .into_iter()
-            .map(|entry| {
-                let album = check.remove(&entry.id);
-                HeldEntryResponse {
-                    check_album_id: album,
-                    ..entry.into()
-                }
-            })
-            .collect(),
-    }))
+    let page =
+        Page::cut(entries, paging.limit, |entry| (entry.created_at, entry.id)).with_total(total);
+    let mut check = service.albums_to_check(&page.items).await;
+    Ok(Json(page.map(|entry| {
+        let album = check.remove(&entry.id);
+        HeldEntryResponse {
+            check_album_id: album,
+            ..entry.into()
+        }
+    })))
 }
 
 /// Import an entry's held files (all, or those named), skipping the check

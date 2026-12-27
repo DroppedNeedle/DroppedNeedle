@@ -154,7 +154,7 @@ impl CompatPlayback {
                 duration_ms: Some(track.duration_ms).filter(|duration| *duration > 0),
                 mbid: track.recording_mbid,
                 release_group_mbid: track.rg_mbid,
-                source: Some("local".to_owned()),
+                source: Some(PlaySource::Local),
             },
         );
     }
@@ -297,7 +297,7 @@ impl CompatPlayback {
                 duration_ms: Some(track.duration_ms).filter(|duration| *duration > 0),
                 mbid: track.recording_mbid.clone(),
                 release_group_mbid: track.rg_mbid.clone(),
-                source: Some("local".to_owned()),
+                source: Some(PlaySource::Local),
                 track_id: None,
             },
         );

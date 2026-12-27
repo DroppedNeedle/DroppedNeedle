@@ -5,10 +5,7 @@
 
 use serde_json::Value;
 
-/// Rolling request-count quota spent. Maps to 429; details carry the window.
-pub const QUOTA_EXCEEDED: &str = "QUOTA_EXCEEDED";
-/// Library or personal storage budget full. Maps to 403; details carry usage.
-pub const STORAGE_FULL: &str = "STORAGE_FULL";
+pub use droppedneedle_kernel::error::{QUOTA_EXCEEDED, STORAGE_FULL};
 /// A song asked for that an indexed library track already is. Maps to 409.
 pub const ALREADY_IN_LIBRARY: &str = "ALREADY_IN_LIBRARY";
 

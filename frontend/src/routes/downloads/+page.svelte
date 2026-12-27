@@ -9,7 +9,8 @@
 	import DropImportJobList from '$lib/features/downloads/components/DropImportJobList.svelte';
 	import DropImportZone from '$lib/features/downloads/components/DropImportZone.svelte';
 	import HeldSection from '$lib/features/downloads/components/HeldSection.svelte';
-	import { getHeldEntriesQuery } from '$lib/features/downloads/queries/HeldQueries.svelte';
+	import { getHeldEntriesInfiniteQuery } from '$lib/features/downloads/queries/HeldQueries.svelte';
+	import { dedupeById } from '$lib/utils/dedupe';
 	import ImportFolderLine from '$lib/features/settings/components/ImportFolderLine.svelte';
 	import EmptyState from '$lib/ui/EmptyState.svelte';
 	import ListPageHeader from '$lib/ui/ListPageHeader.svelte';
@@ -27,11 +28,13 @@
 	const configured = $derived(integrationStatus.data?.download_client ?? false);
 	// Files kept for a decision stay reachable while no download source is on;
 	// with one on, the queue lists them.
-	const heldQuery = getHeldEntriesQuery(
+	const heldQuery = getHeldEntriesInfiniteQuery(
 		() => ({ all: isAdmin }),
 		() => loaded && !configured
 	);
-	const held = $derived(heldQuery.data?.entries ?? []);
+	const heldPages = $derived(heldQuery.data?.pages ?? []);
+	const held = $derived(dedupeById(heldPages.flatMap((page) => page.items)));
+	const heldTotal = $derived(heldPages[0]?.total ?? held.length);
 
 	let activeTab = $state<Tab>('queue');
 	let showAllImports = $state(false);
@@ -148,7 +151,14 @@
 					/>
 				{/if}
 				{#if held.length > 0}
-					<HeldSection entries={held} />
+					<HeldSection
+						entries={held}
+						total={heldTotal}
+						hasMore={heldQuery.hasNextPage}
+						loadingMore={heldQuery.isFetchingNextPage}
+						loadMoreError={heldQuery.isFetchNextPageError}
+						onloadmore={() => void heldQuery.fetchNextPage()}
+					/>
 				{/if}
 			</div>
 		{:else}

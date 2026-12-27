@@ -6,6 +6,7 @@
 	how many tile rows show before "More".
 -->
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import { ArrowRight, ArrowUp } from 'lucide-svelte';
 	import SectionHead from '$lib/ui/SectionHead.svelte';
 	import type { BoardLook } from '$lib/ui/board/layout';
@@ -16,9 +17,10 @@
 		title: string;
 		genres: { name: string; listen_count?: number | null }[];
 		board?: { look: BoardLook; rows: number } | null;
+		stateLine?: Snippet;
 	}
 
-	let { title, genres, board = null }: Props = $props();
+	let { title, genres, board = null, stateLine }: Props = $props();
 
 	const ACROSS: Record<BoardLook, number> = { narrow: 1, medium: 2, wide: 3, full: 5 };
 	const across = $derived(board ? ACROSS[board.look] : null);
@@ -33,6 +35,7 @@
 
 <section>
 	<SectionHead {title} />
+	{@render stateLine?.()}
 	<div
 		class="genre-grid grid gap-2.5 sm:gap-3 {across
 			? 'is-board'

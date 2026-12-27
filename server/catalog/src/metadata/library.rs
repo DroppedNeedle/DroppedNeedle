@@ -143,6 +143,19 @@ enum IdSet {
     RequestedTracks,
 }
 
+/// Result of resolving an identifier against local albums before asking
+/// MusicBrainz.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LocalAlbumLookup {
+    /// Not a local album id or non-legacy alias.
+    NotLocal,
+    /// A local album id/alias whose surviving album has no MusicBrainz
+    /// release-group identity.
+    Unmatched,
+    /// A local album id/alias mapped to this MusicBrainz release-group MBID.
+    Matched(String),
+}
+
 impl LocalCatalog {
     /// The lowercase ids among `ids` one id-set read finds, one read per
     /// chunk.
@@ -459,14 +472,36 @@ impl LocalCatalog {
     }
 
     /// The release group the album a local id or alias names now is
-    /// identified as. A v2 release-group alias names nothing here: it is a
-    /// real MusicBrainz id.
-    pub async fn group_for_album(&self, album_id: &str) -> Result<Option<String>, StoreError> {
+    /// identified as, or [`LocalAlbumLookup::Unmatched`] when the id names a
+    /// local album without a MusicBrainz release group. A v2 release-group
+    /// alias names nothing here: it is a real MusicBrainz id.
+    pub async fn group_for_album(&self, album_id: &str) -> Result<LocalAlbumLookup, StoreError> {
         let values = vec![Value::Text(album_id.to_owned())];
-        self.read("catalog.library.group_for_album", move |conn| {
-            first(conn, sql::GROUP_FOR_ALBUM.text(), &values, |row| row.get(0))
+        let row: Option<(String, Option<String>)> = self
+            .read("catalog.library.group_for_album", move |conn| {
+                first(conn, sql::GROUP_FOR_ALBUM.text(), &values, |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+                })
+            })
+            .await?;
+        Ok(match row {
+            None => LocalAlbumLookup::NotLocal,
+            Some((_, Some(group))) if !group.trim().is_empty() => LocalAlbumLookup::Matched(group),
+            Some(_) => LocalAlbumLookup::Unmatched,
         })
-        .await
+    }
+
+    /// Whether `id` is a local artist primary key (not a MusicBrainz MBID).
+    pub async fn is_local_artist_id(&self, id: &str) -> Result<bool, StoreError> {
+        let values = vec![Value::Text(id.to_owned())];
+        let found: Option<bool> = self
+            .read("catalog.library.is_local_artist_id", move |conn| {
+                first(conn, sql::IS_LOCAL_ARTIST_ID.text(), &values, |row| {
+                    row.get(0)
+                })
+            })
+            .await?;
+        Ok(found.unwrap_or(false))
     }
 
     /// The library copy's edition (who chose it) and file count for one

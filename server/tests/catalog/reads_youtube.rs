@@ -1008,3 +1008,50 @@ async fn phase_youtube_link_covers_only_from_known_addresses(app: &TestApp, user
         assert_eq!(entry["cover_url"], kept, "{album}");
     }
 }
+
+#[tokio::test]
+async fn youtube_generate_returns_provider_not_configured_when_key_absent() {
+    let dir = ScratchDir::new("youtube-unconfigured");
+    let rig = AuthRig::new("youtube-unconfigured").await;
+    let providers = Providers::closed();
+    let catalog = Catalog::new(
+        Upstream::new(
+            Arc::new(Providers::closed()),
+            Arc::new(LiveCatalogSettings::new(&rig.config)),
+            crate::common::listening_store(&rig.platform),
+        ),
+        LocalCatalog::new(rig.platform.db.clone()),
+        crate::common::bundles::quiet_page_sources(&rig.platform.db, rig.platform.clock.clone()),
+    );
+    let search = discover_deps(&rig, &dir, providers, |_| {}).youtube;
+    let links = YouTubeLinks::new(
+        LinkStore::new(CollectionsDb::new(
+            rig.platform.db.clone(),
+            Arc::new(droppedneedle_kernel::clock::SystemClock),
+        )),
+        search,
+        catalog,
+        Arc::new(FixedIdGenerator::new(
+            "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0",
+        )),
+        Arc::new(droppedneedle_kernel::clock::SystemClock),
+    );
+    let app = with_test_principal(
+        youtube::routes().with_state(links).into_router(),
+        test_principal("u-ada", Role::User, "sess-test", SessionKind::Standard),
+    );
+
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/api/v3/youtube/generate",
+        Some(json!({
+            "album_id": "rg-unconf",
+            "album_name": "Dummy",
+            "artist_name": "Portishead"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "PROVIDER_NOT_CONFIGURED", "{body}");
+}

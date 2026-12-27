@@ -189,7 +189,7 @@ fn deps_with(
         forgets: forgets.clone(),
         sound: inputs.sound.clone(),
     });
-    let (home, genre_art, charts) = home::wire(home::HomeWiring {
+    let (home, charts) = home::wire(home::HomeWiring {
         db: inputs.db.clone(),
         catalog: catalog.local().clone(),
         clock: Arc::clone(&inputs.clock),
@@ -272,7 +272,6 @@ fn deps_with(
             inputs.db.clone(),
             page,
             home,
-            genre_art,
             Arc::clone(&due),
         )),
         answers,

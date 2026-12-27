@@ -180,11 +180,6 @@ impl EventHub {
         }
     }
 
-    /// This boot and the newest event meant for one non-admin user.
-    pub fn newest_for(&self, user_id: &str) -> StreamHello {
-        self.newest_for_role(user_id, false)
-    }
-
     /// This boot and the newest event meant for one user (including admin-only
     /// events when `is_admin` is true). The latest frame of every event is
     /// retained per audience, so the newest is among them.

@@ -243,6 +243,7 @@ const NO_VIEW: &[(&[&str], &str)] = &[
             "droppedneedle_catalog::local::sql::CURRENT_ARTIST",
             "droppedneedle_catalog::local::sql::CURRENT_TRACK_ID",
             "droppedneedle_catalog::local::sql::GROUP_FOR_ALBUM",
+            "droppedneedle_catalog::local::sql::IS_LOCAL_ARTIST_ID",
             "droppedneedle_catalog::local::sql::LIVE_COPY_BY_GROUP",
             "droppedneedle_catalog::local::sql::ARTIST_FOR_MBID",
             "droppedneedle_catalog::local::sql::ARTISTS_FOR_MBIDS",
@@ -785,7 +786,7 @@ fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
                 Some("MIX_TRACKS_BY_ID" | "TRACK_DISPLAYS" | "SOUND_TRACKS_BY_IDS") if nth == 0 => {
                     text_of(&format!(r#"["{shown}-t","{hidden}-t"]"#))
                 }
-                Some("APP_LIST_ALBUM_TRACKS" | "SOUND_ALBUMS_BY_IDS") => {
+                Some("APP_LIST_ALBUM_TRACKS" | "SOUND_ALBUMS_BY_IDS" | "HOME_ALBUMS_BY_IDS") => {
                     text_of(&format!(r#"["{shown}","{hidden}"]"#))
                 }
                 Some("LED_ALBUM_PAGE" | "ARTIST_ALBUM_COUNTS" | "ARTIST_CREDIT_COUNTS") => {

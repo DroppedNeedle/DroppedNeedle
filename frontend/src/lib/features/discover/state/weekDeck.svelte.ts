@@ -4,6 +4,7 @@
 // it. An answer shows at once; the week's next read carries the real state,
 // and the deck lets it take over once it says something.
 import { SvelteMap } from 'svelte/reactivity';
+import { readonlySet } from '$lib/utils/collections';
 import type { DigFurtherPick, SetPick } from '$lib/features/discover/queries/week.svelte';
 import type { StateLook } from '$lib/ui/StatusChip.svelte';
 
@@ -125,6 +126,12 @@ export function createWeekDeck() {
 		/** Whether "next" past the last entry deals an extra. */
 		get extraLeft() {
 			return allPicksAnswered && undealt() !== undefined;
+		},
+		/** How many loaded extras are waiting to be dealt onto the counter. */
+		get undealtCount() {
+			if (!allPicksAnswered) return 0;
+			const taken = readonlySet([...dealt.map(extraKey), ...picks.map(keyOf)]);
+			return offered.filter((candidate) => !taken.has(extraKey(candidate))).length;
 		},
 		/** Every pick, and every extra dealt, is answered and none is left to deal. */
 		get done() {

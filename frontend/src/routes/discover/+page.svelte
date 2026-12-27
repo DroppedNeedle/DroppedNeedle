@@ -137,8 +137,24 @@
 		untrack(() => deck.sync(picks, extras));
 	});
 
+	// Prefetch the next page of dig-further picks once the user nears the end of
+	// the loaded extras so "Next" keeps dealing seamlessly across cursor pages.
+	$effect(() => {
+		if (
+			allAnswered &&
+			moreQuery.hasNextPage &&
+			!moreQuery.isFetchingNextPage &&
+			!moreQuery.isFetchNextPageError &&
+			deck.undealtCount <= 3
+		) {
+			void untrack(() => moreQuery.fetchNextPage());
+		}
+	});
+
 	const current = $derived(deck.current);
-	const done = $derived(deck.done && moreSettled);
+	const done = $derived(
+		deck.done && moreSettled && (!moreQuery.hasNextPage || moreQuery.isFetchNextPageError)
+	);
 	const tastes = $derived(set?.tastes ?? []);
 	const linked = $derived(set?.counts.linked ?? true);
 	const connectionsQuery = getConnectionsQuery();
@@ -1097,9 +1113,6 @@
 									class:dn-discover-block--ruled={i === 1 && block.kind === 'genres-browse'}
 								>
 									{@render blockBody(block, row.length === 2)}
-									{#if block.state && block.kind !== 'state'}
-										<SectionStateLine status={block.state} />
-									{/if}
 								</div>
 							{/each}
 						</div>
@@ -1129,17 +1142,31 @@
 	{/if}
 {/snippet}
 
+{#snippet blockStateLine(block: Block)}
+	{#if block.state && block.kind !== 'state'}
+		<div class="mb-3">
+			<SectionStateLine status={block.state} />
+		</div>
+	{/if}
+{/snippet}
+
 {#snippet blockBody(block: Block, paired: boolean)}
+	{@const stateLine = block.state && block.kind !== 'state' ? blockStateLine : undefined}
 	{#if block.kind === 'weekly' && weekly}
-		<WeeklyExploration madeFrom="discover_shelf" section={weekly} updating={sectionsUpdating} />
+		<WeeklyExploration madeFrom="discover_shelf" section={weekly} updating={sectionsUpdating}>
+			{#snippet stateLine()}{@render blockStateLine(block)}{/snippet}
+		</WeeklyExploration>
 	{:else if block.kind === 'playlist'}
 		<DiscoverPlaylistBand covers={bandCovers} onopen={() => (playlistDiscoverOpen = true)} />
 	{:else if block.kind === 'mixes'}
 		{@render kickerRow(block.kicker)}
-		<DailyMixes mixes={dailyMixes} />
+		<DailyMixes mixes={dailyMixes}>
+			{#snippet stateLine()}{@render blockStateLine(block)}{/snippet}
+		</DailyMixes>
 	{:else if block.kind === 'radio'}
 		{@render kickerRow(block.kicker)}
 		<SectionHead title="Radio Stations" />
+		{@render stateLine?.(block)}
 		<div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
 			{#each radioSections as radio, i (`radio-${radio.radio_seed_id}-${i}`)}
 				<RadioCard
@@ -1152,9 +1179,13 @@
 	{:else if block.kind === 'shelf'}
 		{@render kickerRow(block.kicker)}
 		{#if block.playable}
-			<PlayableSection section={block.shelf} sectionKey={block.key} compact={paired} />
+			<PlayableSection section={block.shelf} sectionKey={block.key} compact={paired}>
+				{#snippet stateLine()}{@render blockStateLine(block)}{/snippet}
+			</PlayableSection>
 		{:else}
-			<HomeSection madeFrom="discover_shelf" section={block.shelf} compact={paired} />
+			<HomeSection madeFrom="discover_shelf" section={block.shelf} compact={paired}>
+				{#snippet stateLine()}{@render blockStateLine(block)}{/snippet}
+			</HomeSection>
 		{/if}
 	{:else if block.kind === 'new-releases'}
 		{@render kickerRow(block.kicker)}
@@ -1162,13 +1193,19 @@
 			releases={block.sheet.releases}
 			updatedAt={block.sheet.updated_at ?? null}
 			href={withBasePath('/discover/new-releases')}
-		/>
+		>
+			{#snippet stateLine()}{@render blockStateLine(block)}{/snippet}
+		</NewFromYourArtists>
 	{:else if block.kind === 'gaps'}
 		{@render kickerRow(block.kicker)}
-		<GapsShelf gaps={block.gaps} />
+		<GapsShelf gaps={block.gaps}>
+			{#snippet stateLine()}{@render blockStateLine(block)}{/snippet}
+		</GapsShelf>
 	{:else if block.kind === 'own-shelves'}
 		{@render kickerRow(block.kicker)}
-		<FromYourShelves shelves={block.shelves} />
+		<FromYourShelves shelves={block.shelves}>
+			{#snippet stateLine()}{@render blockStateLine(block)}{/snippet}
+		</FromYourShelves>
 	{:else if block.kind === 'sound-bench'}
 		<SoundBenchTeaser bench={block.bench}>
 			{#snippet head()}{@render kickerRow(block.kicker)}{/snippet}
@@ -1179,7 +1216,9 @@
 	{:else if block.kind === 'genres-browse' && genreList}
 		{@render kickerRow(block.kicker)}
 		<div class="dn-discover-genres" class:dn-discover-genres--paired={paired}>
-			<GenreGrid title={genreList.title} genres={genreRows(genreList)} />
+			<GenreGrid title={genreList.title} genres={genreRows(genreList)}>
+				{#snippet stateLine()}{@render blockStateLine(block)}{/snippet}
+			</GenreGrid>
 		</div>
 	{:else if block.kind === 'state'}
 		{@render kickerRow(block.kicker)}

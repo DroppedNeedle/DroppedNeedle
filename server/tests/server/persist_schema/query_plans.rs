@@ -276,6 +276,7 @@ const ALBUM_WALKS: &[&str] = &[
     "droppedneedle::admin::sql::BUNDLE_COUNTS",
     "droppedneedle_catalog::discover::engine::sources::sql::SET_SHELVES",
     "droppedneedle_catalog::discover::home::sql::ANNIVERSARY_ALBUMS",
+    "droppedneedle_catalog::discover::home::sql::CRATE_ALBUM_IDS",
     "droppedneedle_catalog::discover::home::sql::RECENT_ALBUMS",
     "droppedneedle_catalog::discover::sql::RELEASE_MARKS",
     "droppedneedle_catalog::local::rules::albums::sql::SMART_ALBUM_CATALOG_COUNT",

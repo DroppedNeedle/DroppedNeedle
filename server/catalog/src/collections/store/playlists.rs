@@ -910,13 +910,20 @@ fn one_playlist(
     else {
         return Ok(None);
     };
-    row.cover_urls = conn
+    let mut cover_urls = Vec::new();
+    for url in conn
         .prepare_cached(sql::PLAYLIST_COVERS.text())?
         .query_map(params![playlist_id, SUMMARY_COVER_COUNT], |row| {
             row.get::<_, String>(0)
         })?
-        .filter_map(|url| url.map(|url| entry_cover(&url)).transpose())
-        .collect::<rusqlite::Result<_>>()?;
+    {
+        if let Some(url) = entry_cover(&url?)
+            && !cover_urls.contains(&url)
+        {
+            cover_urls.push(url);
+        }
+    }
+    row.cover_urls = cover_urls;
     Ok(Some(row))
 }
 
@@ -936,7 +943,10 @@ fn fill_covers<'a>(
     for cover in covers {
         let (id, url) = cover?;
         if let Some(url) = entry_cover(&url) {
-            by_playlist.entry(id).or_default().push(url);
+            let entry = by_playlist.entry(id).or_default();
+            if !entry.contains(&url) {
+                entry.push(url);
+            }
         }
     }
     for row in rows {

@@ -90,7 +90,14 @@ const RECORDINGS: &[Recording] = &[
     // for it.
     Recording {
         path: "/release-group/b1392450-e666-3926-a536-22c65f834433",
-        inc: &["artist-credits", "media", "releases", "tags", "url-rels"],
+        inc: &[
+            "artist-credits",
+            "genres",
+            "media",
+            "releases",
+            "tags",
+            "url-rels",
+        ],
         param: None,
         body: include_str!("../../tests/fixtures/catalog/mb_release_group.json"),
     },
@@ -98,7 +105,15 @@ const RECORDINGS: &[Recording] = &[
     // asks for each release of the group.
     Recording {
         path: "/release/6b1c7d8a-5f0e-4cd3-8e8f-0c1d3a7b9f65",
-        inc: &["labels", "recordings", "url-rels"],
+        inc: &[
+            "artist-credits",
+            "genres",
+            "isrcs",
+            "labels",
+            "recordings",
+            "release-groups",
+            "url-rels",
+        ],
         param: None,
         body: include_str!("../../tests/fixtures/catalog/mb_release_cd.json"),
     },
@@ -178,7 +193,15 @@ const RECORDINGS: &[Recording] = &[
     },
     Recording {
         path: "/release/5907a1b0-0000-4000-8000-000000000a01",
-        inc: &["isrcs", "recordings", "release-groups"],
+        inc: &[
+            "artist-credits",
+            "genres",
+            "isrcs",
+            "labels",
+            "recordings",
+            "release-groups",
+            "url-rels",
+        ],
         param: None,
         body: include_str!("../../tests/fixtures/musicbrainz/spotify_release_neon.json"),
     },
@@ -193,7 +216,15 @@ const RECORDINGS: &[Recording] = &[
     },
     Recording {
         path: "/release/5907a1b0-0000-4000-8000-000000000a02",
-        inc: &["isrcs", "recordings", "release-groups"],
+        inc: &[
+            "artist-credits",
+            "genres",
+            "isrcs",
+            "labels",
+            "recordings",
+            "release-groups",
+            "url-rels",
+        ],
         param: None,
         body: include_str!("../../tests/fixtures/musicbrainz/spotify_release_glass.json"),
     },
@@ -371,13 +402,29 @@ const RECORDINGS: &[Recording] = &[
     },
     Recording {
         path: "/release/5907a1b0-0000-4000-8000-000000000f15",
-        inc: &["isrcs", "recordings", "release-groups"],
+        inc: &[
+            "artist-credits",
+            "genres",
+            "isrcs",
+            "labels",
+            "recordings",
+            "release-groups",
+            "url-rels",
+        ],
         param: None,
         body: include_str!("../../tests/fixtures/musicbrainz/spotify_listing_release_harbor.json"),
     },
     Recording {
         path: "/release/5907a1b0-0000-4000-8000-000000000f16",
-        inc: &["isrcs", "recordings", "release-groups"],
+        inc: &[
+            "artist-credits",
+            "genres",
+            "isrcs",
+            "labels",
+            "recordings",
+            "release-groups",
+            "url-rels",
+        ],
         param: None,
         body: include_str!(
             "../../tests/fixtures/musicbrainz/spotify_listing_release_harbor_single.json"
@@ -394,7 +441,15 @@ const RECORDINGS: &[Recording] = &[
     },
     Recording {
         path: "/release/5907a1b0-0000-4000-8000-000000000f17",
-        inc: &["isrcs", "recordings", "release-groups"],
+        inc: &[
+            "artist-credits",
+            "genres",
+            "isrcs",
+            "labels",
+            "recordings",
+            "release-groups",
+            "url-rels",
+        ],
         param: None,
         body: include_str!("../../tests/fixtures/musicbrainz/spotify_listing_release_ember.json"),
     },

@@ -50,7 +50,7 @@ pub const SPEC: KindSpec = KindSpec::new(KIND)
     .run_timeout(Duration::from_secs(2 * 3600));
 
 /// Not linked to Spotify, or the link no longer refreshes.
-pub const NOT_LINKED: &str = "SPOTIFY_NOT_LINKED";
+pub use droppedneedle_kernel::error::SPOTIFY_NOT_LINKED as NOT_LINKED;
 /// Spotify did not answer, or answered something the import cannot read.
 pub const UNAVAILABLE: &str = "SPOTIFY_UNAVAILABLE";
 /// Spotify refused the playlist's songs: it gives them only to the

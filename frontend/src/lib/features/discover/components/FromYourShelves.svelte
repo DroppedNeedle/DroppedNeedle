@@ -7,6 +7,7 @@
 	nothing in it says so in one line.
 -->
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import AlbumCardOverlay from '$lib/features/album/components/AlbumCardOverlay.svelte';
 	import Card from '$lib/ui/Card.svelte';
@@ -17,9 +18,10 @@
 
 	interface Props {
 		shelves: OwnShelves;
+		stateLine?: Snippet;
 	}
 
-	let { shelves }: Props = $props();
+	let { shelves, stateLine }: Props = $props();
 
 	const MONTHS = [
 		'January',
@@ -77,6 +79,7 @@
 </script>
 
 <SectionHead title="From your shelves" />
+{@render stateLine?.()}
 
 {#each lists as list (list.id)}
 	<section class="dn-own" aria-labelledby="dn-own-{list.id}">

@@ -47,7 +47,6 @@ function task(overrides: Partial<DownloadTask> = {}): DownloadTask {
 		completed_at: null,
 		next_retry_at: null,
 		retry_max: 6,
-		retry_ladder_minutes: [15, 30, 60, 120, 240, 480],
 		acquisition_cleanup_state: 'not_tracked',
 		quality_format: null,
 		quality_bit_depth: null,
@@ -189,10 +188,9 @@ describe('retryLadderState', () => {
 		const t = task({
 			status: 'failed',
 			retry_count: 1,
-			next_retry_at: NOW + 600,
-			retry_ladder_minutes: [15, 30, 60, 120, 240, 480]
+			next_retry_at: NOW + 600
 		});
-		const state = retryLadderState(t, NOW);
+		const state = retryLadderState(t, [15, 30, 60, 120, 240, 480], NOW);
 		expect(state).not.toBeNull();
 		expect(state!.index).toBe(1);
 		expect(state!.attempt).toBe(2);

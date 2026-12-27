@@ -128,7 +128,7 @@
 
 	const total = $derived(albumsQuery.data?.pages.at(-1)?.total ?? 0);
 	const albums = $derived(albumsQuery.data?.pages.flatMap((p) => p.items) ?? []);
-	const recentAlbums = $derived(recentQuery.data ?? []);
+	const recentAlbums = $derived(recentQuery.data?.items ?? []);
 	const favoriteAlbums = $derived(caps.favorites ? (favoritesQuery.data?.albums ?? []) : []);
 	const moodChips = $derived(
 		caps.moods ? (moodsQuery.data ?? []) : caps.facets ? filtersQuery.data?.studios : undefined

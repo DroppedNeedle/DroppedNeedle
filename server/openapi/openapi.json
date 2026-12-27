@@ -9069,16 +9069,6 @@
               }
             }
           },
-          "409": {
-            "description": "Not configured (NOT_CONFIGURED)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
           "503": {
             "description": "A source is down (PROVIDER_UNAVAILABLE names an outside one, with retry_after when known)",
             "content": {
@@ -10344,7 +10334,7 @@
             }
           },
           "409": {
-            "description": "Not configured (NOT_CONFIGURED)",
+            "description": "Not configured (PROVIDER_NOT_CONFIGURED)",
             "content": {
               "application/json": {
                 "schema": {
@@ -10824,16 +10814,6 @@
           },
           "401": {
             "description": "Not authenticated",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Not configured (NOT_CONFIGURED)",
             "content": {
               "application/json": {
                 "schema": {
@@ -12048,7 +12028,7 @@
             "description": "Only tasks in this status.",
             "required": false,
             "schema": {
-              "type": "string"
+              "$ref": "#/components/schemas/TaskStatus"
             }
           },
           {
@@ -12986,6 +12966,26 @@
             "schema": {
               "type": "boolean"
             }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "The previous page's `next_cursor`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Entries per page, 1 to 200 (default 50); more is read as 200.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
           }
         ],
         "responses": {
@@ -12994,7 +12994,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HeldListResponse"
+                  "$ref": "#/components/schemas/Page_HeldEntryResponse"
                 }
               }
             }
@@ -13494,26 +13494,6 @@
                 }
               }
             }
-          },
-          "409": {
-            "description": "Not configured (NOT_CONFIGURED)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "A source is down (PROVIDER_UNAVAILABLE names an outside one, with retry_after when known)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -13604,7 +13584,7 @@
             }
           },
           "409": {
-            "description": "Not configured (NOT_CONFIGURED)",
+            "description": "Not configured (PROVIDER_NOT_CONFIGURED)",
             "content": {
               "application/json": {
                 "schema": {
@@ -13712,7 +13692,7 @@
             }
           },
           "409": {
-            "description": "Not configured (NOT_CONFIGURED)",
+            "description": "Not configured (PROVIDER_NOT_CONFIGURED)",
             "content": {
               "application/json": {
                 "schema": {
@@ -13820,7 +13800,7 @@
             }
           },
           "409": {
-            "description": "Not configured (NOT_CONFIGURED)",
+            "description": "Not configured (PROVIDER_NOT_CONFIGURED)",
             "content": {
               "application/json": {
                 "schema": {
@@ -40313,23 +40293,23 @@
             }
           },
           {
+            "name": "cursor",
+            "in": "query",
+            "description": "The previous page's `next_cursor`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "limit",
             "in": "query",
             "description": "Max items (1-500, default 50).",
             "required": false,
             "schema": {
               "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "offset",
-            "in": "query",
-            "description": "Records to skip (default 0).",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
+              "format": "int32",
+              "minimum": 0
             }
           }
         ],
@@ -40339,10 +40319,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/RemotesAlbumView"
-                  }
+                  "$ref": "#/components/schemas/Page_RemotesAlbumView"
                 }
               }
             }
@@ -50328,7 +50305,7 @@
             }
           },
           "409": {
-            "description": "YouTube search is not set up (NOT_CONFIGURED)",
+            "description": "YouTube search is not set up (PROVIDER_NOT_CONFIGURED)",
             "content": {
               "application/json": {
                 "schema": {
@@ -50436,7 +50413,7 @@
             }
           },
           "409": {
-            "description": "YouTube search is not set up (NOT_CONFIGURED)",
+            "description": "YouTube search is not set up (PROVIDER_NOT_CONFIGURED)",
             "content": {
               "application/json": {
                 "schema": {
@@ -56276,6 +56253,14 @@
           "in_library"
         ],
         "properties": {
+          "album_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Number of owned albums in the library behind the row, when known."
+          },
           "image_url": {
             "type": [
               "string",
@@ -59598,6 +59583,14 @@
                 "in_library"
               ],
               "properties": {
+                "album_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64",
+                  "description": "Number of owned albums in the library behind the row, when known."
+                },
                 "image_url": {
                   "type": [
                     "string",
@@ -59961,90 +59954,25 @@
         }
       },
       "ClockMixTrackView": {
-        "type": "object",
-        "description": "One hydrated track inside a Time-of-Day mix on `GET /api/v3/sound/clock`.",
-        "required": [
-          "kind",
-          "track_id",
-          "album_id",
-          "title",
-          "artist_name",
-          "art_missing",
-          "place",
-          "playable"
-        ],
-        "properties": {
-          "album_id": {
-            "type": "string",
-            "description": "Owning local album id."
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/SoundTrackItem",
+            "description": "Hydrated playable library track metadata."
           },
-          "album_title": {
-            "type": [
-              "string",
-              "null"
+          {
+            "type": "object",
+            "required": [
+              "kind"
             ],
-            "description": "Album title, when known."
-          },
-          "art_missing": {
-            "type": "boolean",
-            "description": "True when the server knows cover routes for this album answer 404."
-          },
-          "artist_id": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Primary local track-artist id, when credited."
-          },
-          "artist_name": {
-            "type": "string",
-            "description": "Track artist display name."
-          },
-          "disc_number": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "description": "Disc number (> 0), when known."
-          },
-          "duration_seconds": {
-            "type": [
-              "number",
-              "null"
-            ],
-            "format": "double",
-            "description": "Track length in seconds, when known."
-          },
-          "kind": {
-            "$ref": "#/components/schemas/TimeMixTrackKind",
-            "description": "Whether this track came from slot play history or sound proximity."
-          },
-          "place": {
-            "$ref": "#/components/schemas/LibraryPlace",
-            "description": "Where the owning album stands in the caller's library."
-          },
-          "playable": {
-            "type": "boolean",
-            "description": "Whether the caller may directly play this track."
-          },
-          "title": {
-            "type": "string",
-            "description": "Track title."
-          },
-          "track_id": {
-            "type": "string",
-            "description": "Local track id."
-          },
-          "track_number": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "description": "Track number within the disc (> 0), when known."
+            "properties": {
+              "kind": {
+                "$ref": "#/components/schemas/TimeMixTrackKind",
+                "description": "Whether this track came from slot play history or sound proximity."
+              }
+            }
           }
-        }
+        ],
+        "description": "One hydrated track inside a Time-of-Day mix on `GET /api/v3/sound/clock`."
       },
       "ClockStatus": {
         "oneOf": [
@@ -63615,8 +63543,6 @@
           "sections",
           "weekly_set_enabled",
           "service_prompts",
-          "genre_artwork",
-          "genre_artwork_schema_version",
           "refreshing"
         ],
         "properties": {
@@ -63627,20 +63553,6 @@
             ],
             "format": "int64",
             "description": "Build timestamp (unix seconds), when built."
-          },
-          "genre_artwork": {
-            "type": "object",
-            "description": "Mosaic art keyed by genre name.",
-            "additionalProperties": {
-              "$ref": "#/components/schemas/GenreArtwork"
-            },
-            "propertyNames": {
-              "type": "string"
-            }
-          },
-          "genre_artwork_schema_version": {
-            "type": "string",
-            "description": "Genre artwork schema version."
           },
           "integration_status": {
             "oneOf": [
@@ -64480,7 +64392,8 @@
           "page",
           "page_size",
           "total",
-          "has_more"
+          "has_more",
+          "retry_ladder_minutes"
         ],
         "properties": {
           "client_issues": {
@@ -64507,6 +64420,14 @@
           "page_size": {
             "type": "integer",
             "format": "int64"
+          },
+          "retry_ladder_minutes": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "The whole retry backoff schedule in minutes."
           },
           "sources_paused": {
             "type": "boolean",
@@ -64891,7 +64812,6 @@
           "created_at",
           "updated_at",
           "retry_max",
-          "retry_ladder_minutes",
           "acquisition_cleanup_state",
           "remote_queued",
           "attempt_number",
@@ -65115,14 +65035,6 @@
           "retry_count": {
             "type": "integer",
             "format": "int64"
-          },
-          "retry_ladder_minutes": {
-            "type": "array",
-            "items": {
-              "type": "integer",
-              "format": "int64"
-            },
-            "description": "The whole retry backoff schedule in minutes."
           },
           "retry_max": {
             "type": "integer",
@@ -70033,21 +69945,6 @@
           }
         }
       },
-      "HeldListResponse": {
-        "type": "object",
-        "description": "Entries waiting for a decision, newest first.",
-        "required": [
-          "entries"
-        ],
-        "properties": {
-          "entries": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/HeldEntryResponse"
-            }
-          }
-        }
-      },
       "HeldMatchRequest": {
         "type": "object",
         "description": "The album a curator picked, and the files it takes (all when left out).",
@@ -70310,8 +70207,6 @@
         "required": [
           "sections",
           "service_prompts",
-          "genre_artwork",
-          "genre_artwork_schema_version",
           "refreshing"
         ],
         "properties": {
@@ -70325,20 +70220,6 @@
               }
             ],
             "description": "Discover teaser: the newest set's next pick. Not sent while the\nperson has no set, nor while a new set is due and every pick of the\nlast one is answered."
-          },
-          "genre_artwork": {
-            "type": "object",
-            "description": "Mosaic art keyed by genre name.",
-            "additionalProperties": {
-              "$ref": "#/components/schemas/GenreArtwork"
-            },
-            "propertyNames": {
-              "type": "string"
-            }
-          },
-          "genre_artwork_schema_version": {
-            "type": "string",
-            "description": "Genre artwork schema version."
           },
           "integration_status": {
             "oneOf": [
@@ -70623,7 +70504,7 @@
             "format": "int64"
           },
           "outcome": {
-            "type": "string",
+            "$ref": "#/components/schemas/ImportOutcome",
             "description": "`imported`, `partial`, `held`, `rejected` or `deferred`."
           },
           "reason_action": {
@@ -70753,6 +70634,17 @@
         "enum": [
           "m3u8",
           "csv"
+        ]
+      },
+      "ImportOutcome": {
+        "type": "string",
+        "description": "What one landing did with the download.",
+        "enum": [
+          "imported",
+          "partial",
+          "held",
+          "rejected",
+          "deferred"
         ]
       },
       "ImportPlaylistBody": {
@@ -72015,102 +71907,35 @@
         }
       },
       "JourneyStepItem": {
-        "type": "object",
-        "description": "One step along an A-to-B sonic journey.",
-        "required": [
-          "track_id",
-          "album_id",
-          "title",
-          "artist_name",
-          "art_missing",
-          "place",
-          "playable"
-        ],
-        "properties": {
-          "album_id": {
-            "type": "string",
-            "description": "Owning local album id."
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/SoundTrackItem",
+            "description": "Hydrated playable library track metadata."
           },
-          "album_title": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Album title, when known."
-          },
-          "art_missing": {
-            "type": "boolean",
-            "description": "True when the server knows cover routes for this album answer 404."
-          },
-          "artist_id": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Primary local track-artist id, when credited."
-          },
-          "artist_name": {
-            "type": "string",
-            "description": "Track artist display name."
-          },
-          "disc_number": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "description": "Disc number (> 0), when known."
-          },
-          "duration_seconds": {
-            "type": [
-              "number",
-              "null"
-            ],
-            "format": "double",
-            "description": "Track length in seconds, when known."
-          },
-          "hop_distance": {
-            "type": [
-              "number",
-              "null"
-            ],
-            "format": "float",
-            "description": "Cosine distance from the previous step (`None` on step 0)."
-          },
-          "place": {
-            "$ref": "#/components/schemas/LibraryPlace",
-            "description": "Where the owning album stands in the caller's library."
-          },
-          "playable": {
-            "type": "boolean",
-            "description": "Whether the caller may directly play this track."
-          },
-          "smoothness_pct": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int32",
-            "description": "Transition smoothness percentage (`5..=100`, `None` on step 0).",
-            "minimum": 0
-          },
-          "title": {
-            "type": "string",
-            "description": "Track title."
-          },
-          "track_id": {
-            "type": "string",
-            "description": "Local track id."
-          },
-          "track_number": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "description": "Track number within the disc (> 0), when known."
+          {
+            "type": "object",
+            "properties": {
+              "hop_distance": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "format": "float",
+                "description": "Cosine distance from the previous step (`None` on step 0)."
+              },
+              "smoothness_pct": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "description": "Transition smoothness percentage (`5..=100`, `None` on step 0).",
+                "minimum": 0
+              }
+            }
           }
-        }
+        ],
+        "description": "One step along an A-to-B sonic journey."
       },
       "KeptName": {
         "type": "object",
@@ -81716,6 +81541,127 @@
           }
         }
       },
+      "Page_HeldEntryResponse": {
+        "type": "object",
+        "description": "One page of a list.",
+        "required": [
+          "items",
+          "next_cursor",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "One entry of the held list: one download or upload, with its files.",
+              "required": [
+                "id",
+                "origin",
+                "state",
+                "created_at",
+                "files"
+              ],
+              "properties": {
+                "album_title": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "artist_name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "check_album_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The library album whose match a person should check before the\nbetter copy held here can go in: its \"Check this album\" target."
+                },
+                "created_at": {
+                  "type": "integer",
+                  "format": "int64",
+                  "description": "When it was made, in milliseconds."
+                },
+                "drop_item_id": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64",
+                  "description": "The upload's drop import item."
+                },
+                "expires_at": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64",
+                  "description": "When its held files are removed, in milliseconds. `None` for files\nleft in the import folder, which stay until a person decides."
+                },
+                "files": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/HeldFileResponse"
+                  }
+                },
+                "id": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "next_retry_at": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64",
+                  "description": "When DroppedNeedle next retries the files offering Retry by itself,\nin milliseconds. `None` when no file offers Retry, or when the next\ntry is at the held loop's next pass (within five minutes)."
+                },
+                "origin": {
+                  "$ref": "#/components/schemas/EntryOrigin"
+                },
+                "recording_mbid": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The song, for a track download."
+                },
+                "release_group_mbid": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "state": {
+                  "$ref": "#/components/schemas/EntryState",
+                  "description": "`held` while it waits, `placing` while an action runs on it."
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass back as `cursor` for the next page; null on the last."
+          },
+          "total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Rows in the whole list, for lists that count them.",
+            "minimum": 0
+          }
+        }
+      },
       "Page_LaterAlbum": {
         "type": "object",
         "description": "One page of a list.",
@@ -82785,6 +82731,122 @@
                   "type": "integer",
                   "format": "int32",
                   "minimum": 0
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass back as `cursor` for the next page; null on the last."
+          },
+          "total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Rows in the whole list, for lists that count them.",
+            "minimum": 0
+          }
+        }
+      },
+      "Page_RemotesAlbumView": {
+        "type": "object",
+        "description": "One page of a list.",
+        "required": [
+          "items",
+          "next_cursor",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "One remote album in list and detail views.",
+              "required": [
+                "source",
+                "id",
+                "title",
+                "artist_name"
+              ],
+              "properties": {
+                "artist_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Opaque remote artist id, when the source links one."
+                },
+                "artist_mbid": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Linked MusicBrainz artist id."
+                },
+                "artist_name": {
+                  "type": "string",
+                  "description": "Album artist display name."
+                },
+                "genre": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Genre label, when the source reports one."
+                },
+                "id": {
+                  "type": "string",
+                  "description": "Opaque remote id (Jellyfin item id, Subsonic id, Plex rating key)."
+                },
+                "image_url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Relative images URL under `/api/v3`, when art exists."
+                },
+                "release_group_mbid": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Linked MusicBrainz release-group id."
+                },
+                "release_mbid": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Linked MusicBrainz release id."
+                },
+                "source": {
+                  "$ref": "#/components/schemas/SourceName",
+                  "description": "Owning source."
+                },
+                "title": {
+                  "type": "string",
+                  "description": "Album title."
+                },
+                "track_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int32",
+                  "description": "Track count, when the source reports one."
+                },
+                "year": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int32",
+                  "description": "Release year, when known."
                 }
               }
             }
@@ -90872,15 +90934,6 @@
             ],
             "description": "Last failure text from the linked task, when failed."
           },
-          "eta": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "description": "Epoch seconds when the transfer should finish. None: no live ETA\nsource exists.",
-            "minimum": 0
-          },
           "in_library": {
             "type": [
               "boolean",
@@ -90984,16 +91037,6 @@
             "$ref": "#/components/schemas/RequestStatus",
             "description": "Row status."
           },
-          "status_messages": {
-            "type": [
-              "array",
-              "null"
-            ],
-            "items": {
-              "$ref": "#/components/schemas/RequestStatusMessage"
-            },
-            "description": "Task status detail groups behind the card's expander. None until a\nproducer exists."
-          },
           "task_id": {
             "type": [
               "string",
@@ -91096,29 +91139,6 @@
           "incomplete",
           "rejected"
         ]
-      },
-      "RequestStatusMessage": {
-        "type": "object",
-        "description": "One grouped status detail behind the request card's expander. Intake\nhas no producer for these yet, so views answer None until one exists.",
-        "required": [
-          "messages"
-        ],
-        "properties": {
-          "messages": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "Detail lines."
-          },
-          "title": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Group heading, when grouped."
-          }
-        }
       },
       "RequestTaskState": {
         "type": "string",
@@ -93954,9 +93974,13 @@
             "description": "Release-group MBID, when known."
           },
           "source": {
-            "type": [
-              "string",
-              "null"
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PlaySource"
+              }
             ],
             "description": "Playback source."
           },
@@ -94318,9 +94342,13 @@
             "description": "What the sender's own clock said as it sent this, unix milliseconds.\nThe server then files the start by its own clock however wrong that\none is. Up to a minute behind, the report may only have been on its\nway: that much is left as sent."
           },
           "source": {
-            "type": [
-              "string",
-              "null"
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PlaySource"
+              }
             ],
             "description": "Playback source."
           },
@@ -95779,14 +95807,9 @@
           "title",
           "description",
           "icon",
-          "color",
           "features"
         ],
         "properties": {
-          "color": {
-            "type": "string",
-            "description": "Accent color token."
-          },
           "description": {
             "type": "string",
             "description": "Card body."
@@ -97895,92 +97918,27 @@
         }
       },
       "SoundTaggedTrackItem": {
-        "type": "object",
-        "description": "One track matching a curated multi-tag sound query.",
-        "required": [
-          "track_id",
-          "album_id",
-          "title",
-          "artist_name",
-          "art_missing",
-          "place",
-          "playable",
-          "score_pct"
-        ],
-        "properties": {
-          "album_id": {
-            "type": "string",
-            "description": "Owning local album id."
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/SoundTrackItem",
+            "description": "Hydrated playable library track metadata."
           },
-          "album_title": {
-            "type": [
-              "string",
-              "null"
+          {
+            "type": "object",
+            "required": [
+              "score_pct"
             ],
-            "description": "Album title, when known."
-          },
-          "art_missing": {
-            "type": "boolean",
-            "description": "True when the server knows cover routes for this album answer 404."
-          },
-          "artist_id": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Primary local track-artist id, when credited."
-          },
-          "artist_name": {
-            "type": "string",
-            "description": "Track artist display name."
-          },
-          "disc_number": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "description": "Disc number (> 0), when known."
-          },
-          "duration_seconds": {
-            "type": [
-              "number",
-              "null"
-            ],
-            "format": "double",
-            "description": "Track length in seconds, when known."
-          },
-          "place": {
-            "$ref": "#/components/schemas/LibraryPlace",
-            "description": "Where the owning album stands in the caller's library."
-          },
-          "playable": {
-            "type": "boolean",
-            "description": "Whether the caller may directly play this track."
-          },
-          "score_pct": {
-            "type": "integer",
-            "format": "int32",
-            "description": "Tag match strength (`1..=100`).",
-            "minimum": 0
-          },
-          "title": {
-            "type": "string",
-            "description": "Track title."
-          },
-          "track_id": {
-            "type": "string",
-            "description": "Local track id."
-          },
-          "track_number": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "description": "Track number within the disc (> 0), when known."
+            "properties": {
+              "score_pct": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Tag match strength (`1..=100`).",
+                "minimum": 0
+              }
+            }
           }
-        }
+        ],
+        "description": "One track matching a curated multi-tag sound query."
       },
       "SoundTagsResponse": {
         "type": "object",
@@ -98029,6 +97987,7 @@
           "title",
           "artist_name",
           "art_missing",
+          "format",
           "place",
           "playable"
         ],
@@ -98059,6 +98018,22 @@
             "type": "string",
             "description": "Track artist display name."
           },
+          "bit_rate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Audio bitrate in kbps, when known."
+          },
+          "channels": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Audio channel count, when known."
+          },
           "disc_number": {
             "type": [
               "integer",
@@ -98075,6 +98050,10 @@
             "format": "double",
             "description": "Track length in seconds, when known."
           },
+          "format": {
+            "type": "string",
+            "description": "Lowercase audio codec/container (e.g. `flac`, `mp3`, `alac`, `m4a`)."
+          },
           "place": {
             "$ref": "#/components/schemas/LibraryPlace",
             "description": "Where the owning album stands in the caller's library."
@@ -98082,6 +98061,14 @@
           "playable": {
             "type": "boolean",
             "description": "Whether the caller may directly play this track."
+          },
+          "sample_rate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sample rate in Hz, when known."
           },
           "title": {
             "type": "string",

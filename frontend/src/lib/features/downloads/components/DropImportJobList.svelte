@@ -9,7 +9,7 @@
 	import { untrack } from 'svelte';
 	import { readonlyMap } from '$lib/utils/collections';
 	import HeldEntryCard from '$lib/features/downloads/components/HeldEntryCard.svelte';
-	import { getHeldEntriesQuery } from '$lib/features/downloads/queries/HeldQueries.svelte';
+	import { getHeldEntriesInfiniteQuery } from '$lib/features/downloads/queries/HeldQueries.svelte';
 	import { getDropImportJobsQuery } from '$lib/features/downloads/queries/import.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { formatLastUpdated } from '$lib/utils/formatting';
@@ -35,25 +35,35 @@
 			job.items.filter((item) => item.status === 'needs_review').map((item) => item.id)
 		)
 	);
-	const heldQuery = getHeldEntriesQuery(
-		() => ({ all: showAll && authStore.isAdmin }),
+	const heldQuery = getHeldEntriesInfiniteQuery(
+		() => ({ all: showAll && authStore.isAdmin, limit: 200 }),
 		() => authStore.isTrusted && reviewIds.length > 0
 	);
 	const entryByItem = $derived.by(() => {
 		const byItem = readonlyMap<number, HeldEntry>();
-		for (const entry of heldQuery.data?.entries ?? []) {
-			if (entry.drop_item_id != null) byItem.set(entry.drop_item_id, entry);
+		for (const page of heldQuery.data?.pages ?? []) {
+			for (const entry of page.items) {
+				if (entry.drop_item_id != null) byItem.set(entry.drop_item_id, entry);
+			}
 		}
 		return byItem;
 	});
-	// An item that has just gone into review made a new entry: fetch the list again,
-	// once for each new set of items in review.
+	// An item that has just gone into review made a new entry: walk any extra
+	// held pages first, then refetch once for each new set of items in review.
 	let fetchedFor = '';
 	$effect(() => {
 		const key = reviewIds.join(',');
 		const missing = reviewIds.some((id) => !entryByItem.has(id));
+		const hasNext = heldQuery.hasNextPage;
+		const fetchingNext = heldQuery.isFetchingNextPage;
+		const ready = heldQuery.isSuccess;
 		untrack(() => {
-			if (!missing || key === fetchedFor || !heldQuery.isSuccess) return;
+			if (!missing || !ready) return;
+			if (hasNext) {
+				if (!fetchingNext) void heldQuery.fetchNextPage();
+				return;
+			}
+			if (key === fetchedFor) return;
 			fetchedFor = key;
 			void heldQuery.refetch();
 		});

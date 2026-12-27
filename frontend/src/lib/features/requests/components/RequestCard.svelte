@@ -2,7 +2,6 @@
 	import { albumHref, artistHref } from '$lib/utils/entityRoutes';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { formatBytes, formatRelativeTime } from '$lib/utils/formatting';
-	import { formatEta } from './requestItems';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import DeleteAlbumModal from '$lib/features/album/components/DeleteAlbumModal.svelte';
 	import type { RequestItem, RequestKind } from '$lib/features/requests/queries/types';
@@ -13,15 +12,11 @@
 	import { createFromAlbumMutation } from '$lib/features/requests/queries/RequestMutations.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import Button from '$lib/ui/Button.svelte';
-	import Card from '$lib/ui/Card.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import RequestRow from './RequestRow.svelte';
 	import RequestsAlert from './RequestsAlert.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import {
-		ChevronDown,
-		ChevronUp,
-		Info,
 		X,
 		RotateCcw,
 		Trash2,
@@ -161,7 +156,6 @@
 		}
 	});
 
-	let showStatusDetails = $state(false);
 	const isFailedState = $derived(item.status === 'failed');
 	const requestKind = $derived<RequestKind>(item.request_kind === 'track' ? 'track' : 'album');
 	const isTrackRequest = $derived(requestKind === 'track');
@@ -226,12 +220,33 @@
 			status === 'awaiting_review' &&
 			!!item.task_id
 	);
-	// Remember the task id that opened review so a row moving on to a later wait opens closed.
-	let reviewOpenForTask = $state<string | null>(null);
-	const reviewOpen = $derived(canReview && Boolean(item.task_id) && reviewOpenForTask === item.task_id);
+	// Track both the task id and a non-reactive review-window epoch so moving
+	// out of awaiting_review and back (same task id) or switching directly to a
+	// different awaiting_review task id both close the review panel cleanly.
+	let reviewOpenFor = $state<{ taskId: string; epoch: number } | null>(null);
+	let lastCanReview = false;
+	let reviewEpoch = 0;
+	const reviewSession = $derived.by(() => {
+		const active = canReview ? (item.task_id ?? null) : null;
+		if (!active) {
+			if (lastCanReview) {
+				lastCanReview = false;
+				reviewEpoch += 1;
+			}
+			return null;
+		}
+		lastCanReview = true;
+		return { taskId: active, epoch: reviewEpoch };
+	});
+	const reviewOpen = $derived(
+		reviewSession !== null &&
+			reviewOpenFor !== null &&
+			reviewOpenFor.taskId === reviewSession.taskId &&
+			reviewOpenFor.epoch === reviewSession.epoch
+	);
 	const reviewDownloads = getAlbumDownloadsQuery(
 		() => item.musicbrainz_id,
-		() => canReview && reviewOpen
+		() => reviewOpen
 	);
 	// Awaiting review is either a search parked for a pick, reviewed here, or
 	// files held for a decision, which only Downloads can act on.
@@ -246,9 +261,6 @@
 
 	const hasProgress = $derived(
 		isActive && !waiting && (status === 'downloading' || status === 'importing')
-	);
-	const hasStatusMessages = $derived(
-		isActive && item.status_messages && item.status_messages.length > 0
 	);
 </script>
 
@@ -280,50 +292,6 @@
 	/>
 {/snippet}
 
-{#snippet details()}
-	<Card variant="torn" padding="none" class="rq-slip">
-		<div class="rq-details">
-			<section class="rq-details__part">
-				<h3 class="rq-details__head">Request details</h3>
-				<dl class="rq-details__list">
-					<dt>Type</dt>
-					<dd>{isTrackRequest ? 'Track' : 'Album'}</dd>
-					<dt>Requested</dt>
-					<dd>{formatDate(item.requested_at)}</dd>
-					{#if item.quality}
-						<dt>Quality</dt>
-						<dd>{item.quality}</dd>
-					{/if}
-					{#if item.protocol}
-						<dt>Protocol</dt>
-						<dd class="capitalize">{item.protocol}</dd>
-					{/if}
-					<dt>Status</dt>
-					<dd>{statusConfig.label}</dd>
-				</dl>
-			</section>
-			<section class="rq-details__part rq-details__part--messages">
-				<h3 class="rq-details__head">Messages</h3>
-				<ul class="rq-details__messages">
-					{#each item.status_messages ?? [] as msg, i (`${msg.title}-${i}`)}
-						<li class="rq-details__group">
-							<Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-							<div class="min-w-0">
-								{#if msg.title}
-									<p class="rq-details__title">{msg.title}</p>
-								{/if}
-								{#each msg.messages as message, j (`${message}-${j}`)}
-									<p class="rq-details__line">{message}</p>
-								{/each}
-							</div>
-						</li>
-					{/each}
-				</ul>
-			</section>
-		</div>
-	</Card>
-{/snippet}
-
 {#snippet review()}
 	<QueryBoundary query={reviewDownloads} what="this download">
 		{#snippet loading()}
@@ -339,7 +307,7 @@
 				<ManualSearch
 					jobId={reviewJobId}
 					closable={false}
-					onClose={() => (reviewOpenForTask = null)}
+					onClose={() => (reviewOpenFor = null)}
 				/>
 			{/key}
 		{:else}
@@ -356,10 +324,7 @@
 {/snippet}
 
 {#snippet below()}
-	{#if showStatusDetails && hasStatusMessages}
-		{@render details()}
-	{/if}
-	{#if canReview && reviewOpen}
+	{#if reviewOpen}
 		{@render review()}
 	{/if}
 {/snippet}
@@ -387,9 +352,6 @@
 				<span class="rq-progress__pct">{item.progress?.toFixed(0) ?? 0}%</span>
 			</div>
 			<div class="rq-progress__meta">
-				{#if item.eta}
-					<span>{formatEta(item.eta - Date.now() / 1000, 'remaining')}</span>
-				{/if}
 				{#if item.size && item.size_remaining != null}
 					<span>
 						{formatBytes(item.size - (item.size_remaining ?? 0))}/{formatBytes(item.size)}
@@ -408,28 +370,13 @@
 	{/if}
 
 	<div class="rq-actions">
-		{#if isActive && hasStatusMessages}
-			<Button
-				variant="outline"
-				size="display-sm"
-				icon={showStatusDetails ? ChevronUp : ChevronDown}
-				iconPosition="end"
-				aria-expanded={showStatusDetails}
-				onclick={(e: MouseEvent) => {
-					e.stopPropagation();
-					showStatusDetails = !showStatusDetails;
-				}}
-			>
-				{showStatusDetails ? 'Hide details' : 'Show details'}
-			</Button>
-		{/if}
 		{#if canReview}
 			<Button
 				variant="outline"
 				size="display-sm"
 				icon={Eye}
 				aria-expanded={reviewOpen}
-				onclick={() => (reviewOpenForTask = reviewOpen ? null : (item.task_id ?? null))}
+				onclick={() => (reviewOpenFor = reviewOpen ? null : reviewSession)}
 			>
 				<!-- both labels take the same cell, so the button keeps its width when it flips -->
 				<span class="rq-flip">
@@ -527,7 +474,7 @@
 	lead={selectable ? lead : undefined}
 	{cover}
 	{aside}
-	below={(showStatusDetails && hasStatusMessages) || (canReview && reviewOpen) ? below : undefined}
+	below={reviewOpen ? below : undefined}
 >
 	<div class="rq-head">
 		<p class="rq-title">{trackTitle}</p>
@@ -723,65 +670,6 @@
 		color: var(--dn-muted);
 	}
 
-	/* the details: a torn paper slip, the facts left and the messages right;
-	   on the light theme's paper-white card the slip takes the page's tone */
-	:global([data-theme='light'] .rq-slip) {
-		background-color: var(--color-base-300);
-	}
-	.rq-details {
-		display: grid;
-		grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-		padding: 1.75rem 1.75rem 1.5rem;
-	}
-	.rq-details__part--messages {
-		margin-left: 1.75rem;
-		padding-left: 1.75rem;
-		border-left: 1.5px solid color-mix(in oklab, var(--dn-paper-content) 35%, transparent);
-	}
-	.rq-details__head {
-		margin-bottom: 0.75rem;
-		font-family: var(--font-mono);
-		font-size: 0.875rem;
-		font-weight: 700;
-		letter-spacing: 0.16em;
-		text-transform: uppercase;
-	}
-	.rq-details__list {
-		display: grid;
-		grid-template-columns: auto minmax(0, 1fr);
-		gap: 0.3rem 1.5rem;
-		font-family: var(--font-mono);
-		font-size: 0.875rem;
-	}
-	.rq-details__list dt {
-		letter-spacing: 0.1em;
-		text-transform: uppercase;
-		color: var(--dn-muted);
-	}
-	.rq-details__list dd {
-		overflow-wrap: anywhere;
-	}
-	.rq-details__messages {
-		display: flex;
-		flex-direction: column;
-		gap: 0.75rem;
-		max-height: 12rem;
-		overflow-y: auto;
-	}
-	.rq-details__group {
-		display: flex;
-		gap: 0.625rem;
-		font-family: var(--font-mono);
-		font-size: 0.875rem;
-	}
-	.rq-details__title {
-		font-weight: 700;
-	}
-	.rq-details__line {
-		color: var(--dn-muted);
-		overflow-wrap: anywhere;
-	}
-
 	@media (max-width: 767px) {
 		.rq-head {
 			gap: 0.375rem 0.75rem;
@@ -799,18 +687,6 @@
 			--size: 2.25rem;
 			--fontsize: 0.9375rem;
 			--btn-p: 0.75rem;
-		}
-		.rq-details {
-			grid-template-columns: minmax(0, 1fr);
-			gap: 1.25rem;
-			padding: 1.5rem 1.125rem 1.25rem;
-		}
-		.rq-details__part--messages {
-			margin-left: 0;
-			padding-top: 1.25rem;
-			padding-left: 0;
-			border-top: 1.5px solid color-mix(in oklab, var(--dn-paper-content) 35%, transparent);
-			border-left: 0;
 		}
 	}
 </style>

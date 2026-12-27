@@ -19,12 +19,10 @@ use super::{PlaylistSyncError, SpotifySync};
 use crate::requests::ledger::ApprovalState;
 use crate::requests::models::ActionResponse;
 
+pub use droppedneedle_kernel::error::{SPOTIFY_NOT_LINKED, SPOTIFY_RECONNECT_NEEDED};
+
 /// The playlist did not come from Spotify.
 pub const PLAYLIST_NOT_SYNCABLE: &str = "PLAYLIST_NOT_SYNCABLE";
-/// The owner has not connected Spotify.
-pub const SPOTIFY_NOT_LINKED: &str = "SPOTIFY_NOT_LINKED";
-/// The owner's Spotify link cannot read Liked Songs.
-pub const SPOTIFY_RECONNECT_NEEDED: &str = "SPOTIFY_RECONNECT_NEEDED";
 /// Spotify is turned off on this server.
 pub const SPOTIFY_OFF: &str = "SPOTIFY_OFF";
 /// The song was not moved off Spotify's album.

@@ -971,6 +971,9 @@ pub async fn teaser(
         return Ok(None);
     };
     let due = due_week(now_ms, context.set_day, context.last_week_at).is_some();
+    if due && context.taste.is_none() {
+        return Ok(None);
+    }
     let Some(stored) = weekly_store::latest(db, user_id).await? else {
         return Ok(None);
     };

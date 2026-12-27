@@ -1,6 +1,6 @@
 import { heldListQuery } from '$lib/features/downloads/queries/heldFilters';
 import { v3 } from '$lib/api/v3/endpoint';
-import { createQuery } from '@tanstack/svelte-query';
+import { createInfiniteQuery, createQuery } from '@tanstack/svelte-query';
 import type { Getter } from 'runed';
 
 import { api } from '$lib/api/client';
@@ -25,6 +25,7 @@ type HeldActionResult = components['schemas']['HeldActionResponse'];
 type HeldRecheckAllResult = components['schemas']['HeldRecheckAllResponse'];
 type HeldBulkItem = components['schemas']['HeldBulkItem'];
 type HeldBulkAction = components['schemas']['HeldBulkAction'];
+export type HeldPage = components['schemas']['Page_HeldEntryResponse'];
 
 // Held files waiting for a decision, one entry per download or upload. Three
 // callers: the Downloads queue (every entry), the import tab (an upload's
@@ -46,6 +47,32 @@ export const getHeldEntriesQuery = (
 				{ signal }
 			)
 	}));
+
+// Cursor-paginated held entries for surfaces that list every held entry
+// (Downloads queue, unconfigured Downloads fallback, and drop-import jobs).
+export const getHeldEntriesInfiniteQuery = (
+	getFilters: Getter<HeldListFilters> = () => ({}),
+	getEnabled: Getter<boolean> = () => true
+) =>
+	createInfiniteQuery(() => {
+		const filters = getFilters();
+		return {
+			enabled: getEnabled(),
+			queryKey: DownloadQueryKeyFactory.heldPages(authStore.user?.id, filters),
+			initialPageParam: null as string | null,
+			queryFn: ({ pageParam, signal }) =>
+				api.v3.GET(
+					v3('/api/v3/held', {
+						query: heldListQuery({
+							...filters,
+							cursor: pageParam ?? undefined
+						})
+					}),
+					{ signal }
+				),
+			getNextPageParam: (lastPage: HeldPage) => lastPage.next_cursor ?? undefined
+		};
+	});
 
 function plural(n: number, word: string): string {
 	return `${n} ${word}${n === 1 ? '' : 's'}`;

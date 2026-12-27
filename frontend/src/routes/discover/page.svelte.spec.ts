@@ -88,8 +88,6 @@ function routes(week: Week | (() => Week)): FakeRoutes {
 			sections: [],
 			weekly_set_enabled: true,
 			service_prompts: [],
-			genre_artwork: {},
-			genre_artwork_schema_version: '1',
 			refreshing: false
 		}),
 		'GET /api/v3/discover/later': () => ({ items: [], next_cursor: null, total: 0 }),
@@ -570,6 +568,34 @@ describe('the listening post', () => {
 
 		await expect.element(page.getByRole('heading', { name: 'Album 1' })).toBeVisible();
 		expect(api.calls('GET /api/v3/discover/stated-artists')).toHaveLength(0);
+		view.unmount();
+	});
+
+	it('fetches the next cursor page of dig-further picks once the weekly picks are answered', async () => {
+		const extra = (id: string, title: string) => ({
+			album: {
+				title,
+				musicbrainz_id: id,
+				artist_name: 'Extra Artist',
+				artist_id: 'art-extra',
+				in_library: false,
+				requested: false
+			},
+			reason: { kind: 'your_artists' as const, line: 'Close to your artists.', artists: [] }
+		});
+		const allAnswered = ready([pick(1, 0, 'later'), pick(2, 0, 'later')]);
+		const api = fakeApi({
+			...routes(allAnswered),
+			'GET /api/v3/discover/week/more': ({ query }) =>
+				query.get('cursor') === 'c2'
+					? { items: [extra('rg-extra-2', 'Page Two Pick')], next_cursor: null, total: 2 }
+					: { items: [extra('rg-extra-1', 'Page One Pick')], next_cursor: 'c2', total: 2 }
+		});
+		const view = await renderWithQuery(Discover, PROPS, { client: queryClient });
+
+		await expect.element(page.getByRole('heading', { name: 'Page One Pick' })).toBeVisible();
+		await expect.poll(() => api.calls('GET /api/v3/discover/week/more').length).toBe(2);
+		expect(api.calls('GET /api/v3/discover/week/more')[1]?.query.get('cursor')).toBe('c2');
 		view.unmount();
 	});
 });

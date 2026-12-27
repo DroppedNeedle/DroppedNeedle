@@ -7,6 +7,7 @@ use axum::{
 };
 use droppedneedle_auth::{Admin, User};
 use droppedneedle_kernel::db::DbError;
+pub use droppedneedle_kernel::error::STALE_REVISION;
 use droppedneedle_kernel::error::{ApiError, Unavailable};
 use droppedneedle_kernel::extract::ValidJson;
 use droppedneedle_kernel::layouts::PageKey;
@@ -30,8 +31,6 @@ pub const PRIVATE_WIDGET_NOT_SHARED: &str = "PRIVATE_WIDGET_NOT_SHARED";
 pub const LAYOUT_LOCKED: &str = "LAYOUT_LOCKED";
 /// Non-admin attempted to add an admin-only custom widget.
 pub const ADMIN_WIDGET_FORBIDDEN: &str = "ADMIN_WIDGET_FORBIDDEN";
-/// Optimistic concurrency revision mismatch on PUT.
-pub const STALE_REVISION: &str = "STALE_REVISION";
 
 impl From<LayoutError> for ApiError {
     fn from(error: LayoutError) -> Self {
