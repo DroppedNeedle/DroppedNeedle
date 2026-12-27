@@ -1813,6 +1813,7 @@ impl UsenetSource {
             let query = IndexerQuery::Track {
                 artist: &track.artist,
                 title: &track.title,
+                duration_seconds: track.duration_seconds,
             };
             let search = self.listed(&query, RequestPriority::BackgroundSync).await;
             let track_hits = partition_candidates(search, &self.policy, &query, &target);
@@ -2410,7 +2411,7 @@ fn partition_candidates(
             }
             names
         }
-        IndexerQuery::Track { artist, title } => vec![*artist, *title],
+        IndexerQuery::Track { artist, title, .. } => vec![*artist, *title],
     };
     let listed = search.hits.into_iter().filter(|hit| match query {
         IndexerQuery::Album(target) => !matches!(
@@ -2507,6 +2508,7 @@ async fn pick_usenet_releases(
         &IndexerQuery::Track {
             artist: &track.artist,
             title: &track.title,
+            duration_seconds: track.duration_seconds,
         },
         target,
     )

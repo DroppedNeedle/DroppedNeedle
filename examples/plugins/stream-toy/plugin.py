@@ -16,5 +16,5 @@ class StreamToy:
 
     async def resolve_stream(self, recording_mbid, user_id):
         if recording_mbid != self.KNOWN_MBID:
-            return None  # not mine: router falls through to local files
+            return None  # not mine: host asks the next streaming_source plugin (or returns 404)
         return PluginStreamRef(path="fixtures/test-tone.flac")

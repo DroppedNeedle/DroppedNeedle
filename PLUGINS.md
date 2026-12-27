@@ -147,7 +147,8 @@ silently ignored.
 
 ```toml
 [plugin]
-name = "acme-music"                 # lowercase letters, digits and dashes, up to 32
+name = "acme-music"                 # lowercase letters, digits and dashes, up to 32;
+                                    # reserved: card-routes, ext, install, sources
 display_name = "Acme Music"
 version = "1.0.0"
 api_version = 2                     # the plugin API this host reads
@@ -189,13 +190,15 @@ description = "Look up metadata."   # optional plain text (up to 120 chars), sho
 [plugin_ui]                         # optional settings panel
 entry = "ui/dist/panel.js"          # a script inside the plugin folder
 pages = ["panel"]                   # one page at most
-# external_url = "https://acme-music.test/setup"   # or a link instead: https, or
-                                                   # http to a loopback address only
+# external_url = "https://acme-music.test/setup"   # or a link instead: https (no credentials),
+                                                   # or http to loopback (localhost, 127.x.x.x, [::1])
+                                                   # only, with no embedded credentials
 ```
 
 `plugin.toml` is ordinary TOML: arrays may span lines, and strings may use
-single quotes. A capability not in the table below is an error, and so is
-a `homepage` that is not an `http` or `https` address.
+single quotes. The plugin names `card-routes`, `ext`, `install` and `sources`
+are reserved for built-in API routes. A capability not in the table below is
+an error, and so is a `homepage` that is not an `http` or `https` address.
 
 This DroppedNeedle reads plugin API version 2 only. A manifest with any
 other `api_version`, including 0 and 1 from DroppedNeedle v2, is refused
@@ -467,7 +470,12 @@ Before anything is served, DroppedNeedle checks the answer:
   across all hops, body chunks must arrive within 30 seconds each, streams stop
   at 500 MiB, and response media types are allowlisted to `audio/*` or
   `application/ogg` (anything else falls back to `application/octet-stream`).
-  Sized streams support range seeking, and transcoding applies when requested.
+  When the server declares a size within 500 MiB, direct playback supports
+  ranged seeking (with every range request re-checked); without a declared
+  size it streams straight through unranged. When transcoding is needed, the
+  bytes are spooled to a temporary file (up to 500 MiB per stream, 2 GiB
+  across all active spools), transcoded locally by `ffmpeg`, and deleted when
+  the stream ends.
 
 Plugin streams are reachable through Subsonic and Jellyfin clients (when the
 library misses) and at `/api/v3/stream/plugin/<recording mbid>`.
@@ -506,6 +514,7 @@ PluginSearchResult(
     files=[],             # exact files (files mode), or empty (folder mode)
     payload="",           # anything; handed back to your client at enqueue
     nzb_url="",           # for indexers that feed "usenet"
+    usenet_date=None,     # optional unix seconds post date, for "usenet" retention checks
 )
 ```
 
@@ -602,9 +611,10 @@ enforced or only reporting (Settings > Network), not while it is off.
 
 - `ctx.settings`: the saved settings, a dict updated in place when they change.
 - `ctx.http`: an async HTTP client with `get`, `post`, `put`, `delete`,
-  `head` (taking `params`, `headers`, `json`, `data`, `content`, `timeout`),
-  returning a response with `status_code`, `headers`, `content`, `text` and
-  `json()`.
+  `head` (taking `params`, `headers`, `json`, `data`, `content`, `timeout`,
+  `max_bytes`), returning a response with `status_code`, `headers`, `content`,
+  `text` and `json()`. `max_bytes` defaults to 64 MiB (`DEFAULT_MAX_HTTP_BYTES`);
+  oversized replies raise `ValueError`.
 - `ctx.logger`: a logger; its lines land in the server log under the
   plugin's name.
 - `ctx.publish(kind, payload)`, `ctx.state_get(key)`, `ctx.state_set(key, value)`.
@@ -724,7 +734,10 @@ server does not know, reads as `unknown`.
 | `host.state.set` | `{key, value}` | `{}` |
 | `host.library.write` | `{rel_path, data_base64}` | `{path, bundle_id}`; refused (-32001) for a bad path, a file over 6,288,384 bytes, an existing file, a library that is switched off or stays busy for 8 s, or over the daily allowance |
 
-State keys are 1-64 lowercase letters, digits, `_`, `-` or `/`, starting
+Non-Python plugins calling `host.publish` while handling `subscriber.on_event`
+should pass that event's `causation_id` so loop protection applies to the
+event chain, and omit `causation_id` when publishing from routes or scheduler
+ticks. State keys are 1-64 lowercase letters, digits, `_`, `-` or `/`, starting
 with a letter or digit; values are strings up to 1 MiB. One plugin may keep
 at most 1000 keys and 64 MiB in total. `host.log` is a notification with
 `{level, message}` (`error`, `warning`, `info`, `debug`) for plugins that

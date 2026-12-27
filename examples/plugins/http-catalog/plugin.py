@@ -20,7 +20,6 @@ from droppedneedle_plugin import (
     DownloadTaskStatus,
     EnqueueRequest,
     IndexerResult,
-    MountDiagnosis,
     PluginSearchResult,
     ServiceStatus,
     TaskHandle,
@@ -42,15 +41,7 @@ class HttpCatalog:
         raw = (self.ctx.settings.get("downloads_dir") or "").strip()
         return Path(raw) if raw else self.ctx.data_dir / "downloads"
 
-    # -- DownloadClientProtocol + IndexerProtocol identity --
-
-    @property
-    def client_name(self) -> str:
-        return "plugin:http-catalog"  # forced by the adapter anyway
-
-    @property
-    def indexer_name(self) -> str:
-        return "plugin:http-catalog"
+    # -- health & configuration --
 
     def is_configured(self) -> bool:
         return bool(self._catalog_url())
@@ -143,7 +134,7 @@ class HttpCatalog:
         artist_name: str,
         track_title: str,
         album_title: str | None = None,
-        duration_seconds: int | None = None,
+        duration_seconds: float | None = None,
         *,
         timeout: float = 30.0,
     ) -> list[IndexerResult]:
@@ -207,32 +198,27 @@ class HttpCatalog:
                 return job
         return None
 
-    @staticmethod
-    def _task_id_for(handle: TaskHandle, job: dict | None) -> str:
-        if job is not None:
-            return str(job.get("task_id", ""))
-        prefix, _, suffix = (handle.job_name or "").partition("droppedneedle-")
-        return suffix if not prefix else handle.job_name
-
     async def get_status(self, handle: TaskHandle) -> DownloadTaskStatus:
         job = self._find_job(handle)
-        task_id = self._task_id_for(handle, job)
         if job is None:
-            return DownloadTaskStatus(task_id=task_id, status="failed", error="unknown task")
+            return DownloadTaskStatus(status="failed", error="unknown task")
         if job.get("aborted"):
-            return DownloadTaskStatus(task_id=task_id, status="failed", error="aborted")
+            return DownloadTaskStatus(status="failed", error="aborted")
         total = int(job.get("total", 0))
-        done = len(job.get("files", [])) if job.get("done") else 0
+        files = job.get("files", [])
+        done = len(files) if job.get("done") else 0
+        job_dir = Path(job["dir"])
+        bytes_downloaded = 0
+        for name in files:
+            path = job_dir / name
+            if path.is_file():
+                bytes_downloaded += path.stat().st_size
         return DownloadTaskStatus(
-            task_id=task_id,
             status="completed" if job.get("done") else "downloading",
             files_total=total,
             files_completed=done,
-            files_failed=0 if job.get("done") else 0,
-            bytes_total=sum((Path(job["dir"]) / name).stat().st_size for name in job.get("files", []) if (Path(job["dir"]) / name).is_file()),
-            bytes_downloaded=sum((Path(job["dir"]) / name).stat().st_size for name in job.get("files", []) if (Path(job["dir"]) / name).is_file()),
-            progress_percent=100.0 if job.get("done") and total else 0.0,
-            succeeded_filenames=list(job.get("files", [])) if job.get("done") else [],
+            bytes_downloaded=bytes_downloaded,
+            succeeded_filenames=list(files) if job.get("done") else [],
         )
 
     async def abort(self, handle: TaskHandle) -> bool:
@@ -263,27 +249,6 @@ class HttpCatalog:
         self._jobs.pop(job.get("task_id", ""), None)
         self._jobs.pop(job.get("job_name", ""), None)
         return True
-
-    async def list_completed_files(self, handle: TaskHandle) -> list[Path]:
-        job = self._find_job(handle)
-        if job is None or job.get("aborted"):
-            return []
-        return [Path(job["dir"]) / name for name in job.get("files", []) if (Path(job["dir"]) / name).is_file()]
-
-    async def get_file_path(
-        self,
-        handle: TaskHandle,
-        remote_filename: str,
-        size: int | None = None,
-    ) -> Path | None:
-        job = self._find_job(handle)
-        if job is None:
-            return None
-        candidate = Path(job["dir"]) / Path(remote_filename).name
-        return candidate if candidate.is_file() else None
-
-    async def diagnose_downloads_mount(self) -> MountDiagnosis:
-        return MountDiagnosis(supported=False)
 
     # -- SchedulerCapability --
 

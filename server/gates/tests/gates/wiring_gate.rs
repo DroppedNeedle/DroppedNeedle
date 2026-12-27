@@ -89,10 +89,7 @@ const RULES: &[Rule] = &[
     Rule {
         what: "a handle held behind a lock to be filled later",
         patterns: &[r"(?:Mutex|RwLock)<\s*Option<\s*(?:\w+::)*(?:Arc|Box)<"],
-        allowed: &[(
-            "plugins/src/process.rs",
-            "a running plugin's session, which the process opens and drops at run time; not a port",
-        )],
+        allowed: &[],
     },
     Rule {
         what: "a slot type",
@@ -308,6 +305,11 @@ const LATE_ALLOWED: &[(&str, &str, &str)] = &[
         "plugins/src/host.rs",
         "runtime",
         "a plugin's running connection, there only while it is enabled",
+    ),
+    (
+        "plugins/src/process.rs",
+        "session",
+        "a running plugin's session, which the process opens and drops at run time; not a port",
     ),
     (
         "providers/src/cache.rs",

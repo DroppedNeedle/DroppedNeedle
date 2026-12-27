@@ -663,7 +663,7 @@ impl Indexer for NewznabIndexer {
                     self.search_album(&target.artist, &target.album_title, target.year, priority)
                         .await
                 }
-                IndexerQuery::Track { artist, title } => {
+                IndexerQuery::Track { artist, title, .. } => {
                     self.search_track(artist, title, priority).await
                 }
             }

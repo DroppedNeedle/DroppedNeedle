@@ -26,6 +26,7 @@ use droppedneedle_kernel::runtime_config::sections::PluginConfig;
 use droppedneedle_kernel::runtime_config::{ConfigError, ConfigStore};
 
 use super::capabilities::events::EventState;
+use super::install::InstallRecord;
 use super::manifest::{Capability, PLUGIN_API_VERSION, PluginManifest, load_manifest};
 use super::models::{PluginHealth, PluginHealthStatus, PluginSource, PluginSourceHealth};
 use super::protocol::{RpcError, codes, methods};
@@ -61,6 +62,9 @@ pub struct LoadedPlugin {
     pub directory: String,
     /// The running plugin, present only while enabled.
     pub runtime: Option<Arc<dyn PluginConnection>>,
+    /// Where the plugin was installed from, when it came from GitHub.
+    /// Cached when the plugin folder is loaded or updated so list reads do zero disk I/O.
+    pub install_record: Option<InstallRecord>,
 }
 
 impl LoadedPlugin {
@@ -317,6 +321,7 @@ impl PluginHost {
             Ok(manifest) => manifest,
             Err(error) => {
                 tracing::warn!(%error, "plugin manifest invalid");
+                let install_record = InstallRecord::read(plugin_dir);
                 plugins.insert(
                     dir_name.clone(),
                     LoadedPlugin {
@@ -329,18 +334,11 @@ impl PluginHost {
                         active_capabilities: Vec::new(),
                         directory,
                         runtime: None,
+                        install_record,
                     },
                 );
                 return;
             }
-        };
-        let disabled = |manifest: PluginManifest, error: Option<String>| LoadedPlugin {
-            manifest,
-            enabled: false,
-            error,
-            active_capabilities: Vec::new(),
-            directory: directory.clone(),
-            runtime: None,
         };
         if plugins.contains_key(&manifest.name) {
             let error = format!(
@@ -350,6 +348,19 @@ impl PluginHost {
             tracing::warn!(folder = %dir_name, %error, "plugin skipped");
             return;
         }
+        let install_record = InstallRecord::read(plugin_dir);
+        let disabled =
+            |manifest: PluginManifest,
+             error: Option<String>,
+             install_record: Option<InstallRecord>| LoadedPlugin {
+                manifest,
+                enabled: false,
+                error,
+                active_capabilities: Vec::new(),
+                directory: directory.clone(),
+                runtime: None,
+                install_record,
+            };
         // Fail closed: unreadable stored state means disabled, never enabled.
         let enabled = may_launch
             && self
@@ -358,7 +369,10 @@ impl PluginHost {
                 .map(|stored| stored.enabled)
                 .unwrap_or(false);
         if !enabled {
-            plugins.insert(manifest.name.clone(), disabled(manifest, None));
+            plugins.insert(
+                manifest.name.clone(),
+                disabled(manifest, None, install_record),
+            );
             return;
         }
         let settings = match self
@@ -369,7 +383,10 @@ impl PluginHost {
             Err(error) => {
                 tracing::error!(plugin = %manifest.name, %error, "plugin settings unreadable");
                 let reason = "Saved settings could not be read; save them again".to_owned();
-                plugins.insert(manifest.name.clone(), disabled(manifest, Some(reason)));
+                plugins.insert(
+                    manifest.name.clone(),
+                    disabled(manifest, Some(reason), install_record),
+                );
                 return;
             }
         };
@@ -378,7 +395,10 @@ impl PluginHost {
             Err(reason) => {
                 tracing::error!(plugin = %manifest.name, %reason, "plugin failed to start");
                 let reason = "Failed to start. Check the server log for details.".to_owned();
-                plugins.insert(manifest.name.clone(), disabled(manifest, Some(reason)));
+                plugins.insert(
+                    manifest.name.clone(),
+                    disabled(manifest, Some(reason), install_record),
+                );
                 return;
             }
         };
@@ -392,6 +412,7 @@ impl PluginHost {
                 active_capabilities: active,
                 directory,
                 runtime: Some(runtime),
+                install_record,
             },
         );
     }
@@ -467,11 +488,9 @@ impl PluginHost {
         futures_util::future::join_all(stops).await;
     }
 
-    /// Every discovered plugin, sorted by name, a folder copied in since
-    /// the last reload included (disabled). A stale health answer is asked
-    /// again in the background; the list never waits for it.
-    pub fn list_plugins(&self) -> Vec<LoadedPlugin> {
-        self.discover_new_folders();
+    /// Pure in-memory snapshot of every currently loaded plugin, sorted by name.
+    /// Does zero disk I/O; stale health answers are refreshed in the background.
+    pub fn snapshot_plugins(&self) -> Vec<LoadedPlugin> {
         let mut plugins = self
             .plugins
             .lock()
@@ -484,6 +503,27 @@ impl PluginHost {
             }
         }
         plugins
+    }
+
+    /// Every discovered plugin, sorted by name, a folder copied in since
+    /// the last reload included (disabled). Folder discovery runs off the
+    /// async worker pool; a stale health answer is asked again in the
+    /// background without waiting.
+    pub async fn list_plugins(self: &Arc<Self>) -> Vec<LoadedPlugin> {
+        let host = Arc::clone(self);
+        if let Err(error) = tokio::task::spawn_blocking(move || host.discover_new_folders()).await {
+            tracing::warn!(%error, "plugin folder discovery failed");
+        }
+        self.snapshot_plugins()
+    }
+
+    /// Update the cached install record for one loaded plugin in place.
+    pub(super) fn set_install_record(&self, name: &str, record: Option<InstallRecord>) {
+        if let Ok(mut guard) = self.plugins.lock()
+            && let Some(plugin) = guard.get_mut(name)
+        {
+            plugin.install_record = record;
+        }
     }
 
     /// One plugin by manifest name.
@@ -779,6 +819,13 @@ fn stop_in_background(runtime: Arc<dyn PluginConnection>) {
 /// answers on behalf of the named plugin only; a plugin cannot act as another.
 pub struct HostRequests {
     host: Weak<PluginHost>,
+}
+
+#[cfg(test)]
+impl HostRequests {
+    pub(crate) fn detached() -> Self {
+        Self { host: Weak::new() }
+    }
 }
 
 /// Largest state value (1 MiB).

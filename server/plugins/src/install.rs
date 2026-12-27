@@ -767,8 +767,7 @@ impl PluginHost {
 
     /// Where one installed plugin came from, when it came from GitHub.
     pub fn install_record(&self, name: &str) -> Option<InstallRecord> {
-        let plugin = self.get(name)?;
-        InstallRecord::read(Path::new(&plugin.directory))
+        self.get(name)?.install_record
     }
 
     /// Fill in the repository id on a record written before ids were
@@ -779,11 +778,15 @@ impl PluginHost {
         };
         let dir = Path::new(&plugin.directory);
         match InstallRecord::read(dir) {
-            Some(record) if record.repository_id.is_none() => InstallRecord {
-                repository_id: Some(repository_id),
-                ..record
+            Some(record) if record.repository_id.is_none() => {
+                let updated = InstallRecord {
+                    repository_id: Some(repository_id),
+                    ..record
+                };
+                updated.write(dir)?;
+                self.set_install_record(name, Some(updated));
+                Ok(())
             }
-            .write(dir),
             _ => Ok(()),
         }
     }

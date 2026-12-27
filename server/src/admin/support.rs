@@ -363,7 +363,7 @@ fn local_reads(
     let mut wal = db_path.clone().into_os_string();
     wal.push("-wal");
     let loaded: Vec<_> = host
-        .list_plugins()
+        .snapshot_plugins()
         .into_iter()
         .filter(|plugin| plugin.enabled)
         .filter(|plugin| droppedneedle_plugins::manifest::valid_plugin_name(&plugin.manifest.name))

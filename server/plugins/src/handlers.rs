@@ -28,7 +28,7 @@ use droppedneedle_kernel::runtime_config::{ConfigStore, Live};
 use super::error::{PluginError, SourceFault};
 use super::ext::ExtCall;
 pub use super::ext::ExtRateLimiter;
-use super::host::{PluginHost, UninstallError, UpdateError};
+use super::host::{LoadedPlugin, PluginHost, UninstallError, UpdateError};
 use super::install::{
     InstallError, StagedPlugin, TRUST_WARNING, parse_source, resolve, resolve_pinned, stage,
 };
@@ -82,15 +82,15 @@ fn map_install(error: InstallError) -> PluginError {
 }
 
 /// One plugin as the admin UI sees it, secrets masked.
-fn plugin_info(
+fn plugin_info_from(
     host: &PluginHost,
     config: &ConfigStore,
-    name: &str,
+    plugin: &LoadedPlugin,
+    dropped_events: &HashMap<String, u64>,
 ) -> Result<PluginInfo, PluginError> {
-    let plugin = host.get(name).ok_or(PluginError::NotFound)?;
     let manifest = &plugin.manifest;
     let stored = config
-        .get_plugin_masked(name, &manifest.secret_keys())
+        .get_plugin_masked(&manifest.name, &manifest.secret_keys())
         .map_err(|error| PluginError::internal(&error))?;
     let mut values = HashMap::new();
     for field in &manifest.settings {
@@ -114,22 +114,21 @@ fn plugin_info(
         restarts: status.restarts,
         last_error: status.last_error,
         implemented_capabilities: status.implemented,
-        dropped_events: host
-            .dropped_event_counts()
-            .get(&manifest.name)
-            .copied()
-            .unwrap_or(0),
+        dropped_events: dropped_events.get(&manifest.name).copied().unwrap_or(0),
         health: plugin.health(),
         library_refusal: host.library_refusal(&manifest.name),
     });
-    let install = host.install_record(name).map(|record| PluginInstallInfo {
-        repository_url: record.repository_url,
-        repository: record.repository,
-        ref_kind: record.ref_kind,
-        reference: record.reference,
-        commit: record.commit,
-        installed_at: record.installed_at,
-    });
+    let install = plugin
+        .install_record
+        .as_ref()
+        .map(|record| PluginInstallInfo {
+            repository_url: record.repository_url.clone(),
+            repository: record.repository.clone(),
+            ref_kind: record.ref_kind,
+            reference: record.reference.clone(),
+            commit: record.commit.clone(),
+            installed_at: record.installed_at,
+        });
     Ok(PluginInfo {
         name: manifest.name.clone(),
         display_name: manifest.display_name.clone(),
@@ -163,6 +162,17 @@ fn plugin_info(
     })
 }
 
+/// One plugin looked up by name, secrets masked.
+fn plugin_info(
+    host: &PluginHost,
+    config: &ConfigStore,
+    name: &str,
+) -> Result<PluginInfo, PluginError> {
+    let plugin = host.get(name).ok_or(PluginError::NotFound)?;
+    let dropped = host.dropped_event_counts();
+    plugin_info_from(host, config, &plugin, &dropped)
+}
+
 // ---------------------------------------------------------------------------
 // Admin plugin routes
 // ---------------------------------------------------------------------------
@@ -182,12 +192,15 @@ pub async fn list_plugins(
     State(deps): State<PluginsDeps>,
     _admin: Admin,
 ) -> Result<Json<PluginListResponse>, ApiError> {
-    let mut plugins = Vec::new();
-    for plugin in deps.host.list_plugins() {
-        plugins.push(plugin_info(
+    let loaded = deps.host.list_plugins().await;
+    let dropped = deps.host.dropped_event_counts();
+    let mut plugins = Vec::with_capacity(loaded.len());
+    for plugin in &loaded {
+        plugins.push(plugin_info_from(
             deps.host.as_ref(),
             deps.config.as_ref(),
-            &plugin.manifest.name,
+            plugin,
+            &dropped,
         )?);
     }
     Ok(Json(PluginListResponse { plugins }))
@@ -384,9 +397,11 @@ pub async fn update_plugin_from_source(
         }
         install_staged(&deps, staged).await?;
     } else if record.repository_id.is_none() {
-        // One small file, read and written in place like the record read above.
-        deps.host
-            .keep_repository_id(&name, repository_id)
+        let host = Arc::clone(&deps.host);
+        let plugin_name = name.clone();
+        tokio::task::spawn_blocking(move || host.keep_repository_id(&plugin_name, repository_id))
+            .await
+            .map_err(|error| PluginError::internal(&error))?
             .map_err(map_install)?;
     }
     let plugin = plugin_info(deps.host.as_ref(), deps.config.as_ref(), &name)?;

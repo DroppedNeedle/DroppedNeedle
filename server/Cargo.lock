@@ -993,6 +993,7 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
+ "url",
  "utoipa",
  "uuid",
  "zip",

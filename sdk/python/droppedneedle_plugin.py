@@ -55,6 +55,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 __all__ = [
+    "DEFAULT_MAX_HTTP_BYTES",
     "MAX_LIBRARY_FILE_BYTES",
     "PROTOCOL_VERSION",
     "DOWNLOAD_FAULTS",
@@ -64,7 +65,6 @@ __all__ = [
     "DownloadTaskStatus",
     "EnqueueRequest",
     "IndexerResult",
-    "MountDiagnosis",
     "PluginAlbumEnrichment",
     "PluginArtistEnrichment",
     "PluginContext",
@@ -82,13 +82,17 @@ __all__ = [
 
 PROTOCOL_VERSION = 1
 
+# Default response body cap for ``ctx.http`` requests (64 MiB), well inside
+# the plugin subprocess address-space cap.
+DEFAULT_MAX_HTTP_BYTES = 64 * 1024 * 1024
+
 # Largest file ``write_library_file`` sends: its base64 text and the message
 # around it fit the host's 8 MiB message limit. The host refuses one byte
 # more with the same number.
 MAX_LIBRARY_FILE_BYTES = (8 * 1024 * 1024 - 4096) // 4 * 3
 
 # --------------------------------------------------------------------------
-# Types. Field names match v2's plugin protocol types.
+# Types. Field names match the DroppedNeedle plugin protocol.
 # --------------------------------------------------------------------------
 
 
@@ -106,7 +110,6 @@ class Record(dict):
 class ServiceStatus:
     status: str = "ok"
     message: str = ""
-    version: Optional[str] = None
 
 
 @dataclass
@@ -168,18 +171,13 @@ class TaskHandle:
 
 @dataclass
 class DownloadTaskStatus:
-    task_id: str = ""
     status: str = ""
     files_total: int = 0
     files_completed: int = 0
-    files_failed: int = 0
-    bytes_total: int = 0
     bytes_downloaded: int = 0
-    progress_percent: float = 0.0
     error: Optional[str] = None
     succeeded_filenames: list = field(default_factory=list)
     has_active_transfer: bool = False
-    matched_transfers: int = 0
     queue_position_start: Optional[int] = None
     queue_position_end: Optional[int] = None
 
@@ -204,22 +202,9 @@ class DownloadFailure(Exception):
 @dataclass
 class DownloadMaterialization:
     state: str = "missing"
-    nzo_id: str = ""
-    remote_storage: str = ""
-    mount_root: str = ""
     workspace_path: str = ""
     file_paths: list = field(default_factory=list)
     mount_healthy: bool = True
-
-
-@dataclass
-class MountDiagnosis:
-    supported: bool = False
-    completed_downloads: int = 0
-    mount_has_files: bool = True
-    resolvable_downloads: int = 0
-    sampled_downloads: int = 0
-    client_downloads_dir: Optional[str] = None
 
 
 @dataclass
@@ -322,17 +307,55 @@ class Response:
         return self
 
 
+def _read_bounded(
+    stream: Any,
+    max_bytes: int,
+    url: str,
+    *,
+    check_content_length: bool = True,
+) -> bytes:
+    """Read at most ``max_bytes`` from an HTTP stream, raising ``ValueError`` on overflow."""
+    if max_bytes <= 0:
+        raise ValueError("max_bytes must be positive")
+    headers = getattr(stream, "headers", None)
+    if check_content_length and headers is not None:
+        raw_len = headers.get("Content-Length")
+        if raw_len is not None:
+            try:
+                declared = int(str(raw_len).strip())
+            except ValueError:
+                declared = None
+            if declared is not None and declared > max_bytes:
+                raise ValueError(f"HTTP response from {url} exceeded max_bytes ({max_bytes})")
+    chunks = []
+    total = 0
+    while True:
+        remaining = max_bytes + 1 - total
+        chunk = stream.read(min(65536, remaining))
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise ValueError(f"HTTP response from {url} exceeded max_bytes ({max_bytes})")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 class HttpClient:
     """A small async HTTP client over the standard library.
 
     Mirrors the parts of ``httpx.AsyncClient`` v2 plugins used:
     ``get``/``post``/``put``/``delete``/``head`` with ``params``,
-    ``headers``, ``json``, ``data``, ``content`` and ``timeout``. Requests
-    run in a worker thread, so they never block other calls.
+    ``headers``, ``json``, ``data``, ``content``, ``timeout`` and
+    ``max_bytes``. Requests run in a worker thread, so they never block
+    other calls.
     """
 
-    def __init__(self, user_agent: str) -> None:
+    def __init__(self, user_agent: str, *, max_bytes: int = DEFAULT_MAX_HTTP_BYTES) -> None:
+        if max_bytes <= 0:
+            raise ValueError("max_bytes must be positive")
         self._user_agent = user_agent
+        self._max_bytes = max_bytes
 
     async def request(
         self,
@@ -345,32 +368,69 @@ class HttpClient:
         data: Any = None,
         content: Optional[bytes] = None,
         timeout: float = 30.0,
+        max_bytes: Optional[int] = None,
     ) -> Response:
         return await asyncio.to_thread(
-            self._send, method, url, params, headers, json, data, content, timeout
+            self._send, method, url, params, headers, json, data, content, timeout, max_bytes
         )
 
-    def _send(self, method, url, params, headers, json_body, data, content, timeout) -> Response:
+    def _send(
+        self,
+        method,
+        url,
+        params,
+        headers,
+        json_body,
+        data,
+        content,
+        timeout,
+        max_bytes: Optional[int] = None,
+    ) -> Response:
+        limit = self._max_bytes if max_bytes is None else max_bytes
+        if limit <= 0:
+            raise ValueError("max_bytes must be positive")
         if params:
-            joiner = "&" if urllib.parse.urlsplit(url).query else "?"
-            url = url + joiner + urllib.parse.urlencode(params, doseq=True)
-        sent_headers = {"User-Agent": self._user_agent}
-        sent_headers.update(headers or {})
+            parts = urllib.parse.urlsplit(url)
+            encoded = urllib.parse.urlencode(params, doseq=True)
+            query = f"{parts.query}&{encoded}" if parts.query else encoded
+            url = urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
+        sent_headers = dict(headers or {})
+        if not any(k.lower() == "user-agent" for k in sent_headers):
+            sent_headers["User-Agent"] = self._user_agent
+        has_content_type = any(k.lower() == "content-type" for k in sent_headers)
         body = content
         if json_body is not None:
             body = json.dumps(_to_json(json_body)).encode("utf-8")
-            sent_headers.setdefault("Content-Type", "application/json")
+            if not has_content_type:
+                sent_headers["Content-Type"] = "application/json"
         elif isinstance(data, dict):
             body = urllib.parse.urlencode(data, doseq=True).encode("utf-8")
-            sent_headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
+            if not has_content_type:
+                sent_headers["Content-Type"] = "application/x-www-form-urlencoded"
         elif isinstance(data, (bytes, str)):
             body = data.encode("utf-8") if isinstance(data, str) else data
-        request = urllib.request.Request(url, data=body, headers=sent_headers, method=method.upper())
+        method_upper = method.upper()
+        request = urllib.request.Request(url, data=body, headers=sent_headers, method=method_upper)
         try:
             with urllib.request.urlopen(request, timeout=timeout) as answer:  # noqa: S310 - plugin's own URL
-                return Response(answer.status, dict(answer.headers), answer.read(), answer.geturl())
+                final_url = answer.geturl()
+                check_cl = method_upper != "HEAD" and answer.status not in (204, 304)
+                return Response(
+                    answer.status,
+                    dict(answer.headers),
+                    _read_bounded(answer, limit, final_url, check_content_length=check_cl),
+                    final_url,
+                )
         except urllib.error.HTTPError as error:
-            return Response(error.code, dict(error.headers or {}), error.read() or b"", url)
+            with error:
+                final_url = error.geturl() or url
+                check_cl = method_upper != "HEAD" and error.code not in (204, 304)
+                err_body = (
+                    _read_bounded(error, limit, final_url, check_content_length=check_cl)
+                    if getattr(error, "fp", None) is not None
+                    else b""
+                )
+                return Response(error.code, dict(error.headers or {}), err_body, final_url)
 
     async def get(self, url: str, **kwargs: Any) -> Response:
         return await self.request("GET", url, **kwargs)

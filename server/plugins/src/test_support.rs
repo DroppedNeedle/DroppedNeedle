@@ -17,7 +17,7 @@ impl crate::host::PluginHost {
                 .events
                 .inflight
                 .lock()
-                .map(|guard| guard.is_empty())
+                .map(|guard| guard.busy.is_empty() && guard.active.is_empty())
                 .unwrap_or(true);
             if empty {
                 return;
