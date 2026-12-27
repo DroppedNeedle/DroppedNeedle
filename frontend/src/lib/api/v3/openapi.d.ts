@@ -4359,7 +4359,7 @@ export interface paths {
         };
         /**
          * One page of an album's streamable tracks by release-group mbid or
-         *     local album id.
+         *     local album id. 204 when the library holds no such album.
          */
         get: operations["match_album"];
         put?: never;
@@ -5288,7 +5288,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** One catalog artist. */
+        /** One catalog artist. 204 when the library holds no artist by the id. */
         get: operations["get_artist"];
         put?: never;
         post?: never;
@@ -7389,7 +7389,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Stored lyrics for one track. */
+        /** Stored lyrics for one track. 204 when it has none. */
         get: operations["get_lyrics"];
         put?: never;
         post?: never;
@@ -47477,6 +47477,13 @@ export interface operations {
                     "application/json": components["schemas"]["TrackPage"];
                 };
             };
+            /** @description No library album has the mbid or id */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Bad query string */
             400: {
                 headers: {
@@ -47488,15 +47495,6 @@ export interface operations {
             };
             /** @description Not authenticated */
             401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            /** @description Unknown mbid or album id */
-            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -50865,17 +50863,15 @@ export interface operations {
                     "application/json": components["schemas"]["ArtistView"];
                 };
             };
-            /** @description Not authenticated */
-            401: {
+            /** @description No library artist has the id */
+            204: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
+                content?: never;
             };
-            /** @description Unknown artist id */
-            404: {
+            /** @description Not authenticated */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -57696,6 +57692,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["LyricsView"];
                 };
+            };
+            /** @description The track has no lyrics */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Not authenticated */
             401: {

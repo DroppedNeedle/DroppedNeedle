@@ -158,10 +158,10 @@ export const getLocalStatsV3Query = (getEnabled: Getter<boolean> = () => true) =
 
 /** Every track of one library album, by its local id, to play or queue it whole. */
 export const fetchLocalAlbumTracksV3 = (albumId: string) =>
-	readNow(LOCAL_KEYS.albumMatch(authStore.user?.id, albumId, { limit: 1000 }), (signal) =>
+	readNow(LOCAL_KEYS.albumTracks(authStore.user?.id, albumId, { limit: 1000 }), (signal) =>
 		api.v3.GET(
-			v3('/api/v3/library/albums/match/{mbid}', {
-				path: { mbid: albumId },
+			v3('/api/v3/library/albums/{id}/tracks', {
+				path: { id: albumId },
 				query: pageQuery({ limit: 1000 })
 			}),
 			{ signal }

@@ -14,7 +14,7 @@
 
 	let { data }: Props = $props();
 	const localQuery = getLibraryArtistDetailQuery(() => data.artistId);
-	const localArtist = $derived(localQuery.data);
+	const localArtist = $derived(localQuery.data ?? undefined);
 	const providerArtistId = $derived(localArtist?.artist_mbid ?? null);
 	const shouldRedirect = $derived(providerArtistId !== null && providerArtistId !== data.artistId);
 

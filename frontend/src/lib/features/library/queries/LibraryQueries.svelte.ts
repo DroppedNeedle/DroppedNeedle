@@ -585,12 +585,16 @@ export const getLibraryAlbumTracksQuery = (getAlbumId: Getter<string>) =>
 		};
 	});
 
+// By library or MusicBrainz id. No such artist in the library answers 204,
+// read as null and kept like any answer, so a visit asks only once.
 export const getLibraryArtistDetailQueryOptions = (forUser: LibraryV3UserId, artistId: string) =>
 	queryOptions({
 		meta: PERSIST,
 		queryKey: LibraryQueryKeyFactory.catalog.artistDetail(forUser, artistId),
-		queryFn: ({ signal }) =>
-			api.v3.GET(v3('/api/v3/library/artists/{id}', { path: { id: artistId } }), { signal })
+		queryFn: async ({ signal }): Promise<ArtistView | null> =>
+			(await api.v3.GET(v3('/api/v3/library/artists/{id}', { path: { id: artistId } }), {
+				signal
+			})) ?? null
 	});
 
 export const getLibraryArtistDetailQuery = (getArtistId: Getter<string>) =>
@@ -646,9 +650,11 @@ async function fetchAppearances(
 	after: string | null,
 	signal: AbortSignal
 ): Promise<ArtistAppearancesPage> {
-	const artistId = (
-		await api.v3.GET(v3('/api/v3/library/artists/{id}', { path: { id: id } }), { signal })
-	).id;
+	const artist = await api.v3.GET(v3('/api/v3/library/artists/{id}', { path: { id: id } }), {
+		signal
+	});
+	if (!artist) return { items: [], total: 0, total_tracks: 0, next: null };
+	const artistId = artist.id;
 	const page = await api.v3.GET(
 		v3('/api/v3/library/artists/{id}/appearances', {
 			path: { id: artistId },

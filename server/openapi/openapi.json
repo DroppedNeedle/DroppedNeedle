@@ -15525,7 +15525,7 @@
         "tags": [
           "library"
         ],
-        "summary": "One page of an album's streamable tracks by release-group mbid or\nlocal album id.",
+        "summary": "One page of an album's streamable tracks by release-group mbid or\nlocal album id. 204 when the library holds no such album.",
         "operationId": "match_album",
         "parameters": [
           {
@@ -15569,6 +15569,9 @@
               }
             }
           },
+          "204": {
+            "description": "No library album has the mbid or id"
+          },
           "400": {
             "description": "Bad query string",
             "content": {
@@ -15581,16 +15584,6 @@
           },
           "401": {
             "description": "Not authenticated",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Unknown mbid or album id",
             "content": {
               "application/json": {
                 "schema": {
@@ -20377,7 +20370,7 @@
         "tags": [
           "library"
         ],
-        "summary": "One catalog artist.",
+        "summary": "One catalog artist. 204 when the library holds no artist by the id.",
         "operationId": "get_artist",
         "parameters": [
           {
@@ -20401,18 +20394,11 @@
               }
             }
           },
+          "204": {
+            "description": "No library artist has the id"
+          },
           "401": {
             "description": "Not authenticated",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Unknown artist id",
             "content": {
               "application/json": {
                 "schema": {
@@ -30329,7 +30315,7 @@
         "tags": [
           "library"
         ],
-        "summary": "Stored lyrics for one track.",
+        "summary": "Stored lyrics for one track. 204 when it has none.",
         "operationId": "get_lyrics",
         "parameters": [
           {
@@ -30352,6 +30338,9 @@
                 }
               }
             }
+          },
+          "204": {
+            "description": "The track has no lyrics"
           },
           "401": {
             "description": "Not authenticated",

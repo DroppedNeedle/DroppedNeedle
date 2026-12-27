@@ -767,29 +767,33 @@ async fn album_record(deps: &LibraryDeps, id: &str) -> Result<AlbumRecord, Libra
 /// Resolve a local artist id, alias, retired id or MusicBrainz artist id to
 /// its live local artist id without loading its counts. Unknown ids are 404.
 async fn resolve_artist_id(deps: &LibraryDeps, id: &str) -> Result<String, LibraryFailure> {
-    if let Some(current) = deps.catalog.current_artist(id).await? {
-        return Ok(current);
-    }
-    deps.catalog
-        .artist_for_mbid(id)
+    find_artist_id(deps, id)
         .await?
         .ok_or(LibraryFailure::NotFound)
 }
 
+/// [`resolve_artist_id`], with `None` for an unknown id.
+async fn find_artist_id(deps: &LibraryDeps, id: &str) -> Result<Option<String>, LibraryFailure> {
+    if let Some(current) = deps.catalog.current_artist(id).await? {
+        return Ok(Some(current));
+    }
+    Ok(deps.catalog.artist_for_mbid(id).await?)
+}
+
 /// The catalog artist an id names now, as [`album_record`] does for albums,
 /// or the artist linked to it when the id is a MusicBrainz artist id, so a
-/// provider artist page can ask by the id it holds. Unknown ids are 404.
-/// Its counts are the view's.
+/// provider artist page can ask by the id it holds. Unknown ids are `None`:
+/// asking whether the library holds an artist is no fault. Its counts are
+/// the view's.
 async fn artist_record(
     deps: &LibraryDeps,
     view: &LibraryView,
     id: &str,
-) -> Result<ArtistRecord, LibraryFailure> {
-    let current = resolve_artist_id(deps, id).await?;
-    deps.catalog
-        .get_artist(view, &current)
-        .await?
-        .ok_or(LibraryFailure::NotFound)
+) -> Result<Option<ArtistRecord>, LibraryFailure> {
+    let Some(current) = find_artist_id(deps, id).await? else {
+        return Ok(None);
+    };
+    Ok(deps.catalog.get_artist(view, &current).await?)
 }
 
 /// The album list's filter, checked.
@@ -962,25 +966,24 @@ pub async fn album_tracks(
 
 /// One page of an album's streamable tracks by release-group mbid or
 /// local album id, for browse cards that only carry the mbid. Unknown
-/// mbids and ids are 404. A local id or alias answers for the album it
-/// names now; a group answers with the copy playback opens: one with
-/// files, then one a person chose, then the oldest.
+/// mbids and ids are `None`: asking whether the library holds an album is
+/// no fault. A local id or alias answers for the album it names now; a
+/// group answers with the copy playback opens: one with files, then one a
+/// person chose, then the oldest.
 pub async fn album_match(
     deps: &LibraryDeps,
     view: &LibraryView,
     mbid: &str,
     query: &PageQuery,
-) -> Result<TrackPage, LibraryFailure> {
+) -> Result<Option<TrackPage>, LibraryFailure> {
     let id = if let Some(current) = deps.catalog.current_album(mbid).await? {
         current
+    } else if let Some(record) = deps.catalog.get_album_by_release_group(mbid).await? {
+        record.id
     } else {
-        deps.catalog
-            .get_album_by_release_group(mbid)
-            .await?
-            .map(|record| record.id)
-            .ok_or(LibraryFailure::NotFound)?
+        return Ok(None);
     };
-    album_tracks(deps, view, &id, query).await
+    album_tracks(deps, view, &id, query).await.map(Some)
 }
 
 /// Other local albums sharing the album's release group. Unknown albums
@@ -1160,13 +1163,15 @@ pub async fn list_artists(
 }
 
 /// One catalog artist, answered for the artist the id names now. Unknown
-/// ids are 404.
+/// ids are `None`.
 pub async fn get_artist(
     deps: &LibraryDeps,
     view: &LibraryView,
     id: &str,
-) -> Result<ArtistView, LibraryFailure> {
-    let record = artist_record(deps, view, id).await?;
+) -> Result<Option<ArtistView>, LibraryFailure> {
+    let Some(record) = artist_record(deps, view, id).await? else {
+        return Ok(None);
+    };
     let favorites = favorites_for(
         deps,
         view.user_id(),
@@ -1178,7 +1183,7 @@ pub async fn get_artist(
     let art_missing = artists_missing_art(deps, std::slice::from_ref(&record))
         .await?
         .contains(&record.id);
-    Ok(ArtistView::from((record, favorite, art_missing)))
+    Ok(Some(ArtistView::from((record, favorite, art_missing))))
 }
 
 /// One page of albums led by the artist. Unknown artists are 404.
@@ -1656,21 +1661,22 @@ pub async fn suggestions(
     })
 }
 
-/// Stored lyrics for one track. Unknown tracks, unstreamable tracks, and
-/// tracks without stored lyrics are all 404.
-pub async fn lyrics(deps: &LibraryDeps, track_id: &str) -> Result<LyricsView, LibraryFailure> {
+/// Stored lyrics for one track, `None` when it has none. Unknown and
+/// unstreamable tracks are 404.
+pub async fn lyrics(
+    deps: &LibraryDeps,
+    track_id: &str,
+) -> Result<Option<LyricsView>, LibraryFailure> {
     let track = deps
         .catalog
         .get_track(track_id)
         .await?
         .ok_or(LibraryFailure::NotFound)?;
-    let doc = deps
-        .lyrics
-        .get(&track.id)
-        .await?
-        .ok_or(LibraryFailure::NotFound)?;
+    let Some(doc) = deps.lyrics.get(&track.id).await? else {
+        return Ok(None);
+    };
     let main = &doc.main;
-    Ok(LyricsView {
+    Ok(Some(LyricsView {
         text: main
             .lines()
             .iter()
@@ -1686,7 +1692,7 @@ pub async fn lyrics(deps: &LibraryDeps, track_id: &str) -> Result<LyricsView, Li
                 start_seconds: line.start_ms().map(|ms| ms as f64 / 1000.0),
             })
             .collect(),
-    })
+    }))
 }
 
 /// Most album ids one membership check accepts.

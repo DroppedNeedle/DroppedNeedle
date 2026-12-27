@@ -88,109 +88,117 @@
 		<div class="skeleton skeleton-shimmer h-40 w-full"></div>
 	{/snippet}
 	{#snippet children(artist)}
-		{@const href = hrefOf(artist)}
-		<section class="dn-spot" data-look={look} aria-label={artist.name}>
-			<a class="dn-spot__photo" {href} tabindex="-1" aria-hidden="true">
-				{#if narrow}
+		{#if artist}
+			{@render spotlight(artist)}
+		{:else}
+			<p class="text-sm text-muted">This artist isn't in your library.</p>
+		{/if}
+	{/snippet}
+</QueryBoundary>
+
+{#snippet spotlight(artist: ArtistView)}
+	{@const href = hrefOf(artist)}
+	<section class="dn-spot" data-look={look} aria-label={artist.name}>
+		<a class="dn-spot__photo" {href} tabindex="-1" aria-hidden="true">
+			{#if narrow}
+				<ArtistImage
+					mbid={artist.artist_mbid ?? ''}
+					localId={artist.id}
+					artMissing={artist.art_missing}
+					alt=""
+					size="full"
+					rounded="full"
+					className="h-full w-full"
+				/>
+			{:else}
+				<HalftonePhoto
+					loaded={loadedFor === artist.id}
+					fallback={initials(artist.name)}
+					fade="bottom"
+				>
 					<ArtistImage
 						mbid={artist.artist_mbid ?? ''}
 						localId={artist.id}
 						artMissing={artist.art_missing}
 						alt=""
 						size="full"
-						rounded="full"
-						className="h-full w-full"
+						requestSize={500}
+						rounded="none"
+						showPlaceholder={false}
+						className="h-full w-full bg-transparent!"
+						onload={() => (loadedFor = artist.id)}
 					/>
-				{:else}
-					<HalftonePhoto
-						loaded={loadedFor === artist.id}
-						fallback={initials(artist.name)}
-						fade="bottom"
-					>
-						<ArtistImage
-							mbid={artist.artist_mbid ?? ''}
-							localId={artist.id}
-							artMissing={artist.art_missing}
-							alt=""
-							size="full"
-							requestSize={500}
-							rounded="none"
-							showPlaceholder={false}
-							className="h-full w-full bg-transparent!"
-							onload={() => (loadedFor = artist.id)}
-						/>
-					</HalftonePhoto>
-				{/if}
-			</a>
-			<div class="dn-spot__body">
-				<h3 class="dn-spot__name"><a {href}>{artist.name}</a></h3>
-				{#if !narrow}
-					<StatRow
-						label="{artist.name} in your library"
-						stats={[
-							{ label: artist.album_count === 1 ? 'Album' : 'Albums', value: artist.album_count },
-							{ label: artist.track_count === 1 ? 'Track' : 'Tracks', value: artist.track_count }
-						]}
-					/>
-					<!-- with what's missing shown, its shelf already holds their covers -->
-					{#if albums.length > 0 && !(showGap && wide && missing)}
-						<ul class="dn-spot__albums" aria-label="Albums by {artist.name}">
-							{#each albums as album (album.id)}
-								<li>
-									<a href={libraryAlbumHref(album)} aria-label={album.title}>
-										<AlbumImage
-											albumId={album.id}
-											mbid={album.release_group_mbid ?? ''}
-											available={album.cover_available}
-											artMissing={album.art_missing}
-											alt=""
-											size="full"
-											requestSize={250}
-											className="h-full w-full"
-										/>
-									</a>
-								</li>
-							{/each}
-						</ul>
-					{/if}
-				{/if}
-				{#if showGap && wide && gapQuery.data}
-					{#if !gapQuery.data.listed}
-						<p class="dn-spot__note">Their discography isn't read yet</p>
-					{:else if missing}
-						<GapShelf
-							items={held}
-							year={missing.year ?? null}
-							label="Their albums on your shelves, with a space where {missing.title} would go"
-							cover={heldCover}
-						/>
-						<a class="dn-spot__missing" href={albumHref(missing.release_group_mbid)}>
-							<span class="dn-spot__missing-art">
-								{#if missing.cover_url && !missing.art_missing}
+				</HalftonePhoto>
+			{/if}
+		</a>
+		<div class="dn-spot__body">
+			<h3 class="dn-spot__name"><a {href}>{artist.name}</a></h3>
+			{#if !narrow}
+				<StatRow
+					label="{artist.name} in your library"
+					stats={[
+						{ label: artist.album_count === 1 ? 'Album' : 'Albums', value: artist.album_count },
+						{ label: artist.track_count === 1 ? 'Track' : 'Tracks', value: artist.track_count }
+					]}
+				/>
+				<!-- with what's missing shown, its shelf already holds their covers -->
+				{#if albums.length > 0 && !(showGap && wide && missing)}
+					<ul class="dn-spot__albums" aria-label="Albums by {artist.name}">
+						{#each albums as album (album.id)}
+							<li>
+								<a href={libraryAlbumHref(album)} aria-label={album.title}>
 									<AlbumImage
-										customUrl={missing.cover_url}
+										albumId={album.id}
+										mbid={album.release_group_mbid ?? ''}
+										available={album.cover_available}
+										artMissing={album.art_missing}
 										alt=""
-										size="sm"
+										size="full"
+										requestSize={250}
 										className="h-full w-full"
 									/>
-								{:else}
-									<CoverPlaceholder id={missing.release_group_mbid} name={missing.title} />
-								{/if}
-							</span>
-							<span class="min-w-0">
-								<span class="dn-spot__note">Missing</span>
-								<span class="block truncate font-semibold">{missing.title}</span>
-							</span>
-						</a>
-					{:else}
-						<p class="dn-spot__note">Every album of theirs is here</p>
-					{/if}
+								</a>
+							</li>
+						{/each}
+					</ul>
 				{/if}
-				<Button variant="caps-link" size="sm" {href}>Open artist</Button>
-			</div>
-		</section>
-	{/snippet}
-</QueryBoundary>
+			{/if}
+			{#if showGap && wide && gapQuery.data}
+				{#if !gapQuery.data.listed}
+					<p class="dn-spot__note">Their discography isn't read yet</p>
+				{:else if missing}
+					<GapShelf
+						items={held}
+						year={missing.year ?? null}
+						label="Their albums on your shelves, with a space where {missing.title} would go"
+						cover={heldCover}
+					/>
+					<a class="dn-spot__missing" href={albumHref(missing.release_group_mbid)}>
+						<span class="dn-spot__missing-art">
+							{#if missing.cover_url && !missing.art_missing}
+								<AlbumImage
+									customUrl={missing.cover_url}
+									alt=""
+									size="sm"
+									className="h-full w-full"
+								/>
+							{:else}
+								<CoverPlaceholder id={missing.release_group_mbid} name={missing.title} />
+							{/if}
+						</span>
+						<span class="min-w-0">
+							<span class="dn-spot__note">Missing</span>
+							<span class="block truncate font-semibold">{missing.title}</span>
+						</span>
+					</a>
+				{:else}
+					<p class="dn-spot__note">Every album of theirs is here</p>
+				{/if}
+			{/if}
+			<Button variant="caps-link" size="sm" {href}>Open artist</Button>
+		</div>
+	</section>
+{/snippet}
 
 <style>
 	.dn-spot {

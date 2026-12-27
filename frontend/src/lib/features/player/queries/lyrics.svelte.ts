@@ -25,6 +25,7 @@ export async function fetchLyrics(np: NowPlaying, signal: AbortSignal): Promise<
 				v3('/api/v3/library/tracks/{id}/lyrics', { path: { id: id } }),
 				{ signal }
 			);
+			if (!data) return null;
 			return {
 				text: data.text,
 				is_synced: data.is_synced,

@@ -312,8 +312,15 @@ export function getCardReadQueryOptions(
 				queryKey: LibraryQueryKeyFactory.catalog.artistDetail(userId, id),
 				meta: PERSIST,
 				staleTime: STALE_DEFAULT,
-				queryFn: ({ signal }) =>
-					api.v3.GET(v3('/api/v3/library/artists/{id}', { path: { id } }), { signal })
+				queryFn: async ({ signal }) =>
+					(await api.v3.GET(v3('/api/v3/library/artists/{id}', { path: { id } }), { signal })) ??
+					null,
+				select: (artist) => {
+					if (artist === null) {
+						throw new CardBridgeError('unavailable', 'That artist is not in the library.');
+					}
+					return artist;
+				}
 			};
 		}
 
