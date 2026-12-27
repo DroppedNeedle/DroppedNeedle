@@ -247,6 +247,27 @@ where
     .await
 }
 
+/// [`account_rows`] on the long read pool, for background reads that may scan
+/// catalog-scale tables without occupying the short request pool.
+pub(crate) async fn read_account_long<T, F>(
+    db: &Db,
+    name: &'static str,
+    user_id: &str,
+    statement: impl Fn(MineRule) -> String + Send + 'static,
+    values: Vec<Value>,
+    map: F,
+) -> Result<Vec<T>, DbError>
+where
+    T: Send + 'static,
+    F: FnMut(&Row<'_>) -> rusqlite::Result<T> + Send + 'static,
+{
+    let user_id = user_id.to_owned();
+    db.read_long_async(name, move |conn| {
+        Ok(account_rows(conn, &user_id, statement, &values, map)?)
+    })
+    .await
+}
+
 /// `params` as owned values, for a read that binds them by [`bind_order`].
 pub(crate) fn values(params: &[&dyn ToSql]) -> rusqlite::Result<Vec<Value>> {
     params

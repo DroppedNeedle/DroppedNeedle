@@ -19,6 +19,7 @@ use super::plan::TaskPlan;
 use super::sql;
 use super::state::TaskStatus;
 use super::store::{DownloadStore, NewTask, StoreError, TaskRow};
+use super::watchdog::RetryPolicy;
 use crate::db::{ms_from_secs_f64 as ms, secs_f64_from_ms};
 use crate::dispatch::DispatchOrigin;
 use crate::edition::EditionMode;
@@ -29,9 +30,10 @@ use crate::requests::settle::{
 };
 use crate::requests::waits;
 
-/// Tasks asked about held files per statement while clearing, well under
-/// SQLite's limit on bound values.
-const HELD_CHECK_CHUNK: usize = 500;
+/// Tasks asked about held files or hidden per writer turn while clearing,
+/// well under SQLite's limit on bound values and within the 500-row writer
+/// chunk budget.
+pub(super) const HELD_CHECK_CHUNK: usize = 500;
 
 /// Why a failed task's retries stopped by themselves.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,9 +100,58 @@ pub struct AlbumPurge {
 }
 
 impl DownloadStore<'_> {
+    /// Failed and short task ids of an album made at or before `removed_at`
+    /// (unix seconds), read on the long pool before cancelling them by key.
+    pub fn purge_album_task_ids(
+        &self,
+        release_group_mbid: &str,
+        removed_at: f64,
+    ) -> Result<Vec<String>, StoreError> {
+        let mut stmt = self.conn.prepare_cached(sql::PURGE_ALBUM_TASK_IDS.text())?;
+        let ids = stmt
+            .query_map(params![release_group_mbid, ms(removed_at)], |row| {
+                row.get(0)
+            })?
+            .collect::<Result<Vec<String>, _>>()?;
+        Ok(ids)
+    }
+
+    /// Stop retrying each candidate in `task_ids` that is still failed or
+    /// partial and made at or before `removed_at`, releasing kept files only
+    /// for tasks this call transitioned to `cancelled`.
+    pub fn cancel_purged_tasks(
+        &self,
+        task_ids: &[String],
+        removed_at: f64,
+        now: f64,
+    ) -> Result<usize, StoreError> {
+        if task_ids.is_empty() {
+            return Ok(0);
+        }
+        let now_ms = ms(now);
+        let removed_ms = ms(removed_at);
+        let mut cancelled = Vec::new();
+        {
+            let mut cancel = self
+                .conn
+                .prepare_cached(sql::PURGE_ALBUM_TASK_BY_ID.text())?;
+            for task_id in task_ids {
+                if cancel.execute(params![task_id, now_ms, removed_ms])? > 0 {
+                    cancelled.push(task_id.as_str());
+                }
+            }
+        }
+        // Files kept for "Retry import" go with the tasks that kept them.
+        for task_id in &cancelled {
+            self.release_task_kept(task_id, now)?;
+        }
+        Ok(cancelled.len())
+    }
+
     /// Download-side cleanup after an album left the library at
-    /// `removed_at` (unix seconds): its failed or short tasks stop
-    /// retrying, the held files `gone` names (their copies already
+    /// `removed_at` (unix seconds): its failed or short tasks in `task_ids`
+    /// (pre-read via [`Self::purge_album_task_ids`] and bounded to a single
+    /// chunk) stop retrying, the held files `gone` names (their copies already
     /// removed) are discarded, the entries in `claimed` are given
     /// back, and its blocklist entries go. Only rows made at or before the
     /// removal are touched, so a request made since keeps its own. Live
@@ -112,23 +163,12 @@ impl DownloadStore<'_> {
         &self,
         release_group_mbid: &str,
         removed_at: f64,
+        task_ids: &[String],
         gone: &[i64],
         claimed: &[i64],
         now: f64,
     ) -> Result<AlbumPurge, StoreError> {
-        let cancelled: Vec<String> = self
-            .conn
-            .prepare(sql::PURGE_ALBUM_TASKS.text())?
-            .query_map(
-                params![release_group_mbid, ms(now), ms(removed_at)],
-                |row| row.get(0),
-            )?
-            .collect::<Result<_, _>>()?;
-        // Files kept for "Retry import" go with the tasks that kept them.
-        for task_id in &cancelled {
-            self.release_task_kept(task_id, now)?;
-        }
-        let retries_cancelled = cancelled.len();
+        let retries_cancelled = self.cancel_purged_tasks(task_ids, removed_at, now)?;
         let rows = HeldRows::new(self.conn);
         let now_ms = ms(now);
         let mut held_removed = 0;
@@ -373,27 +413,13 @@ impl DownloadStore<'_> {
         Ok(true)
     }
 
-    /// Hide at `now` the settled tasks Downloads > History shows that will
-    /// not run again, for one owner or, with `None`, for everyone, and
-    /// optionally narrowed to one album (`release_group_mbid`). Answers how
-    /// many were hidden.
-    ///
-    /// Completed, cancelled, partial and failed tasks are hidden, upgrades
-    /// included, except a task waiting on a held file (its own, or for a
-    /// failure its ask's) and a task the retry pass will pick up again
-    /// (listed by [`Self::list_retryable`] under `retry_max` and passing
-    /// `retries`). Nothing is deleted: the rows stay for what reads them as
-    /// memory (copies a landing turned down, the storage quota, the upgrade
-    /// sweep's spacing, the retry pass's newest task per ask), and their
-    /// attempts and kept files are left alone.
-    pub fn clear_history(
+    /// Settled tasks currently shown on the Downloads page for one owner (or
+    /// everyone when `owner` is `None`), optionally narrowed to one album.
+    pub fn shown_settled_task_ids(
         &self,
         owner: Option<&str>,
         release_group_mbid: Option<&str>,
-        retry_max: i64,
-        retries: impl Fn(&TaskRow) -> bool,
-        now: f64,
-    ) -> Result<i64, StoreError> {
+    ) -> Result<Vec<String>, StoreError> {
         let shown: Vec<String> = match release_group_mbid {
             Some(mbid) => self
                 .conn
@@ -406,26 +432,88 @@ impl DownloadStore<'_> {
                 .query_map(params![owner], |row| row.get(0))?
                 .collect::<Result<_, _>>()?,
         };
+        Ok(shown)
+    }
+
+    /// Subset of `task_ids` that will still auto-retry under `policy`,
+    /// checked by primary key without scanning `download_tasks`.
+    fn auto_retrying_in(
+        &self,
+        task_ids: &[String],
+        policy: &RetryPolicy,
+    ) -> Result<HashSet<String>, StoreError> {
+        let retry_max = i64::from(policy.auto_retry_max());
+        if retry_max <= 0 || task_ids.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let ids_json = serde_json::to_string(task_ids)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        let mut stmt = self.conn.prepare_cached(sql::RETRYABLE_IN.text())?;
+        let rows = stmt
+            .query_map(params![ids_json, retry_max], sql::RetryableCandidate::read)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows
+            .into_iter()
+            .filter(|row| {
+                let anchor = row
+                    .completed_at
+                    .map_or_else(|| secs_f64_from_ms(row.updated_at), secs_f64_from_ms);
+                let retries = u32::try_from(row.retry_count.max(0)).unwrap_or(u32::MAX);
+                policy.next_retry_at(retries, anchor, &row.status).is_some()
+            })
+            .map(|row| row.id)
+            .collect())
+    }
+
+    /// Read-phase candidate selection for Clear history (run on `read_long`
+    /// before taking the writer lane): shown settled tasks for `owner` and
+    /// optional `release_group_mbid`, pre-filtered to drop tasks currently
+    /// waiting on a held file or scheduled to auto-retry under `policy`.
+    pub fn clear_history_candidates(
+        &self,
+        owner: Option<&str>,
+        release_group_mbid: Option<&str>,
+        policy: &RetryPolicy,
+    ) -> Result<Vec<String>, StoreError> {
+        let shown = self.shown_settled_task_ids(owner, release_group_mbid)?;
         if shown.is_empty() {
-            return Ok(0);
+            return Ok(Vec::new());
         }
         let rows = HeldRows::new(self.conn);
         let mut stays = HashSet::new();
         for chunk in shown.chunks(HELD_CHECK_CHUNK) {
             stays.extend(rows.asks_holding(chunk)?);
+            stays.extend(self.auto_retrying_in(chunk, policy)?);
         }
-        if retry_max > 0 {
-            stays.extend(
-                self.list_retryable(retry_max)?
-                    .into_iter()
-                    .filter(|task| retries(task))
-                    .map(|task| task.id),
-            );
+        Ok(shown.into_iter().filter(|id| !stays.contains(id)).collect())
+    }
+
+    /// Write-phase hiding for Clear history: re-checks each candidate in
+    /// `candidates` by primary key against held files and `policy` (catching
+    /// any held file or retry state change between the read phase and this
+    /// write turn) and hides surviving settled tasks at `now`. Nothing is
+    /// deleted: `HIDE_TASK` stamps `cleared_at` only while `cleared_at IS NULL`
+    /// and the status is still settled.
+    pub fn hide_cleared_candidates(
+        &self,
+        candidates: &[String],
+        policy: &RetryPolicy,
+        now: f64,
+    ) -> Result<i64, StoreError> {
+        if candidates.is_empty() {
+            return Ok(0);
+        }
+        let rows = HeldRows::new(self.conn);
+        let mut stays = HashSet::new();
+        for chunk in candidates.chunks(HELD_CHECK_CHUNK) {
+            stays.extend(rows.asks_holding(chunk)?);
+            stays.extend(self.auto_retrying_in(chunk, policy)?);
         }
         let mut hide = self.conn.prepare_cached(sql::HIDE_TASK.text())?;
+        let now_ms = ms(now);
         let mut hidden = 0;
-        for task_id in shown.iter().filter(|id| !stays.contains(*id)) {
-            hidden += hide.execute(params![task_id, ms(now)])? as i64;
+        for task_id in candidates.iter().filter(|id| !stays.contains(*id)) {
+            hidden += hide.execute(params![task_id, now_ms])? as i64;
         }
         Ok(hidden)
     }

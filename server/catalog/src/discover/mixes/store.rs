@@ -20,7 +20,7 @@ use crate::discover::page::shelves::album;
 use crate::discover::tunings::TuningKind;
 use crate::discover::{read_all, sql};
 use crate::local::view::LibraryView;
-use crate::local::view::kept::{read_account, read_mine};
+use crate::local::view::kept::{read_account, read_account_long, read_mine};
 use rusqlite::types::Value;
 
 /// One of a person's taste groups a mix may be built for.
@@ -166,7 +166,7 @@ pub(in crate::discover) async fn artist_tracks(
     if artists.is_empty() {
         return Ok(Vec::new());
     }
-    read_account(
+    read_account_long(
         db,
         "discover.mixes.artist_tracks",
         user_id,

@@ -703,9 +703,10 @@ droppedneedle_kernel::sql! {
 
     // What requests read from the library and the accounts.
 
-    /// Indexed bytes in the whole library.
-    pub(crate) LIBRARY_BYTES = "SELECT COALESCE(SUM(file_size_bytes), 0) FROM local_tracks \
-         WHERE availability = 'indexed'";
+    /// Indexed bytes in the whole library, summed from the trigger-kept format
+    /// stats table instead of walking `local_tracks`.
+    pub(crate) LIBRARY_BYTES = "SELECT COALESCE(SUM(indexed_bytes), 0) \
+         FROM catalog_track_format_stats";
     /// Indexed bytes landed by user `?1`'s download tasks. CROSS JOIN keeps
     /// the user's tasks as the outer loop, so each task reaches its tracks
     /// through idx_local_tracks_download_task; a plain JOIN can start from

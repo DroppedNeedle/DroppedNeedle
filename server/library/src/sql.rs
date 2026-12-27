@@ -45,11 +45,17 @@ droppedneedle_kernel::sql! {
     pub(super) SCAN_ACTIVE_OR_FINISHING = "SELECT EXISTS(SELECT 1 FROM library_scan_runs \
                      WHERE state NOT IN ('completed','cancelled','superseded_policy_changed','failed') \
                      OR next_end_pass IS NOT NULL)";
-    /// Up to `?2` indexed track ids belonging to removed root `?1`, in id order.
+    /// Up to `?3` indexed tracks belonging to removed root `?1` after
+    /// `relative_path` cursor `?2`, in `(root_id, relative_path)` order.
     /// Unary `+` prevents SQLite from walking `idx_local_tracks_recent` on
-    /// `availability` instead of seeking `(root_id, relative_path)`.
-    pub(super) REMOVED_ROOT_INDEXED_TRACK_IDS = "SELECT id FROM local_tracks \
-                     WHERE root_id = ?1 AND +availability = 'indexed' ORDER BY id LIMIT ?2";
+    /// `availability` instead of seeking `sqlite_autoindex_local_tracks_2`.
+    pub(super) REMOVED_ROOT_INDEXED_TRACK_IDS = "SELECT id, relative_path FROM local_tracks \
+                     WHERE root_id = ?1 AND relative_path > ?2 AND +availability = 'indexed' \
+                     ORDER BY relative_path LIMIT ?3";
+    pub(super) row RemovedRootTrack for [REMOVED_ROOT_INDEXED_TRACK_IDS] {
+        id: String,
+        relative_path: String,
+    }
     /// Mark one track (`?1`) missing at `?2`, keeping plays, ratings, favorites,
     /// and playlists intact while firing every read-model trigger.
     pub(super) MARK_REMOVED_ROOT_TRACK_MISSING = "UPDATE local_tracks \
@@ -58,9 +64,11 @@ droppedneedle_kernel::sql! {
     /// Drop residual mass-missing holds for removed root `?1`.
     pub(super) DROP_ROOT_HELD_SCOPES = "DELETE FROM library_scan_held_scopes WHERE root_id = ?1";
     /// Drop unjudged-track marks for non-indexed tracks of removed root `?1`.
+    /// Drives from `library_scan_unjudged_tracks` with PK seeks on `local_tracks`.
     pub(super) DROP_ROOT_UNJUDGED_NON_INDEXED = "DELETE FROM library_scan_unjudged_tracks \
-                     WHERE local_track_id IN (SELECT id FROM local_tracks \
-                       WHERE root_id = ?1 AND availability <> 'indexed')";
+                     WHERE EXISTS (SELECT 1 FROM local_tracks t \
+                       WHERE t.id = library_scan_unjudged_tracks.local_track_id \
+                         AND t.root_id = ?1 AND t.availability <> 'indexed')";
     /// Drop remembered sub-mounts for removed root `?1`.
     pub(super) DROP_ROOT_MOUNTS = "DELETE FROM library_scan_mounts WHERE root_id = ?1";
     /// Drop cached folder digests for removed root `?1`.

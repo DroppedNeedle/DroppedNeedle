@@ -691,6 +691,251 @@ async fn drop_removed_root_tracks_enforces_revision_configured_and_active_scan_g
     assert_eq!(ok.marked_missing_count, 1);
 }
 
+/// Dropping removed-root tracks handles exact multiples of the 500-row chunk
+/// (still running the final empty-read cleanup turn), zero-track roots with
+/// residual scan state (still enforcing the active-scan guard), and a
+/// concurrent scan starting mid-drop (returning `Conflict` while leaving a
+/// valid committed prefix).
+#[tokio::test]
+async fn drop_removed_root_tracks_handles_exact_500_zero_and_mid_loop_scan_conflict() {
+    let scratch = ScratchDir::new("settings-removed-roots-edges");
+    let active_dir = scratch.join("music");
+    std::fs::create_dir_all(&active_dir).expect("active dir");
+
+    let runtime = crate::common::scratch_runtime(&scratch.join("app.db")).await;
+    let active_str = active_dir.to_string_lossy().into_owned();
+    runtime
+        .db()
+        .write(Lane::Foreground, "seed exact 500 + mid-loop + zero", move |tx| {
+            tx.execute_batch(
+                "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+                   VALUES ('ar1', 'Artist', 'artist', 'group', 0, 0);
+                 INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+                   album_artist_id, grouping_source, created_at, updated_at)
+                   VALUES ('al-500', 'r-exact-500', 'g500', 'Exact500', 'exact500', 'ar1', 'automatic', 0, 0),
+                          ('al-mid', 'r-mid-scan', 'gmid', 'MidScan', 'midscan', 'ar1', 'automatic', 0, 0);",
+            )?;
+            // 1. Exact 500 indexed tracks on r-exact-500 plus residual scan state.
+            for n in 0..500 {
+                tx.execute(
+                    "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path,
+                       path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+                       album_title, album_title_folded, file_format, ingest_source, imported_at,
+                       membership_source, availability)
+                     VALUES (?1, 'al-500', 'r-exact-500', ?2, ?3, ?4, 100, 0, 's',
+                       ?5, ?5, 'Exact500', 'exact500', 'flac', 'scan', 0, 'automatic', 'indexed')",
+                    rusqlite::params![
+                        format!("te-{n:04}"),
+                        format!("{active_str}/exact/{n:04}.flac"),
+                        format!("exact/{n:04}.flac"),
+                        format!("he-{n:04}"),
+                        format!("Track {n:04}"),
+                    ],
+                )?;
+            }
+            // 2. 505 indexed tracks on r-mid-scan plus residual scan state.
+            for n in 0..505 {
+                tx.execute(
+                    "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path,
+                       path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+                       album_title, album_title_folded, file_format, ingest_source, imported_at,
+                       membership_source, availability)
+                     VALUES (?1, 'al-mid', 'r-mid-scan', ?2, ?3, ?4, 100, 0, 's',
+                       ?5, ?5, 'MidScan', 'midscan', 'flac', 'scan', 0, 'automatic', 'indexed')",
+                    rusqlite::params![
+                        format!("tm-{n:04}"),
+                        format!("{active_str}/mid/{n:04}.flac"),
+                        format!("mid/{n:04}.flac"),
+                        format!("hm-{n:04}"),
+                        format!("Mid {n:04}"),
+                    ],
+                )?;
+            }
+            // Residual scan rows for r-exact-500, r-mid-scan, and zero-track r-zero.
+            tx.execute_batch(
+                "INSERT INTO library_scan_held_scopes (root_id, relative_path, held_at)
+                   VALUES ('r-exact-500', '.', 100),
+                          ('r-mid-scan', '.', 100),
+                          ('r-zero', '.', 100);
+                 INSERT INTO library_scan_unjudged_tracks (local_track_id, held_at)
+                   VALUES ('te-0000', 100), ('tm-0000', 100);
+                 INSERT INTO library_scan_mounts (root_id, relative_path)
+                   VALUES ('r-exact-500', 'Share'),
+                          ('r-mid-scan', 'Share'),
+                          ('r-zero', 'Share');
+                 INSERT INTO library_folder_digests (root_id, relative_path, digest, audio_files)
+                   VALUES ('r-exact-500', '.', 42, 500),
+                          ('r-mid-scan', '.', 42, 505),
+                          ('r-zero', '.', 42, 0);",
+            )?;
+            Ok::<_, DbError>(())
+        })
+        .await
+        .expect("seed");
+
+    let platform = crate::common::TestPlatform::on(runtime.db(), &scratch)
+        .build()
+        .await;
+    let settings = crate::common::bundles::settings_closed(&platform);
+    let initial = settings.service().get_library().await.expect("initial");
+    let saved = settings
+        .library_policy()
+        .save(
+            serde_json::from_value(json!({
+                "settings": {
+                    "library_roots": [{
+                        "id": "r-active",
+                        "path": active_dir.to_string_lossy(),
+                        "label": "Music",
+                        "policy": "automatic",
+                        "rules": []
+                    }]
+                },
+                "expected_policy_revision": initial.policy_revision,
+            }))
+            .expect("save request"),
+        )
+        .await
+        .expect("save");
+    let policy = settings.library_policy();
+
+    // Case A: exact 500 tracks -> second empty-read write turn still clears all 4 residual tables.
+    let exact = policy
+        .drop_removed_root_tracks(DropRemovedRootTracksRequest {
+            root_id: "r-exact-500".to_owned(),
+            expected_policy_revision: saved.policy_revision.clone(),
+        })
+        .await
+        .expect("exact 500 drop succeeds");
+    assert_eq!(exact.marked_missing_count, 500);
+    let (exact_missing, exact_held, exact_unjudged, exact_mounts, exact_digests): (i64, i64, i64, i64, i64) =
+        runtime
+            .db()
+            .read("verify exact 500", |conn| {
+                let c = |s: &str| conn.query_row(s, [], |r| r.get::<_, i64>(0));
+                Ok::<_, DbError>((
+                    c("SELECT COUNT(*) FROM local_tracks WHERE root_id = 'r-exact-500' AND availability = 'missing'")?,
+                    c("SELECT COUNT(*) FROM library_scan_held_scopes WHERE root_id = 'r-exact-500'")?,
+                    c("SELECT COUNT(*) FROM library_scan_unjudged_tracks WHERE local_track_id = 'te-0000'")?,
+                    c("SELECT COUNT(*) FROM library_scan_mounts WHERE root_id = 'r-exact-500'")?,
+                    c("SELECT COUNT(*) FROM library_folder_digests WHERE root_id = 'r-exact-500'")?,
+                ))
+            })
+            .await
+            .expect("verify exact 500");
+    assert_eq!(
+        (
+            exact_missing,
+            exact_held,
+            exact_unjudged,
+            exact_mounts,
+            exact_digests
+        ),
+        (500, 0, 0, 0, 0)
+    );
+
+    // Case B: mid-loop concurrent scan conflict (deterministic trigger activates a scan
+    // right as chunk 1 marks its 500th row `tm-0499` missing).
+    runtime
+        .db()
+        .write(Lane::Foreground, "install mid-loop trigger", |tx| {
+            tx.execute_batch(
+                "CREATE TRIGGER test_start_scan_after_chunk1
+                 AFTER UPDATE OF availability ON local_tracks
+                 WHEN NEW.id = 'tm-0499' AND NEW.availability = 'missing'
+                 BEGIN
+                   INSERT INTO library_scan_runs (id, kind, trigger, state, phase, aggregate_scope, queued_at, updated_at)
+                   VALUES ('run-mid-loop', 'incremental', 'manual', 'discovering', 'discovering', 'all', 1, 1);
+                 END;",
+            )
+            .map_err(DbError::from)
+        })
+        .await
+        .expect("install trigger");
+
+    let conflict = policy
+        .drop_removed_root_tracks(DropRemovedRootTracksRequest {
+            root_id: "r-mid-scan".to_owned(),
+            expected_policy_revision: saved.policy_revision.clone(),
+        })
+        .await
+        .expect_err("chunk 2 must reject concurrent scan");
+    assert!(matches!(conflict, SettingsError::Conflict { .. }));
+
+    let (mid_missing, mid_indexed, mid_held): (i64, i64, i64) = runtime
+        .db()
+        .read("verify partial prefix", |conn| {
+            let c = |s: &str| conn.query_row(s, [], |r| r.get::<_, i64>(0));
+            Ok::<_, DbError>((
+                c("SELECT COUNT(*) FROM local_tracks WHERE root_id = 'r-mid-scan' AND availability = 'missing'")?,
+                c("SELECT COUNT(*) FROM local_tracks WHERE root_id = 'r-mid-scan' AND availability = 'indexed'")?,
+                c("SELECT COUNT(*) FROM library_scan_held_scopes WHERE root_id = 'r-mid-scan'")?,
+            ))
+        })
+        .await
+        .expect("verify partial prefix");
+    assert_eq!(mid_missing, 500, "chunk 1 prefix committed cleanly");
+    assert_eq!(mid_indexed, 5, "chunk 2 tracks untouched while scan active");
+    assert_eq!(mid_held, 1, "residual scan state kept until final chunk");
+
+    // Case C: zero-track root still rejects while scan is active.
+    let zero_conflict = policy
+        .drop_removed_root_tracks(DropRemovedRootTracksRequest {
+            root_id: "r-zero".to_owned(),
+            expected_policy_revision: saved.policy_revision.clone(),
+        })
+        .await
+        .expect_err("zero-track root still enforces active scan guard");
+    assert!(matches!(zero_conflict, SettingsError::Conflict { .. }));
+
+    // Clear the active scan and test trigger, then finish both r-mid-scan and r-zero.
+    runtime
+        .db()
+        .write(Lane::Foreground, "clear mid-loop scan", |tx| {
+            tx.execute_batch(
+                "DROP TRIGGER test_start_scan_after_chunk1;
+                 UPDATE library_scan_runs SET state = 'completed', terminal_at = 2 WHERE id = 'run-mid-loop';",
+            )
+            .map_err(DbError::from)
+        })
+        .await
+        .expect("clear scan");
+
+    let remainder = policy
+        .drop_removed_root_tracks(DropRemovedRootTracksRequest {
+            root_id: "r-mid-scan".to_owned(),
+            expected_policy_revision: saved.policy_revision.clone(),
+        })
+        .await
+        .expect("remainder drop succeeds");
+    assert_eq!(remainder.marked_missing_count, 5);
+
+    let zero_ok = policy
+        .drop_removed_root_tracks(DropRemovedRootTracksRequest {
+            root_id: "r-zero".to_owned(),
+            expected_policy_revision: saved.policy_revision,
+        })
+        .await
+        .expect("zero-track cleanup succeeds");
+    assert_eq!(zero_ok.marked_missing_count, 0);
+    let (mid_held_after, mid_unjudged_after, zero_held_after): (i64, i64, i64) = runtime
+        .db()
+        .read("verify final cleanup", |conn| {
+            let c = |s: &str| conn.query_row(s, [], |r| r.get::<_, i64>(0));
+            Ok::<_, DbError>((
+                c("SELECT COUNT(*) FROM library_scan_held_scopes WHERE root_id = 'r-mid-scan'")?,
+                c("SELECT COUNT(*) FROM library_scan_unjudged_tracks WHERE local_track_id = 'tm-0000'")?,
+                c("SELECT COUNT(*) FROM library_scan_held_scopes WHERE root_id = 'r-zero'")?,
+            ))
+        })
+        .await
+        .expect("verify final cleanup");
+    assert_eq!(
+        (mid_held_after, mid_unjudged_after, zero_held_after),
+        (0, 0, 0)
+    );
+}
+
 /// A library folder inside a download folder or the import folder is
 /// saved as asked, with a warning naming the overlap; a folder clear of
 /// both gets none.

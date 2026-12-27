@@ -3728,3 +3728,222 @@ async fn queue_list_orders_active_first_and_reports_totals() {
     assert_eq!(filtered_empty["total"], 2);
     assert_eq!(filtered_empty["has_more"], false);
 }
+
+// Two-phase Clear history and Purge album re-check candidate state by primary
+// key inside the writer turn so races between read_long and write never hide a
+// task that gained a held file, resumed processing, or became retryable, nor
+// cancel a task that left failed/partial status.
+#[tokio::test]
+async fn clear_history_and_purge_album_recheck_state_races_by_pk() {
+    use TaskStatus::{Completed, Failed, Partial};
+    use droppedneedle_acquire::downloads::watchdog::RetryPolicy;
+
+    let db = AcquireDb::scratch().unwrap();
+    db.add_user("u-ada", "Ada", "user").await.unwrap();
+    let journal = Arc::new(Journal::new(db.clone(), quiet_ticks()));
+    let now = now_f64();
+    let policy = RetryPolicy::default();
+
+    journal
+        .run("test.seed_races", move |store| {
+            for (id, group, retries, status) in [
+                ("r-hide", "rg-hide", 99, Completed),
+                ("r-held", "rg-held", 99, Failed),
+                ("r-proc", "rg-proc", 99, Failed),
+                ("r-retry", "rg-retry", 99, Failed),
+                ("r-already", "rg-already", 99, Failed),
+                ("p-cancel", "rg-purge", 0, Failed),
+                ("p-partial", "rg-purge", 0, Partial),
+                ("p-resumed", "rg-purge", 0, Failed),
+            ] {
+                let row = NewTask {
+                    user_id: "u-ada".to_owned(),
+                    release_group_mbid: group.to_owned(),
+                    retry_count: retries,
+                    ..task(id)
+                };
+                store.insert_task(&row, now - 60.0)?;
+                store.transition_task(
+                    id,
+                    status,
+                    now - 50.0,
+                    Some(TaskOutcome::new(Reason::DownloadFailed, "x")),
+                )?;
+            }
+            for (attempt, task_id) in [("a-cancel", "p-cancel"), ("a-resumed", "p-resumed")] {
+                store.insert_attempt(
+                    attempt,
+                    task_id,
+                    "soulseek",
+                    0,
+                    "",
+                    r#"{"source":"soulseek","username":"peer","filenames":["a.flac"],"job_name":""}"#,
+                    AttemptState::Preserved,
+                    now - 50.0,
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    // 1. Read clear candidates on read_long (r-hide, r-held, r-proc, r-retry, r-already).
+    let read_policy = policy.clone();
+    let clear_candidates = journal
+        .read_long("test.clear_candidates", move |store| {
+            store.clear_history_candidates(Some("u-ada"), None, &read_policy)
+        })
+        .await
+        .unwrap();
+    for id in ["r-hide", "r-held", "r-proc", "r-retry", "r-already"] {
+        assert!(
+            clear_candidates.iter().any(|c| c == id),
+            "expected {id} in candidates: {clear_candidates:?}"
+        );
+    }
+
+    // 2. Simulate concurrent state changes BEFORE hide_cleared_candidates runs.
+    let now_ms = (now * 1000.0).round() as i64;
+    db.write("test.clear_races", move |tx| {
+        // Held file lands for r-held's ask.
+        tx.execute_batch(&format!(
+            "INSERT INTO acquire_held_entries (id, user_id, origin, group_key, release_group_mbid, \
+               state, created_at, expires_at) \
+               VALUES (10, 'u-ada', 'download', 'album:rg-held', 'rg-held', 'held', {now_ms}, {exp}); \
+             INSERT INTO acquire_held_files (entry_id, root, path, original_name, source, reason, \
+               state, created_at, source_task_id) \
+               VALUES (10, 'held', 'race.flac', '01.flac', 'soulseek', 'weak_match', 'held', {now_ms}, 'r-held');",
+            exp = now_ms + 60_000,
+        ))?;
+        // r-proc resumes processing (e.g. reimport).
+        tx.execute(
+            "UPDATE download_tasks SET status = 'processing' WHERE id = 'r-proc'",
+            [],
+        )?;
+        // r-retry becomes retryable (retry_count drops under retry_max).
+        tx.execute(
+            "UPDATE download_tasks SET retry_count = 0 WHERE id = 'r-retry'",
+            [],
+        )?;
+        // r-already was cleared concurrently.
+        tx.execute(
+            "UPDATE download_tasks SET cleared_at = ?1 WHERE id = 'r-already'",
+            [now_ms - 1000],
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    // Only the clear-test subset (exclude purge tasks) is passed to hide_cleared_candidates.
+    let raced_ids: Vec<String> = ["r-hide", "r-held", "r-proc", "r-retry", "r-already"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let write_policy = policy.clone();
+    let hidden = journal
+        .run_foreground("test.hide_cleared", move |store| {
+            store.hide_cleared_candidates(&raced_ids, &write_policy, now)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        hidden, 1,
+        "only r-hide should be hidden after race re-check"
+    );
+
+    let cleared_map: std::collections::HashMap<String, Option<i64>> = db
+        .db()
+        .read("test.check_cleared", |conn| {
+            let mut stmt =
+                conn.prepare("SELECT id, cleared_at FROM download_tasks WHERE id LIKE 'r-%'")?;
+            let map = stmt
+                .query_map([], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok::<_, droppedneedle_kernel::db::DbError>(map)
+        })
+        .await
+        .unwrap();
+    assert!(cleared_map["r-hide"].is_some(), "r-hide was hidden");
+    assert!(
+        cleared_map["r-held"].is_none(),
+        "held task must stay visible"
+    );
+    assert!(
+        cleared_map["r-proc"].is_none(),
+        "processing task must stay visible"
+    );
+    assert!(
+        cleared_map["r-retry"].is_none(),
+        "retryable task must stay visible"
+    );
+    assert_eq!(cleared_map["r-already"], Some(now_ms - 1000));
+    assert_eq!(
+        task_count(&db),
+        8,
+        "clear must never delete download_tasks rows"
+    );
+
+    // 3. Purge album: pre-read candidates on read_long, transition p-resumed to
+    // processing before purge_album, assert only p-cancel and p-partial cancel
+    // and p-resumed keeps its status and preserved attempt.
+    let purge_ids = journal
+        .read_long("test.purge_ids", move |store| {
+            store.purge_album_task_ids("rg-purge", now)
+        })
+        .await
+        .unwrap();
+    assert_eq!(purge_ids.len(), 3);
+
+    db.write("test.purge_race", |tx| {
+        tx.execute(
+            "UPDATE download_tasks SET status = 'processing' WHERE id = 'p-resumed'",
+            [],
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    let purge = journal
+        .run("test.purge_album", move |store| {
+            store.purge_album("rg-purge", now, &purge_ids, &[], &[], now)
+        })
+        .await
+        .unwrap();
+    assert_eq!(purge.retries_cancelled, 2);
+
+    let (p_cancel, p_partial, p_resumed, a_cancel, a_resumed): (
+        String,
+        String,
+        String,
+        String,
+        String,
+    ) = db
+        .db()
+        .read("test.check_purge", |conn| {
+            let s = |q: &str| conn.query_row(q, [], |r| r.get::<_, String>(0));
+            Ok::<_, droppedneedle_kernel::db::DbError>((
+                s("SELECT status FROM download_tasks WHERE id = 'p-cancel'")?,
+                s("SELECT status FROM download_tasks WHERE id = 'p-partial'")?,
+                s("SELECT status FROM download_tasks WHERE id = 'p-resumed'")?,
+                s("SELECT state FROM download_attempts WHERE id = 'a-cancel'")?,
+                s("SELECT state FROM download_attempts WHERE id = 'a-resumed'")?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!(p_cancel, "cancelled");
+    assert_eq!(p_partial, "cancelled");
+    assert_eq!(p_resumed, "processing");
+    assert_ne!(
+        a_cancel, "preserved",
+        "cancelled task's kept files released"
+    );
+    assert_eq!(
+        a_resumed, "preserved",
+        "resumed task keeps its preserved files"
+    );
+}

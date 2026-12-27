@@ -892,9 +892,7 @@ impl SoundAnalysis {
             // The version and its rows must agree: a drop of the old rows
             // between two reads would leave the second empty.
             |conn| {
-                let version: i64 = conn
-                    .prepare_cached(sql::SERVING_VERSION.text())?
-                    .query_row([ANALYSIS_VERSION], |row| row.get(0))?;
+                let version = serving_version_on(conn)?;
                 let rows = conn
                     .prepare_cached(sql::VECTORS.text())?
                     .query_map([version], sql::Vector::read)?
@@ -917,9 +915,7 @@ impl SoundAnalysis {
         }
         let row = self.db.read_blocking("library.sound_track", |conn| {
             // The version and the row must agree, as in `vectors`.
-            let version: i64 = conn
-                .prepare_cached(sql::SERVING_VERSION.text())?
-                .query_row([ANALYSIS_VERSION], |row| row.get(0))?;
+            let version = serving_version_on(conn)?;
             conn.prepare_cached(sql::TRACK_VECTOR.text())?
                 .query_map(rusqlite::params![version, track_id], sql::Vector::read)?
                 .next()

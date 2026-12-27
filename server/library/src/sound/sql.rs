@@ -14,6 +14,26 @@ macro_rules! no_current_row {
     };
 }
 
+/// Scalar expression for the serving analysis version: the newest version
+/// other than `$ver` while one exists, else `$ver`. Uses two O(log N) seeks on
+/// `idx_library_sound_analyses_serving` with short-circuit `COALESCE` instead
+/// of `analysis_version <> ?`.
+macro_rules! serving_version_scalar {
+    ($ver:literal) => {
+        concat!(
+            "COALESCE(\
+             (SELECT MAX(analysis_version) FROM library_sound_analyses WHERE analysis_version > ",
+            $ver,
+            "), \
+             (SELECT MAX(analysis_version) FROM library_sound_analyses WHERE analysis_version < ",
+            $ver,
+            "), ",
+            $ver,
+            ")"
+        )
+    };
+}
+
 droppedneedle_kernel::sql! {
     /// Up to `?3` indexed tracks under the library folders `?2` (a JSON
     /// array of root ids) with no row at analysis version `?1` for their
@@ -112,8 +132,7 @@ droppedneedle_kernel::sql! {
     /// The analysis version reads answer from: the newest other version
     /// while one is kept (the current one `?1` does not cover the library
     /// yet), else `?1`.
-    pub(super) SERVING_VERSION = "SELECT COALESCE(MAX(analysis_version), ?1) \
-                                  FROM library_sound_analyses WHERE analysis_version <> ?1";
+    pub(super) SERVING_VERSION = (concat!("SELECT ", serving_version_scalar!("?1")));
     /// Every track with a sound at analysis version `?1` for its current
     /// bytes, by track id. Drives from `idx_library_sound_analyses_serving`.
     pub(super) VECTORS = "SELECT s.local_track_id AS track_id, s.vector, s.tags \
@@ -299,8 +318,10 @@ droppedneedle_kernel::sql! {
     /// sound at that version for its current bytes, as the sound search
     /// reads them, that they played most since `?2` (then latest played).
     /// One row; the seed's columns are NULL when they played no such track.
-    fragment BENCH_SEED_HEAD = "WITH v AS (SELECT COALESCE(MAX(analysis_version), ?3) AS version \
-         FROM library_sound_analyses WHERE analysis_version <> ?3), \
+    fragment BENCH_SEED_HEAD = (concat!(
+        "WITH v AS MATERIALIZED (SELECT ",
+        serving_version_scalar!("?3"),
+        " AS version), \
          played AS (SELECT local_track_id AS id, COUNT(*) AS plays, MAX(played_at) AS last_at \
          FROM library_play_history WHERE user_id = ?1 AND played_at >= ?2 \
          AND local_track_id IS NOT NULL GROUP BY local_track_id), \
@@ -312,7 +333,8 @@ droppedneedle_kernel::sql! {
          JOIN library_sound_analyses s ON s.local_track_id = t.id \
          AND s.stat_revision = t.stat_revision \
          WHERE s.analysis_version = (SELECT version FROM v) AND s.outcome = 'analysed' \
-         AND +t.availability = 'indexed'";
+         AND +t.availability = 'indexed'"
+    ));
     /// What follows the seed's own test.
     fragment BENCH_SEED_TAIL = " ORDER BY p.plays DESC, p.last_at DESC, p.id LIMIT 1) \
          SELECT v.version AS analysis_version, \
@@ -345,19 +367,23 @@ droppedneedle_kernel::sql! {
     /// Analysed and failed row counts at the serving version plus the cache
     /// mark fields, read strictly from `library_sound_analyses` indexes and
     /// `library_catalog_revision` (zero `local_tracks` scan).
-    pub(super) ANALYSED_COUNTS = "WITH v AS (SELECT COALESCE(MAX(analysis_version), ?1) AS version \
-                                  FROM library_sound_analyses WHERE analysis_version <> ?1) \
-                                  SELECT (SELECT version FROM v) AS serving_version, \
-                                  (SELECT COUNT(*) FROM library_sound_analyses \
-                                   WHERE analysis_version = (SELECT version FROM v) \
-                                   AND outcome = 'analysed') AS analysed_tracks, \
-                                  (SELECT COUNT(*) FROM library_sound_analyses \
-                                   WHERE analysis_version = (SELECT version FROM v) \
-                                   AND outcome <> 'analysed') AS failed_tracks, \
-                                  COALESCE((SELECT value FROM library_catalog_revision \
-                                   WHERE singleton = 1), 0) AS catalog_revision, \
-                                  COALESCE((SELECT MAX(rowid) FROM library_sound_analyses), 0) \
-                                   AS newest_row";
+    pub(super) ANALYSED_COUNTS = (concat!(
+        "WITH v AS MATERIALIZED (SELECT ",
+        serving_version_scalar!("?1"),
+        " AS version) \
+         SELECT (SELECT version FROM v) AS serving_version, \
+         (SELECT COUNT(*) FROM library_sound_analyses \
+          WHERE analysis_version = (SELECT version FROM v) \
+          AND outcome = 'analysed') AS analysed_tracks, \
+         (SELECT COUNT(*) FROM library_sound_analyses \
+          INDEXED BY idx_library_sound_analyses_failed \
+          WHERE analysis_version = (SELECT version FROM v) \
+          AND outcome <> 'analysed') AS failed_tracks, \
+         COALESCE((SELECT value FROM library_catalog_revision \
+          WHERE singleton = 1), 0) AS catalog_revision, \
+         COALESCE((SELECT MAX(rowid) FROM library_sound_analyses), 0) \
+          AS newest_row"
+    ));
     pub(super) row AnalysedCountsRow for [ANALYSED_COUNTS] {
         serving_version: i64,
         analysed_tracks: i64,

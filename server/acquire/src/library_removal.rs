@@ -45,6 +45,8 @@ pub const SPEC: KindSpec = KindSpec::new(ALBUM_REMOVED).max_attempts(12);
 const CLEANUP_FAILED: &str = "CLEANUP_FAILED";
 /// Some of the album's held entries were in use, so their copies wait.
 const ENTRIES_IN_USE: &str = "HELD_ENTRIES_IN_USE";
+/// Maximum failed/partial tasks cancelled per background write transaction.
+const PURGE_TASK_CHUNK: usize = 500;
 
 /// Cleans up download and wanted state for removed albums.
 pub struct AcquireAlbumCleanup {
@@ -143,6 +145,23 @@ async fn clean_up(
     removed: &AlbumRemovedJob,
 ) -> Result<Finished, CleanupError> {
     let clock_back = clock.clone();
+    let group_read = removed.release_group_mbid.clone();
+    let removed_at = removed.removed_at;
+    let mut candidate_ids: Vec<String> = db
+        .read_long_async("downloads.removed_album_tasks", move |conn| {
+            Ok::<_, CleanupError>(
+                DownloadStore::new(conn).purge_album_task_ids(&group_read, removed_at)?,
+            )
+        })
+        .await?;
+    let tail_len = if candidate_ids.is_empty() {
+        0
+    } else {
+        ((candidate_ids.len() - 1) % PURGE_TASK_CHUNK) + 1
+    };
+    let tail_ids = candidate_ids.split_off(candidate_ids.len() - tail_len);
+    let leading_ids = candidate_ids;
+
     let group = removed.release_group_mbid.clone();
     let before = crate::db::ms_from_secs_f64(removed.removed_at);
     let claim = db
@@ -153,65 +172,91 @@ async fn clean_up(
         )
         .await?;
     let (claimed, held, in_use) = (claim.claimed, claim.files, claim.in_use);
-    let mut gone: Vec<i64> = Vec::with_capacity(held.len());
-    for (file, _, path) in &held {
-        if super::held::remove_copy(held_dir, path).await {
-            gone.push(*file);
-        }
-    }
-    let job_removed = removed.clone();
     let given_back = claimed.clone();
-    let cleaned = db
-        .write(Lane::Background, "downloads.removed_album", move |tx| {
-            let removed = job_removed;
-            let group = removed.release_group_mbid.as_str();
-            let now = crate::db::unix_secs_f64(clock.as_ref());
-            let purge = DownloadStore::new(tx).purge_album(
-                group,
-                removed.removed_at,
-                &gone,
-                &claimed,
-                now,
-            )?;
-            let wanted_changed = if removed.stop_wanted {
-                stop_after_removal(tx, group, removed.removed_at)?
-            } else {
-                let album = removed.local_album_id.as_deref();
-                rearm_after_removal(tx, group, album, removed.removed_at, now)?
-            };
-            // An entry left in use still holds copies: the job stays open
-            // to run again for them.
-            if in_use == 0 {
-                job.complete(tx)?;
+    let cleaned: Result<Cleaned, CleanupError> = async {
+        let mut gone: Vec<i64> = Vec::with_capacity(held.len());
+        for (file, _, path) in &held {
+            if super::held::remove_copy(held_dir, path).await {
+                gone.push(*file);
             }
-            Ok::<_, CleanupError>(Cleaned {
-                retries_cancelled: purge.retries_cancelled,
-                held_removed: purge.held_removed,
-                wanted_changed,
+        }
+        let mut leading_cancelled = 0usize;
+        for chunk in leading_ids.chunks(PURGE_TASK_CHUNK) {
+            let chunk_ids = chunk.to_vec();
+            let chunk_clock = clock.clone();
+            leading_cancelled += db
+                .write(
+                    Lane::Background,
+                    "downloads.removed_album_tasks_chunk",
+                    move |tx| {
+                        let now = crate::db::unix_secs_f64(chunk_clock.as_ref());
+                        Ok::<_, CleanupError>(
+                            DownloadStore::new(tx)
+                                .cancel_purged_tasks(&chunk_ids, removed_at, now)?,
+                        )
+                    },
+                )
+                .await?;
+        }
+        let job_removed = removed.clone();
+        let mut final_cleaned = db
+            .write(Lane::Background, "downloads.removed_album", move |tx| {
+                let removed = job_removed;
+                let group = removed.release_group_mbid.as_str();
+                let now = crate::db::unix_secs_f64(clock.as_ref());
+                let purge = DownloadStore::new(tx).purge_album(
+                    group,
+                    removed.removed_at,
+                    &tail_ids,
+                    &gone,
+                    &claimed,
+                    now,
+                )?;
+                let wanted_changed = if removed.stop_wanted {
+                    stop_after_removal(tx, group, removed.removed_at)?
+                } else {
+                    let album = removed.local_album_id.as_deref();
+                    rearm_after_removal(tx, group, album, removed.removed_at, now)?
+                };
+                // An entry left in use still holds copies: the job stays open
+                // to run again for them.
+                if in_use == 0 {
+                    job.complete(tx)?;
+                }
+                Ok::<_, CleanupError>(Cleaned {
+                    retries_cancelled: purge.retries_cancelled,
+                    held_removed: purge.held_removed,
+                    wanted_changed,
+                })
             })
-        })
-        .await;
+            .await?;
+        final_cleaned.retries_cancelled += leading_cancelled;
+        Ok(final_cleaned)
+    }
+    .await;
     let cleaned = match cleaned {
         Ok(cleaned) => cleaned,
         Err(error) => {
-            // The next run claims them again; a copy already deleted then
-            // reads as gone.
-            let now = clock_back.now_ms();
-            let released = db
-                .write(
-                    Lane::Background,
-                    "downloads.removed_album_release",
-                    move |tx| {
-                        let rows = HeldRows::new(tx);
-                        for entry in &given_back {
-                            rows.release(*entry, now)?;
-                        }
-                        Ok::<_, CleanupError>(())
-                    },
-                )
-                .await;
-            if let Err(released) = released {
-                tracing::warn!(%released, "held entries of a removed album stay claimed until the next start");
+            if !given_back.is_empty() {
+                // The next run claims them again; a copy already deleted then
+                // reads as gone.
+                let now = clock_back.now_ms();
+                let released = db
+                    .write(
+                        Lane::Background,
+                        "downloads.removed_album_release",
+                        move |tx| {
+                            let rows = HeldRows::new(tx);
+                            for entry in &given_back {
+                                rows.release(*entry, now)?;
+                            }
+                            Ok::<_, CleanupError>(())
+                        },
+                    )
+                    .await;
+                if let Err(released) = released {
+                    tracing::warn!(%released, "held entries of a removed album stay claimed until the next start");
+                }
             }
             return Err(error);
         }

@@ -9,6 +9,36 @@ use crate::local::sql::track_codec;
 use crate::local::view::sql::MineRule;
 
 droppedneedle_kernel::sql! {
+    /// Candidate indexed track ids whose track artist, album artist, or
+    /// embedded MusicBrainz artist tags match an id in CTE `wanted(mbid)`.
+    /// `CROSS JOIN` plus unary `+ae.provider` force SQLite to start Branches
+    /// 1 and 2 from `idx_local_artist_identity_provider_lower (<expr>=?)`
+    /// both with and without `sqlite_stat1`.
+    pub(in crate::discover) fragment ARTIST_MBID_CANDIDATES = "SELECT t.id \
+         FROM local_artist_external_identities ae \
+         CROSS JOIN local_track_artists ta ON ta.local_artist_id = ae.local_artist_id \
+             AND ta.position = 0 \
+         CROSS JOIN local_tracks t ON t.id = ta.local_track_id \
+         WHERE +ae.provider = 'musicbrainz' \
+           AND lower(ae.provider_artist_id) IN (SELECT mbid FROM wanted) \
+           AND t.availability = 'indexed' \
+         UNION \
+         SELECT t.id \
+         FROM local_artist_external_identities ae \
+         CROSS JOIN local_albums a ON a.album_artist_id = ae.local_artist_id \
+         CROSS JOIN local_tracks t INDEXED BY idx_local_tracks_album_availability \
+             ON t.local_album_id = a.id \
+         WHERE +ae.provider = 'musicbrainz' \
+           AND lower(ae.provider_artist_id) IN (SELECT mbid FROM wanted) \
+           AND a.retired_into_album_id IS NULL \
+           AND t.availability = 'indexed' \
+         UNION \
+         SELECT t.id FROM local_tracks t \
+         WHERE t.availability = 'indexed' \
+           AND ((t.embedded_artist_mbid IS NOT NULL \
+                 AND lower(t.embedded_artist_mbid) IN (SELECT mbid FROM wanted)) \
+             OR (t.embedded_album_artist_mbid IS NOT NULL \
+                 AND lower(t.embedded_album_artist_mbid) IN (SELECT mbid FROM wanted)))";
     /// The columns radio reads from [`RADIO_TRACK_SELECT`].
     fragment RADIO_TRACK_COLUMNS = "SELECT id, title, artist_name, album_title, file_format, \
          duration_seconds, recording_mbid, artist_mbid, album_artist_mbid, release_group_mbid, \
@@ -75,29 +105,7 @@ pub(super) fn radio_tracks_by_artists(artists: ListLen, rule: MineRule) -> Strin
     let rows = vec!["(?)"; artists.get()].join(",");
     rule.text(format!(
         "WITH wanted(mbid) AS (VALUES {rows} UNION VALUES {rows}), \
-         candidates(id) AS ( \
-           SELECT t.id FROM local_artist_external_identities ae \
-           JOIN local_track_artists ta ON ta.local_artist_id = ae.local_artist_id AND ta.position = 0 \
-           JOIN local_tracks t ON t.id = ta.local_track_id \
-           WHERE ae.provider = 'musicbrainz' \
-             AND lower(ae.provider_artist_id) IN (SELECT mbid FROM wanted) \
-             AND t.availability = 'indexed' \
-           UNION \
-           SELECT t.id FROM local_artist_external_identities ae \
-           JOIN local_albums a ON a.album_artist_id = ae.local_artist_id \
-           JOIN local_tracks t ON t.local_album_id = a.id \
-           WHERE ae.provider = 'musicbrainz' \
-             AND lower(ae.provider_artist_id) IN (SELECT mbid FROM wanted) \
-             AND a.retired_into_album_id IS NULL \
-             AND t.availability = 'indexed' \
-           UNION \
-           SELECT t.id FROM local_tracks t \
-           WHERE t.availability = 'indexed' \
-             AND ((t.embedded_artist_mbid IS NOT NULL \
-                   AND lower(t.embedded_artist_mbid) IN (SELECT mbid FROM wanted)) \
-               OR (t.embedded_album_artist_mbid IS NOT NULL \
-                   AND lower(t.embedded_album_artist_mbid) IN (SELECT mbid FROM wanted))) \
-         ) \
+         candidates(id) AS ({ARTIST_MBID_CANDIDATES}) \
          {RADIO_TRACK_COLUMNS}FROM ({RADIO_TRACK_SELECT}{rule} AND t.id IN (SELECT id FROM candidates)) \
          WHERE release_group_mbid IS NOT NULL \
            AND (artist_mbid IN (SELECT mbid FROM wanted) \

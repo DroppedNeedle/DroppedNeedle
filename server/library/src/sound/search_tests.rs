@@ -512,3 +512,120 @@ fn album_curated_mask_uses_hit_share_and_similar_albums_enforces_diversity() {
         "multi-track albums must be preferred ahead of 1-track singles when enough exist: {ids:?}"
     );
 }
+
+#[tokio::test]
+async fn serving_version_and_analysed_counts_cover_version_matrix() {
+    let (_dir, db, _config, _changes, _full_reloads, search) =
+        seeded_search("sound-serving-version-matrix");
+    let vec0 = unit_vec_bytes(0);
+    let tags = vec![10u8; TAG_COUNT];
+
+    db.write_blocking(Lane::Foreground, "seed.tracks", |tx| {
+        tx.execute_batch(
+            "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+               VALUES ('ar1', 'Artist', 'artist', 'person', 1, 1);
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+               album_artist_id, grouping_source, created_at, updated_at)
+               VALUES ('al1', 'r1', 'g1', 'Album 1', 'album 1', 'ar1', 'automatic', 1, 1);
+             INSERT INTO local_tracks
+               (id, local_album_id, root_id, file_path, relative_path, path_hash,
+                file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+                album_title, album_title_folded, file_format, ingest_source, imported_at,
+                membership_source)
+               VALUES
+               ('tr1', 'al1', 'r1', 'a.flac', 'a.flac', 'h1', 10, 1, 'sr1', 'Song 1',
+                'song 1', 'Album 1', 'album 1', 'flac', 'scan', 1, 'automatic'),
+               ('tr2', 'al1', 'r1', 'b.flac', 'b.flac', 'h2', 10, 1, 'sr1', 'Song 2',
+                'song 2', 'Album 1', 'album 1', 'flac', 'scan', 2, 'automatic'),
+               ('tr3', 'al1', 'r1', 'c.flac', 'c.flac', 'h3', 10, 1, 'sr1', 'Song 3',
+                'song 3', 'Album 1', 'album 1', 'flac', 'scan', 3, 'automatic');",
+        )?;
+        Ok::<_, DbError>(())
+    })
+    .unwrap();
+
+    let serving = || {
+        db.read_blocking("test.serving_version", |conn| {
+            crate::sound::serving_version_on(conn).map_err(DbError::from)
+        })
+        .unwrap()
+    };
+
+    // 0 rows -> ANALYSIS_VERSION, zero counts.
+    assert_eq!(serving(), ANALYSIS_VERSION);
+    let counts = search.status_counts().await.unwrap();
+    assert_eq!(counts.serving_version, ANALYSIS_VERSION);
+    assert_eq!(counts.analysed_tracks, 0);
+    assert_eq!(counts.failed_tracks, 0);
+
+    // Only current version v -> serves v (2 analysed, 1 failed).
+    let insert_row = |tid: &str, ver: i64, outcome: &str| {
+        let vec_in = if outcome == "analysed" {
+            Some(vec0.clone())
+        } else {
+            None
+        };
+        let tags_in = if outcome == "analysed" {
+            Some(tags.clone())
+        } else {
+            None
+        };
+        let tid = tid.to_owned();
+        let outcome = outcome.to_owned();
+        db.write_blocking(Lane::Foreground, "seed.analysis", move |tx| {
+            tx.execute(
+                "INSERT INTO library_sound_analyses
+                 (local_track_id, analysis_version, stat_revision, model, outcome,
+                  vector, tags, analysed_seconds, analysed_at)
+                 VALUES (?1, ?2, 'sr1', 'MSD_musicnn', ?3, ?4, ?5, 10.0, 1)",
+                rusqlite::params![tid, ver, outcome, vec_in, tags_in],
+            )?;
+            Ok::<_, DbError>(())
+        })
+        .unwrap();
+    };
+
+    insert_row("tr1", ANALYSIS_VERSION, "analysed");
+    insert_row("tr2", ANALYSIS_VERSION, "analysed");
+    insert_row("tr3", ANALYSIS_VERSION, "too_short");
+    assert_eq!(serving(), ANALYSIS_VERSION);
+    let counts = search.status_counts().await.unwrap();
+    assert_eq!(counts.serving_version, ANALYSIS_VERSION);
+    assert_eq!(counts.analysed_tracks, 2);
+    assert_eq!(counts.failed_tracks, 1);
+
+    // Older + current (v - 1 and v) -> serves v - 1 with its own analysed/failed counts.
+    insert_row("tr1", ANALYSIS_VERSION - 1, "analysed");
+    insert_row("tr2", ANALYSIS_VERSION - 1, "undecodable");
+    insert_row("tr3", ANALYSIS_VERSION - 1, "too_short");
+    assert_eq!(serving(), ANALYSIS_VERSION - 1);
+    let counts = search.status_counts().await.unwrap();
+    assert_eq!(counts.serving_version, ANALYSIS_VERSION - 1);
+    assert_eq!(counts.analysed_tracks, 1);
+    assert_eq!(counts.failed_tracks, 2);
+
+    // 3 versions (v - 1, v, v + 1) -> prefers highest other version (v + 1).
+    insert_row("tr1", ANALYSIS_VERSION + 1, "analysed");
+    insert_row("tr2", ANALYSIS_VERSION + 1, "analysed");
+    insert_row("tr3", ANALYSIS_VERSION + 1, "analysed");
+    assert_eq!(serving(), ANALYSIS_VERSION + 1);
+    let counts = search.status_counts().await.unwrap();
+    assert_eq!(counts.serving_version, ANALYSIS_VERSION + 1);
+    assert_eq!(counts.analysed_tracks, 3);
+    assert_eq!(counts.failed_tracks, 0);
+
+    // Newer + current only (v and v + 1) -> still serves v + 1.
+    db.write_blocking(Lane::Foreground, "drop.older", |tx| {
+        tx.execute(
+            "DELETE FROM library_sound_analyses WHERE analysis_version = ?1",
+            [ANALYSIS_VERSION - 1],
+        )?;
+        Ok::<_, DbError>(())
+    })
+    .unwrap();
+    assert_eq!(serving(), ANALYSIS_VERSION + 1);
+    let counts = search.status_counts().await.unwrap();
+    assert_eq!(counts.serving_version, ANALYSIS_VERSION + 1);
+    assert_eq!(counts.analysed_tracks, 3);
+    assert_eq!(counts.failed_tracks, 0);
+}

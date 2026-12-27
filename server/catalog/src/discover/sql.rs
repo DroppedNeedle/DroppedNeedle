@@ -10,6 +10,7 @@ use super::feedback::{FeedbackKind, FeedbackTarget};
 use super::listening::band_links::{BandLinkKind, LinkDirection};
 use super::models::MixTrackKind;
 use super::ownership::sql::OLDEST_OWNERS;
+use super::radio::sql::ARTIST_MBID_CANDIDATES;
 
 use crate::local::sql::{OPEN_REQUEST, musicbrainz, owned_artist, track_codec};
 use crate::local::view::sql::{MineRule, owned_artist_kept};
@@ -1126,9 +1127,13 @@ pub(super) fn new_release_artists(rule: MineRule) -> String {
 /// `MIX_ARTIST_TRACKS`: binds the JSON list of artists.
 pub(super) fn mix_artist_tracks(rule: MineRule) -> String {
     rule.text(format!(
-        "SELECT * FROM ({MIX_TRACK_SELECT}{}) WHERE artist_mbid IN (SELECT value FROM json_each(?1)) \
-         OR album_artist_mbid IN (SELECT value FROM json_each(?1)) ORDER BY id",
-        rule.on("a", "id")
+        "WITH wanted(mbid) AS MATERIALIZED (SELECT value FROM json_each(?1)), \
+         candidates(id) AS ({ARTIST_MBID_CANDIDATES}) \
+         SELECT * FROM ({MIX_TRACK_SELECT}{rule} AND t.id IN (SELECT id FROM candidates)) \
+         WHERE artist_mbid IN (SELECT mbid FROM wanted) \
+            OR album_artist_mbid IN (SELECT mbid FROM wanted) \
+         ORDER BY id",
+        rule = rule.on("a", "id")
     ))
 }
 

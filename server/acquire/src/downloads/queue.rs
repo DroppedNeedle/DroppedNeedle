@@ -11,7 +11,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::journal::Journal;
-use super::queue_rows::{ActivitySummary, ListFilter, QueueTask, Stopped, TaskFacts, Viewer};
+use super::queue_rows::{
+    ActivitySummary, HELD_CHECK_CHUNK, ListFilter, QueueTask, Stopped, TaskFacts, Viewer,
+};
 use super::reasons::{DecisionReason, task_reason};
 use super::state::TaskStatus;
 use super::store::{QuarantineRow, TaskRow};
@@ -205,7 +207,8 @@ impl DownloadQueue {
     }
 
     /// Hide the viewer's settled tasks that will not run again from the
-    /// Downloads page (`DownloadStore::clear_history`), either for one album
+    /// Downloads page (`DownloadStore::clear_history_candidates` +
+    /// `DownloadStore::hide_cleared_candidates`), either for one album
     /// when `release_group_mbid` is given or for the whole queue otherwise;
     /// nothing is deleted. While the download settings do not read, nothing
     /// is hidden: which failures still retry cannot be told.
@@ -221,20 +224,39 @@ impl DownloadQueue {
             .retry;
         let owner = viewer.owner_filter().map(str::to_owned);
         let release_group_mbid = release_group_mbid.map(str::to_owned);
-        let clock = self.journal.db().clock().clone();
-        let cleared = self
+        let read_policy = policy.clone();
+        let candidates = self
             .journal
-            .run_foreground("downloads.clear", move |store| {
-                store.clear_history(
+            .read_long("downloads.clear.candidates", move |store| {
+                store.clear_history_candidates(
                     owner.as_deref(),
                     release_group_mbid.as_deref(),
-                    i64::from(policy.auto_retry_max()),
-                    |task| will_auto_retry(&policy, task, false).is_some(),
-                    crate::db::unix_secs_f64(clock.as_ref()),
+                    &read_policy,
                 )
             })
             .await
             .map_err(unavailable)?;
+        if candidates.is_empty() {
+            return Ok(0);
+        }
+        let clock = self.journal.db().clock().clone();
+        let mut cleared = 0;
+        for chunk in candidates.chunks(HELD_CHECK_CHUNK) {
+            let chunk_ids = chunk.to_vec();
+            let chunk_policy = policy.clone();
+            let chunk_clock = clock.clone();
+            cleared += self
+                .journal
+                .run_foreground("downloads.clear", move |store| {
+                    store.hide_cleared_candidates(
+                        &chunk_ids,
+                        &chunk_policy,
+                        crate::db::unix_secs_f64(chunk_clock.as_ref()),
+                    )
+                })
+                .await
+                .map_err(unavailable)?;
+        }
         if cleared > 0 {
             tracing::info!(user_id = %viewer.user_id, cleared, "downloads hidden by clear");
         }

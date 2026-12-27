@@ -781,12 +781,16 @@ droppedneedle_kernel::sql! {
                  remote_queued = 0, queue_position_start = NULL, queue_position_end = NULL, \
                  completed_at = ?1, updated_at = ?1 \
              WHERE id = ?2 AND status IN ('failed', 'partial')";
-    /// Stop retrying an album's (`?1`) failed and short tasks made at or
-    /// before `?3`; answers their ids.
-    pub(super) PURGE_ALBUM_TASKS = "UPDATE download_tasks \
-             SET status = 'cancelled', cancelled_at = ?2, remote_queued = 0, updated_at = ?2 \
+    /// Failed and short task ids of an album (`?1`) made at or before `?2`,
+    /// pre-read on the long pool before cancelling them by key.
+    pub(super) PURGE_ALBUM_TASK_IDS = "SELECT id FROM download_tasks \
              WHERE lower(release_group_mbid) = lower(?1) AND status IN ('failed', 'partial') \
-               AND created_at <= ?3 RETURNING id";
+               AND created_at <= ?2";
+    /// Stop retrying one failed or short task (`?1`) made at or before `?3`,
+    /// stamped cancelled at `?2`.
+    pub(super) PURGE_ALBUM_TASK_BY_ID = "UPDATE download_tasks \
+             SET status = 'cancelled', cancelled_at = ?2, remote_queued = 0, updated_at = ?2 \
+             WHERE id = ?1 AND status IN ('failed', 'partial') AND created_at <= ?3";
     /// Clear an album's (`?1`) blocklist entries made at or before `?2`.
     pub(super) PURGE_ALBUM_QUARANTINE = "DELETE FROM download_quarantine \
              WHERE lower(release_group_mbid) = lower(?1) AND quarantined_at <= ?2";
@@ -818,10 +822,40 @@ droppedneedle_kernel::sql! {
              SET watch_removed_generation = generation \
              WHERE musicbrainz_id_lower = lower(?1) AND request_kind = 'album'";
     /// The settled tasks of one owner (`?1`, NULL for everyone) that the
-    /// Downloads page still shows.
+    /// Downloads page still shows. Unary `+status` keeps SQLite scanning
+    /// `idx_download_tasks_shown` (`WHERE cleared_at IS NULL`) instead of
+    /// status indexes over cleared history.
     pub(super) SHOWN_SETTLED_TASK_IDS = "SELECT id FROM download_tasks \
-             WHERE status IN ('completed', 'cancelled', 'partial', 'failed') \
+             WHERE +status IN ('completed', 'cancelled', 'partial', 'failed') \
                AND cleared_at IS NULL AND (?1 IS NULL OR user_id = ?1)";
+    /// Retryable subset of the task ids in JSON array `?1` under retry ceiling
+    /// `?2`: PK-bounded counterpart of [`RETRYABLE`] used by `downloads.clear`
+    /// so neither candidate filtering nor the writer-lane re-check scans
+    /// `download_tasks`.
+    pub(super) RETRYABLE_IN = "SELECT t.id, t.status, t.retry_count, t.completed_at, t.updated_at \
+             FROM json_each(?1) q \
+             CROSS JOIN download_tasks t ON t.id = q.value \
+             WHERE +t.status IN ('failed', 'partial') \
+               AND t.origin != 'upgrade' \
+               AND t.cleared_at IS NULL \
+               AND t.retry_count < ?2 \
+               AND NOT EXISTS ( \
+                 SELECT 1 FROM download_tasks n \
+                 WHERE n.user_id = t.user_id \
+                   AND n.download_type = t.download_type \
+                   AND (t.download_type = 'track' \
+                        OR n.release_group_mbid = t.release_group_mbid) \
+                   AND COALESCE(n.recording_mbid, '') = COALESCE(t.recording_mbid, '') \
+                   AND n.origin != 'upgrade' \
+                   AND (n.created_at > t.created_at \
+                        OR (n.created_at = t.created_at AND n.rowid > t.rowid)))";
+    pub(super) row RetryableCandidate for [RETRYABLE_IN] {
+        id: String,
+        status: String,
+        retry_count: i64,
+        completed_at: Option<i64>,
+        updated_at: i64,
+    }
     /// The settled tasks of one album (`?1`) and one owner (`?2`, NULL for
     /// everyone) that the Downloads page still shows. Kept separate from
     /// `SHOWN_SETTLED_TASK_IDS` so SQLite starts from `idx_download_tasks_rgmbid`.
