@@ -410,7 +410,12 @@
 		{/if}
 	</Card>
 {:else if lifecycle.stage === 'opening'}
-	<div class="dn-studio-opening" aria-busy="true" aria-label="Opening the card"></div>
+	<div
+		class="dn-studio-opening skeleton"
+		role="status"
+		aria-busy="true"
+		aria-label="Opening the card"
+	></div>
 {:else if lifecycle.stage === 'start'}
 	<section class="dn-studio-start" aria-labelledby="studio-start">
 		<h3 class="dn-studio-group" id="studio-start">Start from</h3>
@@ -482,7 +487,7 @@
 		</div>
 		<StudioSlips {draft} {at} onedit={() => (pushed = 'edit')} />
 		<div class="dn-studio-phone__acts">
-			<Button variant="primary" size="sm" icon={Plus} onclick={() => (pushed = 'add')}>
+			<Button variant="outline" size="sm" icon={Plus} onclick={() => (pushed = 'add')}>
 				Add block
 			</Button>
 			<Button variant="outline" size="sm" icon={Settings2} onclick={() => (pushed = 'settings')}>

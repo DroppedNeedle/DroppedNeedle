@@ -362,7 +362,12 @@
 		{/if}
 	</Card>
 {:else if lifecycle.stage === 'opening'}
-	<div class="dn-cc-opening" aria-busy="true" aria-label="Opening the card"></div>
+	<div
+		class="dn-cc-opening skeleton"
+		role="status"
+		aria-busy="true"
+		aria-label="Opening the card"
+	></div>
 {:else if lifecycle.stage === 'start'}
 	<div class="dn-cc-start">
 		<AgentSkillTicket
@@ -475,7 +480,7 @@
 		min-height: 20rem;
 		border: 1px solid var(--dn-line);
 		border-radius: var(--radius-box, 0.75rem);
-		background: var(--dn-mat);
+		background-color: var(--dn-mat);
 	}
 	.dn-cc-live {
 		display: grid;

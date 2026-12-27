@@ -171,4 +171,31 @@ describe('LibraryRepairPanel', () => {
 		expect(applyCall?.params).toEqual({ job_id: 'repair-1' });
 		expect(applyCall?.body).toEqual({ expected_row_revision: 7, confirmation: true });
 	});
+
+	it('expands New check inline without a nested dialog, limits amber Apply fill to one row, and omits matcher jargon', async () => {
+		const api = serve([repair({ id: 'repair-1' }), repair({ id: 'repair-2' })], {
+			'POST /api/v3/library/identity-repairs': repair({ id: 'repair-3', state: 'queued' })
+		});
+		await renderWithQuery(LibraryRepairPanel, {});
+
+		const applyButtons = page.getByRole('button', { name: 'Apply safe repairs...' });
+		await expect.element(applyButtons.nth(0)).toHaveClass(/btn-warning/);
+		await expect.element(applyButtons.nth(1)).toHaveClass(/dn-btn-outline/);
+		await expect.element(applyButtons.nth(1)).not.toHaveClass(/btn-warning/);
+
+		await page.getByRole('button', { name: 'View report' }).first().click();
+		await expect.element(page.getByText('Main library: 12')).toBeVisible();
+		await expect.element(page.getByText(/catalog revision/i)).not.toBeInTheDocument();
+
+		const toggle = page.getByRole('button', { name: 'New check' });
+		await toggle.click();
+		expect(page.getByRole('dialog').query()).toBeNull();
+		const panel = page.getByRole('region', { name: 'Check existing matches' });
+		await expect.element(panel).toBeVisible();
+		await expect.element(panel.getByText('12')).toBeVisible();
+
+		await panel.getByRole('button', { name: 'Start check' }).click();
+		await expect.poll(() => api.calls('POST /api/v3/library/identity-repairs').length).toBe(1);
+		await expect.element(panel).not.toBeInTheDocument();
+	});
 });

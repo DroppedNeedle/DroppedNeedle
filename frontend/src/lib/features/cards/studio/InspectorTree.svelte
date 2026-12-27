@@ -1,5 +1,5 @@
 <!--
-	The Studio's right-hand Hierarchy Inspector: a wide acid "+ Add block"
+	The Studio's right-hand Hierarchy Inspector: a wide "+ Add block"
 	button at the top (opening the 12-block picker tray right beneath it),
 	followed by the full top-to-bottom structure of the card (Bands ->
 	Columns -> Blocks). Clicking any block row selects it on the live card
@@ -332,7 +332,7 @@
 >
 	<div class="dn-insp__top">
 		<Button
-			variant={pickerOpen ? 'outline' : 'primary'}
+			variant="outline"
 			size="md"
 			icon={pickerOpen ? X : Plus}
 			class="w-full justify-center"
@@ -550,7 +550,7 @@
 		display: grid;
 		gap: 0.625rem;
 		padding: 0.75rem;
-		border: 1px solid var(--dn-edge);
+		border: 1px solid var(--dn-line);
 		border-radius: var(--radius-box, 0.75rem);
 		background: var(--color-base-200);
 	}
@@ -566,7 +566,7 @@
 	.dn-insp__count {
 		margin-right: auto;
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-variant-numeric: tabular-nums;
 		color: var(--dn-muted);
 	}
@@ -577,10 +577,12 @@
 	.dn-insp__band {
 		display: grid;
 		gap: 0.5rem;
-		padding: 0.625rem;
-		border: 1px solid var(--dn-line);
-		border-radius: var(--radius-box, 0.75rem);
-		background: var(--color-base-200);
+		padding-top: 0.75rem;
+		border-top: 1px solid var(--dn-line);
+	}
+	.dn-insp__band:first-child {
+		padding-top: 0;
+		border-top: 0;
 	}
 	.dn-insp__band-head {
 		display: flex;
@@ -590,7 +592,7 @@
 	}
 	.dn-insp__band-label {
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 700;
 		letter-spacing: 0.12em;
 		text-transform: uppercase;
@@ -617,7 +619,7 @@
 		justify-content: space-between;
 		padding-inline: 0.125rem;
 		font-family: var(--font-mono);
-		font-size: 0.625rem;
+		font-size: 0.75rem;
 		font-weight: 600;
 		letter-spacing: 0.12em;
 		text-transform: uppercase;
@@ -642,7 +644,7 @@
 	}
 	.dn-insp__list.is-drop-col .dn-insp__empty {
 		border-color: var(--dn-action-edge);
-		background: color-mix(in oklab, var(--dn-selected) 55%, transparent);
+		background: var(--dn-selected);
 		color: var(--dn-title, var(--color-base-content));
 	}
 	.dn-insp__list.is-insert-end::after {
@@ -660,13 +662,15 @@
 		position: relative;
 		border: 1px solid var(--dn-line);
 		border-radius: var(--radius-field, 0.5rem);
-		background: var(--color-base-100);
+		background: var(--color-base-200);
 		transition:
+			background-color 140ms,
 			border-color 140ms,
 			opacity 140ms;
 	}
 	.dn-insp__item:hover {
 		border-color: var(--dn-edge);
+		background: var(--color-base-300);
 	}
 	.dn-insp__item.is-selected {
 		border-color: var(--dn-action-edge);
@@ -709,7 +713,7 @@
 		border-bottom-right-radius: 0;
 	}
 	.dn-insp__item.is-selected .dn-insp__trigger {
-		background: color-mix(in oklab, var(--dn-selected) 55%, transparent);
+		background: var(--dn-selected);
 	}
 	.dn-insp__trigger:focus-visible {
 		outline: 2px solid var(--dn-focus);
@@ -721,9 +725,9 @@
 		width: 1.5rem;
 		height: 1.5rem;
 		flex-shrink: 0;
-		border: 1px solid var(--dn-line);
+		border: 1px solid transparent;
 		border-radius: 0.375rem;
-		background: var(--color-base-200);
+		background: var(--color-base-300);
 		color: var(--dn-muted);
 	}
 	.dn-insp__icon.is-active {
@@ -747,7 +751,7 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		color: var(--dn-muted);
 	}
 	.dn-insp__chev {
@@ -759,6 +763,6 @@
 		border-top: 1px solid var(--dn-line);
 		border-radius: 0 0 calc(var(--radius-field, 0.5rem) - 1px)
 			calc(var(--radius-field, 0.5rem) - 1px);
-		background: var(--color-base-100);
+		background: var(--color-base-200);
 	}
 </style>

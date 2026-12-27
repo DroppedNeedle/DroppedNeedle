@@ -932,7 +932,7 @@
 	}
 	.dn-bce__size {
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		font-weight: 600;
 		font-variant-numeric: tabular-nums;
 		letter-spacing: 0.08em;
@@ -948,7 +948,7 @@
 		border: 1px solid var(--dn-line);
 		border-radius: 0.25rem;
 		font-family: var(--font-mono);
-		font-size: 0.625rem;
+		font-size: 0.75rem;
 		font-weight: 400;
 		color: var(--dn-muted);
 	}
@@ -1105,12 +1105,12 @@
 	}
 	.dn-bce__check-id {
 		font-family: var(--font-mono);
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		color: var(--dn-muted);
 		overflow-wrap: anywhere;
 	}
 	.dn-bce__check-note {
-		font-size: 0.6875rem;
+		font-size: 0.75rem;
 		color: var(--dn-muted);
 	}
 </style>

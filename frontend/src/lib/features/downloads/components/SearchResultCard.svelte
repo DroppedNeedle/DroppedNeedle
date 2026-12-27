@@ -14,33 +14,29 @@
 
 <script lang="ts">
 	import { formatBytes } from '$lib/utils/formatting';
-	import {
-		AudioLines,
-		BadgeCheck,
-		CircleAlert,
-		Disc3,
-		Download,
-		Files,
-		Gauge,
-		Library,
-		Puzzle,
-		Signal,
-		Timer
-	} from 'lucide-svelte';
+	import { AudioLines, CircleAlert, Disc3, Download, Puzzle } from 'lucide-svelte';
 
 	import type { SearchCandidate } from '$lib/features/downloads/queries/SearchQueries.svelte';
 	import Button from '$lib/ui/Button.svelte';
-	import Card from '$lib/ui/Card.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import { formatSourceName } from './sourceName';
 
 	interface Props {
 		candidate: SearchCandidate;
+		/** Only the single top recommended candidate uses the acid primary fill. */
+		isTopRecommended?: boolean;
 		onPick?: () => void;
 		picking?: boolean;
 		/** lock every pick button once a pick is in flight or committed (double-pick guard) */
 		disabled?: boolean;
 	}
-	const { candidate, onPick, picking = false, disabled = false }: Props = $props();
+	const {
+		candidate,
+		isTopRecommended = false,
+		onPick,
+		picking = false,
+		disabled = false
+	}: Props = $props();
 
 	const isSoulseek = $derived(candidate.source === 'soulseek');
 	const isUsenet = $derived(candidate.source === 'usenet');
@@ -55,6 +51,12 @@
 				: refusal
 					? 'text-muted'
 					: 'text-warning'
+	);
+	const isLossless = $derived(
+		Boolean(candidate.format && /\b(flac|alac|wav|aiff|ape|wv|dsd|pcm)\b/i.test(candidate.format))
+	);
+	const formatTone = $derived<'success' | 'error' | 'neutral'>(
+		refusal === 'quality_outside_range' ? 'error' : isLossless ? 'success' : 'neutral'
 	);
 	const scoreLabel = $derived(
 		candidate.score != null ? `score ${Math.round(candidate.score * 100)}%` : null
@@ -79,6 +81,13 @@
 				? `${candidate.file_count} ${candidate.file_count === 1 ? 'file' : 'files'}`
 				: null
 	);
+	const speedLabel = $derived.by(() => {
+		if (!candidate.upload_speed) return null;
+		if (candidate.upload_speed >= 1_000_000) {
+			return `${(candidate.upload_speed / 1_000_000).toFixed(1)} MB/s`;
+		}
+		return `${Math.round(candidate.upload_speed / 1000)} KB/s`;
+	});
 	const subtitle = $derived(
 		isUsenet
 			? (candidate.indexer ?? formatSourceName(candidate.source))
@@ -92,137 +101,116 @@
 			.map((file) => file.filename.split(/[\\/]/).pop())
 			.join('\n')
 	);
+
+	interface MetaItem {
+		key: string;
+		text: string;
+		title?: string;
+		className?: string;
+	}
+
+	const metaItems = $derived.by((): MetaItem[] => {
+		const items: MetaItem[] = [];
+		if (scoreLabel) {
+			items.push({
+				key: 'score',
+				text: scoreLabel,
+				title: "The source's own match score for this release"
+			});
+		}
+		if (tracksLabel) {
+			items.push({ key: 'tracks', text: tracksLabel, title: fileList || undefined });
+		}
+		if (lengthsLabel) {
+			items.push({ key: 'lengths', text: lengthsLabel, className: 'text-warning' });
+		}
+		if (candidate.size_bytes > 0) {
+			items.push({ key: 'size', text: formatBytes(candidate.size_bytes) });
+		}
+		if (isUsenet) {
+			if (candidate.grabs) {
+				items.push({
+					key: 'grabs',
+					text: `${candidate.grabs.toLocaleString()} ${candidate.grabs === 1 ? 'grab' : 'grabs'}`
+				});
+			}
+			if (ageLabel) items.push({ key: 'age', text: ageLabel });
+		}
+		if (isSoulseek) {
+			if (speedLabel) items.push({ key: 'speed', text: speedLabel });
+			if (candidate.has_free_slot) {
+				items.push({ key: 'slot', text: 'free slot', className: 'text-success' });
+			} else if (candidate.queue_length) {
+				items.push({ key: 'queue', text: `${candidate.queue_length} queued` });
+			}
+		}
+		return items;
+	});
 </script>
 
-<Card as="article" variant="bordered" padding="sm" class="sleeve-card">
-	<div class="flex items-center gap-3 sm:gap-4">
-		<div
-			class="sleeve hidden size-14 shrink-0 place-items-center rounded-md bg-base-300 sm:grid"
-			aria-hidden="true"
-		>
-			{#if isSoulseek}
-				<Disc3 class="size-7 text-muted" />
-			{:else if isUsenet}
-				<Download class="size-7 text-muted" />
-			{:else if isDeezer}
-				<AudioLines class="size-7 text-muted" />
-			{:else}
-				<Puzzle class="size-7 text-muted" />
-			{/if}
-		</div>
+<article
+	class="flex items-start gap-3 px-3.5 py-3 transition-colors hover:bg-base-300 motion-reduce:transition-none sm:items-center sm:gap-4"
+>
+	<div
+		class="hidden size-12 shrink-0 place-items-center rounded-field border border-line bg-base-200 sm:grid"
+		aria-hidden="true"
+	>
+		{#if isSoulseek}
+			<Disc3 class="size-6 text-muted" />
+		{:else if isUsenet}
+			<Download class="size-6 text-muted" />
+		{:else if isDeezer}
+			<AudioLines class="size-6 text-muted" />
+		{:else}
+			<Puzzle class="size-6 text-muted" />
+		{/if}
+	</div>
 
-		<div class="min-w-0 flex-1">
-			<p class="truncate text-base font-semibold" title={candidate.title}>{candidate.title}</p>
-			<p class="truncate text-sm text-muted" title={subtitle}>{subtitle}</p>
-			{#if refusal}
-				<p
-					class="mt-1 flex items-center gap-1 text-xs font-medium text-error"
-					data-testid="candidate-refusal"
-				>
-					<CircleAlert class="size-3.5 shrink-0" aria-hidden="true" />
-					{REFUSAL_LABELS[refusal]}
-				</p>
-			{/if}
-			<p class="mt-1 text-xs {noteTone}" data-testid="candidate-note">
-				{candidate.note.text}
+	<div class="min-w-0 flex-1">
+		<p class="truncate text-base font-semibold" title={candidate.title}>{candidate.title}</p>
+		<p class="truncate text-sm text-muted" title={subtitle}>{subtitle}</p>
+		{#if refusal}
+			<p
+				class="mt-1 flex items-center gap-1 text-xs font-medium text-error"
+				data-testid="candidate-refusal"
+			>
+				<CircleAlert class="size-3.5 shrink-0" aria-hidden="true" />
+				{REFUSAL_LABELS[refusal]}
 			</p>
-			<div class="mt-1.5 flex flex-wrap items-center gap-1.5">
+		{/if}
+		<p class="mt-1 text-xs {noteTone}" data-testid="candidate-note">
+			{candidate.note.text}
+		</p>
+		{#if candidate.format || metaItems.length > 0}
+			<div class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
 				{#if candidate.format}
-					<span
-						class="badge badge-sm"
-						class:badge-success={recommended}
-						class:badge-error={refusal === 'quality_outside_range'}
-						class:badge-outline={refusal === 'quality_outside_range'}
-					>
-						{candidate.format}
-					</span>
+					<StatusChip tone={formatTone} size="xs">{candidate.format}</StatusChip>
 				{/if}
-				{#if scoreLabel}
-					<span
-						class="badge badge-ghost badge-sm gap-1"
-						title="The source's own match score for this release"
-					>
-						<Gauge class="size-3" aria-hidden="true" />{scoreLabel}
-					</span>
-				{/if}
-				{#if tracksLabel}
-					<span class="badge badge-ghost badge-sm gap-1" title={fileList || undefined}>
-						<Files class="size-3" aria-hidden="true" />{tracksLabel}
-					</span>
-				{/if}
-				{#if lengthsLabel}
-					<span class="badge badge-ghost badge-sm gap-1 text-warning">
-						<Timer class="size-3" aria-hidden="true" />{lengthsLabel}
-					</span>
-				{/if}
-				{#if candidate.size_bytes > 0}
-					<span class="badge badge-ghost badge-sm">{formatBytes(candidate.size_bytes)}</span>
-				{/if}
-				{#if isUsenet}
-					{#if candidate.indexer}
-						<span class="badge badge-ghost badge-sm gap-1">
-							<Library class="size-3" aria-hidden="true" />{candidate.indexer}
-						</span>
-					{/if}
-					{#if candidate.grabs}
-						<span class="badge badge-ghost badge-sm gap-1" aria-label="Grabs">
-							<Signal class="size-3" aria-hidden="true" />{candidate.grabs}
-						</span>
-					{/if}
-					{#if ageLabel}<span class="badge badge-ghost badge-sm">{ageLabel}</span>{/if}
-				{/if}
-				{#if isSoulseek}
-					{#if candidate.upload_speed}
-						<span class="badge badge-ghost badge-sm gap-1" aria-label="Upload speed">
-							<Signal class="size-3" aria-hidden="true" />{Math.round(
-								candidate.upload_speed / 1000
-							)} KB/s
-						</span>
-					{/if}
-					{#if candidate.has_free_slot}
-						<span
-							class="badge badge-ghost badge-sm gap-1 text-success"
-							aria-label="Free slot available"
-						>
-							<BadgeCheck class="size-3" aria-hidden="true" />slot
-						</span>
-					{:else if candidate.queue_length}
-						<span class="badge badge-ghost badge-sm">{candidate.queue_length} queued</span>
-					{/if}
+				{#if metaItems.length > 0}
+					<p class="font-mono text-xs tabular-nums text-muted">
+						{#each metaItems as item, idx (item.key)}
+							{#if idx > 0}<span aria-hidden="true">&nbsp;·&nbsp;</span>{/if}<span
+								class={item.className}
+								title={item.title}
+							>
+								{item.text}
+							</span>
+						{/each}
+					</p>
 				{/if}
 			</div>
-		</div>
-
-		<Button
-			variant={recommended ? 'primary' : 'outline'}
-			size="sm"
-			class="min-h-11 shrink-0"
-			loading={picking}
-			{disabled}
-			onclick={onPick}
-			aria-label={`Pick ${candidate.title} from ${subtitle}`}
-		>
-			{recommended ? 'Pick' : refusal ? 'Pick anyway…' : 'Pick anyway'}
-		</Button>
+		{/if}
 	</div>
-</Card>
 
-<style>
-	/* the lift rides on the kit Card, outside this component's scope */
-	:global(.sleeve-card) {
-		transition:
-			transform 0.2s ease,
-			border-color 0.2s ease;
-	}
-	:global(.sleeve-card:hover) {
-		transform: translateY(-1px);
-		border-color: var(--dn-edge);
-	}
-	@media (prefers-reduced-motion: reduce) {
-		:global(.sleeve-card),
-		:global(.sleeve-card:hover) {
-			transition: none;
-			transform: none;
-		}
-	}
-</style>
+	<Button
+		variant={isTopRecommended ? 'primary' : 'outline'}
+		size="sm"
+		class="min-h-11 shrink-0"
+		loading={picking}
+		{disabled}
+		onclick={onPick}
+		aria-label={`Pick ${candidate.title} from ${subtitle}`}
+	>
+		{recommended ? 'Pick' : refusal ? 'Pick anyway…' : 'Pick anyway'}
+	</Button>
+</article>

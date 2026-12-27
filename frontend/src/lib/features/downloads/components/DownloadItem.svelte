@@ -502,6 +502,7 @@
 		padding: 0.5rem 0.75rem;
 		border: 1px solid var(--dn-line);
 		border-radius: var(--radius-field);
+		background: var(--color-base-100);
 		font-size: 0.75rem;
 	}
 

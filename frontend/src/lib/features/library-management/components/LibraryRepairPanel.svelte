@@ -1,12 +1,13 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { ShieldCheck, Wrench } from 'lucide-svelte';
 	import Button from '$lib/ui/Button.svelte';
-	import Card from '$lib/ui/Card.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
-	import Modal from '$lib/ui/Modal.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import ServiceErrorState from '$lib/ui/ServiceErrorState.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import Tabs from '$lib/ui/Tabs.svelte';
+	import { slide } from '$lib/ui/motion';
 	import OperationJobStrip from './OperationJobStrip.svelte';
 	import {
 		getLibraryRepairEstimateQuery,
@@ -33,12 +34,20 @@
 	let showOlder = $state(false);
 	let scopeMode = $state<'all' | 'selected'>('all');
 	let selectedRootIds = $state<string[]>([]);
+	let newCheckPanel = $state<HTMLElement | null>(null);
+	let newCheckTriggerWrap = $state<HTMLElement | null>(null);
 	let activeTab = $state<
 		'valid' | 'safe_detach' | 'needs_review' | 'unverifiable' | 'manual_identity'
 	>('safe_detach');
 	const repairs = $derived(repairsQuery.data?.pages.flatMap((page) => page.items) ?? []);
 	const visibleRepairs = $derived(showOlder ? repairs : repairs.slice(0, DEFAULT_VISIBLE_REPAIRS));
 	const olderRepairCount = $derived(Math.max(0, repairs.length - DEFAULT_VISIBLE_REPAIRS));
+	const firstReadyApplyId = $derived(
+		visibleRepairs.find(
+			(repair) =>
+				repair.state === 'ready' && Boolean(repair.repair_summary?.estimated_apply_changes)
+		)?.id ?? null
+	);
 	const roots = $derived(policyTreeQuery.data?.roots ?? []);
 	const estimateRootIds = $derived(scopeMode === 'all' ? [] : selectedRootIds);
 	const estimateQuery = getLibraryRepairEstimateQuery(
@@ -66,6 +75,26 @@
 		startOpen = true;
 		scopeMode = 'all';
 		selectedRootIds = [];
+		void tick().then(() => {
+			newCheckPanel?.focus();
+		});
+	}
+
+	function closeStart(restoreFocus = false): void {
+		startOpen = false;
+		if (restoreFocus) {
+			void tick().then(() => {
+				newCheckTriggerWrap?.querySelector<HTMLButtonElement>('button')?.focus();
+			});
+		}
+	}
+
+	function onNewCheckKeyDown(event: KeyboardEvent): void {
+		if (event.key === 'Escape' && startOpen) {
+			event.preventDefault();
+			event.stopPropagation();
+			closeStart(true);
+		}
 	}
 
 	function chooseSelectedRoots(): void {
@@ -104,7 +133,7 @@
 		} catch {
 			return;
 		}
-		startOpen = false;
+		closeStart(true);
 	}
 
 	async function applySelected(): Promise<void> {
@@ -120,53 +149,186 @@
 		if (repair.control_request === 'pause') return 'pausing';
 		return repair.state;
 	}
+
+	function stateTone(
+		repair: OperationResponse
+	): 'neutral' | 'info' | 'success' | 'warning' | 'error' {
+		const state = visibleState(repair);
+		if (state === 'succeeded') return 'success';
+		if (state === 'ready') {
+			return repair.repair_summary?.estimated_apply_changes ? 'warning' : 'success';
+		}
+		if (state === 'failed') return 'error';
+		if (state === 'running' || state === 'queued' || state === 'pausing' || state === 'stopping') {
+			return 'info';
+		}
+		return 'neutral';
+	}
 </script>
 
-<Card
-	as="section"
-	id="library-repair"
-	tabindex={-1}
-	variant="bordered"
-	padding="none"
-	aria-label="Repair"
->
-	<div class="flex flex-wrap items-center gap-4 p-4 sm:px-5">
-		<Wrench class="size-7 flex-none text-warning" aria-hidden="true" />
+<section id="library-repair" tabindex="-1" class="space-y-4" aria-label="Repair">
+	<div class="flex flex-wrap items-center gap-3">
+		<Wrench class="size-6 flex-none text-warning" aria-hidden="true" />
 		<div class="min-w-0 flex-1">
-			<h3 class="font-display text-lg font-semibold uppercase tracking-wide text-title">Repair</h3>
+			<h3 class="text-base font-semibold text-base-content">Repair</h3>
 			<p class="text-sm text-muted">Re-check albums matched by older identification rules.</p>
 		</div>
-		<Button variant="outline" size="sm" onclick={openStart}>Check existing matches</Button>
+		<div bind:this={newCheckTriggerWrap}>
+			<Button
+				variant={startOpen ? 'ghost' : 'outline'}
+				size="sm"
+				aria-expanded={startOpen}
+				aria-controls="repair-new-check-panel"
+				onclick={() => (startOpen ? closeStart() : openStart())}
+			>
+				{startOpen ? 'Close' : 'New check'}
+			</Button>
+		</div>
 	</div>
+
+	{#if startOpen}
+		<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+		<div
+			id="repair-new-check-panel"
+			bind:this={newCheckPanel}
+			tabindex="-1"
+			role="region"
+			aria-labelledby="repair-new-check-title"
+			transition:slide={{ duration: 150 }}
+			onkeydown={onNewCheckKeyDown}
+			class="rounded-box border border-edge bg-base-100 p-4 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus sm:p-5"
+		>
+			<div class="flex items-center gap-2">
+				<ShieldCheck class="size-4 shrink-0 text-primary" aria-hidden="true" />
+				<h4 id="repair-new-check-title" class="text-sm font-semibold text-base-content">
+					Check existing matches
+				</h4>
+			</div>
+			<p class="mt-1 text-sm text-muted">
+				Check current album identities against the latest matching rules. This scan does not change
+				your library or files.
+			</p>
+			<fieldset class="mt-4 space-y-2">
+				<legend class="text-sm font-semibold">Scope</legend>
+				<label
+					class="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-field border border-line bg-base-200 p-3 text-sm"
+				>
+					<input
+						type="radio"
+						class="radio radio-sm"
+						name="repair-scope"
+						checked={scopeMode === 'all'}
+						onchange={() => (scopeMode = 'all')}
+					/>
+					<span>
+						<strong>Whole library</strong><span class="block text-xs text-muted">
+							Check every imported identity.
+						</span>
+					</span>
+				</label>
+				<label
+					class="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-field border border-line bg-base-200 p-3 text-sm"
+				>
+					<input
+						type="radio"
+						class="radio radio-sm"
+						name="repair-scope"
+						checked={scopeMode === 'selected'}
+						onchange={chooseSelectedRoots}
+					/>
+					<span>
+						<strong>Selected roots</strong><span class="block text-xs text-muted">
+							Limit this check to chosen library roots.
+						</span>
+					</span>
+				</label>
+				{#if scopeMode === 'selected'}
+					<div class="space-y-1 rounded-field border border-line bg-base-200 p-3">
+						{#each roots as root (root.id)}
+							<label
+								class="flex min-h-10 items-center gap-2 text-sm"
+								class:text-muted={!root.available}
+							>
+								<input
+									type="checkbox"
+									class="checkbox checkbox-sm"
+									checked={selectedRootIds.includes(root.id)}
+									disabled={!root.available}
+									onchange={(event) => toggleRoot(root.id, event.currentTarget.checked)}
+								/>
+								<span>{root.label}</span>{#if !root.available}
+									<span class="text-xs text-muted">Unavailable</span>{/if}
+							</label>
+						{/each}
+					</div>
+				{/if}
+			</fieldset>
+			<div class="mt-3 rounded-field border border-line bg-base-200 p-3 text-sm" aria-live="polite">
+				{#if estimateQuery.isLoading}
+					<span class="skeleton block h-5 w-48"></span>
+				{:else if estimateQuery.isError}
+					<span class="text-error">Could not estimate this check.</span>
+				{:else if estimateQuery.data}
+					<strong class="font-mono tabular-nums">
+						{estimateQuery.data.identity_count.toLocaleString()}
+					</strong>
+					identities will be checked.
+					<span class="mt-1 block text-xs text-muted tabular-nums">
+						{estimateQuery.data.queued_repair_count === 0
+							? 'No other repair checks are waiting.'
+							: `${estimateQuery.data.queued_repair_count.toLocaleString()} other repair checks are queued or active.`}
+						This is a dry run and joins the repair work queue.
+					</span>
+				{/if}
+			</div>
+			<div class="mt-4 flex flex-wrap items-center justify-end gap-2">
+				<Button variant="ghost" size="sm" onclick={() => closeStart(true)}>Cancel</Button>
+				<Button
+					variant="primary"
+					size="sm"
+					loading={createRepair.isPending}
+					disabled={estimateQuery.isLoading || !estimateQuery.data}
+					onclick={() => void startCheck()}
+				>
+					Start check
+				</Button>
+			</div>
+		</div>
+	{/if}
 
 	<QueryBoundary query={repairsQuery} what="repair checks">
 		{#snippet loading()}
-			<div class="border-t border-base-content/10 p-4"><div class="skeleton h-12"></div></div>
+			<div class="border-t border-line pt-4"><div class="skeleton h-12 rounded-field"></div></div>
 		{/snippet}
 		{#snippet failed(error, retry)}
-			<div class="border-t border-base-content/10 p-4">
+			<div class="border-t border-line pt-4">
 				<ServiceErrorState {error} what="repair checks" onretry={retry} />
 			</div>
 		{/snippet}
 		{#if repairs.length > 0}
-			<div class="divide-y divide-base-content/10 border-t border-base-content/10">
+			<div class="divide-y divide-line border-t border-line">
 				{#each visibleRepairs as repair (repair.id)}
-					<div class="grid gap-3 p-4 sm:grid-cols-[1fr_auto] sm:items-center">
-						<div>
+					<div class="grid gap-3 py-3.5 sm:grid-cols-[1fr_auto] sm:items-center">
+						<div class="min-w-0">
 							<div class="flex flex-wrap items-center gap-2">
 								<strong>Identity recheck</strong>
-								<span class="badge badge-ghost badge-sm">{visibleState(repair)}</span>
+								<StatusChip tone={stateTone(repair)} size="xs">{visibleState(repair)}</StatusChip>
 							</div>
-							<p class="mt-1 text-sm text-muted">
+							<p class="mt-1 font-mono text-xs text-muted tabular-nums">
 								{repair.completed_count.toLocaleString()} of {repair.expected_work_count.toLocaleString()}
-								checked · {repair.failed_count.toLocaleString()} failed · {repair.skipped_count.toLocaleString()}
-								stale
+								checked<span aria-hidden="true">
+									&nbsp;·&nbsp;
+								</span>{repair.failed_count.toLocaleString()} failed<span aria-hidden="true">
+									&nbsp;·&nbsp;
+								</span>{repair.skipped_count.toLocaleString()} stale
 							</p>
 							{#if repair.repair_summary}
-								<p class="mt-1 text-xs text-muted">
-									{repair.repair_summary.estimated_apply_changes.toLocaleString()} safe to detach ·
-									{repair.repair_summary.remaining_identities.toLocaleString()}
-									identities remain
+								<p class="mt-1 font-mono text-xs text-muted tabular-nums">
+									{repair.repair_summary.estimated_apply_changes.toLocaleString()} safe to detach<span
+										aria-hidden="true"
+									>
+										&nbsp;·&nbsp;
+									</span>{repair.repair_summary.remaining_identities.toLocaleString()} identities remain
 								</p>
 							{/if}
 						</div>
@@ -196,7 +358,7 @@
 									View report
 								</Button>{/if}
 							{#if repair.state === 'ready' && repair.repair_summary?.estimated_apply_changes}<Button
-									variant="warning"
+									variant={repair.id === firstReadyApplyId ? 'warning' : 'outline'}
 									size="xs"
 									onclick={() => openApply(repair)}
 								>
@@ -214,7 +376,7 @@
 					</div>
 				{/each}
 				{#if olderRepairCount > 0}
-					<div class="flex justify-center p-2">
+					<div class="flex justify-center pt-2">
 						<Button variant="ghost" size="xs" onclick={() => (showOlder = !showOlder)}>
 							{showOlder
 								? `Show latest ${DEFAULT_VISIBLE_REPAIRS}`
@@ -227,33 +389,34 @@
 	</QueryBoundary>
 
 	{#if selected?.repair_summary}
-		<section class="border-t border-base-content/10 p-4" aria-labelledby="repair-report-title">
+		{@const rootCounts = Object.entries(selected.repair_summary.album_counts_by_root)}
+		<section class="border-t border-line pt-4" aria-labelledby="repair-report-title">
 			<div class="flex flex-wrap items-center justify-between gap-2">
 				<h4 id="repair-report-title" class="font-semibold">Recheck report</h4>
 				<Button variant="ghost" size="xs" onclick={() => (selected = null)}>Close report</Button>
 			</div>
 			<dl class="mt-3 grid gap-2 text-sm sm:grid-cols-2 lg:grid-cols-4">
-				<div class="rounded-box bg-base-100/50 p-3">
+				<div class="rounded-box border border-line bg-base-100 p-3">
 					<dt class="text-xs text-muted">Identities evaluated</dt>
-					<dd class="mt-1 font-semibold">
+					<dd class="mt-1 font-mono text-base font-semibold tabular-nums">
 						{selected.repair_summary.total_identities.toLocaleString()}
 					</dd>
 				</div>
-				<div class="rounded-box bg-base-100/50 p-3">
+				<div class="rounded-box border border-line bg-base-100 p-3">
 					<dt class="text-xs text-muted">Still being checked</dt>
-					<dd class="mt-1 font-semibold">
+					<dd class="mt-1 font-mono text-base font-semibold tabular-nums">
 						{selected.repair_summary.remaining_identities.toLocaleString()}
 					</dd>
 				</div>
-				<div class="rounded-box bg-base-100/50 p-3">
+				<div class="rounded-box border border-line bg-base-100 p-3">
 					<dt class="text-xs text-muted">Tracks that stay playable</dt>
-					<dd class="mt-1 font-semibold">
+					<dd class="mt-1 font-mono text-base font-semibold tabular-nums">
 						{selected.repair_summary.playable_after_detach_track_count.toLocaleString()} of {selected.repair_summary.input_track_count.toLocaleString()}
 					</dd>
 				</div>
-				<div class="rounded-box bg-base-100/50 p-3">
+				<div class="rounded-box border border-line bg-base-100 p-3">
 					<dt class="text-xs text-muted">Evidence unavailable</dt>
-					<dd class="mt-1 font-semibold">
+					<dd class="mt-1 font-mono text-base font-semibold tabular-nums">
 						{(
 							selected.repair_summary.provider_deferred_count +
 							selected.repair_summary.failed_evidence_count
@@ -261,15 +424,14 @@
 					</dd>
 				</div>
 			</dl>
-			<p class="mt-3 text-xs text-muted">
-				{Object.entries(selected.repair_summary.album_counts_by_root)
-					.map(([rootId, count]) => `${rootLabels[rootId] ?? rootId}: ${count.toLocaleString()}`)
-					.join(' · ')}
-				{#if Object.keys(selected.repair_summary.album_counts_by_root).length}
-					·
-				{/if}Matcher {selected.repair_summary.target_matcher_version} · catalog revision {selected
-					.repair_summary.catalog_snapshot_revision}
-			</p>
+			{#if rootCounts.length > 0}
+				<p class="mt-3 font-mono text-xs text-muted tabular-nums">
+					{#each rootCounts as [rootId, count], idx (rootId)}
+						{#if idx > 0}<span aria-hidden="true">&nbsp;·&nbsp;</span>{/if}{rootLabels[rootId] ??
+							rootId}: {count.toLocaleString()}
+					{/each}
+				</p>
+			{/if}
 			<Tabs
 				tabs={tabs.map((tab) => ({
 					id: tab.id,
@@ -289,16 +451,14 @@
 					isEmpty={() => findings.length === 0}
 				>
 					{#snippet loading()}
-						<div class="skeleton mt-3 h-24"></div>
+						<div class="skeleton mt-3 h-24 rounded-box"></div>
 					{/snippet}
 					{#snippet empty()}
-						<p class="mt-3 rounded-box bg-base-100/50 p-4 text-sm text-muted">
+						<p class="mt-3 rounded-box border border-line bg-base-100 p-4 text-sm text-muted">
 							No findings in this result.
 						</p>
 					{/snippet}
-					<div
-						class="mt-3 divide-y divide-base-content/10 rounded-box border border-base-content/10"
-					>
+					<div class="mt-3 divide-y divide-line rounded-box border border-line bg-base-100">
 						{#each findings as finding (finding.id)}<article
 								class="grid gap-2 p-3 sm:grid-cols-[1fr_auto] sm:items-center"
 							>
@@ -349,93 +509,7 @@
 			</Tabs>
 		</section>
 	{/if}
-</Card>
-
-<Modal bind:open={startOpen} title="Check existing matches" icon={ShieldCheck} focusTitle>
-	<p class="text-sm text-muted">
-		Check current album identities against the latest matching rules. This scan does not change your
-		library or files.
-	</p>
-	<fieldset class="mt-4 space-y-2">
-		<legend class="text-sm font-semibold">Scope</legend>
-		<label
-			class="flex cursor-pointer items-center gap-2 rounded-box border border-base-content/10 p-3 text-sm"
-		>
-			<input
-				type="radio"
-				class="radio radio-sm"
-				name="repair-scope"
-				checked={scopeMode === 'all'}
-				onchange={() => (scopeMode = 'all')}
-			/>
-			<span>
-				<strong>Whole library</strong><span class="block text-xs text-muted">
-					Check every imported identity.
-				</span>
-			</span>
-		</label>
-		<label
-			class="flex cursor-pointer items-center gap-2 rounded-box border border-base-content/10 p-3 text-sm"
-		>
-			<input
-				type="radio"
-				class="radio radio-sm"
-				name="repair-scope"
-				checked={scopeMode === 'selected'}
-				onchange={chooseSelectedRoots}
-			/>
-			<span>
-				<strong>Selected roots</strong><span class="block text-xs text-muted">
-					Limit this check to chosen library roots.
-				</span>
-			</span>
-		</label>
-		{#if scopeMode === 'selected'}
-			<div class="ml-4 space-y-1 border-l border-line pl-3">
-				{#each roots as root (root.id)}
-					<label class="flex items-center gap-2 py-1 text-sm" class:text-muted={!root.available}>
-						<input
-							type="checkbox"
-							class="checkbox checkbox-sm"
-							checked={selectedRootIds.includes(root.id)}
-							disabled={!root.available}
-							onchange={(event) => toggleRoot(root.id, event.currentTarget.checked)}
-						/>
-						{root.label}{#if !root.available}
-							<span class="text-xs">Unavailable</span>{/if}
-					</label>
-				{/each}
-			</div>
-		{/if}
-	</fieldset>
-	<div class="mt-3 rounded-box bg-base-200 p-3 text-sm" aria-live="polite">
-		{#if estimateQuery.isLoading}
-			<span class="skeleton block h-5 w-48"></span>
-		{:else if estimateQuery.isError}
-			<span class="text-error">Could not estimate this check.</span>
-		{:else if estimateQuery.data}
-			<strong>{estimateQuery.data.identity_count.toLocaleString()} identities</strong> will be
-			checked.
-			<span class="mt-1 block text-xs text-muted">
-				{estimateQuery.data.queued_repair_count === 0
-					? 'No other repair checks are waiting.'
-					: `${estimateQuery.data.queued_repair_count.toLocaleString()} other repair checks are queued or active.`}
-				This is a dry run and joins the repair work queue.
-			</span>
-		{/if}
-	</div>
-	{#snippet actions()}
-		<Button variant="ghost" onclick={() => (startOpen = false)}>Cancel</Button>
-		<Button
-			variant="primary"
-			loading={createRepair.isPending}
-			disabled={estimateQuery.isLoading || !estimateQuery.data}
-			onclick={() => void startCheck()}
-		>
-			Start check
-		</Button>
-	{/snippet}
-</Modal>
+</section>
 
 <ConfirmDialog
 	bind:open={applyOpen}
@@ -448,7 +522,9 @@
 	onconfirm={applySelected}
 >
 	{#if selected?.repair_summary}
-		<p class="mt-3 rounded-box bg-base-200 p-3 font-semibold">
+		<p
+			class="mt-3 rounded-box border border-line bg-base-100 p-3 font-mono text-sm font-semibold tabular-nums"
+		>
 			{selected.repair_summary.estimated_apply_changes.toLocaleString()} identities are eligible.
 		</p>
 	{/if}

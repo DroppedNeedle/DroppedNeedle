@@ -41,6 +41,8 @@
 		name?: string;
 		/** Drop the cover and title where the job above already names the upload. */
 		compact?: boolean;
+		/** Render flat inside an already-bordered container without a second card border. */
+		embedded?: boolean;
 		/** A download that grabbed the wrong edition: its task, which can hunt again. */
 		retryTaskId?: string | null;
 		/** Picked for a bulk action; the checkbox shows only when this is set. */
@@ -48,7 +50,15 @@
 		onselect?: (on: boolean) => void;
 	}
 
-	let { entry, name, compact = false, retryTaskId = null, selected, onselect }: Props = $props();
+	let {
+		entry,
+		name,
+		compact = false,
+		embedded = false,
+		retryTaskId = null,
+		selected,
+		onselect
+	}: Props = $props();
 
 	const importMut = createImportHeldMutation();
 	const recheckMut = createRecheckHeldMutation();
@@ -192,13 +202,7 @@
 	</Button>
 {/snippet}
 
-<Card
-	as="article"
-	variant="bordered"
-	padding="md"
-	selected={selected === true}
-	class="border-warning/60! sm:p-5"
->
+{#snippet cardBody()}
 	<div class="flex items-start gap-3 sm:gap-4">
 		{#if selected !== undefined}
 			<!-- the label is the 44px target; the margins keep the box where it was -->
@@ -247,19 +251,21 @@
 				</h3>
 			{/if}
 			<p class="mt-1 font-mono text-xs tracking-wide text-muted uppercase tabular-nums">
-				{subtitle} · <span class="whitespace-nowrap">{expiry}</span>
+				{subtitle}<span aria-hidden="true">&nbsp;·&nbsp;</span><span class="whitespace-nowrap">
+					{expiry}
+				</span>
 			</p>
 			{#if retrying}
 				<p class="mt-0.5 flex items-center gap-1.5 text-xs text-muted">
 					<RefreshCw
-						class="size-3 shrink-0 {entry.state === 'placing' ? 'animate-spin' : ''}"
+						class="size-3 shrink-0 {entry.state === 'placing' ? 'animate-spin motion-keep' : ''}"
 						aria-hidden="true"
 					/>
 					<span>{retrying}</span>
 				</p>
 			{/if}
 			{#if single && files[0]}
-				<div class="mt-3 border-t border-base-content/8 pt-3">
+				<div class="mt-3 border-t border-line pt-3">
 					<HeldFileRow {entry} file={files[0]}>
 						{#if checkHref}
 							<Button
@@ -368,7 +374,7 @@
 					</Button>
 				</div>
 
-				<div class="mt-3 border-t border-base-content/8 pt-3">
+				<div class="mt-3 border-t border-line pt-3">
 					<button
 						type="button"
 						class="flex w-full items-center justify-between gap-3 text-left text-xs font-semibold text-muted hover:text-base-content"
@@ -384,7 +390,7 @@
 						/>
 					</button>
 					{#if filesOpen}
-						<ul class="mt-3 divide-y divide-base-content/8">
+						<ul class="mt-3 divide-y divide-line">
 							{#each files as file (file.id)}
 								<li class="py-3 first:pt-0 last:pb-0">
 									<HeldFileRow {entry} {file} />
@@ -396,7 +402,23 @@
 			{/if}
 		</div>
 	</div>
-</Card>
+{/snippet}
+
+{#if embedded}
+	<article class="rounded-field border border-line bg-base-100 p-3 sm:p-3.5">
+		{@render cardBody()}
+	</article>
+{:else}
+	<Card
+		as="article"
+		variant="bordered"
+		padding="md"
+		selected={selected === true}
+		class="border-warning/60! sm:p-5"
+	>
+		{@render cardBody()}
+	</Card>
+{/if}
 
 <ConfirmDialog
 	bind:open={discardOpen}

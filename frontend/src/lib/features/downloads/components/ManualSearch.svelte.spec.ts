@@ -221,4 +221,43 @@ describe('picking a source by hand', () => {
 			.element(page.getByRole('button', { name: 'None of these - keep watching' }))
 			.not.toBeInTheDocument();
 	});
+
+	it('gives only the top recommended candidate the primary Pick fill and avoids duplicating Usenet indexer', async () => {
+		fakeApi({
+			'GET /api/v3/downloads/search/{job_id}': {
+				...job,
+				candidate_count: 2,
+				candidates: [
+					candidate(0, {
+						source: 'usenet',
+						title: 'Dummy [FLAC 24]',
+						username: null,
+						indexer: 'NZBgeek',
+						grabs: 42,
+						format: 'FLAC 24-bit',
+						tier: 'recommended'
+					}),
+					candidate(1, {
+						source: 'soulseek',
+						title: 'Dummy [FLAC 16]',
+						username: 'secondpeer',
+						format: 'FLAC 16-bit',
+						tier: 'recommended'
+					})
+				]
+			},
+			'GET /api/v3/plugins/sources': { sources: [] }
+		});
+		await renderWithQuery(ManualSearch, { jobId: 'job-1' });
+
+		const firstPick = page.getByRole('button', { name: 'Pick Dummy [FLAC 24] from NZBgeek' });
+		const secondPick = page.getByRole('button', { name: 'Pick Dummy [FLAC 16] from secondpeer' });
+		await expect.element(firstPick).toHaveClass(/dn-btn-action/);
+		await expect.element(secondPick).toHaveClass(/dn-btn-outline/);
+		await expect.element(secondPick).not.toHaveClass(/dn-btn-action/);
+
+		// NZBgeek appears once (as the candidate subtitle), never duplicated in the metadata line.
+		const usenetRow = page.getByRole('article').filter({ hasText: 'Dummy [FLAC 24]' });
+		expect((usenetRow.element().textContent ?? '').match(/NZBgeek/g)?.length).toBe(1);
+	});
 });
