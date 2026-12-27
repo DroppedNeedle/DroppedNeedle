@@ -66649,6 +66649,17 @@
           "album_id": {
             "type": "string"
           },
+          "automatic_undo": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AutomaticEditionUndoInfoView"
+              }
+            ],
+            "description": "Revisions to echo when undoing the album's last automatic edition\nacceptance; populated for admins only while the undo still applies."
+          },
           "candidates": {
             "type": "array",
             "items": {

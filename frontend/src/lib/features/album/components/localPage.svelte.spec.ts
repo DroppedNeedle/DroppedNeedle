@@ -866,3 +866,121 @@ describe('refreshing album cover from the local album menu', () => {
 		expect(page.getByRole('menuitem', { name: 'Refresh cover' }).elements()).toHaveLength(0);
 	});
 });
+
+describe('automatic-edition undo receipt strip', () => {
+	const undoRoute = 'POST /api/v3/library/albums/{album_id}/undo-automatic-edition' as const;
+	const autoEdition: RouteData<'GET /api/v3/library/albums/{album_id}/edition'> = {
+		album_id: album.id,
+		candidates: [],
+		edition_kind: 'release',
+		files_by_itself: true,
+		keeps_own_tags: false,
+		identifying: false,
+		identity_revision: 7,
+		placing: null,
+		reason: { code: 'SUPPORTED', message: 'Matched automatically.', action: '' },
+		release_mbid: 'release-1',
+		release_group_mbid: 'group-1',
+		state: 'confirmed',
+		undo_available: false,
+		automatic_undo: {
+			expected_album_revision: 4,
+			expected_identity_revision: 7
+		},
+		writing: false,
+		disputed_tracks: [],
+		looks_wrong: false,
+		looks_wrong_count: 0
+	};
+
+	it('shows the torn-paper ReceiptStrip for admins, calls undo-automatic-edition, and hides for non-admins', async () => {
+		signInAs('user');
+		const userApi = fakeLibrary({ downloadAllowed: true });
+		userApi.use({
+			'GET /api/v3/library/albums/{album_id}/edition': autoEdition,
+			'GET /api/v3/library/albums/{album_id}/edition/plan': apiError(404, 'NOT_FOUND', 'No plan')
+		});
+		const userView = await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+		await expect.element(page.getByText('Unmatched Song', { exact: true })).toBeVisible();
+		expect(page.getByText('MATCHED AUTOMATICALLY').elements()).toHaveLength(0);
+		userView.unmount();
+
+		signInAs('admin');
+		const toastSpy = vi.spyOn(toastStore, 'notify');
+		let undone = false;
+		const adminApi = fakeLibrary({ downloadAllowed: true });
+		adminApi.use({
+			'GET /api/v3/library/albums': { items: [], total: 0, next: null },
+			'GET /api/v3/library/albums/{album_id}/removals': { items: [] },
+			'GET /api/v3/library/retag-pairs': { items: [], next_cursor: null, total: 0 },
+			'GET /api/v3/library/albums/{album_id}/edition': () =>
+				undone ? { ...autoEdition, automatic_undo: undefined } : autoEdition,
+			'GET /api/v3/library/albums/{album_id}/edition/plan': apiError(404, 'NOT_FOUND', 'No plan'),
+			[undoRoute]: () => {
+				undone = true;
+				return {
+					local_album_id: album.id,
+					outcome: 'cleared_to_review',
+					review_id: 'review-after-undo'
+				};
+			}
+		});
+		queryClient.clear();
+		await renderWithQuery(LocalAlbumPage, { albumId: album.id }, { client: queryClient });
+
+		await expect.element(page.getByText('MATCHED AUTOMATICALLY')).toBeVisible();
+		await page.getByRole('button', { name: 'Undo match' }).click();
+
+		await vi.waitFor(() => expect(adminApi.calls(undoRoute)).toHaveLength(1));
+		expect(adminApi.calls(undoRoute)[0].params.album_id).toBe(album.id);
+		expect(adminApi.calls(undoRoute)[0].body).toEqual({
+			expected_album_revision: 4,
+			expected_identity_revision: 7
+		});
+		await vi.waitFor(() =>
+			expect(toastSpy).toHaveBeenCalledWith('Automatic match undone', 'success')
+		);
+		await expect.element(page.getByText('MATCHED AUTOMATICALLY')).not.toBeInTheDocument();
+		toastSpy.mockRestore();
+	});
+
+	it('dismisses the receipt strip for that revision pair on Keep, refreshes edition status on 409, and surfaces stale-revision errors', async () => {
+		signInAs('admin');
+		const errorSpy = vi.spyOn(toastStore, 'fromError');
+		const api = fakeLibrary({ downloadAllowed: true });
+		api.use({
+			'GET /api/v3/library/albums': { items: [], total: 0, next: null },
+			'GET /api/v3/library/albums/{album_id}/removals': { items: [] },
+			'GET /api/v3/library/retag-pairs': { items: [], next_cursor: null, total: 0 },
+			'GET /api/v3/library/albums/{album_id}/edition': autoEdition,
+			'GET /api/v3/library/albums/{album_id}/edition/plan': apiError(404, 'NOT_FOUND', 'No plan'),
+			[undoRoute]: () => apiError(409, 'STALE_REVISION', 'Album changed since it was read.')
+		});
+		queryClient.clear();
+		const view = await renderWithQuery(
+			LocalAlbumPage,
+			{ albumId: album.id },
+			{ client: queryClient }
+		);
+
+		await expect.element(page.getByText('MATCHED AUTOMATICALLY')).toBeVisible();
+		const editionReadsBefore = api.calls('GET /api/v3/library/albums/{album_id}/edition').length;
+		await page.getByRole('button', { name: 'Undo match' }).click();
+		await vi.waitFor(() => expect(errorSpy).toHaveBeenCalled());
+		await vi.waitFor(() =>
+			expect(api.calls('GET /api/v3/library/albums/{album_id}/edition').length).toBeGreaterThan(
+				editionReadsBefore
+			)
+		);
+		errorSpy.mockRestore();
+
+		await page.getByRole('button', { name: 'Keep', exact: true }).click();
+		await expect.element(page.getByText('MATCHED AUTOMATICALLY')).not.toBeInTheDocument();
+		view.unmount();
+
+		// Remounting with the same revisions keeps the plate dismissed.
+		await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+		await expect.element(page.getByText('Unmatched Song', { exact: true })).toBeVisible();
+		expect(page.getByText('MATCHED AUTOMATICALLY').elements()).toHaveLength(0);
+	});
+});

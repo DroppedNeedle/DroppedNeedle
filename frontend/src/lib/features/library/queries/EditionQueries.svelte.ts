@@ -14,7 +14,8 @@ import {
 	favoritesChanged,
 	playlistsChanged,
 	ratingsChanged,
-	repairsChanged
+	repairsChanged,
+	reviewsChanged
 } from '$lib/queries/effects';
 import { playerStore } from '$lib/features/player/state/player.svelte';
 import { createInfiniteQuery, createQuery, skipToken } from '@tanstack/svelte-query';
@@ -747,5 +748,33 @@ export function createUndoAlbumEditionMutation() {
 			),
 		// Identity reports list this album's change too.
 		effects: (_d, variables) => [...heldEditionScope(variables), repairsChanged()]
+	}));
+}
+
+export function createUndoAutomaticEditionMutation() {
+	return createAppMutation(() => ({
+		mutationFn: ({
+			localId,
+			expectedAlbumRevision,
+			expectedIdentityRevision
+		}: EditionTarget & {
+			expectedAlbumRevision: number;
+			expectedIdentityRevision: number;
+		}) =>
+			api.v3.POST(
+				v3('/api/v3/library/albums/{album_id}/undo-automatic-edition', {
+					path: { album_id: localId }
+				}),
+				{
+					expected_album_revision: expectedAlbumRevision,
+					expected_identity_revision: expectedIdentityRevision
+				}
+			),
+		onError: (error, variables) => {
+			if (error instanceof ApiError && (error.status === 409 || error.status === 404)) {
+				void applyEffects(editionChanged(variables.userId, variables.localId));
+			}
+		},
+		effects: (_d, variables) => [...heldEditionScope(variables), repairsChanged(), reviewsChanged()]
 	}));
 }

@@ -103,6 +103,22 @@ function without(state: QueueState, index: number): QueueState {
 	};
 }
 
+/** Stamps `items` with origin and unique `entryId`s that do not collide with `existing`. */
+function stampUnique(
+	existing: readonly QueueItem[],
+	items: QueueItem[]
+): (QueueItem & { entryId: string })[] {
+	const usedIds = new Set(
+		existing.map((entry) => entry.entryId).filter((id): id is string => Boolean(id))
+	);
+	return stampOrigin(items).map((item) => {
+		let eid = item.entryId ?? nextEntryId();
+		if (usedIds.has(eid)) eid = nextEntryId();
+		usedIds.add(eid);
+		return { ...item, entryId: eid };
+	});
+}
+
 /** The edits of a player's queue. None uses `this`, so each can be passed on by itself. */
 export function createQueueEdits(holder: QueueHolder) {
 	let undoStack: UndoEntry[] = [];
@@ -172,15 +188,7 @@ export function createQueueEdits(holder: QueueHolder) {
 
 		const insertedEntryIds: string[] = [];
 		if (edit.insert && edit.insert.length > 0) {
-			const usedIds = new Set(
-				newQueue.map((item) => item.entryId).filter((id): id is string => Boolean(id))
-			);
-			const stamped = stampOrigin(edit.insert).map((item) => {
-				let eid = item.entryId ?? nextEntryId();
-				if (usedIds.has(eid)) eid = nextEntryId();
-				usedIds.add(eid);
-				return { ...item, entryId: eid };
-			});
+			const stamped = stampUnique(newQueue, edit.insert);
 
 			const order = playOrderOf({
 				queue: newQueue,
@@ -367,6 +375,36 @@ export function createQueueEdits(holder: QueueHolder) {
 		else holder.persist();
 	}
 
+	/**
+	 * Reinserts a previously removed already-played track at `playPos` (clamped
+	 * strictly before the current track) without interrupting playback.
+	 */
+	function reinsertBeforeCurrent(item: QueueItem, playPos: number): boolean {
+		const state = holder.read();
+		if (state.queue.length === 0) return false;
+		const [stamped] = stampUnique(state.queue, [item]);
+
+		if (!state.shuffleEnabled) {
+			const at = Math.max(0, Math.min(playPos, state.currentIndex));
+			const newQueue = [...state.queue];
+			newQueue.splice(at, 0, stamped);
+			holder.set({ queue: newQueue, currentIndex: state.currentIndex + 1 });
+		} else {
+			const curPos = state.shuffleOrder.indexOf(state.currentIndex);
+			if (curPos < 0) return false;
+			const at = Math.max(0, Math.min(playPos, curPos));
+			const insertedIdx = state.queue.length;
+			const newOrder = [...state.shuffleOrder];
+			newOrder.splice(at, 0, insertedIdx);
+			holder.set({
+				queue: [...state.queue, stamped],
+				shuffleOrder: newOrder
+			});
+		}
+		holder.persist();
+		return true;
+	}
+
 	function removeFromQueue(index: number): void {
 		const state = holder.read();
 		if (index < 0 || index >= state.queue.length) return;
@@ -478,6 +516,7 @@ export function createQueueEdits(holder: QueueHolder) {
 		clearUndo,
 		regenerateShuffleOrder: own(regenerateShuffleOrder),
 		dropTracks: own(dropTracks),
+		reinsertBeforeCurrent: own(reinsertBeforeCurrent),
 		removeFromQueue: own(removeFromQueue),
 		reorderQueue: own(reorderQueue),
 		reorderShuffleOrder: own(reorderShuffleOrder),

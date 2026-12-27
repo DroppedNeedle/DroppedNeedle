@@ -121,6 +121,8 @@ function createToastStore() {
 		subscribe,
 		show,
 		notify: (message: string, type: Toast['type'] = 'info') => store.show({ message, type }),
+		notifyWithUndo: (message: string, undo: () => unknown, type: Toast['type'] = 'info') =>
+			store.show({ message, type, action: { label: 'Undo', run: undo } }),
 		fromError: (error: unknown, fallback: string, options?: ErrorToastOptions): void => {
 			if (error instanceof SessionExpiredError) return;
 			const toast: Toast = {

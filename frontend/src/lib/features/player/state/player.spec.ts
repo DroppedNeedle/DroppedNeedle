@@ -1237,4 +1237,32 @@ describe('track failure reporting', () => {
 		expect(playerStore.currentIndex).toBe(0);
 		expect(playerStore.nowPlaying?.trackName).toBe('Track 2');
 	});
+
+	it('reinserts a removed played track before current in both linear and shuffled queues', async () => {
+		playerStore.playQueue(singleSourceItems(3), 1);
+		await vi.advanceTimersByTimeAsync(0);
+		const played = playerStore.queue[0];
+		const playIdBefore = playerStore.playId;
+
+		playerStore.removeFromQueue(0);
+		expect(playerStore.currentIndex).toBe(0);
+		expect(playerStore.reinsertBeforeCurrent(played, 0)).toBe(true);
+		expect(playerStore.queue.map((item) => item.trackSourceId)).toEqual([
+			'vid-0',
+			'vid-1',
+			'vid-2'
+		]);
+		expect(playerStore.currentIndex).toBe(1);
+		expect(playerStore.playId).toBe(playIdBefore);
+
+		playerStore.toggleShuffle();
+		const shuffledCurPos = playerStore.shuffleOrder.indexOf(playerStore.currentIndex);
+		expect(shuffledCurPos).toBe(1);
+		const extra = makeQueueItem({ trackSourceId: 'vid-extra', trackName: 'Extra' });
+		expect(playerStore.reinsertBeforeCurrent(extra, 0)).toBe(true);
+		const restoredPos = playerStore.shuffleOrder.indexOf(playerStore.currentIndex);
+		expect(restoredPos).toBe(2);
+		expect(playerStore.queue[playerStore.shuffleOrder[0]]?.trackSourceId).toBe('vid-extra');
+		expect(playerStore.playId).toBe(playIdBefore);
+	});
 });

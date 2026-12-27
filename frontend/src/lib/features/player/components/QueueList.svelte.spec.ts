@@ -266,3 +266,58 @@ describe('clearing the queue', () => {
 		view.unmount();
 	});
 });
+
+describe('removing a track from the queue', () => {
+	it('restores an upcoming or played track on Undo and refuses to mutate after playback changes', async () => {
+		fakeApi({
+			'GET /api/v3/library/tracks/{id}/loudness': UNMEASURED,
+			'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} }
+		});
+		playerStore.playQueue([0, 1, 2, 3].map(item), 1);
+		const view = await renderWithQuery(
+			QueueList,
+			{ oncleared: () => undefined },
+			{ client: queryClient }
+		);
+
+		// Remove upcoming Song 2 and restore it to its exact slot via Undo.
+		const removeButtons = page.getByRole('button', { name: 'Remove from queue', exact: true });
+		await expect.element(page.getByRole('button', { name: /Song 2/ })).toBeVisible();
+		// Rows 0 (Song 0), 1 (Song 1, current/paused), 2 (Song 2), 3 (Song 3): pick Song 2's remove button.
+		await removeButtons.nth(2).click();
+		expect(playerStore.queue.map((song) => song.trackName)).toEqual(['Song 0', 'Song 1', 'Song 3']);
+		expect(get(toastStore)?.message).toBe('Removed "Song 2" from queue');
+		expect(get(toastStore)?.action?.label).toBe('Undo');
+		get(toastStore)?.action?.run();
+		expect(playerStore.queue.map((song) => song.trackName)).toEqual([
+			'Song 0',
+			'Song 1',
+			'Song 2',
+			'Song 3'
+		]);
+		expect(playerStore.currentIndex).toBe(1);
+
+		// Remove played Song 0 and restore it before current without moving playback.
+		await removeButtons.nth(0).click();
+		expect(playerStore.queue.map((song) => song.trackName)).toEqual(['Song 1', 'Song 2', 'Song 3']);
+		expect(playerStore.currentIndex).toBe(0);
+		get(toastStore)?.action?.run();
+		expect(playerStore.queue.map((song) => song.trackName)).toEqual([
+			'Song 0',
+			'Song 1',
+			'Song 2',
+			'Song 3'
+		]);
+		expect(playerStore.currentIndex).toBe(1);
+
+		// Removing a track and switching playback must leave the new queue untouched.
+		await removeButtons.nth(2).click();
+		const staleUndo = get(toastStore)?.action;
+		playerStore.playQueue([{ ...item(9), trackName: 'Other Song' }], 0);
+		staleUndo?.run();
+		expect(playerStore.queue.map((song) => song.trackName)).toEqual(['Other Song']);
+		expect(get(toastStore)?.message).toBe("Playback changed, couldn't restore the removed track.");
+		toastStore.hide();
+		view.unmount();
+	});
+});

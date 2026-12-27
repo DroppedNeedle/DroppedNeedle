@@ -39,12 +39,14 @@
 	import DeleteAlbumModal from './DeleteAlbumModal.svelte';
 	import EmptyCopyNote from './EmptyCopyNote.svelte';
 	import ForgetAlbumModal from './ForgetAlbumModal.svelte';
+	import AsyncButton from '$lib/ui/AsyncButton.svelte';
 	import BackButton from '$lib/ui/BackButton.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import ContextMenu, { type MenuItem } from '$lib/ui/ContextMenu.svelte';
 	import PaperPanel from '$lib/ui/PaperPanel.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
+	import ReceiptStrip from '$lib/ui/ReceiptStrip.svelte';
 	import ServiceErrorState from '$lib/ui/ServiceErrorState.svelte';
 	import LazySection from '$lib/ui/LazySection.svelte';
 	import RatingStars from '$lib/ui/RatingStars.svelte';
@@ -63,6 +65,7 @@
 	import { createTrackPopularity } from '../state/trackPopularity.svelte';
 	import TrackPopularityLegend from '$lib/media/TrackPopularityLegend.svelte';
 	import {
+		createUndoAutomaticEditionMutation,
 		getAlbumEditionStatusQuery,
 		getEditionPlanQuery
 	} from '$lib/features/library/queries/EditionQueries.svelte';
@@ -76,6 +79,7 @@
 	import { getTrackContextMenuItems } from './albumPlaybackHandlers';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { toastStore } from '$lib/stores/toast';
+	import { createUserChoice } from '$lib/stores/userChoice.svelte';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import {
 		buildDiscoveryQueueFromLocal,
@@ -140,6 +144,67 @@
 	const userId = () => authStore.user?.id;
 	const editionAlbumId = $derived(hasFiles ? albumId : '');
 	const editionStatusQuery = getAlbumEditionStatusQuery(userId, () => editionAlbumId);
+	const editionStatus = $derived(
+		editionStatusQuery.data?.album_id === editionAlbumId ? editionStatusQuery.data : undefined
+	);
+	const undoAutomaticEdition = createUndoAutomaticEditionMutation();
+	const MAX_DISMISSED_AUTOMATIC_UNDO = 200;
+	const dismissedAutomaticUndo = createUserChoice<Record<string, string>>({
+		keyPrefix: 'dn:automatic-undo-dismissed',
+		fallback: {},
+		parse(raw) {
+			if (!raw) return {};
+			const parsed: unknown = JSON.parse(raw);
+			if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+			const out: Record<string, string> = {};
+			for (const [key, value] of Object.entries(parsed)) {
+				if (typeof value === 'string') out[key] = value;
+			}
+			return out;
+		}
+	});
+	const automaticUndo = $derived(editionStatus?.automatic_undo ?? null);
+	const automaticUndoStamp = $derived(
+		automaticUndo
+			? `${automaticUndo.expected_album_revision}:${automaticUndo.expected_identity_revision}`
+			: null
+	);
+	const showAutomaticUndoPlate = $derived(
+		Boolean(
+			authStore.isAdmin &&
+			hasFiles &&
+			automaticUndo &&
+			automaticUndoStamp &&
+			dismissedAutomaticUndo.value[albumId] !== automaticUndoStamp
+		)
+	);
+
+	function dismissAutomaticUndo(): void {
+		if (!automaticUndoStamp) return;
+		const nextEntries = Object.entries(dismissedAutomaticUndo.value).filter(
+			([key]) => key !== albumId
+		);
+		nextEntries.push([albumId, automaticUndoStamp]);
+		dismissedAutomaticUndo.set(
+			Object.fromEntries(nextEntries.slice(-MAX_DISMISSED_AUTOMATIC_UNDO))
+		);
+	}
+
+	async function handleUndoAutomaticEdition(): Promise<void> {
+		if (!automaticUndo) return;
+		try {
+			await undoAutomaticEdition.mutateAsync({
+				userId: authStore.user?.id,
+				localId: albumId,
+				rgMbid: album?.release_group_mbid ?? undefined,
+				expectedAlbumRevision: automaticUndo.expected_album_revision,
+				expectedIdentityRevision: automaticUndo.expected_identity_revision
+			});
+			toastStore.notify('Automatic match undone', 'success');
+		} catch (error) {
+			toastStore.fromError(error, 'Could not undo the automatic match.');
+		}
+	}
 	const editionPlanQuery = getEditionPlanQuery(
 		userId,
 		() => editionAlbumId,
@@ -526,6 +591,43 @@
 			</AlbumHero>
 
 			<div class="dn-album-page space-y-8 pt-0">
+				{#if showAutomaticUndoPlate}
+					<section aria-label="Automatic match">
+						<ReceiptStrip>
+							<p class="font-mono text-xs font-semibold tracking-widest text-muted uppercase">
+								MATCHED AUTOMATICALLY
+							</p>
+							<p class="text-sm text-base-content">
+								DroppedNeedle matched this album automatically. Undo restores its earlier match
+								without touching your audio files on disk.
+							</p>
+							{#snippet link()}
+								<div class="flex flex-wrap items-center gap-2">
+									<AsyncButton
+										variant="outline"
+										size="sm"
+										class="max-sm:min-h-11"
+										pending={undoAutomaticEdition.isPending}
+										pendingLabel="Undoing..."
+										onclick={handleUndoAutomaticEdition}
+									>
+										Undo match
+									</AsyncButton>
+									<Button
+										variant="ghost"
+										size="sm"
+										class="max-sm:min-h-11"
+										disabled={undoAutomaticEdition.isPending}
+										onclick={dismissAutomaticUndo}
+									>
+										Keep
+									</Button>
+								</div>
+							{/snippet}
+						</ReceiptStrip>
+					</section>
+				{/if}
+
 				{#if !hasFiles && liveCopies.length > 0}
 					<EmptyCopyNote
 						copies={liveCopies}

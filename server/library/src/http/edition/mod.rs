@@ -93,6 +93,7 @@ fn read_status(
     management: &Management,
     album_id: &str,
     user_id: &str,
+    is_admin: bool,
 ) -> Result<EditionStatusView, OperationError> {
     let status = ops
         .edition_status(album_id)?
@@ -109,20 +110,22 @@ fn read_status(
         writes,
         keeps_own_tags,
         looks_wrong,
+        is_admin,
     ))
 }
 
 /// The album's edition as `user_id` reads it: their own "Looks wrong" mark
-/// is theirs.
+/// is theirs, and `automatic_undo` is included for admins only.
 async fn status_of(
     services: &LibraryServices,
     album_id: &str,
     user_id: &str,
+    is_admin: bool,
 ) -> Result<EditionStatusView, ApiError> {
     let ops = services.operations.clone();
     let management = services.management.clone();
     let (album_id, user_id) = (album_id.to_owned(), user_id.to_owned());
-    blocking(move || read_status(&ops, &management, &album_id, &user_id)).await
+    blocking(move || read_status(&ops, &management, &album_id, &user_id, is_admin)).await
 }
 
 /// Where the album's edition stands, and why.
@@ -143,7 +146,7 @@ pub async fn get_edition(
     Path(album_id): Path<String>,
 ) -> Result<Json<EditionStatusView>, ApiError> {
     Ok(Json(
-        status_of(&services, &album_id, caller.user_id()).await?,
+        status_of(&services, &album_id, caller.user_id(), caller.is_admin()).await?,
     ))
 }
 
@@ -185,7 +188,13 @@ pub async fn choose_edition(
             body.use_anyway,
         )
         .await?;
-    let status = status_of(&services, &choice.local_album_id, caller.user_id()).await?;
+    let status = status_of(
+        &services,
+        &choice.local_album_id,
+        caller.user_id(),
+        caller.principal().is_admin(),
+    )
+    .await?;
     Ok(Json(EditionChoiceView {
         album_id: choice.local_album_id,
         release_group_mbid: choice.release_group_mbid,
@@ -235,7 +244,13 @@ pub async fn hand_back_edition(
     let expected = query.expected_identity_revision;
     blocking(move || ops.hand_back_edition(&album, expected, &user)).await?;
     Ok(Json(
-        status_of(&services, &album_id, caller.user_id()).await?,
+        status_of(
+            &services,
+            &album_id,
+            caller.user_id(),
+            caller.principal().is_admin(),
+        )
+        .await?,
     ))
 }
 
@@ -265,7 +280,13 @@ pub async fn confirm_edition(
     let expected = body.expected_identity_revision;
     let survivor = blocking(move || ops.confirm_match(&album, expected, &user)).await?;
     Ok(Json(
-        status_of(&services, &survivor, caller.user_id()).await?,
+        status_of(
+            &services,
+            &survivor,
+            caller.user_id(),
+            caller.principal().is_admin(),
+        )
+        .await?,
     ))
 }
 
@@ -294,9 +315,10 @@ pub async fn undo_edition(
     let (album, user) = (album_id.clone(), caller.user_id().to_owned());
     let expected = body.expected_identity_revision;
     let admin = Admin::try_from(caller.principal().clone()).ok();
+    let is_admin = admin.is_some();
     blocking(move || ops.undo_edition_choice(&album, expected, &user, admin.as_ref())).await?;
     Ok(Json(
-        status_of(&services, &album_id, caller.user_id()).await?,
+        status_of(&services, &album_id, caller.user_id(), is_admin).await?,
     ))
 }
 
@@ -352,7 +374,7 @@ pub async fn seal_custom_edition(
         )
         .await?;
     Ok(Json(
-        status_of(&services, &album_id, caller.user_id()).await?,
+        status_of(&services, &album_id, caller.user_id(), true).await?,
     ))
 }
 
@@ -383,7 +405,7 @@ pub async fn leave_unmanaged(
     let (album, user) = (album_id.clone(), caller.user_id().to_owned());
     blocking(move || ops.leave_unmanaged(&album, body.expected_identity_revision, &user)).await?;
     Ok(Json(
-        status_of(&services, &album_id, caller.user_id()).await?,
+        status_of(&services, &album_id, caller.user_id(), true).await?,
     ))
 }
 
@@ -472,7 +494,13 @@ pub async fn match_edition_file(
         )
         .await?;
     Ok(Json(
-        status_of(&services, &album_id, caller.user_id()).await?,
+        status_of(
+            &services,
+            &album_id,
+            caller.user_id(),
+            caller.principal().is_admin(),
+        )
+        .await?,
     ))
 }
 
@@ -509,7 +537,13 @@ pub async fn unmatch_edition_file(
     let expected = query.expected_identity_revision;
     blocking(move || ops.unmatch_file(&album, &track, expected, &user)).await?;
     Ok(Json(
-        status_of(&services, &album_id, caller.user_id()).await?,
+        status_of(
+            &services,
+            &album_id,
+            caller.user_id(),
+            caller.principal().is_admin(),
+        )
+        .await?,
     ))
 }
 

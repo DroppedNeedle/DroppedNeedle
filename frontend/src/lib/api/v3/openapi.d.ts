@@ -20225,6 +20225,11 @@ export interface components {
         /** @description Where one album's edition stands. */
         EditionStatusView: {
             album_id: string;
+            /**
+             * @description Revisions to echo when undoing the album's last automatic edition
+             *     acceptance; populated for admins only while the undo still applies.
+             */
+            automatic_undo?: null | components["schemas"]["AutomaticEditionUndoInfoView"];
             /** @description The closest candidates, best first (for a guess or no match). */
             candidates: components["schemas"]["EditionCandidateView"][];
             /**

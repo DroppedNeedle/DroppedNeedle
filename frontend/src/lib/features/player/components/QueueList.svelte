@@ -88,9 +88,45 @@
 	}
 
 	function remove(position: number) {
-		const trackName = items[position]?.trackName ?? 'Track';
+		const removedItem = items[position];
+		const trackName = removedItem?.trackName ?? 'Track';
+		const removedPlayId = playerStore.playId;
+		const removedFromCurrent = position === current;
+		const wasUpcoming = position > current;
+		const anchorEntryId = position > 0 ? items[position - 1]?.entryId : undefined;
 		playerStore.removeFromQueue(displayOrder[position]);
-		toastStore.notify(`Removed "${trackName}" from queue`, 'info');
+		if (!removedItem || removedFromCurrent) {
+			toastStore.notify(`Removed "${trackName}" from queue`, 'info');
+			return;
+		}
+		toastStore.notifyWithUndo(`Removed "${trackName}" from queue`, () => {
+			if (
+				playerStore.playId !== removedPlayId ||
+				playerStore.queue.length === 0 ||
+				playerStore.shared !== null
+			) {
+				toastStore.notify("Playback changed, couldn't restore the removed track.", 'info');
+				return;
+			}
+			if (wasUpcoming) {
+				const anchored = anchorEntryId
+					? playerStore.applyQueueEdit({
+							insertAfterEntryId: anchorEntryId,
+							insert: [removedItem],
+							recordUndo: false
+						})
+					: null;
+				if (!anchored || anchored.insertedEntryIds.length === 0) {
+					playerStore.applyQueueEdit({
+						insertAt: position,
+						insert: [removedItem],
+						recordUndo: false
+					});
+				}
+			} else {
+				playerStore.reinsertBeforeCurrent(removedItem, position);
+			}
+		});
 	}
 
 	function handleClearQueue() {
@@ -99,23 +135,20 @@
 		const upcoming = items.slice(current + 1).filter((item): item is QueueItem => Boolean(item));
 		playerStore.clearQueue();
 		if (upcoming.length > 0) {
-			toastStore.show({
-				message: 'Upcoming queue cleared',
-				type: 'info',
-				action: {
-					label: 'Undo',
-					run: () => {
-						if (playerStore.playId !== clearedPlayId || playerStore.queue.length === 0) {
-							toastStore.notify("Playback changed, couldn't restore the previous queue.", 'info');
-							return;
-						}
-						playerStore.applyQueueEdit({
-							...(anchorEntryId ? { insertAfterEntryId: anchorEntryId } : { insertAt: 1 }),
-							insert: upcoming,
-							recordUndo: false
-						});
-					}
+			toastStore.notifyWithUndo('Upcoming queue cleared', () => {
+				if (
+					playerStore.playId !== clearedPlayId ||
+					playerStore.queue.length === 0 ||
+					playerStore.shared !== null
+				) {
+					toastStore.notify("Playback changed, couldn't restore the previous queue.", 'info');
+					return;
 				}
+				playerStore.applyQueueEdit({
+					...(anchorEntryId ? { insertAfterEntryId: anchorEntryId } : { insertAt: 1 }),
+					insert: upcoming,
+					recordUndo: false
+				});
 			});
 		} else {
 			toastStore.notify('Upcoming queue cleared', 'info');

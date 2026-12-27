@@ -8188,3 +8188,97 @@ async fn genre_catalog_exact_album_counts_and_local_album_normalization() {
         vec!["Rock".to_owned(), "Pop Rock".to_owned()]
     );
 }
+
+/// `GET /api/v3/library/albums/{id}/edition` surfaces `automatic_undo`
+/// revisions for admins only while an automatic match is still undoable,
+/// omits it for non-admins, and clears it once undone.
+#[tokio::test]
+async fn edition_status_exposes_automatic_undo_only_for_admins_and_clears_after_undo() {
+    use droppedneedle_library::edition::decisions::live_automatic_edition_undo;
+
+    let rig = Rig::start("lib-auto-undo-status").await;
+    let app = &rig.app;
+    let admin = app.login_admin().await;
+    let admin_headers = [("authorization", admin.as_str())];
+    let plain = app.login_user("plain").await;
+    let plain_headers = [("authorization", plain.authorization.as_str())];
+    let trusted = app.login_user("curator").await;
+    let (status, body) = app
+        .call(
+            "PUT",
+            &format!("/api/v3/admin/users/{}/role", trusted.user_id),
+            &admin_headers,
+            Some(json!({"role": "trusted"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let trusted_headers = [("authorization", trusted.authorization.as_str())];
+
+    let music = app.config.root_app_dir.join("music");
+    plant(&music, "album-auto/01.flac", "flac_full_01.flac");
+    plant(&music, "album-auto/02.flac", "flac_full_02.flac");
+    rig.hold_identification().await;
+    app.add_library_folder("music", &music).await;
+    let track_id = rig
+        .scan_store
+        .track_at("music", "album-auto/01.flac")
+        .unwrap()
+        .expect("track indexed");
+    let album = track_album(app, &admin_headers, &track_id).await;
+    let release = tagged_release(&rig.identify_store, &album);
+    rig.identify.set_recall(RecallResult {
+        releases: vec![release],
+        ..RecallResult::default()
+    });
+    rig.release_identification();
+    rig.identified(&album, 1).await;
+
+    let (expected_album_revision, expected_identity_revision) =
+        live_automatic_edition_undo(&app.db(), &album)
+            .expect("undo reads")
+            .expect("automatic undo live");
+    let edition_url = format!("/api/v3/library/albums/{album}/edition");
+
+    let (status, admin_body) = app.call("GET", &edition_url, &admin_headers, None).await;
+    assert_eq!(status, StatusCode::OK, "{admin_body}");
+    assert_eq!(
+        admin_body["automatic_undo"],
+        json!({
+            "expected_album_revision": expected_album_revision,
+            "expected_identity_revision": expected_identity_revision,
+        }),
+        "{admin_body}"
+    );
+
+    let (status, trusted_body) = app.call("GET", &edition_url, &trusted_headers, None).await;
+    assert_eq!(status, StatusCode::OK, "{trusted_body}");
+    assert!(
+        trusted_body.get("automatic_undo").is_none(),
+        "trusted user must not receive automatic_undo: {trusted_body}"
+    );
+
+    let (status, plain_body) = app.call("GET", &edition_url, &plain_headers, None).await;
+    assert_eq!(status, StatusCode::OK, "{plain_body}");
+    assert!(
+        plain_body.get("automatic_undo").is_none(),
+        "plain user must not receive automatic_undo: {plain_body}"
+    );
+
+    let (status, undone) = app
+        .call(
+            "POST",
+            &format!("/api/v3/library/albums/{album}/undo-automatic-edition"),
+            &admin_headers,
+            Some(admin_body["automatic_undo"].clone()),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{undone}");
+
+    let (status, after_body) = app.call("GET", &edition_url, &admin_headers, None).await;
+    assert_eq!(status, StatusCode::OK, "{after_body}");
+    assert!(
+        after_body.get("automatic_undo").is_none(),
+        "automatic_undo must clear once undone: {after_body}"
+    );
+    rig.stop().await;
+}

@@ -8,6 +8,7 @@ use crate::edition::plan::{FileFate, PlanReading};
 use crate::edition::status::{EditionKind, EditionState, EditionStatus, WaitingAlbum};
 use crate::http::models::{self, PenaltyView};
 use crate::http::operations::ReasonView;
+use crate::http::repairs::AutomaticEditionUndoInfoView;
 use crate::identify::models::CandidateEvidence;
 use crate::management::automatic::AutomaticWrites;
 use crate::reasons;
@@ -113,6 +114,10 @@ pub struct EditionStatusView {
     pub candidates: Vec<EditionCandidateView>,
     /// The last edition change can still be taken back.
     pub undo_available: bool,
+    /// Revisions to echo when undoing the album's last automatic edition
+    /// acceptance; populated for admins only while the undo still applies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub automatic_undo: Option<AutomaticEditionUndoInfoView>,
     /// The identity's row revision, 0 when the album has none. A guarded
     /// write echoes it.
     pub identity_revision: i64,
@@ -190,11 +195,18 @@ impl EditionStatusView {
         writes: AutomaticWrites,
         keeps_own_tags: bool,
         (looks_wrong, looks_wrong_count): (bool, u32),
+        is_admin: bool,
     ) -> Self {
         let reason = match_reason_view(
             status.reason,
             &status.album_title,
             crate::edition::status::guess_of(&status.candidates, status.release_mbid.as_deref()),
+        );
+        let automatic_undo = is_admin.then_some(status.automatic_undo).flatten().map(
+            |(expected_album_revision, expected_identity_revision)| AutomaticEditionUndoInfoView {
+                expected_album_revision,
+                expected_identity_revision,
+            },
         );
         Self {
             looks_wrong,
@@ -219,6 +231,7 @@ impl EditionStatusView {
             reason,
             candidates: status.candidates.iter().map(Into::into).collect(),
             undo_available: status.undo_available,
+            automatic_undo,
         }
     }
 }
