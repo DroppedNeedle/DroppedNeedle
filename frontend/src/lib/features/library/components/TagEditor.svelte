@@ -675,7 +675,10 @@
 					size="sm"
 					{label}
 					class="col-span-2 w-full"
-					bind:value={() => drafts[field.field_name] ?? '', (v) => (drafts[field.field_name] = v)}
+					bind:value={
+						() => drafts[field.field_name] ?? '',
+						(v) => (drafts[field.field_name] = String(v ?? ''))
+					}
 				/>
 			{/if}
 		{/if}

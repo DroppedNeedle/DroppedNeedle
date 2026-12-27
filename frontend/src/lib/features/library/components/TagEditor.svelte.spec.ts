@@ -292,6 +292,83 @@ describe('TagEditor.svelte', () => {
 		});
 	});
 
+	it('saves an edited number field', async () => {
+		const context = editorContext();
+		context.fields.push({
+			field_name: 'track_number',
+			scope: 'track',
+			cardinality: 'integer',
+			current_value: 1,
+			override_id: null,
+			override_mode: null,
+			override_row_revision: null
+		});
+		const api = serve({
+			'GET /api/v3/library/management/tracks/{track_id}/tag-editor': context
+		});
+		await renderWithQuery(TagEditor, { track, open: true });
+
+		const trackNumber = page.getByRole('spinbutton', { name: /Track Number/ });
+		await trackNumber.fill('7');
+		await page.getByRole('button', { name: 'Save 1 change' }).click();
+
+		const saveRoute = 'POST /api/v3/library/management/tag-edits' as const;
+		await expect.poll(() => api.calls(saveRoute).length).toBe(1);
+		expect(api.calls(saveRoute)[0]?.body).toMatchObject({
+			fields: [{ field_name: 'track_number', value: 7 }]
+		});
+	});
+
+	it('sends a cleared number field as null', async () => {
+		const context = editorContext();
+		context.fields.push({
+			field_name: 'track_number',
+			scope: 'track',
+			cardinality: 'integer',
+			current_value: 1,
+			override_id: null,
+			override_mode: null,
+			override_row_revision: null
+		});
+		const api = serve({
+			'GET /api/v3/library/management/tracks/{track_id}/tag-editor': context
+		});
+		await renderWithQuery(TagEditor, { track, open: true });
+
+		const trackNumber = page.getByRole('spinbutton', { name: /Track Number/ });
+		await trackNumber.fill('');
+		await page.getByRole('button', { name: 'Save 1 change' }).click();
+
+		const saveRoute = 'POST /api/v3/library/management/tag-edits' as const;
+		await expect.poll(() => api.calls(saveRoute).length).toBe(1);
+		expect(api.calls(saveRoute)[0]?.body).toMatchObject({
+			fields: [{ field_name: 'track_number', value: null }]
+		});
+	});
+
+	it('drops the change when the old number is typed back', async () => {
+		const context = editorContext();
+		context.fields.push({
+			field_name: 'track_number',
+			scope: 'track',
+			cardinality: 'integer',
+			current_value: 1,
+			override_id: null,
+			override_mode: null,
+			override_row_revision: null
+		});
+		serve({
+			'GET /api/v3/library/management/tracks/{track_id}/tag-editor': context
+		});
+		await renderWithQuery(TagEditor, { track, open: true });
+
+		const trackNumber = page.getByRole('spinbutton', { name: /Track Number/ });
+		await trackNumber.fill('7');
+		await expect.element(page.getByRole('button', { name: 'Save 1 change' })).toBeEnabled();
+		await trackNumber.fill('1');
+		await expect.element(page.getByRole('button', { name: /Save changes/ })).toBeDisabled();
+	});
+
 	it('blocks saving when neither accepted identity nor local tags are available', async () => {
 		serve({
 			'GET /api/v3/library/management/tracks/{track_id}/tag-editor': editorContext(false, false)
