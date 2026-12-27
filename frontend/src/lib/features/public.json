@@ -40,6 +40,8 @@
 		"visual/VisualCardWidget.svelte"
 	],
 	"discover": [
+		"components/DiscoverCounterSection.svelte",
+		"components/DiscoverShelvesSection.svelte",
 		"components/DiscoverTeaserBand.svelte",
 		"components/FoundOnDiscover.svelte",
 		"components/HomeSection.svelte",
@@ -55,7 +57,8 @@
 		"queries/later.svelte.ts",
 		"queries/types.ts",
 		"queries/week.svelte.ts",
-		"state/deckSampler.svelte.ts"
+		"state/deckSampler.svelte.ts",
+		"state/discoverCounter.svelte.ts"
 	],
 	"downloads": [
 		"components/AlbumDownloadStatus.svelte",

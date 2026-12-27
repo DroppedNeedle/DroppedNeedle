@@ -1,6 +1,4 @@
-// The listening and scrobbling facts split out of effects.ts to keep it
-// under the file-size ceiling; effects.ts re-exports their fact builders.
-import type { Sweep } from '$lib/queries/effects';
+// Listening, history, and scrobbling facts composed by effects.ts.
 import { key, userScope } from '$lib/queries/keys';
 import { AlbumQueryKeyFactory } from '$lib/features/album/queries/AlbumQueryKeyFactory';
 import { ArtistQueryKeyFactory } from '$lib/features/artist/queries/ArtistQueryKeyFactory';
@@ -8,6 +6,7 @@ import { DiscoverQueryKeyFactory } from '$lib/features/discover/queries/Discover
 import { ConnectionsQueryKeyFactory } from '$lib/features/profile/queries/ConnectionsQueryKeyFactory';
 import {
 	HomeQueryKeyFactory,
+	LayoutQueryKeyFactory,
 	ListenBrainzQueryKeyFactory,
 	ListeningHistoryQueryKeyFactory,
 	ScrobblePreferencesQueryKeyFactory,
@@ -16,9 +15,7 @@ import {
 	SpotifyQueryKeyFactory,
 	YearReviewQueryKeyFactory
 } from '$lib/queries/featureKeys';
-import { LayoutQueryKeyFactory } from '$lib/queries/featureKeys';
-
-type UserId = string | null | undefined;
+import type { Sweep, UserId } from './shared';
 
 export const LISTENING_EFFECTS = {
 	/** The caller's linked accounts. */
