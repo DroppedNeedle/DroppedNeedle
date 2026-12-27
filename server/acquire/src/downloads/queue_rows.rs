@@ -523,7 +523,7 @@ impl DownloadStore<'_> {
                 identities: HashSet::new(),
                 soulseek_users: HashSet::new(),
             });
-            if row.source == "soulseek" {
+            if SourceTag::Soulseek == row.source {
                 entry.identities.insert((
                     row.source.clone(),
                     canonical_soulseek_identity(&row.identity),

@@ -319,18 +319,24 @@ droppedneedle_kernel::sql! {
     /// Stored handles of a task's (`?1`) attempts on one source (`?2`).
     pub(super) SOURCE_HANDLES = "SELECT handle_json FROM download_attempts \
              WHERE task_id = ?1 AND source = ?2 AND handle_json != ''";
-    /// Stored handles of active or preserved Soulseek attempts other than
-    /// job name `?1` (an empty `?1` matches none to exclude, protecting
-    /// legacy empty-job handles from deleting each other's files).
-    /// Pinned to `idx_download_attempts_cleanup` (plus unary `+source`) so
-    /// SQLite uses the cleanup index both with and without `sqlite_stat1`
+    /// Stored handles and materialized paths of active or preserved Soulseek
+    /// attempts other than job name `?1` (an empty `?1` matches none to
+    /// exclude, protecting legacy empty-job handles from deleting each other's
+    /// files). Pinned to `idx_download_attempts_cleanup` (plus unary `+source`)
+    /// so SQLite uses the cleanup index both with and without `sqlite_stat1`
     /// even when historical `complete` rows dominate the table.
-    pub(super) ACTIVE_SLSKD_HANDLES = "SELECT handle_json FROM download_attempts \
+    pub(super) ACTIVE_SLSKD_HANDLES = "SELECT handle_json, materialized_paths_json \
+             FROM download_attempts \
              INDEXED BY idx_download_attempts_cleanup \
              WHERE +source = 'soulseek' \
                AND state IN ('acquiring', 'in_use', 'preserved') \
                AND handle_json != '' \
                AND (?1 = '' OR job_name != ?1)";
+    /// One attempt `ACTIVE_SLSKD_HANDLES` reads.
+    pub(super) row ActiveSlskdHandle for [ACTIVE_SLSKD_HANDLES] {
+        handle_json: String,
+        materialized_paths_json: String,
+    }
     /// Stored handles of active or preserved Soulseek attempts other than
     /// attempt id `?1`. Pinned to `idx_download_attempts_cleanup` (plus unary
     /// `+source`) so SQLite uses the cleanup index both with and without

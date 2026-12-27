@@ -1196,14 +1196,21 @@ impl<'conn> DownloadStore<'conn> {
         )
     }
 
-    /// Stored handles of active or preserved Soulseek attempts excluding
-    /// `exclude_job_name` (when non-empty).
-    pub fn active_slskd_handles(&self, exclude_job_name: &str) -> Result<Vec<String>, StoreError> {
-        self.rows(
+    /// Stored handles and materialized path lists of active or preserved
+    /// Soulseek attempts excluding `exclude_job_name` (when non-empty).
+    pub fn active_slskd_handles(
+        &self,
+        exclude_job_name: &str,
+    ) -> Result<Vec<(String, String)>, StoreError> {
+        let rows = self.rows(
             sql::ACTIVE_SLSKD_HANDLES.text(),
             rusqlite::params![exclude_job_name],
-            |row| row.get(0),
-        )
+            sql::ActiveSlskdHandle::read,
+        )?;
+        Ok(rows
+            .into_iter()
+            .map(|row| (row.handle_json, row.materialized_paths_json))
+            .collect())
     }
 
     /// Stored handles of active or preserved Soulseek attempts excluding

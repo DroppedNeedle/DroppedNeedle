@@ -247,12 +247,12 @@ impl Journal {
         .await
     }
 
-    /// Stored handles of active or preserved Soulseek attempts excluding
-    /// `exclude_job_name` (when non-empty).
+    /// Stored handles and materialized path lists of active or preserved
+    /// Soulseek attempts excluding `exclude_job_name` (when non-empty).
     pub async fn read_active_slskd_handles(
         &self,
         exclude_job_name: &str,
-    ) -> Result<Vec<String>, StoreError> {
+    ) -> Result<Vec<(String, String)>, StoreError> {
         let exclude = exclude_job_name.to_owned();
         self.read("downloads.active_slskd_handles", move |store| {
             store.active_slskd_handles(&exclude)

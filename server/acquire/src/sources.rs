@@ -1009,17 +1009,20 @@ impl SlskdSource {
         };
 
         // Always protect files referenced by active or preserved sibling
-        // Soulseek attempts (both exact peer+path and shared
-        // `{mount}/{leaf_dir}/{basename}` layout), including when this attempt
-        // has cached `materialized_paths_json`.
+        // Soulseek attempts (exact peer+path, shared `{mount}/{leaf_dir}/{basename}`
+        // layout, and any exact materialized path recorded by a sibling), while
+        // still allowing this attempt to delete a uniquely attributed slskd
+        // numbered copy (`{stem}_{ticks}{ext}`) that no live sibling recorded.
         let mut protected_exact: HashSet<(String, String)> = HashSet::new();
         let mut protected_leaf: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut sibling_paths: Vec<PathBuf> = Vec::new();
+        let mut sibling_paths_unreadable = false;
         let siblings = self
             .journal
             .read_active_slskd_handles(&handle.job_name)
             .await
             .map_err(|error| SourceError::LocalFault(error.to_string()))?;
-        for json in siblings {
+        for (json, paths_json) in siblings {
             match serde_json::from_str::<SourceHandle>(&json) {
                 Ok(sib) => {
                     let sib_user = sib.username.trim().to_lowercase();
@@ -1035,6 +1038,24 @@ impl SlskdSource {
                 }
                 Err(error) => {
                     tracing::warn!(%error, "active slskd sibling handle does not decode");
+                }
+            }
+            if !paths_json.is_empty() && paths_json != "[]" {
+                match serde_json::from_str::<Vec<PathBuf>>(&paths_json) {
+                    Ok(paths) => {
+                        sibling_paths.extend(
+                            paths
+                                .into_iter()
+                                .filter(|path| !path.as_os_str().is_empty()),
+                        );
+                    }
+                    Err(error) => {
+                        sibling_paths_unreadable = true;
+                        tracing::warn!(
+                            %error,
+                            "active slskd sibling materialized paths do not decode"
+                        );
+                    }
                 }
             }
         }
@@ -1059,6 +1080,15 @@ impl SlskdSource {
             let locator = super::slskd::Locator::new(downloads_folder.clone(), None);
             let mounts = [downloads_folder];
             let folders = [real_mount.clone()];
+            let mut protected_paths: HashSet<PathBuf> = HashSet::with_capacity(sibling_paths.len());
+            for path in sibling_paths {
+                if let crate::landing::confine::Place::Inside(resolved) =
+                    crate::landing::confine::place(&path, &mounts)
+                {
+                    protected_paths.insert(resolved);
+                }
+                protected_paths.insert(path);
+            }
             let mut parents: HashSet<PathBuf> = HashSet::new();
 
             for (filename, size, ending) in &files {
@@ -1067,12 +1097,23 @@ impl SlskdSource {
                     super::slskd::repository::exact_transfer_path(filename),
                 )) || remote_leaf_key(filename)
                     .is_some_and(|key| is_leaf_protected(&protected_leaf, &key));
-                if owned_by_sibling {
-                    continue;
-                }
                 let located = if let Some(path) = read.as_ref().and_then(|map| map.get(filename)) {
+                    if protected_paths.contains(path) {
+                        continue;
+                    }
+                    let is_numbered_copy = path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .and_then(super::slskd::locate::without_number_suffix)
+                        .is_some();
+                    if owned_by_sibling && (sibling_paths_unreadable || !is_numbered_copy) {
+                        continue;
+                    }
                     Some(path.clone())
                 } else {
+                    if owned_by_sibling {
+                        continue;
+                    }
                     match (*ending, *size) {
                         (Some(super::slskd::repository::EndingState::AmbiguousOrStale), _) => None,
                         (
@@ -1112,6 +1153,9 @@ impl SlskdSource {
                 else {
                     continue;
                 };
+                if protected_paths.contains(&resolved) {
+                    continue;
+                }
                 if disk_leaf_key(&resolved, &real_mount)
                     .is_some_and(|key| is_leaf_protected(&protected_leaf, &key))
                 {

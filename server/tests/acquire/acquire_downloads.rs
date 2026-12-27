@@ -4287,7 +4287,8 @@ async fn deferred_cleanup_skips_folder_shared_by_active_sibling_and_reimport_dra
         for (label, query) in [
             (
                 "active_slskd_handles",
-                "EXPLAIN QUERY PLAN SELECT handle_json FROM download_attempts \
+                "EXPLAIN QUERY PLAN SELECT handle_json, materialized_paths_json \
+                 FROM download_attempts \
                  INDEXED BY idx_download_attempts_cleanup \
                  WHERE +source = 'soulseek' AND state IN ('acquiring', 'in_use', 'preserved') \
                  AND handle_json != '' AND ('' = '' OR job_name != '')",
