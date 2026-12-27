@@ -526,7 +526,7 @@ const HOLDINGS_CALLERS: &[Place] = &[
         "adopting a file onto an existing track row that changes album carries its old album's holders (follow_moved_albums)",
     ),
     place(
-        "library/src/publish/publisher.rs",
+        "library/src/publish/publisher/commit.rs",
         "the adopt step lands an upload's or a held import's holders on the albums the bundle's files joined (land)",
     ),
     place(
