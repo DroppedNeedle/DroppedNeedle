@@ -364,9 +364,11 @@
 		id={menuId}
 		bind:this={menuEl}
 		use:mountMenu
-		class="menu fixed z-[9999] w-52 rounded-box border border-edge bg-base-200 p-2 shadow-lg focus:outline-none"
+		class="menu w-52 rounded-box border border-edge bg-base-200 p-2 shadow-lg focus:outline-none"
+		style:position="fixed"
 		style:top="{menuTop}px"
 		style:left="{menuLeft}px"
+		style:z-index="9999"
 		role="menu"
 		aria-label={pointMode ? label : undefined}
 		aria-labelledby={pointMode ? undefined : uid}
