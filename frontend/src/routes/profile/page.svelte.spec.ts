@@ -44,7 +44,7 @@ function fakeProfile() {
 		},
 		'GET /api/v3/auth/providers': waits,
 		'GET /api/v3/auth/sessions': waits,
-		'GET /api/v3/me/year-in-review/{year}': waits
+		'GET /api/v3/me/year-in-review': waits
 	});
 }
 

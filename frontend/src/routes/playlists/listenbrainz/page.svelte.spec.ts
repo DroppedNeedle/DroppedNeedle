@@ -112,6 +112,7 @@ describe('Import from ListenBrainz', () => {
 
 		// First-time Import navigates straight to the new playlist (activated via keyboard).
 		const importBtn = page.getByRole('button', { name: 'Import Road Trip' });
+		await expect.element(importBtn).toBeEnabled();
 		(importBtn.element() as HTMLElement).focus();
 		await userEvent.keyboard('{Enter}');
 		await expect

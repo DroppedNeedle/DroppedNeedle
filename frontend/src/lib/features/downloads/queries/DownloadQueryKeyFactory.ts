@@ -40,8 +40,7 @@ export const DownloadQueryKeyFactory = {
 	heldPages: (
 		userId: UserId,
 		filters: { releaseGroupMbid?: string; taskId?: string; all?: boolean; limit?: number }
-	) =>
-		[...DownloadQueryKeyFactory.held(userId, filters), 'pages', filters.limit ?? null] as const,
+	) => [...DownloadQueryKeyFactory.held(userId, filters), 'pages', filters.limit ?? null] as const,
 	quarantine: () => key(ADMIN, 'downloads', 'quarantine'),
 	quarantinePages: () => [...DownloadQueryKeyFactory.quarantine(), 'pages'] as const,
 	indexers: () => key(ADMIN, 'downloads', 'indexers'),

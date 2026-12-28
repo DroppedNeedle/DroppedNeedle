@@ -34,9 +34,7 @@
 
 	// Only the owner's Spotify lists carry inline sync attention from the list read.
 	let syncWarning = $derived(
-		playlist.is_owner && playlist.sync_attention
-			? syncAttentionLine(playlist.sync_attention)
-			: null
+		playlist.is_owner && playlist.sync_attention ? syncAttentionLine(playlist.sync_attention) : null
 	);
 
 	let songs = $derived(`${playlist.track_count} song${playlist.track_count === 1 ? '' : 's'}`);

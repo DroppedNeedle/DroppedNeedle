@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { EventDispatcher, ServerEventData, ServerEventName } from '$lib/queries/events/dispatcher';
+import type {
+	EventDispatcher,
+	ServerEventData,
+	ServerEventName
+} from '$lib/queries/events/dispatcher';
 import { createNowPlayingStore } from './nowPlayingSessions.svelte';
 
 function fakeDispatcher() {

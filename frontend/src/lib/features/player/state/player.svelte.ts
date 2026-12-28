@@ -39,7 +39,7 @@ import {
 import { queryClient } from '$lib/queries/QueryClient';
 import { radioSession } from '$lib/features/player/state/radioSession.svelte';
 import { sayFailed, sayStopped, whyFailed, type Failure } from './failureNotes';
-import { getStoredVolume, nextEntryId, storeVolume } from './playerUtils';
+import { getStoredVolume, stampSharedList, storeVolume } from './playerUtils';
 import { performCleanup, type Step } from './playerQueueOps';
 import { buildNowPlayingMetadata } from './playerSourceResolver';
 import { repeat } from './repeat.svelte';
@@ -281,10 +281,12 @@ function createPlayerStore() {
 
 	// A keeper's list comes in the order it plays.
 	function setList(items: QueueItem[], index: number): void {
-		const stamped = items.map((item) =>
-			item.entryId ? item : { ...item, entryId: nextEntryId() }
-		);
-		setQueue({ queue: stamped, currentIndex: index, shuffleEnabled: false, shuffleOrder: [] });
+		setQueue({
+			queue: stampSharedList(items),
+			currentIndex: index,
+			shuffleEnabled: false,
+			shuffleOrder: []
+		});
 		floorStopped = false;
 	}
 

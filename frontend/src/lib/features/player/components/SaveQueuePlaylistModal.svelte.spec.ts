@@ -133,6 +133,7 @@ describe('SaveQueuePlaylistModal', () => {
 		const server = fakeApi({
 			'GET /api/v3/library/tracks/{id}/loudness': UNMEASURED,
 			'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} },
+			'PUT /api/v3/me/play-queue': { changed_at: 1 },
 			[CREATE]: ({ body }) => {
 				const name = (body as { name: string }).name;
 				return createdDetail('pl-new-1', name);
@@ -192,6 +193,7 @@ describe('SaveQueuePlaylistModal', () => {
 	it('shows the skipped-preview receipt note and saves only savable tracks when switching to Whole session', async () => {
 		const server = fakeApi({
 			'GET /api/v3/library/tracks/{id}/loudness': UNMEASURED,
+			'PUT /api/v3/me/play-queue': { changed_at: 1 },
 			[CREATE]: ({ body }) => createdDetail('pl-mixed', (body as { name: string }).name),
 			[ADD]: { tracks: [] }
 		});
@@ -235,7 +237,8 @@ describe('SaveQueuePlaylistModal', () => {
 
 	it('disables Save playlist when all tracks in the chosen scope are 30-second previews', async () => {
 		fakeApi({
-			'GET /api/v3/library/tracks/{id}/loudness': UNMEASURED
+			'GET /api/v3/library/tracks/{id}/loudness': UNMEASURED,
+			'PUT /api/v3/me/play-queue': { changed_at: 1 }
 		});
 
 		playerStore.playQueue(
@@ -264,6 +267,7 @@ describe('SaveQueuePlaylistModal', () => {
 		let failSecondChunk = true;
 		const server = fakeApi({
 			'GET /api/v3/library/tracks/{id}/loudness': UNMEASURED,
+			'PUT /api/v3/me/play-queue': { changed_at: 1 },
 			[CREATE]: ({ body }) => createdDetail('pl-chunked', (body as { name: string }).name),
 			[ADD]: () => {
 				if (server.calls(ADD).length === 2 && failSecondChunk) {
@@ -316,7 +320,8 @@ describe('SaveQueuePlaylistModal', () => {
 		try {
 			fakeApi({
 				'GET /api/v3/library/tracks/{id}/loudness': UNMEASURED,
-				'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} }
+				'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} },
+				'PUT /api/v3/me/play-queue': { changed_at: 1 }
 			});
 
 			const bigQueue = Array.from({ length: 241 }, (_, n) => makeTrack(n));
