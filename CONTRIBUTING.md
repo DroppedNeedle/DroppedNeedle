@@ -135,7 +135,7 @@ A column that stores an enum as text declares the enum's spellings with `dropped
 4. Make sure tests pass before submitting.
 5. Keep changes focused. One PR per fix or feature.
 
-Outside pull requests are welcome. Each one is reviewed against the rules in [AGENTS.md](AGENTS.md) (and any matching area contract in `contracts/`) and checked on the current tip before it is taken. A pull request taken as it is merges with your authorship; one that needs changes is taken as your commit with the fixes folded in or added beside it, and the pull request is closed with a note saying which. New features and changes to product rules are the maintainer's call, so open an issue first for those.
+Outside pull requests are welcome. Each one is reviewed against the rules in [AGENTS.md](AGENTS.md) (and any matching area contract in `contracts/`) and checked on the current tip before it is taken. Leave **Allow edits by maintainers** ticked (GitHub's default): when a pull request is taken as-is or with follow-up adjustments, maintainers rebase and push the final commits onto your PR branch before landing on `main`, so GitHub marks the pull request as merged and links it to the release (keeping your commit authorship, or adding `Co-authored-by` when a change is mostly rebuilt). If maintainer edits are turned off or the pull request comes from an organization fork, the commits land directly on `main` with your credit preserved and the pull request is closed with a link to the commit; release notes credit `(@handle, #PR)` either way. New features and changes to product rules are the maintainer's call, so open an issue first for those.
 
 ## Code style
 
