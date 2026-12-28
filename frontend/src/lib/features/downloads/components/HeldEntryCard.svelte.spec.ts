@@ -511,4 +511,79 @@ describe('held file audio format and quality specs', () => {
 		await expect.element(importBtn).toHaveClass(/dn-btn-outline/);
 		await expect.element(importBtn).not.toHaveClass(/dn-btn-action/);
 	});
+
+	it('surfaces a card-level forensic slip and Use anyway confirm for multi-file DR holds', async () => {
+		const api = fakeApi({
+			'POST /api/v3/held/{entry_id}/import': {
+				imported: 2,
+				already_owned: 0,
+				discarded: 0,
+				still_held: 0,
+				message: null
+			}
+		});
+		const view = await renderWithQuery(HeldEntryCard, {
+			entry: entryWithFiles([
+				{
+					...file(1),
+					reason: 'lower_dynamic_range',
+					reason_text: 'Incoming copy has lower dynamic range than your library copy.',
+					forensic_existing_dr_score: 12,
+					forensic_dr_score: 6,
+					actions: ['use_this_file']
+				},
+				{
+					...file(2),
+					reason: 'lower_dynamic_range',
+					reason_text: 'Incoming copy has lower dynamic range than your library copy.',
+					forensic_existing_dr_score: 11,
+					forensic_dr_score: 7,
+					actions: ['use_this_file']
+				}
+			])
+		});
+
+		// Forensic DR summary is visible on the collapsed card without opening Inspect match.
+		await expect.element(page.getByTestId('held-forensic-slip')).toBeVisible();
+		await expect.element(page.getByText('-6 DR')).toBeVisible();
+
+		const useBtn = page.getByRole('button', { name: 'Use anyway', exact: true });
+		await expect.element(useBtn).toHaveClass(/dn-btn-action/);
+		await useBtn.click();
+
+		const dialog = page.getByRole('dialog');
+		await expect.element(dialog.getByText('Yours goes to the recycle bin.')).toBeVisible();
+		await dialog.getByRole('button', { name: 'Use anyway', exact: true }).click();
+		await expect.poll(() => api.calls('POST /api/v3/held/{entry_id}/import').length).toBe(1);
+		expect(api.calls('POST /api/v3/held/{entry_id}/import')[0].body).toEqual({
+			file_ids: [1, 2]
+		});
+		view.unmount();
+
+		// Multi-file suspect_transcode cards label importIds as Use anyway instead of Import all.
+		await renderWithQuery(HeldEntryCard, {
+			entry: entryWithFiles([
+				{
+					...file(3),
+					reason: 'suspect_transcode',
+					reason_text: 'High-frequency spectral cutoff detected.',
+					forensic_cutoff_hz: 16100,
+					forensic_confidence: 0.88,
+					actions: ['import']
+				},
+				{
+					...file(4),
+					reason: 'suspect_transcode',
+					reason_text: 'High-frequency spectral cutoff detected.',
+					forensic_cutoff_hz: 16000,
+					forensic_confidence: 0.85,
+					actions: ['import']
+				}
+			])
+		});
+		await expect
+			.element(page.getByRole('button', { name: 'Use anyway', exact: true }))
+			.toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Import all' })).not.toBeInTheDocument();
+	});
 });

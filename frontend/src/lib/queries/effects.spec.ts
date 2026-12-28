@@ -77,6 +77,7 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 		...everyCardRead('admin.downloads')
 	],
 	libraryActivityChanged: [key(U, 'library', 'activity')],
+	audioHealthChanged: [key('admin', 'library-management', 'audio-health')],
 	libraryOperationsChanged: [
 		every('library', 'operations'),
 		key('admin', 'library', 'reviews'),

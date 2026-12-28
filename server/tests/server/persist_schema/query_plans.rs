@@ -76,6 +76,7 @@ const TRACK_WALKS: &[&str] = &[
     "droppedneedle_library::management::sql::LIVE_GENRE_CATALOG_ALBUMS",
     "droppedneedle_library::management::sql::LIVE_GENRE_CATALOG_ALBUMS_ROOT",
     "droppedneedle_library::loudness::sql::DUE",
+    "droppedneedle_library::loudness::sql::DUE_UNMEASURED",
     "droppedneedle_library::sound::sql::DUE",
     "droppedneedle_library::sound::sql::ANY_DUE",
     "droppedneedle_library::sound::sql::HAS_UNCOVERED_INDEXED",
@@ -1716,4 +1717,196 @@ fn overhaul_0245_indexes_and_plans_in_all_stat1_modes() {
     )
     .expect("full stat1 loads");
     check_all("STAT1_FULL");
+}
+
+#[test]
+fn audio_health_and_mastering_query_plans_stay_indexed_with_and_without_stat1() {
+    let dir = crate::common::ScratchDir::new("audio-health-0247-plans");
+    let path = dir.join("app.db");
+    crate::common::migrated_db(&path);
+    let app = rusqlite::Connection::open(&path).expect("template copy opens");
+
+    let mut statements: BTreeMap<&str, String> = BTreeMap::new();
+    for (_, list) in REGISTRIES {
+        for file in list() {
+            if !matches!(file.schema, Schema::App) {
+                continue;
+            }
+            for declared in file.declared {
+                if let Declared::Statement(one) = declared {
+                    statements.insert(one.name(), one.text().to_owned());
+                }
+            }
+        }
+    }
+
+    let plan_of = |conn: &rusqlite::Connection, sql_text: &str| -> Vec<String> {
+        let mut stmt = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql_text}"))
+            .expect("statement prepares");
+        let mut rows = stmt.raw_query();
+        let mut details = Vec::new();
+        while let Some(row) = rows.next().expect("plan row reads") {
+            details.push(row.get::<_, String>(3).expect("plan detail reads"));
+        }
+        details
+    };
+
+    let check_all = |phase: &str| {
+        for (name, expected_idx) in [
+            (
+                "droppedneedle_library::audio_health::sql::MEASURED_V3",
+                "idx_loudness_version_outcome",
+            ),
+            (
+                "droppedneedle_library::audio_health::sql::COUNT_CORRUPT_MD5",
+                "idx_loudness_issues_corrupt_md5",
+            ),
+            (
+                "droppedneedle_library::audio_health::sql::COUNT_UNMEASURABLE",
+                "idx_loudness_issues_unmeasurable",
+            ),
+            (
+                "droppedneedle_library::audio_health::sql::COUNT_SUSPECT_TRANSCODE",
+                "idx_loudness_issues_transcode",
+            ),
+            (
+                "droppedneedle_library::audio_health::sql::COUNT_PADDED_BIT_DEPTH",
+                "idx_loudness_issues_padded",
+            ),
+            (
+                "droppedneedle_library::audio_health::sql::COUNT_PLAYBACK_FAILED",
+                "idx_media_playback_events_failed_track",
+            ),
+            (
+                "droppedneedle_library::audio_health::sql::LIST_CORRUPT_MD5_FIRST",
+                "idx_loudness_issues_corrupt_md5",
+            ),
+            (
+                "droppedneedle_library::audio_health::sql::LIST_CORRUPT_MD5_CURSOR",
+                "idx_loudness_issues_corrupt_md5",
+            ),
+            (
+                "droppedneedle_library::audio_health::sql::LIST_UNMEASURABLE_FIRST",
+                "idx_loudness_issues_unmeasurable",
+            ),
+            (
+                "droppedneedle_library::audio_health::sql::LIST_UNMEASURABLE_CURSOR",
+                "idx_loudness_issues_unmeasurable",
+            ),
+            (
+                "droppedneedle_library::loudness::sql::UNMEASURABLE_IDS_BATCH",
+                "idx_loudness_issues_unmeasurable",
+            ),
+            (
+                "droppedneedle_library::audio_health::sql::LIST_SUSPECT_TRANSCODE_FIRST",
+                "idx_loudness_issues_transcode",
+            ),
+            (
+                "droppedneedle_library::audio_health::sql::LIST_SUSPECT_TRANSCODE_CURSOR",
+                "idx_loudness_issues_transcode",
+            ),
+            (
+                "droppedneedle_library::audio_health::sql::LIST_SUSPECT_TRANSCODE_ALL_FIRST",
+                "idx_loudness_issues_transcode",
+            ),
+            (
+                "droppedneedle_library::audio_health::sql::LIST_SUSPECT_TRANSCODE_ALL_CURSOR",
+                "idx_loudness_issues_transcode",
+            ),
+            (
+                "droppedneedle_library::audio_health::sql::LIST_PADDED_BIT_DEPTH_FIRST",
+                "idx_loudness_issues_padded",
+            ),
+            (
+                "droppedneedle_library::audio_health::sql::LIST_PADDED_BIT_DEPTH_CURSOR",
+                "idx_loudness_issues_padded",
+            ),
+            (
+                "droppedneedle_library::audio_health::sql::LIST_PADDED_BIT_DEPTH_ALL_FIRST",
+                "idx_loudness_issues_padded",
+            ),
+            (
+                "droppedneedle_library::audio_health::sql::LIST_PADDED_BIT_DEPTH_ALL_CURSOR",
+                "idx_loudness_issues_padded",
+            ),
+            (
+                "droppedneedle_library::audio_health::sql::LIST_PLAYBACK_FAILED_FIRST",
+                "idx_media_playback_events_failed_track",
+            ),
+            (
+                "droppedneedle_library::audio_health::sql::LIST_PLAYBACK_FAILED_CURSOR",
+                "idx_media_playback_events_failed_track",
+            ),
+            (
+                "droppedneedle_library::audio_health::sql::LIST_PLAYBACK_FAILED_ALL_FIRST",
+                "idx_media_playback_events_failed_track",
+            ),
+            (
+                "droppedneedle_library::audio_health::sql::LIST_PLAYBACK_FAILED_ALL_CURSOR",
+                "idx_media_playback_events_failed_track",
+            ),
+        ] {
+            let text = statements
+                .get(name)
+                .unwrap_or_else(|| panic!("missing statement {name}"));
+            let plan = plan_of(&app, text);
+            assert!(
+                plan.iter().any(|d| d.contains(expected_idx)),
+                "[{phase}] {name} must use {expected_idx}: {plan:?}"
+            );
+            assert!(
+                plan.iter()
+                    .all(|d| !d.contains("SCAN local_tracks") && !d.contains("SCAN local_albums")),
+                "[{phase}] {name} must not scan local_tracks or local_albums: {plan:?}"
+            );
+            if !name.contains("PLAYBACK_FAILED") {
+                assert!(
+                    plan.iter().all(|d| !d.contains("TEMP B-TREE")),
+                    "[{phase}] {name} must not use a TEMP B-TREE: {plan:?}"
+                );
+            }
+        }
+
+        // Catalog & duplicates hydration joins library_loudness_measurements by PK.
+        for name in [
+            "droppedneedle_catalog::local::sql::ALBUM_BY_ID",
+            "droppedneedle_catalog::local::sql::TRACK_BY_ID",
+            "droppedneedle_catalog::local::sql::ALBUM_TRACKS",
+            "droppedneedle_library::duplicates::sql::DUPLICATE_ALBUMS",
+            "droppedneedle_library::duplicates::sql::REPEATED_RECORDINGS",
+        ] {
+            let text = statements
+                .get(name)
+                .unwrap_or_else(|| panic!("missing statement {name}"));
+            let plan = plan_of(&app, text);
+            assert!(
+                plan.iter()
+                    .all(|d| !d.contains("SCAN lm")
+                        && !d.contains("SCAN library_loudness_measurements")),
+                "[{phase}] {name} must seek library_loudness_measurements by PK: {plan:?}"
+            );
+        }
+    };
+
+    check_all("NO_STAT1");
+
+    app.execute_batch(
+        "ANALYZE; \
+         DELETE FROM sqlite_stat1; \
+         INSERT INTO sqlite_stat1 VALUES \
+           ('local_tracks', 'sqlite_autoindex_local_tracks_1', '100000 1'), \
+           ('local_tracks', 'idx_local_tracks_album_availability', '100000 10 10'), \
+           ('local_albums', 'sqlite_autoindex_local_albums_1', '10000 1'), \
+           ('library_loudness_measurements', 'sqlite_autoindex_library_loudness_measurements_1', '100000 1'), \
+           ('library_loudness_measurements', 'idx_loudness_version_outcome', '100000 50000 50000'), \
+           ('library_loudness_measurements', 'idx_loudness_issues_corrupt_md5', '25 1 1 1'), \
+           ('library_loudness_measurements', 'idx_loudness_issues_unmeasurable', '40 1 1 1'), \
+           ('library_loudness_measurements', 'idx_loudness_issues_transcode', '150 1 1 1'), \
+           ('library_loudness_measurements', 'idx_loudness_issues_padded', '300 1 1 1'), \
+           ('media_playback_events', 'idx_media_playback_events_failed_track', '120 3 1'); \
+         ANALYZE sqlite_schema;",
+    )
+    .expect("100k stat1 loads");
+    check_all("STAT1_100K");
 }

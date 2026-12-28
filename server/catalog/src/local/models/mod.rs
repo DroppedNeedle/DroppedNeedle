@@ -23,6 +23,9 @@ use utoipa::ToSchema;
 use super::stores::{AlbumRecord, ArtistRecord, TrackRecord};
 
 pub use droppedneedle_library::holdings::LibraryPlace;
+use droppedneedle_library::tags::forensics::{
+    AlbumIntegrityStatus, FlacMd5Status, TranscodeVerdict,
+};
 
 /// `linked` when an identity row exists, else `local_only`.
 fn identity_state(linked: bool) -> String {
@@ -111,6 +114,12 @@ pub struct AlbumView {
     /// album detail and copy listings for administrators only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder_path: Option<String>,
+    /// Mean DR14 dynamic range score across v3-measured indexed tracks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dr_score: Option<f64>,
+    /// Compact album mastering integrity status (`corrupt | suspect | padded | verified`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integrity_status: Option<AlbumIntegrityStatus>,
 }
 
 /// A library album with whether the caller favorited it, whether its cover
@@ -149,6 +158,8 @@ impl From<(AlbumRecord, bool, bool, LibraryPlace)> for AlbumView {
             sample_track_title: None,
             edition_label: None,
             folder_path: None,
+            dr_score: album.dr_score,
+            integrity_status: album.integrity_status,
         }
     }
 }
@@ -357,6 +368,30 @@ pub struct TrackView {
     /// Library-relative file path. Administrators only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relative_path: Option<String>,
+    /// Pleasurize/TT DR14 dynamic range score (v3 measurement).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dr_score: Option<f64>,
+    /// EBU R128 Loudness Range (LRA) in LU (v3 measurement).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lra_lu: Option<f64>,
+    /// ITU-R BS.1770-4 oversampled true peak in dBTP (v3 measurement).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub true_peak_dbtp: Option<f64>,
+    /// MSB-normalized effective bit depth (v3 measurement).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_bit_depth: Option<u8>,
+    /// FLAC STREAMINFO MD5 verification status (v3 measurement).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flac_md5_status: Option<FlacMd5Status>,
+    /// Spectral cutoff / transcode verdict (v3 measurement).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcode_verdict: Option<TranscodeVerdict>,
+    /// Measured upper spectral cutoff in Hz (v3 measurement).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spectral_cutoff_hz: Option<i64>,
+    /// True when a >=24-bit integer lossless container holds <=16-bit PCM.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bit_depth_padded: Option<bool>,
 }
 
 /// A library track with whether the caller favorited it, whether its album's
@@ -406,6 +441,14 @@ impl From<(TrackRecord, bool, bool, LibraryPlace, bool)> for TrackView {
             place,
             row_revision: track.row_revision,
             relative_path,
+            dr_score: track.dr_score,
+            lra_lu: track.lra_lu,
+            true_peak_dbtp: track.true_peak_dbtp,
+            effective_bit_depth: track.effective_bit_depth,
+            flac_md5_status: track.flac_md5_status,
+            transcode_verdict: track.transcode_verdict,
+            spectral_cutoff_hz: track.spectral_cutoff_hz,
+            bit_depth_padded: track.bit_depth_padded,
         }
     }
 }

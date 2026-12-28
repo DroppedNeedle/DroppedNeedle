@@ -24119,6 +24119,163 @@
         ]
       }
     },
+    "/api/v3/library/management/audio-health": {
+      "get": {
+        "tags": [
+          "library management"
+        ],
+        "summary": "Read-only admin Audio Health report: v3 measurement backfill progress,\ncategory counts, and keyset-paged track findings.",
+        "operationId": "get_audio_health",
+        "parameters": [
+          {
+            "name": "category",
+            "in": "query",
+            "description": "Category filter (`all` by default).",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AudioHealthCategory"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Cursor from the previous page's `next_cursor`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Items per page, 1 to 100 (50 by default).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Audio health findings, backfill progress, and counts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AudioHealthResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad cursor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/library/management/audio-health/remeasure": {
+      "post": {
+        "tags": [
+          "library management"
+        ],
+        "summary": "Clear stored loudness/forensics measurements for selected tracks or all\nunmeasurable tracks and wake the background worker to re-measure them.",
+        "operationId": "remeasure_audio_health",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemeasureRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Cleared measurements queued for re-measurement",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemeasureResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Empty request or too many track ids",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/library/management/automatic/skipped": {
       "get": {
         "tags": [
@@ -31102,7 +31259,7 @@
         "tags": [
           "library"
         ],
-        "summary": "A track's gains and peaks for evening out volume, measured first and\nthe file's tags second, and where its sound starts, fades out and ends.",
+        "summary": "A track's gains, peaks, sound edges, and mastering forensics.",
         "operationId": "get_track_loudness",
         "parameters": [
           {
@@ -31117,7 +31274,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The track's levelling numbers",
+            "description": "The track's levelling numbers and mastering metrics",
             "content": {
               "application/json": {
                 "schema": {
@@ -53600,6 +53757,16 @@
           }
         }
       },
+      "AlbumIntegrityStatus": {
+        "type": "string",
+        "description": "Compact album-level mastering integrity badge.\n\nPrecedence: `Corrupt > Suspect > Padded > Verified`. Lossy-only or\nunmeasured lossless albums return `None` (never `Verified`).",
+        "enum": [
+          "corrupt",
+          "suspect",
+          "padded",
+          "verified"
+        ]
+      },
       "AlbumListSort": {
         "type": "string",
         "description": "How the album list is sorted.",
@@ -54557,6 +54724,14 @@
             "format": "double",
             "description": "Import time, unix seconds."
           },
+          "dr_score": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Mean DR14 dynamic range score across v3-measured indexed tracks."
+          },
           "edition_label": {
             "type": [
               "string",
@@ -54602,6 +54777,17 @@
           "identity_state": {
             "type": "string",
             "description": "`local_only` or `linked`."
+          },
+          "integrity_status": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AlbumIntegrityStatus"
+              }
+            ],
+            "description": "Compact album mastering integrity status (`corrupt | suspect | padded | verified`)."
           },
           "is_compilation": {
             "type": "boolean",
@@ -57485,6 +57671,112 @@
           "mp3",
           "opus"
         ]
+      },
+      "AudioHealthCategory": {
+        "type": "string",
+        "description": "Filter category for the admin Audio Health list.",
+        "enum": [
+          "all",
+          "corrupt_md5",
+          "unmeasurable",
+          "playback_failed",
+          "suspect_transcode",
+          "padded_bit_depth"
+        ]
+      },
+      "AudioHealthCounts": {
+        "type": "object",
+        "description": "Per-category finding counts across indexed library tracks.",
+        "required": [
+          "corrupt_md5",
+          "unmeasurable",
+          "playback_failed",
+          "suspect_transcode",
+          "padded_bit_depth",
+          "attention_count"
+        ],
+        "properties": {
+          "attention_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Quiet badge total: `corrupt_md5 + unmeasurable + playback_failed`.",
+            "minimum": 0
+          },
+          "corrupt_md5": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "padded_bit_depth": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "playback_failed": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "suspect_transcode": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "unmeasurable": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "AudioHealthProgress": {
+        "type": "object",
+        "description": "Backfill progress for v3 loudness & forensics measurement.",
+        "required": [
+          "measured_v3",
+          "total_indexed",
+          "unmeasurable_count"
+        ],
+        "properties": {
+          "measured_v3": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "total_indexed": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "unmeasurable_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "AudioHealthResponse": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Page_AudioHealthItem"
+          },
+          {
+            "type": "object",
+            "required": [
+              "progress",
+              "counts"
+            ],
+            "properties": {
+              "counts": {
+                "$ref": "#/components/schemas/AudioHealthCounts"
+              },
+              "progress": {
+                "$ref": "#/components/schemas/AudioHealthProgress"
+              }
+            }
+          }
+        ],
+        "description": "One page of Audio Health findings plus backfill progress and category counts."
       },
       "AuthProvidersBody": {
         "type": "object",
@@ -65400,6 +65692,21 @@
             "description": "Frozen-transfer stall timeout.",
             "default": 30
           },
+          "dynamic_range_drop_threshold": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Minimum dynamic range drop (in DR points, 1 to 10) required to trigger\n`protect_dynamic_range`.",
+            "default": 3
+          },
+          "flac_md5_check": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ForensicGateMode"
+              }
+            ],
+            "description": "Action when incoming FLAC files fail their STREAMINFO MD5 checksum.",
+            "default": "off"
+          },
           "ignored_terms": {
             "type": "array",
             "items": {
@@ -65407,6 +65714,15 @@
             },
             "description": "Terms that reject a candidate.",
             "default": []
+          },
+          "lossless_transcode_check": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ForensicGateMode"
+              }
+            ],
+            "description": "Action when lossless incoming downloads show a sharp lossy transcode cutoff.",
+            "default": "off"
           },
           "max_concurrent_downloads": {
             "type": "integer",
@@ -65449,6 +65765,15 @@
             "format": "double",
             "description": "Preflight manual-review floor.",
             "default": 0.5
+          },
+          "protect_dynamic_range": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ForensicGateMode"
+              }
+            ],
+            "description": "Action when an automatic upgrade or version replacement has lower dynamic range\nthan the existing library copy.",
+            "default": "off"
           },
           "quality_cutoff": {
             "type": "string",
@@ -66426,6 +66751,14 @@
             "type": "boolean",
             "description": "Its match is a guess its files contradict."
           },
+          "dr_score": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Mean DR14 dynamic range score across v3-measured tracks."
+          },
           "evidence": {
             "$ref": "#/components/schemas/DuplicateEvidence",
             "description": "How the copy names its group: its match row, its files' tags, its\ntitle and album artist, or a verified recording."
@@ -66436,6 +66769,17 @@
               "type": "string"
             },
             "description": "The distinct file formats of its indexed tracks, sorted."
+          },
+          "integrity_status": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AlbumIntegrityStatus"
+              }
+            ],
+            "description": "Compact album mastering integrity status (`corrupt | suspect | padded | verified`)."
           },
           "release_group_mbid": {
             "type": [
@@ -67863,6 +68207,32 @@
           "excluded"
         ]
       },
+      "EffectiveTranscodeBitrates": {
+        "type": "object",
+        "description": "Effective server-side transcode bitrates when conversion is enabled.",
+        "required": [
+          "opus_kbps",
+          "mp3_kbps",
+          "max_bitrate_kbps"
+        ],
+        "properties": {
+          "max_bitrate_kbps": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Configured server-wide transcode bitrate ceiling in kbps."
+          },
+          "mp3_kbps": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Effective MP3 output bitrate in kbps (`out_bitrate_kbps(\"mp3\", ...)`)."
+          },
+          "opus_kbps": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Effective Opus output bitrate in kbps (`out_bitrate_kbps(\"opus\", ...)`)."
+          }
+        }
+      },
       "Eligibility": {
         "type": "string",
         "description": "Whether a planned file will be written.",
@@ -68863,6 +69233,15 @@
           "stale"
         ]
       },
+      "FlacMd5Status": {
+        "type": "string",
+        "description": "Stored FLAC `STREAMINFO` MD5 verification verdict.",
+        "enum": [
+          "pass",
+          "fail",
+          "unset"
+        ]
+      },
       "FolderLookState": {
         "type": "string",
         "description": "How a folder look went.",
@@ -69075,6 +69454,15 @@
             "minimum": 0
           }
         }
+      },
+      "ForensicGateMode": {
+        "type": "string",
+        "description": "How an incoming audio verification check acts when it trips.",
+        "enum": [
+          "off",
+          "hold",
+          "reject"
+        ]
       },
       "ForgetAlbumBody": {
         "type": "object",
@@ -70838,6 +71226,45 @@
               "string",
               "null"
             ]
+          },
+          "forensic_confidence": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Spectral transcode detector confidence in `[0.0, 1.0]`."
+          },
+          "forensic_cutoff_hz": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Detected spectral cutoff frequency in Hz, when flagged as a suspect transcode."
+          },
+          "forensic_dr_score": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Incoming file dynamic range score (DR14), when captured by the landing guard."
+          },
+          "forensic_existing_dr_score": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Existing library copy dynamic range score (DR14), when captured by the landing guard."
+          },
+          "forensic_md5_mismatch": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "True when FLAC STREAMINFO MD5 verification failed on this file."
           },
           "id": {
             "type": "integer",
@@ -76194,6 +76621,14 @@
           "running",
           "stopped",
           "failed"
+        ]
+      },
+      "LoudnessSource": {
+        "type": "string",
+        "description": "Where the returned ReplayGain numbers came from.",
+        "enum": [
+          "measured",
+          "tags"
         ]
       },
       "LyricAgentRole": {
@@ -82508,6 +82943,165 @@
           }
         }
       },
+      "Page_AudioHealthItem": {
+        "type": "object",
+        "description": "One page of a list.",
+        "required": [
+          "items",
+          "next_cursor",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "One track finding shown in the admin Audio Health list.",
+              "required": [
+                "category",
+                "track_id",
+                "album_id",
+                "track_title",
+                "album_title",
+                "artist_name",
+                "relative_path",
+                "event_at"
+              ],
+              "properties": {
+                "album_id": {
+                  "type": "string"
+                },
+                "album_title": {
+                  "type": "string"
+                },
+                "artist_name": {
+                  "type": "string"
+                },
+                "bit_depth": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64"
+                },
+                "category": {
+                  "$ref": "#/components/schemas/AudioHealthCategory"
+                },
+                "dr_score": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "format": "double"
+                },
+                "effective_bit_depth": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "event_at": {
+                  "type": "integer",
+                  "format": "int64",
+                  "description": "Timestamp (ms for measurements; playback event timestamp for failures)."
+                },
+                "file_format": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "flac_md5_status": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/FlacMd5Status"
+                    }
+                  ]
+                },
+                "playback_fail_count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "relative_path": {
+                  "type": "string"
+                },
+                "sample_rate": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64"
+                },
+                "spectral_cutoff_hz": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64"
+                },
+                "track_id": {
+                  "type": "string"
+                },
+                "track_title": {
+                  "type": "string"
+                },
+                "transcode_confidence": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "format": "double"
+                },
+                "transcode_verdict": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/TranscodeVerdict"
+                    }
+                  ]
+                },
+                "unmeasurable_reason": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/UnmeasurableReason"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass back as `cursor` for the next page; null on the last."
+          },
+          "total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Rows in the whole list, for lists that count them.",
+            "minimum": 0
+          }
+        }
+      },
       "Page_BinRemovalView": {
         "type": "object",
         "description": "One page of a list.",
@@ -84792,6 +85386,13 @@
                   "format": "int64",
                   "description": "Bit depth, when probed (lossless and PCM files)."
                 },
+                "bit_depth_padded": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "True when a >=24-bit integer lossless container holds <=16-bit PCM."
+                },
                 "bit_rate": {
                   "type": [
                     "integer",
@@ -84825,6 +85426,14 @@
                   "format": "int64",
                   "description": "Disc number."
                 },
+                "dr_score": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "format": "double",
+                  "description": "Pleasurize/TT DR14 dynamic range score (v3 measurement)."
+                },
                 "duration_seconds": {
                   "type": [
                     "number",
@@ -84832,6 +85441,15 @@
                   ],
                   "format": "double",
                   "description": "Duration, seconds."
+                },
+                "effective_bit_depth": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int32",
+                  "description": "MSB-normalized effective bit depth (v3 measurement).",
+                  "minimum": 0
                 },
                 "favorite": {
                   "type": "boolean",
@@ -84841,6 +85459,17 @@
                   "type": "integer",
                   "format": "int64",
                   "description": "File size, bytes."
+                },
+                "flac_md5_status": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/FlacMd5Status",
+                      "description": "FLAC STREAMINFO MD5 verification status (v3 measurement)."
+                    }
+                  ]
                 },
                 "format": {
                   "type": "string",
@@ -84856,6 +85485,14 @@
                 "id": {
                   "type": "string",
                   "description": "Local track id."
+                },
+                "lra_lu": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "format": "double",
+                  "description": "EBU R128 Loudness Range (LRA) in LU (v3 measurement)."
                 },
                 "place": {
                   "$ref": "#/components/schemas/LibraryPlace",
@@ -84895,6 +85532,14 @@
                   "format": "int64",
                   "description": "Sample rate, when probed."
                 },
+                "spectral_cutoff_hz": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64",
+                  "description": "Measured upper spectral cutoff in Hz (v3 measurement)."
+                },
                 "title": {
                   "type": "string",
                   "description": "Track title."
@@ -84903,6 +85548,25 @@
                   "type": "integer",
                   "format": "int64",
                   "description": "Track number within the disc."
+                },
+                "transcode_verdict": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/TranscodeVerdict",
+                      "description": "Spectral cutoff / transcode verdict (v3 measurement)."
+                    }
+                  ]
+                },
+                "true_peak_dbtp": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "format": "double",
+                  "description": "ITU-R BS.1770-4 oversampled true peak in dBTP (v3 measurement)."
                 },
                 "year": {
                   "type": [
@@ -85820,6 +86484,14 @@
             "type": "string",
             "description": "Track artist display name."
           },
+          "bit_depth": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bit depth (lossless and PCM files)."
+          },
           "bit_rate": {
             "type": [
               "integer",
@@ -85988,6 +86660,17 @@
           "conversion"
         ],
         "properties": {
+          "bitrates": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/EffectiveTranscodeBitrates"
+              }
+            ],
+            "description": "Effective transcode bitrates when `conversion == \"on\"`, else `null`."
+          },
           "conversion": {
             "$ref": "#/components/schemas/Conversion",
             "description": "On, turned off by an admin, or impossible without ffmpeg."
@@ -89764,6 +90447,14 @@
             "type": "string",
             "description": "Artist name."
           },
+          "bit_depth": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bit depth for owned lossless/PCM rows, when known."
+          },
           "duration_s": {
             "type": [
               "number",
@@ -90151,6 +90842,8 @@
           "import_failed",
           "held_by_earlier_version",
           "format_not_listed",
+          "suspect_transcode",
+          "lower_dynamic_range",
           "target_occupied",
           "upgrade_blocked",
           "library_changed",
@@ -91128,6 +91821,37 @@
           "upcoming"
         ]
       },
+      "RemeasureRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v3/library/management/audio-health/remeasure`.",
+        "properties": {
+          "all_unmeasurable": {
+            "type": "boolean",
+            "description": "When true, also clear all rows currently marked `unmeasurable`."
+          },
+          "track_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Specific local track ids to clear and re-measure (at most 500 per call)."
+          }
+        }
+      },
+      "RemeasureResponse": {
+        "type": "object",
+        "description": "Response body for `POST /api/v3/library/management/audio-health/remeasure`.",
+        "required": [
+          "cleared"
+        ],
+        "properties": {
+          "cleared": {
+            "type": "integer",
+            "description": "Number of stored measurement rows cleared for re-measurement.",
+            "minimum": 0
+          }
+        }
+      },
       "RemotesAlbumPage": {
         "type": "object",
         "description": "One page of albums.",
@@ -91576,6 +92300,14 @@
           "artist_name": {
             "type": "string",
             "description": "Track artist display name."
+          },
+          "bit_depth": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bit depth, when the remote server reports it."
           },
           "disc_number": {
             "type": [
@@ -99445,6 +100177,14 @@
             "type": "string",
             "description": "Track artist display name."
           },
+          "bit_depth": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bit depth, when probed (lossless and PCM files)."
+          },
           "bit_rate": {
             "type": [
               "integer",
@@ -102504,8 +103244,16 @@
       },
       "TrackLoudnessView": {
         "type": "object",
-        "description": "A track's levelling numbers, as ReplayGain 2.0 gives them. Each is null\nwhen neither a measurement nor the file's tags give it. The three sound\nedges, in milliseconds from the start of the file, are all set or all\nnull: null until the server has measured the file's current bytes, and\nfor a song too short or too quiet to tell.",
+        "description": "A track's levelling numbers, sound edges, and v3 mastering telemetry.",
         "properties": {
+          "album_dr_score": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Mean DR14 score across v3-measured tracks on the same album."
+          },
           "album_gain_db": {
             "type": [
               "number",
@@ -102522,6 +103270,30 @@
             "format": "double",
             "description": "The album's largest sample."
           },
+          "bit_depth_padded": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "True when a >=24-bit integer lossless container only holds <=16-bit PCM."
+          },
+          "dr_score": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Pleasurize/TT DR14 dynamic range score."
+          },
+          "effective_bit_depth": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "MSB-normalized effective bit depth (`null` for lossy/float/silence).",
+            "minimum": 0
+          },
           "fade_start_ms": {
             "type": [
               "integer",
@@ -102529,6 +103301,36 @@
             ],
             "format": "int64",
             "description": "Where the song starts to fade out; the same as `sound_end_ms` for a\nsong that stops hard."
+          },
+          "flac_md5_status": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/FlacMd5Status"
+              }
+            ],
+            "description": "FLAC STREAMINFO MD5 verification status (`null` for non-FLAC)."
+          },
+          "loudness_source": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LoudnessSource"
+              }
+            ],
+            "description": "Where the returned ReplayGain numbers originated (`measured` or `tags`)."
+          },
+          "lra_lu": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "EBU R128 Loudness Range (LRA) in LU."
           },
           "sound_end_ms": {
             "type": [
@@ -102546,6 +103348,14 @@
             "format": "int64",
             "description": "Where the song's sound starts."
           },
+          "spectral_cutoff_hz": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Measured upper spectral cutoff in Hz."
+          },
           "track_gain_db": {
             "type": [
               "number",
@@ -102561,6 +103371,37 @@
             ],
             "format": "double",
             "description": "The track's largest sample, 1.0 being full scale."
+          },
+          "transcode_verdict": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TranscodeVerdict"
+              }
+            ],
+            "description": "Spectral cutoff / transcode analysis verdict (`null` for lossy)."
+          },
+          "true_peak_dbtp": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "ITU-R BS.1770-4 oversampled true peak in dBTP."
+          },
+          "waveform_peaks": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "Track-normalized 80-bin peak envelope (`0..=255`) for the waveform seekbar."
           }
         }
       },
@@ -103242,6 +104083,13 @@
             "format": "int64",
             "description": "Bit depth, when probed (lossless and PCM files)."
           },
+          "bit_depth_padded": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "True when a >=24-bit integer lossless container holds <=16-bit PCM."
+          },
           "bit_rate": {
             "type": [
               "integer",
@@ -103275,6 +104123,14 @@
             "format": "int64",
             "description": "Disc number."
           },
+          "dr_score": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Pleasurize/TT DR14 dynamic range score (v3 measurement)."
+          },
           "duration_seconds": {
             "type": [
               "number",
@@ -103282,6 +104138,15 @@
             ],
             "format": "double",
             "description": "Duration, seconds."
+          },
+          "effective_bit_depth": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "MSB-normalized effective bit depth (v3 measurement).",
+            "minimum": 0
           },
           "favorite": {
             "type": "boolean",
@@ -103291,6 +104156,17 @@
             "type": "integer",
             "format": "int64",
             "description": "File size, bytes."
+          },
+          "flac_md5_status": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/FlacMd5Status"
+              }
+            ],
+            "description": "FLAC STREAMINFO MD5 verification status (v3 measurement)."
           },
           "format": {
             "type": "string",
@@ -103306,6 +104182,14 @@
           "id": {
             "type": "string",
             "description": "Local track id."
+          },
+          "lra_lu": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "EBU R128 Loudness Range (LRA) in LU (v3 measurement)."
           },
           "place": {
             "$ref": "#/components/schemas/LibraryPlace",
@@ -103345,6 +104229,14 @@
             "format": "int64",
             "description": "Sample rate, when probed."
           },
+          "spectral_cutoff_hz": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Measured upper spectral cutoff in Hz (v3 measurement)."
+          },
           "title": {
             "type": "string",
             "description": "Track title."
@@ -103353,6 +104245,25 @@
             "type": "integer",
             "format": "int64",
             "description": "Track number within the disc."
+          },
+          "transcode_verdict": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TranscodeVerdict"
+              }
+            ],
+            "description": "Spectral cutoff / transcode verdict (v3 measurement)."
+          },
+          "true_peak_dbtp": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "ITU-R BS.1770-4 oversampled true peak in dBTP (v3 measurement)."
           },
           "year": {
             "type": [
@@ -103370,6 +104281,16 @@
         "enum": [
           "at_least",
           "below"
+        ]
+      },
+      "TranscodeVerdict": {
+        "type": "string",
+        "description": "Stored lossless spectral cutoff / transcode analysis verdict.",
+        "enum": [
+          "clean",
+          "suspect",
+          "upsampled_hires",
+          "inconclusive"
         ]
       },
       "TransportDto": {
@@ -103481,6 +104402,16 @@
         "enum": [
           "skip",
           "local_tags"
+        ]
+      },
+      "UnmeasurableReason": {
+        "type": "string",
+        "description": "Typed reason an indexed track was recorded as `outcome = 'unmeasurable'`.",
+        "enum": [
+          "undecodable",
+          "truncated",
+          "out_of_time",
+          "reshaped"
         ]
       },
       "UnseenCountResponse": {

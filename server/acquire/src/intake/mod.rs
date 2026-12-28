@@ -12,14 +12,17 @@
 //! ([`dispose`]) and settling its task, job or request.
 
 pub mod dispose;
+pub mod forensics;
 mod place;
 
 use std::path::PathBuf;
 
+pub use self::forensics::ForensicsPolicy;
 pub use self::place::{place, place_local};
 use crate::downloads::plan::PlannedAlbum;
+use crate::held::types::ForensicEvidence;
 use crate::landing::probe::LandedFile;
-use crate::landing::specs::Check;
+use crate::landing::specs::{Check, Rejection};
 use crate::reason::Reason;
 use droppedneedle_library::matching::Release;
 use droppedneedle_providers::acoustid::AcoustIdEvidence;
@@ -73,6 +76,10 @@ pub enum Origin {
         /// beneath, never through a link below them. `None` when they sit
         /// in the app's own held folder.
         downloads_folders: Option<Vec<PathBuf>>,
+        /// App-owned held folder root when `downloads_folders` is `None`,
+        /// used to confine forensic file reads without falling back to
+        /// `path.parent()`.
+        held_dir: Option<PathBuf>,
     },
     Upload {
         drop_item_id: i64,
@@ -136,6 +143,8 @@ pub struct IntakeBatch {
     /// cue sheets, logs). The library files those its patterns name beside
     /// the music it places.
     pub sidecars: Vec<SidecarFile>,
+    /// Opt-in landing forensics and DR upgrade guard controls.
+    pub forensics: ForensicsPolicy,
 }
 
 pub use droppedneedle_library::import::SidecarSource as SidecarFile;
@@ -182,6 +191,7 @@ pub enum Outcome {
         reason: Reason,
         detail: String,
         evidence: Option<AcoustIdEvidence>,
+        forensics: ForensicEvidence,
     },
 }
 
@@ -199,6 +209,9 @@ pub struct Placement {
     pub tags_kept: usize,
     /// The AcoustID check, when AcoustID answered for an automatic batch.
     pub fingerprint: Option<Check>,
+    /// Permanent whole-batch rejection (e.g. opt-in forensics or DR guard in
+    /// `Reject` mode), producing zero held files and zero library writes.
+    pub rejected: Option<Rejection>,
 }
 
 impl Placement {

@@ -5,14 +5,14 @@ describe('buildAlbumTechReceipt', () => {
 	it('formats lossless format, bit depth, sample rate, and measured album LUFS', () => {
 		expect(
 			buildAlbumTechReceipt(
-				{ format: 'flac', bit_rate: 980, track_count: 2 },
+				{ format: 'flac', bit_rate: 980, track_count: 2, dr_score: 11.2 },
 				[
 					{ format: 'flac', bit_depth: 24, sample_rate: 96000, bit_rate: 980 },
 					{ format: 'flac', bit_depth: 24, sample_rate: 96000, bit_rate: 960 }
 				],
 				{ album_gain_db: -9.8, track_gain_db: -9.4 }
 			)
-		).toEqual(['FLAC', '24-bit / 96 kHz', '-8.2 LUFS']);
+		).toEqual(['FLAC', '24-bit / 96 kHz', '-8.2 LUFS', 'DR11']);
 	});
 
 	it('omits loudness when unmeasured and handles lossy bitrate cleanly', () => {

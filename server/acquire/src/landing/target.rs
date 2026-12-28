@@ -15,7 +15,7 @@ use crate::downloads::plan::{PlannedAlbum, TaskPlan};
 use crate::downloads::sources::SourceHandle;
 use crate::downloads::store::{TaskDetails, TaskRow};
 use crate::edition::EditionMode;
-use crate::held::store::{HeldRoot, NewFile, Pairing as HeldPairing};
+use crate::held::store::{ForensicEvidence, HeldRoot, NewFile, Pairing as HeldPairing};
 use crate::reason::Reason;
 use droppedneedle_library::identify::sources::AcoustIdUnavailable;
 use droppedneedle_library::identify::sources::HeardAudio;
@@ -628,6 +628,7 @@ pub(super) fn hold_item(
     code: Reason,
     detail: &str,
     evidence: Option<&AcoustIdEvidence>,
+    forensics: ForensicEvidence,
 ) -> HoldItem {
     let track = paired.map(|(found, index)| (&found.release, &found.release.tracks[index]));
     let tag = &file.tag;
@@ -679,6 +680,7 @@ pub(super) fn hold_item(
             evidence_title,
             evidence_artist,
             evidence_score,
+            forensics,
             source: task.source.clone(),
             source_task_id: Some(task.id.clone()),
             reason: code,

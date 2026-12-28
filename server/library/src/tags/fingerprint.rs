@@ -177,3 +177,160 @@ fn quantize(mono_11k: &[f64]) -> Vec<i16> {
         .map(|sample| (sample * 32768.0).round().clamp(-32768.0, 32767.0) as i16)
         .collect()
 }
+
+/// Streaming single-pass Chromaprint fingerprinter driven by planar `f32`
+/// packets in `[-1.0, 1.0]`. Stops accepting work once the 120-second window
+/// is filled so a full-track forensics pass pays zero extra resampling cost
+/// past 2 minutes.
+pub(crate) struct StreamingFingerprinter {
+    channels: usize,
+    resampler: SincFixedIn<f64>,
+    pending: Vec<f64>,
+    wave_out: Vec<Vec<f64>>,
+    out: Vec<f64>,
+    target_with_delay: usize,
+    full: bool,
+    path: String,
+}
+
+impl StreamingFingerprinter {
+    pub(crate) fn new(sample_rate: u32, channels: u32, path: &Path) -> Result<Self, TagsError> {
+        let fail = |reason: String| TagsError::Fingerprint {
+            path: path.display().to_string(),
+            reason,
+        };
+        if sample_rate == 0 || channels == 0 {
+            return Err(fail("invalid audio format for fingerprint".to_owned()));
+        }
+        let params = SincInterpolationParameters {
+            sinc_len: 256,
+            f_cutoff: 0.95,
+            interpolation: SincInterpolationType::Cubic,
+            oversampling_factor: 256,
+            window: WindowFunction::BlackmanHarris,
+        };
+        let ratio = f64::from(TARGET_RATE) / f64::from(sample_rate);
+        let resampler = SincFixedIn::<f64>::new(ratio, 1.0, params, CHUNK_FRAMES, 1)
+            .map_err(|error| fail(format!("resampler setup failed: {error}")))?;
+        let wave_out = resampler.output_buffer_allocate(true);
+        let target_with_delay = WINDOW_SAMPLES + resampler.output_delay();
+        Ok(Self {
+            channels: channels as usize,
+            resampler,
+            pending: Vec::with_capacity(CHUNK_FRAMES * 2),
+            wave_out,
+            out: Vec::new(),
+            target_with_delay,
+            full: false,
+            path: path.display().to_string(),
+        })
+    }
+
+    #[must_use]
+    pub(crate) fn is_full(&self) -> bool {
+        self.full
+    }
+
+    pub(crate) fn feed_planar(&mut self, planar: &[Vec<f32>]) -> Result<(), TagsError> {
+        if self.full {
+            return Ok(());
+        }
+        let Some(frames) = planar.first().map(Vec::len) else {
+            return Ok(());
+        };
+        if frames == 0 || planar.len() < self.channels {
+            return Ok(());
+        }
+        let inv_ch = 1.0 / self.channels as f64;
+        for f in 0..frames {
+            let mut sum = 0.0f64;
+            for plane in &planar[..self.channels] {
+                sum += f64::from(plane[f]);
+            }
+            self.pending.push(sum * inv_ch);
+        }
+        let mut consumed = 0usize;
+        while self.pending.len() - consumed >= CHUNK_FRAMES {
+            let wave_in = [&self.pending[consumed..consumed + CHUNK_FRAMES]];
+            let (_, produced) = self
+                .resampler
+                .process_into_buffer(&wave_in, &mut self.wave_out, None)
+                .map_err(|error| TagsError::Fingerprint {
+                    path: self.path.clone(),
+                    reason: format!("resample failed: {error}"),
+                })?;
+            self.out.extend_from_slice(&self.wave_out[0][..produced]);
+            consumed += CHUNK_FRAMES;
+            if self.out.len() >= self.target_with_delay {
+                self.full = true;
+                break;
+            }
+        }
+        if consumed > 0 {
+            self.pending.drain(..consumed);
+        }
+        if self.full {
+            self.pending.clear();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish(
+        mut self,
+        duration_seconds: f64,
+        partial_decode: bool,
+    ) -> Result<Fingerprint, TagsError> {
+        if !self.full && !self.pending.is_empty() {
+            let wave_in = [self.pending.as_slice()];
+            let (_, produced) = self
+                .resampler
+                .process_partial_into_buffer(Some(&wave_in), &mut self.wave_out, None)
+                .map_err(|error| TagsError::Fingerprint {
+                    path: self.path.clone(),
+                    reason: format!("resample failed: {error}"),
+                })?;
+            self.out.extend_from_slice(&self.wave_out[0][..produced]);
+        }
+        let mut drained = 0usize;
+        let delay = self.resampler.output_delay();
+        while drained < delay && self.out.len() < WINDOW_SAMPLES {
+            let produced = self
+                .resampler
+                .process_partial_into_buffer::<&[f64], Vec<f64>>(None, &mut self.wave_out, None)
+                .map(|(_, produced)| produced)
+                .unwrap_or(0);
+            if produced == 0 {
+                break;
+            }
+            self.out.extend_from_slice(&self.wave_out[0][..produced]);
+            drained += produced;
+        }
+        self.out.truncate(WINDOW_SAMPLES);
+        if self.out.is_empty() {
+            return Err(TagsError::Fingerprint {
+                path: self.path,
+                reason: "nothing to fingerprint".to_owned(),
+            });
+        }
+        let quantized = quantize(&self.out);
+        let config = Configuration::preset_test2();
+        let mut printer = Fingerprinter::new(&config);
+        printer
+            .start(TARGET_RATE, 1)
+            .map_err(|error| TagsError::Fingerprint {
+                path: self.path,
+                reason: format!("chromaprint start failed: {error:?}"),
+            })?;
+        printer.consume(&quantized);
+        printer.finish();
+        let raw = printer.fingerprint().to_vec();
+        let compressed = FingerprintCompressor::from(&config).compress(&raw);
+        let fingerprint = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(compressed);
+        Ok(Fingerprint {
+            fingerprint,
+            duration_seconds: duration_seconds.max(0.0) as u32,
+            partial_decode,
+            raw_items: raw.len(),
+        })
+    }
+}

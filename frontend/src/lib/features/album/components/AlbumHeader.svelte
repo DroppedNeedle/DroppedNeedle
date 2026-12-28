@@ -64,6 +64,7 @@
 	import AlbumPlaceActions from './AlbumPlaceActions.svelte';
 	import PlaceMark from './PlaceMark.svelte';
 	import { notMine } from '$lib/features/library/state/place';
+	import { albumIntegrityChip } from '$lib/features/library/components/audioHealthBadges';
 	import type { components } from '$lib/api/v3/openapi';
 
 	interface Props {
@@ -133,8 +134,10 @@
 		laterPending?: boolean;
 		/** The formats the files are in, e.g. "FLAC". */
 		formats?: string | null;
-		/** Probed audio spec segments (format, bit depth / sample rate, LUFS) for local copies. */
+		/** Probed audio spec segments (format, bit depth / sample rate, LUFS, DR) for local copies. */
 		techReceiptParts?: string[];
+		/** Compact album mastering integrity status (`corrupt | suspect | padded | verified`). */
+		integrityStatus?: components['schemas']['AlbumIntegrityStatus'] | null;
 		/** Admin-only torn-paper revert strip for an automatic scan edition match. */
 		automaticUndo?: {
 			pending?: boolean;
@@ -191,6 +194,7 @@
 		laterPending = false,
 		formats = null,
 		techReceiptParts = [],
+		integrityStatus = null,
 		automaticUndo = null,
 		back,
 		onrequest,
@@ -202,6 +206,7 @@
 	const headerSampling = $derived(
 		deckSampler.activeKey === album?.musicbrainz_id && deckSampler.status !== 'idle'
 	);
+	const integrityChip = $derived(albumIntegrityChip(integrityStatus));
 
 	function toggleHeaderSample() {
 		if (headerSampling) {
@@ -494,14 +499,21 @@
 		{#if noLocalFiles || (localCopies.length > 0 && localCopies.every((copy) => copy.track_count === 0))}
 			<NoFilesBadge />
 		{/if}
-		{#if techReceiptParts.length > 0}
-			<p class="dn-tech-receipt" aria-label="Audio specifications">
-				{#each techReceiptParts as segment, idx (segment)}
-					{#if idx > 0}<span aria-hidden="true">&nbsp;·&nbsp;</span>{/if}<span>
-						{segment}
-					</span>
-				{/each}
-			</p>
+		{#if techReceiptParts.length > 0 || integrityChip}
+			<div class="flex flex-wrap items-center gap-2">
+				{#if techReceiptParts.length > 0}
+					<p class="dn-tech-receipt" aria-label="Audio specifications">
+						{#each techReceiptParts as segment, idx (segment)}
+							{#if idx > 0}<span aria-hidden="true">&nbsp;·&nbsp;</span>{/if}<span>
+								{segment}
+							</span>
+						{/each}
+					</p>
+				{/if}
+				{#if integrityChip}
+					<StatusChip size="xs" tone={integrityChip.tone}>{integrityChip.label}</StatusChip>
+				{/if}
+			</div>
 		{/if}
 		{#if showPlate}
 			<EditionPlate

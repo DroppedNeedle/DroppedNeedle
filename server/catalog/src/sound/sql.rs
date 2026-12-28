@@ -42,6 +42,7 @@ droppedneedle_kernel::sql! {
         format: String,
         bit_rate: Option<i64>,
         sample_rate: Option<i64>,
+        bit_depth: Option<i64>,
         channels: Option<i64>,
         release_group_mbid: Option<String>,
         cover_available: bool,
@@ -140,6 +141,7 @@ pub(super) fn sound_tracks_by_ids(rule: MineRule) -> String {
          COALESCE(LOWER({}), '') AS format, \
          t.bit_rate AS bit_rate, \
          t.sample_rate AS sample_rate, \
+         t.bit_depth AS bit_depth, \
          t.channels AS channels, \
          ae.release_group_mbid AS release_group_mbid, \
          COALESCE(w.source IN ('folder','embedded','manual'), 0) AS cover_available \

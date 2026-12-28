@@ -92,6 +92,7 @@ impl DropImports {
             owner: job.user_id.clone(),
             holders: job.uploader(),
             sidecars,
+            forensics: intake::ForensicsPolicy::default(),
         };
         let placed = match intake::place_local(library, &batch, &local).await {
             Ok(placed) => placed,
@@ -504,6 +505,7 @@ impl DropImports {
                                     *reason,
                                     Some(detail),
                                     evidence.as_ref(),
+                                    None,
                                 )?;
                                 // A file the Match left unpaired loses the
                                 // pairing it had, so nothing retried later

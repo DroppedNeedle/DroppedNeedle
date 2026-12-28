@@ -214,16 +214,20 @@
 		if (nav && nav !== 'handled') void goto(nav);
 	}
 
+	function replayDspToEngine(): void {
+		void import('$lib/features/player/state/replayDsp')
+			.then(({ replayDsp }) => {
+				if (mounted) replayDsp();
+			})
+			.catch((error: unknown) => {
+				console.warn('Could not load DSP state', error);
+			});
+	}
+
 	onMount(() => {
 		if (deckA && deckB) {
 			setAudioDecks([deckA, deckB]);
-			void import('$lib/features/player/state/eq.svelte')
-				.then(({ eqStore }) => {
-					if (mounted) eqStore.replayToEngine();
-				})
-				.catch((error: unknown) => {
-					console.warn('Could not load equalizer state', error);
-				});
+			replayDspToEngine();
 		}
 		if (previewDeck) {
 			setPreviewDeck(previewDeck);
@@ -402,6 +406,7 @@
 			PlaylistModal.current = null;
 			playlistModalRef = undefined;
 			libraryStore.setSession(sessionUserId);
+			if (deckA && deckB) replayDspToEngine();
 		});
 		if (sessionUserId) {
 			const cancelDeferred = untrack(() => {

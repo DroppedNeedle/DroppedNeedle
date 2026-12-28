@@ -52,7 +52,9 @@ use super::engine::{
     content_type_for_extension, format_for_content_type,
 };
 use super::leases::OwnedDirectLease;
-use super::transcode::{StreamPlan, TrackInfo, TranscodeError, Transcoder, decide, out_media_type};
+use super::transcode::{
+    StreamPlan, TrackInfo, TranscodeError, Transcoder, decide, out_bitrate_kbps, out_media_type,
+};
 
 /// A canned remote object, for scripted readers: upstream bytes plus the
 /// upstream content type.
@@ -157,15 +159,48 @@ impl<R, T> Gateway<R, T> {
     /// Whether a stream that asks for a format is converted now; `None`
     /// while the `connect_apps` section does not read.
     pub fn conversion(&self) -> Option<Conversion> {
-        let settings = crate::transcode_policy(&self.settings)?;
-        Some(if !self.ffmpeg_present {
-            Conversion::Unavailable
-        } else if settings.transcoding_enabled {
-            Conversion::On
-        } else {
-            Conversion::Off
-        })
+        self.conversion_with_bitrates()
+            .map(|(conversion, _)| conversion)
     }
+
+    /// Conversion status plus effective transcode bitrates computed from live
+    /// `ConnectApps` settings via [`out_bitrate_kbps`]. Bitrates are `Some`
+    /// only when conversion is `Conversion::On`.
+    pub fn conversion_with_bitrates(
+        &self,
+    ) -> Option<(
+        Conversion,
+        Option<super::routes::EffectiveTranscodeBitrates>,
+    )> {
+        let settings = crate::transcode_policy(&self.settings)?;
+        Some(compute_conversion_with_bitrates(
+            self.ffmpeg_present,
+            &settings,
+        ))
+    }
+}
+
+fn compute_conversion_with_bitrates(
+    ffmpeg_present: bool,
+    settings: &super::transcode::TranscodeSettings,
+) -> (
+    Conversion,
+    Option<super::routes::EffectiveTranscodeBitrates>,
+) {
+    let conversion = if !ffmpeg_present {
+        Conversion::Unavailable
+    } else if settings.transcoding_enabled {
+        Conversion::On
+    } else {
+        Conversion::Off
+    };
+    let bitrates =
+        (conversion == Conversion::On).then(|| super::routes::EffectiveTranscodeBitrates {
+            opus_kbps: out_bitrate_kbps("opus", None, settings.max_bitrate_kbps),
+            mp3_kbps: out_bitrate_kbps("mp3", None, settings.max_bitrate_kbps),
+            max_bitrate_kbps: settings.max_bitrate_kbps,
+        });
+    (conversion, bitrates)
 }
 
 impl<R: RemoteReader, T: Transcoder> StreamEngine for Gateway<R, T> {
@@ -1584,5 +1619,34 @@ mod tests {
         assert_eq!(media.total_len, 4);
 
         server.abort();
+    }
+
+    #[test]
+    fn conversion_with_bitrates_reports_effective_bitrates_only_when_on() {
+        let mut settings = crate::stream::transcode::TranscodeSettings::default();
+        settings.transcoding_enabled = true;
+        settings.max_bitrate_kbps = 192;
+
+        // Unavailable when ffmpeg absent -> bitrates None.
+        assert_eq!(
+            compute_conversion_with_bitrates(false, &settings),
+            (Conversion::Unavailable, None)
+        );
+
+        // Off when transcoding disabled -> bitrates None.
+        settings.transcoding_enabled = false;
+        assert_eq!(
+            compute_conversion_with_bitrates(true, &settings),
+            (Conversion::Off, None)
+        );
+
+        // On with 192 kbps cap clamps MP3 to 192 and leaves Opus at its effective rate.
+        settings.transcoding_enabled = true;
+        let (conv, bitrates) = compute_conversion_with_bitrates(true, &settings);
+        assert_eq!(conv, Conversion::On);
+        let b = bitrates.expect("bitrates present when On");
+        assert_eq!(b.max_bitrate_kbps, 192);
+        assert_eq!(b.opus_kbps, out_bitrate_kbps("opus", None, 192));
+        assert_eq!(b.mp3_kbps, out_bitrate_kbps("mp3", None, 192));
     }
 }

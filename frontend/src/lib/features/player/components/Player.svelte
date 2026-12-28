@@ -30,11 +30,12 @@
 	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 	import { jamDrawer } from '$lib/features/jam/state/jamDrawer.svelte';
-	import { navidromeFolderScope } from '$lib/features/remote-library/queries/RemoteQueries.svelte';
 	import { isStationItem, playingStation } from '$lib/features/player/playback/launchRadio';
-	import { getLyricsQuery } from '$lib/features/player/queries/lyrics.svelte';
+	import { autoEqStore } from '$lib/features/player/state/autoEq.svelte';
+	import { crossfeedStore } from '$lib/features/player/state/crossfeed.svelte';
 	import { deckFocus } from '$lib/features/player/state/deckFocus.svelte';
 	import { eqStore } from '$lib/features/player/state/eq.svelte';
+	import { playbackTelemetry } from '$lib/features/player/state/playbackTelemetry.svelte';
 	import { playerStore, REPEAT_LABELS } from '$lib/features/player/state/player.svelte';
 	import {
 		formatPlayerTime,
@@ -49,7 +50,7 @@
 	import { queueDjLabel, queueDjModeChoice } from '$lib/features/player/state/queueDjMode.svelte';
 	import { scrobbleManager } from '$lib/features/player/state/scrobble.svelte';
 	import { skipByRating } from '$lib/features/player/state/skipByRating.svelte';
-	import AudioQualityBadge from '$lib/features/player/components/AudioQualityBadge.svelte';
+	import SignalPathBadge from '$lib/features/player/components/SignalPathBadge.svelte';
 	import PlayerDrawer from '$lib/features/player/components/PlayerDrawer.svelte';
 	import PlayerSourcePill from '$lib/features/player/components/PlayerSourcePill.svelte';
 	import PlayerStationBar from '$lib/features/player/components/PlayerStationBar.svelte';
@@ -110,19 +111,13 @@
 		playerStore.floorStopped && !playerStore.hasNext && floor.minStars > 0
 	);
 
-	const lyricsQuery = getLyricsQuery(
-		() => playerStore.nowPlaying,
-		() => authStore.user?.id,
-		() => navidromeFolderScope(authStore.user?.id)
-	);
-
-	const supportsLyrics = $derived(lyricsQuery.isSuccess && lyricsQuery.data !== null);
 	const barShowing = $derived(
 		playerStore.isPlayerVisible && !!playerStore.nowPlaying && !deckFocus.inView
 	);
 	const shownTab = $derived<PlayerDrawerTab>(
-		playerDrawer.tab === 'lyrics' && !supportsLyrics ? 'queue' : playerDrawer.tab
+		playerDrawer.tab === 'lyrics' && !playerStore.nowPlaying ? 'queue' : playerDrawer.tab
 	);
+	const anyDspActive = $derived(eqStore.enabled || autoEqStore.active || crossfeedStore.active);
 	const progressRatio = $derived(
 		playerStore.duration > 0
 			? Math.min(1, Math.max(0, playerStore.progress / playerStore.duration))
@@ -554,19 +549,18 @@
 							{:else}
 								<div class="dn-player__marks flex items-center gap-1.5">
 									<PlayerTrackMarks class="-ml-1.5 shrink-0" />
-									{#if isPreview}
-										<StatusChip size="xs" tone="info">30s Preview</StatusChip>
-									{/if}
-									{#if np.format}
-										<AudioQualityBadge
-											codec={np.format}
-											bitrate={np.bitRate}
-											sampleRate={np.sampleRate}
-											audioChannels={np.audioChannels}
-											converted={playerStore.converting}
-											compact
-										/>
-									{/if}
+									<SignalPathBadge
+										codec={np.format}
+										bitDepth={np.bitDepth}
+										bitrate={np.bitRate}
+										sampleRate={np.sampleRate}
+										audioChannels={np.audioChannels}
+										converted={playerStore.converting}
+										sourceType={np.sourceType}
+										{isPreview}
+										compact
+										side="above"
+									/>
 									{#if scrobbleManager.enabled && scrobbleManager.status !== 'idle'}
 										<span class="inline-flex" title={scrobbleManager.tooltip}>
 											{#if scrobbleManager.status === 'scrobbled'}
@@ -647,6 +641,8 @@
 							trackKey={playerStore.playId}
 							value={playerStore.progress}
 							duration={playerStore.duration}
+							peaks={playbackTelemetry.waveformPeaks}
+							fadeZone={playbackTelemetry.activeFadeZone}
 							disabled={!playerStore.isSeekable || !!locked}
 							title={locked}
 							class="min-w-0 flex-1"
@@ -683,16 +679,14 @@
 								</span>
 							{/if}
 						</span>
-						{#if supportsLyrics}
-							<IconButton
-								variant={isOpenOn('lyrics') ? 'primary' : 'neutral'}
-								shape="square"
-								icon={FileText}
-								label="Toggle lyrics"
-								aria-pressed={isOpenOn('lyrics')}
-								onclick={() => toggleTab('lyrics')}
-							/>
-						{/if}
+						<IconButton
+							variant={isOpenOn('lyrics') ? 'primary' : 'neutral'}
+							shape="square"
+							icon={FileText}
+							label="Toggle lyrics"
+							aria-pressed={isOpenOn('lyrics')}
+							onclick={() => toggleTab('lyrics')}
+						/>
 						<span class="relative inline-flex">
 							<IconButton
 								variant={isOpenOn('eq') ? 'primary' : 'neutral'}
@@ -702,7 +696,7 @@
 								aria-pressed={isOpenOn('eq')}
 								onclick={() => toggleTab('eq')}
 							/>
-							{#if eqStore.enabled && !isYouTube && !isPreview && !isOpenOn('eq')}
+							{#if anyDspActive && !isYouTube && !isPreview && !isOpenOn('eq')}
 								<span class="dn-player__dot" aria-hidden="true"></span>
 							{/if}
 						</span>

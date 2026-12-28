@@ -72,6 +72,7 @@ const blocks = {
 	'plugin-sources': 'sources',
 	quality: 'quality',
 	upgrades: 'quality',
+	'audio-verification': 'quality',
 	'picking-a-copy': 'quality',
 	'failed-requests': 'quality',
 	'download-behaviour': 'quality',

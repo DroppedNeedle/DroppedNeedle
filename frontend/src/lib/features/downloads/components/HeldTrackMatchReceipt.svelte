@@ -57,6 +57,9 @@
 			file.reason === 'fingerprint_mismatch' ||
 			file.reason === 'fingerprint_unconfirmed' ||
 			file.reason === 'tag_mismatch' ||
+			file.reason === 'suspect_transcode' ||
+			file.reason === 'lower_dynamic_range' ||
+			(file.reason === 'corrupt' && file.forensic_md5_mismatch === true) ||
 			durationDrift(file) !== null
 		);
 	}
@@ -86,6 +89,27 @@
 		if (file.reason === 'tags_unsupported') {
 			const detail = file.reason_detail?.trim().replace(/\.+$/, '');
 			return detail ? { text: detail, warn: true } : null;
+		}
+		if (file.reason === 'suspect_transcode') {
+			const cutoff =
+				file.forensic_cutoff_hz != null
+					? `${(file.forensic_cutoff_hz / 1000).toFixed(1)} kHz cliff`
+					: 'sharp high-frequency cutoff';
+			return { text: `Suspect transcode (${cutoff})`, warn: true };
+		}
+		if (file.reason === 'lower_dynamic_range') {
+			const cur =
+				file.forensic_existing_dr_score != null
+					? `DR${Math.round(file.forensic_existing_dr_score)}`
+					: null;
+			const inc = file.forensic_dr_score != null ? `DR${Math.round(file.forensic_dr_score)}` : null;
+			return {
+				text: cur && inc ? `Lower dynamic range (${cur} -> ${inc})` : 'Lower dynamic range',
+				warn: true
+			};
+		}
+		if (file.reason === 'corrupt' && file.forensic_md5_mismatch === true) {
+			return { text: 'FLAC STREAMINFO MD5 mismatch', warn: true };
 		}
 		return null;
 	}
@@ -216,7 +240,13 @@
 
 				{#if showRowControls}
 					<div class="border-t border-paper-border pt-2.5">
-						<HeldFileRow {entry} {file} showTitle={false} suppressPrimary={suppressRowPrimary} />
+						<HeldFileRow
+							{entry}
+							{file}
+							showTitle={false}
+							suppressPrimary={suppressRowPrimary}
+							embeddedInPaper
+						/>
 					</div>
 				{/if}
 			</li>

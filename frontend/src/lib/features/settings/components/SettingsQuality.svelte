@@ -34,6 +34,14 @@
 	const plural = (count: number, one: string, many = `${one}s`) =>
 		`${count.toLocaleString()} ${count === 1 ? one : many}`;
 	const policyFailed = $derived(!saved && policy.isError);
+	const activeVerificationCount = $derived.by(() => {
+		if (!saved) return 0;
+		return [
+			saved.lossless_transcode_check,
+			saved.flac_md5_check,
+			saved.protect_dynamic_range
+		].filter((mode) => mode !== 'off').length;
+	});
 </script>
 
 <div class="flex flex-col gap-4">
@@ -76,6 +84,19 @@
 				{/if}
 			{/snippet}
 			<SettingsDownloadPolicy {policy} part="upgrades" />
+		</SettingsRow>
+		<SettingsRow block="audio-verification" chip={policyFailed ? NOT_LOADED : null}>
+			{#snippet value()}
+				<SettingsValue
+					loading={!saved}
+					failed={policyFailed}
+					text={activeVerificationCount === 0 ? 'All off' : `${activeVerificationCount} active`}
+					quiet={saved && saved.protect_dynamic_range !== 'off'
+						? `max -${saved.dynamic_range_drop_threshold} DR`
+						: undefined}
+				/>
+			{/snippet}
+			<SettingsDownloadPolicy {policy} part="verification" />
 		</SettingsRow>
 	</div>
 

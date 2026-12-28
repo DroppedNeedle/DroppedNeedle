@@ -548,7 +548,8 @@ impl HeldService {
 }
 
 /// What a match decided for one held file: resolved, or held again with
-/// its reason, detail, new pairing, and optional AcoustID heard evidence.
+/// its reason, detail, new pairing, AcoustID heard evidence, and forensic
+/// evidence.
 pub(super) type Decided = (
     i64,
     Option<FileState>,
@@ -557,6 +558,7 @@ pub(super) type Decided = (
         String,
         Pairing,
         Option<droppedneedle_providers::acoustid::AcoustIdEvidence>,
+        crate::held::store::ForensicEvidence,
     )>,
 );
 
@@ -740,7 +742,11 @@ pub fn is_unpaired_local_retry_entry(entry: &Entry) -> bool {
 /// album and an unpaired file not retried by itself wait for their own button.
 pub fn imports_in_bulk(entry: &Entry, file: &HeldFile) -> bool {
     match file.reason {
-        Reason::AlbumVersionOnly | Reason::VersionLowerQuality => false,
+        Reason::AlbumVersionOnly
+        | Reason::VersionLowerQuality
+        | Reason::SuspectTranscode
+        | Reason::LowerDynamicRange
+        | Reason::Corrupt => false,
         Reason::NoBetterThanYours => true,
         _ => file.is_paired() || retries_by_itself(entry, file),
     }

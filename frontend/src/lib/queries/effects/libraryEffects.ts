@@ -228,6 +228,10 @@ export const LIBRARY_EFFECTS = {
 	libraryPlacementChanged: (userId: UserId): Sweep[] => [
 		{ key: LibraryManagementQueryKeyFactory.placement(userId) }
 	],
+	/** Audio health findings and backfill counts (after re-measure or scan). */
+	audioHealthChanged: (): Sweep[] => [
+		{ key: LibraryManagementQueryKeyFactory.audioHealthPrefix() }
+	],
 	ratingsChanged,
 	/** The caller's rating sharing switch, and every rating it can rewrite. */
 	ratingSharingChanged: (userId: UserId): Sweep[] => [

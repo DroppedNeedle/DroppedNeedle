@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
 
@@ -14,7 +15,13 @@ use droppedneedle_kernel::db::DbError;
 use droppedneedle_library::identify::sources::{
     HeardAudio, HeardFiles, HeardFilesDetailed, ReleaseHit, SourceError,
 };
+use droppedneedle_library::loudness::{LoudnessError, LoudnessOutcome, MeasuredTrackSummary};
 use droppedneedle_library::matching::Release;
+use droppedneedle_library::tags::forensics::{
+    LandingAnalysis, LandingAnalysisOptions, analyse_for_landing,
+};
+use droppedneedle_library::tags::loudness::Unanalysed;
+use droppedneedle_library::tags::{Fingerprint, TrackFile};
 use droppedneedle_providers::RequestPriority;
 
 /// Tracks the library already holds for one release group.
@@ -58,6 +65,12 @@ pub struct OwnedCopy {
     /// Automatic work leaves it where it is: its album carries a match flag
     /// tagging would refuse, or its files' tags disagree.
     pub replace_refused: bool,
+    /// Cached v3 dynamic range score for the current file revision, when measured.
+    pub dr_score: Option<f64>,
+    /// Current-revision loudness outcome, if already measured or unmeasurable.
+    pub loudness_outcome: Option<LoudnessOutcome>,
+    /// True when the stored measurement row is already at v3+ for this revision.
+    pub has_v3_forensics: bool,
 }
 
 /// A library track a landed file may replace as another version of a
@@ -82,6 +95,12 @@ pub struct VersionRow {
     /// Quality tier from the format, bit rate and depth on its row, which
     /// stay after its file is gone.
     pub tier: &'static str,
+    /// Cached v3 dynamic range score for the current file revision, when measured.
+    pub dr_score: Option<f64>,
+    /// Current-revision loudness outcome, if already measured or unmeasurable.
+    pub loudness_outcome: Option<LoudnessOutcome>,
+    /// True when the stored measurement row is already at v3+ for this revision.
+    pub has_v3_forensics: bool,
 }
 
 /// A verified download to publish into the library.
@@ -188,6 +207,19 @@ pub enum JournalReadError {
     /// The publish journal could not be read.
     #[error("publish journal unreadable: {0}")]
     Failed(String),
+}
+
+/// Confinement root(s) used when opening landed audio files for forensic
+/// analysis. Missing or empty roots always fail closed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ForensicConfinement {
+    /// Canonical real folders (client downloads folders or the import folder):
+    /// no symlink is followed anywhere, including in the root prefix.
+    Real(Vec<PathBuf>),
+    /// App-owned folder (`held` or `drop`): the folder itself may sit under
+    /// a symlinked data directory, while every component below it refuses
+    /// symlinks (`O_NOFOLLOW`).
+    AppOwned(PathBuf),
 }
 
 /// The library as the landing sees it. MusicBrainz is asked at the
@@ -340,6 +372,72 @@ pub trait LandingLibrary: Send + Sync {
         _priority: RequestPriority,
     ) -> BoxFuture<'_, HeardFiles> {
         Box::pin(async { Ok(HashMap::new()) })
+    }
+
+    /// True when an AcoustID API key is configured so landing forensics can
+    /// tee a single-pass Chromaprint alongside forensic analysis.
+    fn acoustid_configured(&self) -> bool {
+        false
+    }
+
+    /// Look up pre-computed Chromaprint fingerprints on AcoustID without
+    /// re-decoding their audio files.
+    fn lookup_fingerprints_detailed(
+        &self,
+        _prints: Vec<(String, Fingerprint)>,
+        _priority: RequestPriority,
+    ) -> BoxFuture<'_, HeardFilesDetailed> {
+        Box::pin(async { Ok(HashMap::new()) })
+    }
+
+    /// Measure an indexed owned library track on the fly and persist its v3
+    /// loudness/forensics row (off the writer lane) for the DR upgrade guard.
+    fn measure_owned_track<'a>(
+        &'a self,
+        _track_id: &'a str,
+        _timeout: Duration,
+    ) -> BoxFuture<'a, Result<Option<MeasuredTrackSummary>, LoudnessError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Decode one landed audio file once to collect requested forensic
+    /// measurements and optional first-120s Chromaprint fingerprint.
+    /// Fails closed when `confinement` is absent, empty, or does not contain
+    /// `path`.
+    fn analyse_landing_file(
+        &self,
+        path: PathBuf,
+        confinement: Option<ForensicConfinement>,
+        options: LandingAnalysisOptions,
+        timeout: Duration,
+    ) -> BoxFuture<'_, Result<LandingAnalysis, Unanalysed>> {
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                let file = match &confinement {
+                    Some(ForensicConfinement::Real(folders)) => {
+                        let Some(root) = folders.iter().find(|folder| path.starts_with(folder))
+                        else {
+                            return Err(Unanalysed::Unreadable);
+                        };
+                        TrackFile::beneath_real(root, &path)
+                    }
+                    Some(ForensicConfinement::AppOwned(root)) => {
+                        if !path.starts_with(root) {
+                            return Err(Unanalysed::Unreadable);
+                        }
+                        TrackFile::new(root, &path)
+                    }
+                    None => return Err(Unanalysed::Unreadable),
+                };
+                let deadline = Instant::now() + timeout;
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    analyse_for_landing(file, options, deadline)
+                }))
+                .unwrap_or(Err(Unanalysed::Undecodable))
+            })
+            .await
+            .unwrap_or(Err(Unanalysed::Unreadable))
+        })
     }
 
     /// The library root folders; landed paths inside them are refused.

@@ -41,6 +41,7 @@ fn track(row: radio_sql::RadioTrackColumns) -> RadioPlanTrack {
         local_file_id: Some(row.id),
         local_album_id: Some(row.local_album_id),
         file_format: row.file_format.map(|format| format.to_ascii_lowercase()),
+        bit_depth: row.bit_depth,
         duration_s: row.duration_seconds,
         reason: None,
     }

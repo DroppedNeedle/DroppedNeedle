@@ -17,7 +17,7 @@ workspace = true
 droppedneedle-auth.workspace = true
 droppedneedle-catalog.workspace = true
 droppedneedle-kernel.workspace = true
-droppedneedle-library.workspace = true
+droppedneedle-library = { workspace = true, features = ["spectral-forensics"] }
 droppedneedle-media.workspace = true
 droppedneedle-plugins.workspace = true
 droppedneedle-providers.workspace = true

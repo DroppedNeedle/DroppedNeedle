@@ -3,6 +3,7 @@
 use droppedneedle_kernel::error::ApiError;
 
 pub mod artist_link;
+pub mod audio_health;
 pub mod contrib;
 pub mod corrections;
 pub mod cover;

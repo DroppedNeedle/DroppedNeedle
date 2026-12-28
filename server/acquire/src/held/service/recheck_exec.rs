@@ -198,6 +198,7 @@ impl HeldService {
             owner: actor.map(str::to_owned),
             holders,
             sidecars,
+            forensics: intake::ForensicsPolicy::default(),
         };
         let placement = match intake::place(library.as_ref(), &batch, pairing, None).await {
             Ok(placement) => placement,
@@ -237,6 +238,7 @@ impl HeldService {
             Reason,
             String,
             Option<droppedneedle_providers::acoustid::AcoustIdEvidence>,
+            crate::held::store::ForensicEvidence,
         )> = Vec::new();
         for (file, outcome) in files.iter().zip(&placement.outcomes) {
             match outcome {
@@ -245,6 +247,7 @@ impl HeldService {
                     reason,
                     detail,
                     evidence,
+                    forensics,
                     ..
                 } => {
                     // A file the person chose to replace yours stays chosen
@@ -252,7 +255,9 @@ impl HeldService {
                     // the same button tries again.
                     let (reason, detail) = match (file.reason, reason) {
                         (
-                            chosen @ (Reason::NoBetterThanYours | Reason::VersionLowerQuality),
+                            chosen @ (Reason::NoBetterThanYours
+                            | Reason::VersionLowerQuality
+                            | Reason::LowerDynamicRange),
                             Reason::UpgradeBlocked,
                         ) => (chosen, detail.clone()),
                         _ => (*reason, detail.clone()),
@@ -264,7 +269,7 @@ impl HeldService {
                         detail,
                         "held file stays held"
                     );
-                    reheld.push((file.id, reason, detail, evidence.clone()));
+                    reheld.push((file.id, reason, detail, evidence.clone(), *forensics));
                     acted.held.push(reason);
                 }
                 // A person's import is never dropped as owned; the file
@@ -303,8 +308,14 @@ impl HeldService {
                     }
                 }
                 rows.resolve(entry_id, &done, FileState::Imported, now)?;
-                for (id, reason, detail, evidence) in &reheld {
-                    rows.rehold_with_evidence(*id, *reason, Some(detail), evidence.as_ref())?;
+                for (id, reason, detail, evidence, forensics) in &reheld {
+                    rows.rehold_with_evidence(
+                        *id,
+                        *reason,
+                        Some(detail),
+                        evidence.as_ref(),
+                        Some(forensics),
+                    )?;
                 }
                 Ok(rows.first_held_reason(entry_id)?.is_none())
             })
@@ -360,6 +371,7 @@ impl HeldService {
                 upgrade: task.is_some_and(|task| task.origin == DispatchOrigin::Upgrade),
                 staging: Some(staging_name(entry)),
                 downloads_folders: None,
+                held_dir: self.folders.dir(file.root).map(Path::to_path_buf),
             },
         }
     }
@@ -549,6 +561,11 @@ impl HeldService {
                 self.now(),
             )
             .await?;
+            let forensics = self
+                .journal
+                .policy()
+                .map(|p| intake::ForensicsPolicy::from_download_policy(&p))
+                .unwrap_or_default();
             let batch = IntakeBatch {
                 files: landing
                     .audio
@@ -571,6 +588,7 @@ impl HeldService {
                 owner: actor.map(str::to_owned),
                 holders,
                 sidecars: Vec::new(),
+                forensics,
             };
             let placement = intake::place(library.as_ref(), &batch, pairing, None)
                 .await
@@ -610,6 +628,7 @@ impl HeldService {
                         detail,
                         track,
                         evidence,
+                        forensics,
                     } => {
                         acted.held.push(*reason);
                         let pairing = track
@@ -629,7 +648,13 @@ impl HeldService {
                         decided.push((
                             file.id,
                             None,
-                            Some((*reason, detail.clone(), pairing, evidence.clone())),
+                            Some((
+                                *reason,
+                                detail.clone(),
+                                pairing,
+                                evidence.clone(),
+                                *forensics,
+                            )),
                         ));
                     }
                     Outcome::Untouched => acted.held.push(file.reason),
@@ -644,8 +669,14 @@ impl HeldService {
                     if let Some(state) = state {
                         rows.resolve(entry_id, &[*id], *state, now)?;
                     }
-                    if let Some((reason, detail, pairing, evidence)) = held {
-                        rows.rehold_with_evidence(*id, *reason, Some(detail), evidence.as_ref())?;
+                    if let Some((reason, detail, pairing, evidence, forensics)) = held {
+                        rows.rehold_with_evidence(
+                            *id,
+                            *reason,
+                            Some(detail),
+                            evidence.as_ref(),
+                            Some(forensics),
+                        )?;
                         rows.pair(*id, pairing)?;
                     }
                 }

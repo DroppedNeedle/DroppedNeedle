@@ -129,6 +129,7 @@ impl LiveRadio {
             local_file_id: None,
             local_album_id: None,
             file_format: None,
+            bit_depth: None,
             duration_s: None,
             reason: None,
         };
@@ -598,6 +599,7 @@ impl LiveRadio {
                 local_file_id: None,
                 local_album_id: None,
                 file_format: None,
+                bit_depth: None,
                 duration_s: None,
                 reason: None,
             })

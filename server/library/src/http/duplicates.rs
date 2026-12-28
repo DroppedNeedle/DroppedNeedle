@@ -15,6 +15,7 @@ use crate::duplicates::{
     DuplicateClass, DuplicateCopy, DuplicateEvidence, DuplicateGroup, DuplicateKind, Duplicates,
 };
 use crate::identity::DecisionSource;
+use crate::tags::forensics::AlbumIntegrityStatus;
 
 /// Largest page of groups.
 const PAGE_MAX: usize = 100;
@@ -51,6 +52,10 @@ pub struct DuplicateCopyView {
     pub total_size_bytes: u64,
     /// The distinct file formats of its indexed tracks, sorted.
     pub formats: Vec<String>,
+    /// Mean DR14 dynamic range score across v3-measured tracks.
+    pub dr_score: Option<f64>,
+    /// Compact album mastering integrity status (`corrupt | suspect | padded | verified`).
+    pub integrity_status: Option<AlbumIntegrityStatus>,
     /// It has cover art of its own; otherwise a release group's cover
     /// stands in, and a `local:` group has none.
     pub cover_available: bool,
@@ -76,6 +81,8 @@ impl From<&DuplicateCopy> for DuplicateCopyView {
             track_count: copy.track_count,
             total_size_bytes: copy.total_size_bytes,
             formats: copy.formats.clone(),
+            dr_score: copy.dr_score,
+            integrity_status: copy.integrity_status,
             cover_available: copy.cover_available,
             release_group_mbid: copy.release_group_mbid.clone(),
             release_mbid: copy.release_mbid.clone(),

@@ -10,8 +10,8 @@ use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
 use super::sql;
 pub use super::types::{
-    Entry, EntryOrigin, EntryState, FileState, GroupKey, HeldFile, HeldRoot, NewEntry, NewFile,
-    Pairing,
+    Entry, EntryOrigin, EntryState, FileState, ForensicEvidence, GroupKey, HeldFile, HeldRoot,
+    NewEntry, NewFile, Pairing,
 };
 use crate::notifications_port::{
     NotificationAudience, NotificationEvent, NotificationEventKind, NotificationPayload,
@@ -190,6 +190,11 @@ impl<'c> HeldRows<'c> {
                     file.sample_rate,
                     file.bit_depth,
                     file.bit_rate,
+                    file.forensics.dr_score,
+                    file.forensics.existing_dr_score,
+                    file.forensics.cutoff_hz,
+                    file.forensics.confidence,
+                    file.forensics.md5_mismatch.map(i64::from),
                 ],
             )?;
             held.push(Some(self.conn.last_insert_rowid()));
@@ -551,14 +556,35 @@ impl<'c> HeldRows<'c> {
         Ok(())
     }
 
+    /// Update a held file's forensic evidence columns in place.
+    pub fn set_forensics(
+        &self,
+        file_id: i64,
+        forensics: &ForensicEvidence,
+    ) -> rusqlite::Result<()> {
+        self.conn.execute(
+            sql::SET_FORENSICS.text(),
+            params![
+                file_id,
+                forensics.dr_score,
+                forensics.existing_dr_score,
+                forensics.cutoff_hz,
+                forensics.confidence,
+                forensics.md5_mismatch.map(i64::from),
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Keep a held file held for another reason, updating AcoustID heard
-    /// evidence when held for a fingerprint mismatch or unconfirmed print.
+    /// evidence and forensic evidence in place.
     pub fn rehold_with_evidence(
         &self,
         file_id: i64,
         reason: Reason,
         detail: Option<&str>,
         evidence: Option<&droppedneedle_providers::acoustid::AcoustIdEvidence>,
+        forensics: Option<&ForensicEvidence>,
     ) -> rusqlite::Result<()> {
         self.rehold(file_id, reason, detail)?;
         if matches!(
@@ -574,6 +600,17 @@ impl<'c> HeldRows<'c> {
                 )?,
                 None => self.set_evidence(file_id, None, None, None)?,
             }
+        }
+        match forensics.filter(|f| !f.is_empty()) {
+            Some(forensics) => self.set_forensics(file_id, forensics)?,
+            None if !matches!(
+                reason,
+                Reason::SuspectTranscode | Reason::LowerDynamicRange | Reason::Corrupt
+            ) =>
+            {
+                self.set_forensics(file_id, &ForensicEvidence::default())?;
+            }
+            None => {}
         }
         Ok(())
     }

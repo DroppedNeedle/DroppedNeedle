@@ -720,7 +720,10 @@ impl SoundAnalysis {
                         Err(crate::loudness::LoudnessError::Busy(cause)) => {
                             return Err(SoundError::Busy(cause));
                         }
-                        Err(crate::loudness::LoudnessError::Failed(cause)) => {
+                        Err(
+                            crate::loudness::LoudnessError::Failed(cause)
+                            | crate::loudness::LoudnessError::Unavailable(cause),
+                        ) => {
                             return Err(SoundError::Failed(cause));
                         }
                     }

@@ -21,6 +21,7 @@ use axum::extract::FromRef;
 
 use super::activity::Activity;
 use super::adapters::LoftyTagReader;
+use super::audio_health::AudioHealth;
 use super::contrib::ContribProviders;
 use super::contrib::service::ContributionService;
 use super::contrib::worker::VerificationWorker;
@@ -1462,6 +1463,7 @@ pub struct LibraryServices {
     pub corrections: Corrections,
     pub reconcile: Reconcile,
     pub duplicates: Duplicates,
+    pub audio_health: AudioHealth,
     pub management: Management,
     pub mutations: Mutations,
     pub contrib: Arc<ContributionService>,
@@ -1489,6 +1491,7 @@ impl LibraryServices {
             ),
             reconcile: Reconcile::new(setup.db.clone(), setup.clock.clone()),
             duplicates: Duplicates::new(setup.db.clone()),
+            audio_health: AudioHealth::new(setup.db.clone()),
             management: Management::new(setup),
             mutations: Mutations::new(setup),
             contrib: setup.contrib.clone(),
@@ -1588,6 +1591,7 @@ substate!(
     corrections: Corrections,
     reconcile: Reconcile,
     duplicates: Duplicates,
+    audio_health: AudioHealth,
     management: Management,
     mutations: Mutations,
     contrib: Arc<ContributionService>,

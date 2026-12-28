@@ -135,5 +135,9 @@ export const LibraryManagementQueryKeyFactory = {
 				profileId: params.profileId ?? null,
 				limit: params.limit ?? 50
 			}
-		] as const
+		] as const,
+	audioHealthPrefix: () => key(ADMIN, 'library-management', 'audio-health'),
+	audioHealthSummary: () => key(ADMIN, 'library-management', 'audio-health', 'summary'),
+	audioHealth: (category: string, limit: number) =>
+		key(ADMIN, 'library-management', 'audio-health', category, limit)
 };

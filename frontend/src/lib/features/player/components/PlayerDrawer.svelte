@@ -1,9 +1,9 @@
 <!--
 	The player's drawer: Queue, Lyrics and Sound as tabs of one panel on
 	the right, full height above the player bar. While a shared queue has the
-	player, the first tab is that one's. The Lyrics tab is there
-	only while the track has lyrics; a drawer left on it shows the queue
-	until it has. One close button, named for the tab showing.
+	player, the first tab is that one's. The Lyrics tab stays available while a
+	track is loaded so track changes never kick listeners back to Queue. One
+	close button, named for the tab showing.
 -->
 <script lang="ts">
 	import { Ban, Check, Download, Plus, X } from 'lucide-svelte';
@@ -45,14 +45,14 @@
 		() => authStore.user?.id,
 		() => navidromeFolderScope(authStore.user?.id)
 	);
-	const hasLyrics = $derived(lyricsQuery.isSuccess && lyricsQuery.data !== null);
+	const hasNowPlaying = $derived(playerStore.nowPlaying !== null);
 
 	// A queue that is not the person's own brings its name and what the tab shows.
 	const shared = $derived(playerStore.shared);
-	const shown = $derived<PlayerDrawerTab>(tab === 'lyrics' && !hasLyrics ? 'queue' : tab);
+	const shown = $derived<PlayerDrawerTab>(tab === 'lyrics' && !hasNowPlaying ? 'queue' : tab);
 	const tabs = $derived<TabItem<PlayerDrawerTab>[]>([
 		{ id: 'queue', label: shared?.name ?? 'Queue', count: playerStore.upcomingQueueLength || null },
-		...(hasLyrics ? [{ id: 'lyrics' as const, label: 'Lyrics' }] : []),
+		...(hasNowPlaying ? [{ id: 'lyrics' as const, label: 'Lyrics' }] : []),
 		{ id: 'eq', label: 'Sound' }
 	]);
 	const title = $derived({ queue: shared?.name ?? 'Queue', lyrics: 'Lyrics', eq: 'Sound' }[shown]);
@@ -192,13 +192,14 @@
 				agents={lyricsQuery.data?.agents ?? []}
 				layers={lyricsQuery.data?.layers ?? []}
 				isSynced={lyricsQuery.data?.is_synced ?? false}
-				isLoading={lyricsQuery.isFetching}
+				isLoading={lyricsQuery.isLoading}
 				hasError={lyricsQuery.isError}
 				currentTime={playerStore.progress}
 				isPlaying={playerStore.isPlaying}
 				isSeekable={playerStore.isSeekable && !shared?.locked}
 				onseek={(seconds) => playerStore.seekTo(seconds)}
 				getPlaybackTime={() => playerStore.currentPosition()}
+				trackKey={playerStore.playId}
 				trackName={playerStore.nowPlaying?.trackName ?? ''}
 				artistName={playerStore.nowPlaying?.artistName ?? ''}
 			/>

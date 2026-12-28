@@ -58,6 +58,18 @@
 	import LibraryAlbumCard from '$lib/features/library/components/LibraryAlbumCard.svelte';
 	import LibraryColumns, { readColumns } from './LibraryColumns.svelte';
 	import LibraryFormatBadge from './LibraryFormatBadge.svelte';
+	import {
+		ALBUM_COLUMN_LABELS as columnLabels,
+		ALBUM_COLUMN_SORTS as columnSorts,
+		ALBUM_DEFAULT_COLUMNS,
+		ALBUM_MONO_COLUMNS as MONO_COLUMNS,
+		ALBUM_SORTS as SORTS,
+		ALBUM_SORT_MAP as SORT_MAP,
+		compactAlbumColumnShown as compactColumnShown,
+		type AlbumColumn as Column,
+		type AlbumSort as Sort
+	} from './albumColumns';
+	import { albumIntegrityChip, formatDrBadge } from './audioHealthBadges';
 	import ColumnHeading from '$lib/ui/ColumnHeading.svelte';
 	import ContextMenu from '$lib/ui/ContextMenu.svelte';
 	import EmptyState from '$lib/ui/EmptyState.svelte';
@@ -91,20 +103,6 @@
 	const BLOCK = 60;
 	const LINE_PITCH = 290;
 	const SEARCH_DEBOUNCE_MS = 300;
-	// `hearted` is the favourites' own order: the newest heart first.
-	const SORTS = {
-		recent: 'Recently added',
-		added_asc: 'Oldest added',
-		release_date: 'Release date (newest)',
-		release_date_asc: 'Release date (oldest)',
-		title: 'Title A-Z',
-		title_desc: 'Title Z-A',
-		artist: 'Artist A-Z',
-		artist_desc: 'Artist Z-A',
-		server_plays: 'Most played on server',
-		server_plays_asc: 'Least played on server'
-	} as const;
-	type Sort = keyof typeof SORTS | 'hearted';
 	const canSeeServerPlays = $derived(authStore.isAdmin);
 	const validSorts = $derived(
 		(Object.keys(SORTS) as (keyof typeof SORTS)[]).filter(
@@ -120,59 +118,19 @@
 	const tableLayout = $derived(page.url.searchParams.get('layout') === 'list');
 	const wide = new MediaQuery('min-width: 1024px');
 	const showHeaders = $derived(tableLayout && wide.current);
-	const columnLabels = {
-		artist: 'Artist',
-		year: 'Release year',
-		format: 'Format',
-		tracks: 'Tracks',
-		added: 'Date added',
-		serverPlays: 'Server plays'
-	};
-	type Column = keyof typeof columnLabels;
 	const labels = $derived.by((): Partial<Record<Column, string>> => {
 		const out: Partial<Record<Column, string>> = { ...columnLabels };
 		if (!canSeeServerPlays) delete out.serverPlays;
 		return out;
 	});
 	const columns = $derived(
-		readColumns<Column>(page.url.searchParams.get('columns'), columnLabels, [
-			'artist',
-			'year',
-			'format',
-			'tracks',
-			'added'
-		]).filter((column) => column !== 'serverPlays' || canSeeServerPlays)
+		readColumns<Column>(
+			page.url.searchParams.get('columns'),
+			columnLabels,
+			ALBUM_DEFAULT_COLUMNS
+		).filter((column) => column !== 'serverPlays' || canSeeServerPlays)
 	);
 	const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
-	const columnSorts: Partial<Record<Column, readonly [Sort, Sort]>> = {
-		artist: ['artist', 'artist_desc'],
-		year: ['release_date_asc', 'release_date'],
-		added: ['added_asc', 'recent'],
-		serverPlays: ['server_plays_asc', 'server_plays']
-	};
-	const MONO_COLUMNS = new Set<Column>(['year', 'tracks', 'added', 'serverPlays']);
-
-	// Narrow rows omit unknown values rather than cluttering the sub-line.
-	function compactColumnShown(
-		column: Column,
-		album: AlbumView,
-		serverPlays: number | undefined
-	): boolean {
-		switch (column) {
-			case 'artist':
-				return Boolean(album.artist_name);
-			case 'year':
-				return album.year != null;
-			case 'format':
-				return Boolean(album.format);
-			case 'tracks':
-				return true;
-			case 'added':
-				return album.date_added != null;
-			case 'serverPlays':
-				return serverPlays !== undefined;
-		}
-	}
 
 	// Each list starts on the sort this browser last chose on it, read before the
 	// first render so the first load uses it. All Albums with Favourites only on keeps none.
@@ -204,22 +162,6 @@
 			favorites
 		};
 	});
-
-	// The url keeps the v1 sort vocabulary so shared links survive; it maps
-	// onto the v3 catalog sorts one row below.
-	const SORT_MAP: Record<Sort, Pick<LibraryV3AlbumsParams, 'sort' | 'order'>> = {
-		recent: { sort: 'date_added', order: 'desc' },
-		added_asc: { sort: 'date_added', order: 'asc' },
-		release_date: { sort: 'year', order: 'desc' },
-		release_date_asc: { sort: 'year', order: 'asc' },
-		title: { sort: 'name', order: 'asc' },
-		title_desc: { sort: 'name', order: 'desc' },
-		artist: { sort: 'artist', order: 'asc' },
-		artist_desc: { sort: 'artist', order: 'desc' },
-		server_plays: { sort: 'server_plays', order: 'desc' },
-		server_plays_asc: { sort: 'server_plays', order: 'asc' },
-		hearted: {}
-	};
 
 	const ruleGroup = $derived(parseRuleGroupParam(page.url.searchParams.get('rules'), 'albums'));
 	const encodedRuleGroup = $derived(encodeRuleGroupParam(ruleGroup));
@@ -650,7 +592,12 @@
 			format={album.format}
 			bitrate={album.bit_rate}
 			size={compact ? 'badge-xs' : 'badge-sm'}
-		/>{:else if column === 'tracks'}{trackCountLabel(
+		/>{:else if column === 'dr'}{formatDrBadge(album.dr_score) ??
+			'-'}{:else if column === 'health'}{@const chip = albumIntegrityChip(
+			album.integrity_status
+		)}{#if chip}<StatusChip size="xs" tone={chip.tone}>
+				{chip.label}
+			</StatusChip>{:else}-{/if}{:else if column === 'tracks'}{trackCountLabel(
 			album.track_count,
 			album.expected_track_count
 		)}{#if album.unowned_count}<span aria-hidden="true">&nbsp;·&nbsp;</span>{album.unowned_count} missing{/if}{:else if column === 'serverPlays'}{#if serverPlays !== undefined}{compact

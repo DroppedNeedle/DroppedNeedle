@@ -13,6 +13,7 @@ Admins can filter Active and History by requester. **My requests** shows request
 - [When a download finishes](#when-a-download-finishes)
 - [Import naming script](#import-naming-script)
 - [Held files](#held-files)
+- [Audio verification and dynamic range guards](#audio-verification-and-dynamic-range-guards)
 - [Upgrades](#upgrades)
 - [The Downloads page](#the-downloads-page)
 - [Choosing a copy](#choosing-a-copy)
@@ -114,6 +115,16 @@ Bulk **Import** handles up to 5 entries immediately; batches of 6 to 25 entries 
 An imported file goes where the download would have put it: a track fetched for an album you have ("Get the missing tracks"), or any file for an edition you already have, joins that copy, in its folder and on its edition; otherwise it goes into the edition you chose for the album, and if the track isn't on that edition, the page tells you to pick the edition it belongs to first. A held download's files keep the tracks matching paired them with, so they can be imported. A file with no track has no Import: an upload's file that was never paired, or a download's file when matching found no release, left it out as an extra or found it too far from its track. Match, for curators and admins, is the way forward. When importing the last held files makes an album whole, its download shows as completed.
 
 Entries are kept for 90 days after they were made, or after their newest file arrived. After that the held copies are removed: only the copies DroppedNeedle keeps for you in its own folders, never a file in your library or in a download client's folder. An entry you are acting on is never removed under you, and a held file whose copy can't be deleted stays listed until it can. Removing an album from the library drops its held downloads too; one you are acting on at that moment goes once you are done with it. If it stays in use for more than a few hours, its copy stays listed until the 90-day prune or until you discard it. If the server stops while an import from the list runs, the files that already went in are marked imported when it starts again, and the rest wait as before.
+
+## Audio verification and dynamic range guards
+
+Under **Settings > Quality and upgrades > Audio verification**, admins can opt in to three independent checks on incoming downloads and automatic upgrades. All three are **Off** by default, and each can be set to **Off**, **Hold** (send to **Held files** for review), or **Reject** (skip that source and fail over to the next candidate; uploads and import-folder drops never reject):
+
+- **Fake-FLAC / transcode check**: inspects lossless downloads for sharp spectral cutoffs typical of 128 kbps or 192 kbps MP3 transcodes and dead-ceiling hi-res upsamples, using album-level consensus and abstaining on dark or acoustic recordings. It does not claim to catch 320 kbps LAME MP3 or high-bitrate Opus transcodes. Held files show a spectral cutoff slip with an inline audio preview and **Use anyway** / **Discard** actions.
+- **Corrupt FLAC checksum (MD5)**: verifies decoded FLAC frames against the embedded `STREAMINFO` MD5 checksum before placing files into the library.
+- **Protect dynamic range on upgrades**: stops a heavily compressed remaster from silently replacing a more dynamic copy you already own, comparing album median DR14 drops (with a per-track backstop) against your configurable **Max allowed drop** threshold (1 to 10 DR, default 3 DR). Held upgrades show side-by-side DR comparison bars for your existing library copy and the incoming files; **Use anyway** overrides the guard in one step and sends your old files to the recycle bin.
+
+Manual overrides from **Held files** always bypass these guards.
 
 ## Upgrades
 

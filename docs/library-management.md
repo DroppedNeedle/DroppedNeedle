@@ -1,6 +1,6 @@
 # Library Management
 
-Library Management writes MusicBrainz Picard-style tags, artwork and lyrics, and names and files your music safely against interrupted writes with one-click Undo. It lives on the **Library Management** page (admins), organized into four tabs: **Organize**, **Rules**, **Genres** and **Activity**. A status line under the page title counts albums scanned, matched and up to date, with a link to [Check albums](library.md) while some wait to be identified; **Scan library** at the top right scans for changes, and **Full rescan** is in the **Tools** menu. Automatic management stays off until an admin turns it on for a library folder. How albums are scanned, matched and checked (including **Duplicates** on Check albums) is in [The library](library.md).
+Library Management writes MusicBrainz Picard-style tags, artwork and lyrics, and names and files your music safely against interrupted writes with one-click Undo. It lives on the **Library Management** page (admins), organized into five tabs: **Organize**, **Rules**, **Genres**, **Activity** and **Audio health**. A status line under the page title counts albums scanned, matched and up to date, with a link to [Check albums](library.md) while some wait to be identified; **Scan library** at the top right scans for changes, and **Full rescan** is in the **Tools** menu. Automatic management stays off until an admin turns it on for a library folder. How albums are scanned, matched and checked (including **Duplicates** on Check albums) is in [The library](library.md).
 
 ## Contents
 
@@ -13,6 +13,7 @@ Library Management writes MusicBrainz Picard-style tags, artwork and lyrics, and
 - [Scrubbing and tag repair](#scrubbing-and-tag-repair)
 - [The tag editor](#the-tag-editor)
 - [Activity, Undo and restore](#activity-undo-and-restore)
+- [Audio health](#audio-health)
 - [Editions and the edition sheet](#editions-and-the-edition-sheet)
 - [Automatic management and the 5-album sample check](#automatic-management-and-the-5-album-sample-check)
 - [Hand edits, takeover and "left unmanaged"](#hand-edits-takeover-and-left-unmanaged)
@@ -354,6 +355,12 @@ Press **Undo...** on any eligible organize run to undo it in one click behind a 
 The first time Library Management changes a file it keeps the file's original tags, artwork and sidecars. **Restore originals** (in **Activity** and the header **Tools** menu) opens a sheet to preview restoring chosen albums back to their original state. Once you no longer need those saved originals, **Purge original backups** (in the header **Tools** menu) shows how many tracks and bytes will be freed and asks you to type `CONFIRM`. Typed `CONFIRM` is reserved strictly for truly irreversible deletions: **Purge original backups** and **Empty Recycle Bin**.
 
 Files a plugin added to the library are listed under "Library files" on that plugin's card in Settings > Plugins. An admin can undo one there: the file is deleted only while it still holds what the plugin wrote, and the folder is scanned again so its track goes missing. See [PLUGINS.md](../PLUGINS.md).
+
+## Audio health
+
+The **Audio health** tab (`?tab=audio-health`) gives admins a read-only view of library file integrity without deleting or modifying any files on disk. A quiet count badge appears on the tab whenever corrupt FLAC MD5 checksums, truncated or unreadable files, or playback failures need attention.
+
+The tab shows background v3 forensics backfill progress across indexed tracks, interactive category filters (**All findings**, **Corrupt MD5**, **Truncated / unreadable**, **Playback failures**, **Suspect transcodes**, and **Padded 24-bit**), and a paged list of affected tracks with the technical fact for each file, an **Album** link, and a **Re-measure** button that clears the stored measurement row and wakes `library-loudness` (plus **Re-check unmeasurable** when unreadable tracks are present). See [Audio forensics and mastering metrics](library.md#audio-forensics-and-mastering-metrics) for what each check measures and does not claim to catch.
 
 ## Editions and the edition sheet
 

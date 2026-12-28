@@ -58,7 +58,10 @@ pub use droppedneedle_library::{owned_album, owned_album_indexed};
 
 pub use albums_tracks::*;
 pub use artists_ownership::*;
-use macros::{album_min_tracks, album_primary_bitrate, live_track};
+use macros::{
+    album_mastering_columns, album_min_tracks, album_primary_bitrate, live_track,
+    track_loudness_join, track_mastering_columns,
+};
 pub(crate) use macros::{
     album_track, first_co_credit, live_album, musicbrainz, owned_artist, rated_within, track_codec,
 };
@@ -95,7 +98,8 @@ droppedneedle_kernel::sql! {
         (SELECT c.id FROM library_contribution_drafts c WHERE c.local_album_id = a.id \
          AND c.state NOT IN ('linked','cancelled','stale')) AS contribution_id, \
         (SELECT c.state FROM library_contribution_drafts c WHERE c.local_album_id = a.id \
-         AND c.state NOT IN ('linked','cancelled','stale')) AS contribution_state";
+         AND c.state NOT IN ('linked','cancelled','stale')) AS contribution_state, "
+        + (album_mastering_columns!());
     /// The album projection for library views.
     pub fragment ALBUM_COLUMNS = ALBUM_SUMMARY_COLUMNS + ", " + ALBUM_RELEASE_YEAR + " AS year";
     /// The album projection's joins. Track joins keep indexed tracks only;
@@ -108,9 +112,9 @@ droppedneedle_kernel::sql! {
         " LEFT JOIN local_artist_external_identities rte \
          ON rte.local_artist_id = a.album_artist_id AND ",
         musicbrainz!("rte"),
-        " LEFT JOIN local_album_artwork w ON w.local_album_id = a.id \
-         LEFT JOIN local_tracks t ON ",
-        album_track!("t", "a.id")
+        " LEFT JOIN local_album_artwork w ON w.local_album_id = a.id LEFT JOIN local_tracks t ON ",
+        album_track!("t", "a.id"),
+        track_loudness_join!()
     ));
     /// The album list's filters, shared by its page and its count: listed
     /// albums. Binds: the pattern three times, the artist three times, the decade
@@ -328,13 +332,10 @@ droppedneedle_kernel::sql! {
          t.duration_seconds AS duration_seconds, ",
         track_codec!("t"),
         " AS format, \
-         t.bit_rate AS bit_rate, t.sample_rate AS sample_rate, \
-         t.bit_depth AS bit_depth, t.channels AS channels, \
+         t.bit_rate AS bit_rate, t.sample_rate AS sample_rate, t.bit_depth AS bit_depth, t.channels AS channels, \
          t.file_size_bytes AS file_size_bytes, t.imported_at / 1000.0 AS date_added, \
          COALESCE(w.source IN ('folder','embedded','manual'), 0) AS cover_available, \
-         t.row_revision AS row_revision, \
-         t.relative_path AS relative_path"
-    ));
+         t.row_revision AS row_revision, t.relative_path AS relative_path, ", track_mastering_columns!()));
     /// The track projection's joins. A statement adds the availability
     /// filter. Every join after the first credit is a primary-key lookup per
     /// row, so pages keep walking their driving index. The track artist's
@@ -350,11 +351,9 @@ droppedneedle_kernel::sql! {
             ON tri.local_track_id = t.id AND tri.provider = 'musicbrainz' \
         LEFT JOIN local_album_external_identities tgi \
             ON tgi.local_album_id = t.local_album_id AND tgi.provider = 'musicbrainz' \
-        LEFT JOIN local_artist_external_identities tai \
-            ON tai.local_artist_id = COALESCE(ta.local_artist_id, tal.album_artist_id) \
-            AND tai.provider = 'musicbrainz' \
-        LEFT JOIN local_artist_external_identities tbi \
-            ON tbi.local_artist_id = tal.album_artist_id AND tbi.provider = 'musicbrainz'";
+        LEFT JOIN local_artist_external_identities tai ON tai.local_artist_id = COALESCE(ta.local_artist_id, tal.album_artist_id) AND tai.provider = 'musicbrainz' \
+        LEFT JOIN local_artist_external_identities tbi ON tbi.local_artist_id = tal.album_artist_id AND tbi.provider = 'musicbrainz'"
+        + (track_loudness_join!());
     /// The album, artist, genre, format, rating and lossless filters of the
     /// track list, after its text filter: the album twice, the artist twice,
     /// the genre twice, the formats (`,flac,alac,`, as [`track_codec!`]

@@ -14,6 +14,11 @@
 	import Modal from '$lib/ui/Modal.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import RatingStars from '$lib/ui/RatingStars.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
+	import {
+		formatDrBadge,
+		trackHealthChip
+	} from '$lib/features/library/components/audioHealthBadges';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import {
 		cachedTrackRatings,
@@ -135,6 +140,18 @@
 							<p class="mt-0.5 font-mono text-xs text-muted tabular-nums">
 								{formatAudioSpecs(mine, { includeFormat: true })}
 							</p>
+							{#if formatDrBadge(mine.dr_score) || trackHealthChip(mine)}
+								{@const mineDr = formatDrBadge(mine.dr_score)}
+								{@const mineHealth = trackHealthChip(mine)}
+								<div class="mt-1 flex flex-wrap gap-1">
+									{#if mineDr}
+										<StatusChip size="xs" tone="action">{mineDr}</StatusChip>
+									{/if}
+									{#if mineHealth}
+										<StatusChip size="xs" tone={mineHealth.tone}>{mineHealth.label}</StatusChip>
+									{/if}
+								</div>
+							{/if}
 						</div>
 						<RatingStars
 							readonly
@@ -176,6 +193,20 @@
 										<p class="mt-0.5 font-mono text-xs text-muted tabular-nums">
 											{formatAudioSpecs(track, { includeFormat: true })}
 										</p>
+										{#if formatDrBadge(track.dr_score) || trackHealthChip(track)}
+											{@const copyDr = formatDrBadge(track.dr_score)}
+											{@const copyHealth = trackHealthChip(track)}
+											<div class="mt-1 flex flex-wrap gap-1">
+												{#if copyDr}
+													<StatusChip size="xs" tone="action">{copyDr}</StatusChip>
+												{/if}
+												{#if copyHealth}
+													<StatusChip size="xs" tone={copyHealth.tone}>
+														{copyHealth.label}
+													</StatusChip>
+												{/if}
+											</div>
+										{/if}
 									</div>
 									<RatingStars
 										readonly

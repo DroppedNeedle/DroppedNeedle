@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use rusqlite::{Connection, OptionalExtension, Params, params};
@@ -22,6 +23,9 @@ use droppedneedle_library::identify::sources::{
     group_editions,
 };
 use droppedneedle_library::import::{DownloadImport, ImportError, ImportSource, Imports};
+use droppedneedle_library::loudness::{
+    Loudness, LoudnessError, LoudnessOutcome, MeasuredTrackSummary,
+};
 use droppedneedle_library::management::service::Management;
 use droppedneedle_library::matching::Release;
 use droppedneedle_library::publish::paths::{ResolvedRoot, left_out};
@@ -44,6 +48,9 @@ pub struct GroupCopy {
     pub format: String,
     pub bitrate: Option<i64>,
     pub depth: Option<i64>,
+    pub dr_score: Option<f64>,
+    pub loudness_outcome: Option<LoudnessOutcome>,
+    pub has_v3_forensics: bool,
 }
 
 impl GroupCopy {
@@ -58,6 +65,9 @@ impl GroupCopy {
             format: row.get(6)?,
             bitrate: row.get(7)?,
             depth: row.get(8)?,
+            dr_score: row.get(9)?,
+            loudness_outcome: row.get(10)?,
+            has_v3_forensics: row.get::<_, i64>(11)? != 0,
         })
     }
 }
@@ -75,7 +85,8 @@ fn read_rows<T>(
 }
 
 /// One row of `sql::VERSION_ROW`: availability, format, bitrate, depth,
-/// on the planned album, an alias, on the release, and the album.
+/// on the planned album, an alias, on the release, the album, and cached v3
+/// loudness/DR metadata.
 type TrackVersion = (
     String,
     String,
@@ -85,6 +96,9 @@ type TrackVersion = (
     bool,
     bool,
     String,
+    Option<f64>,
+    Option<LoudnessOutcome>,
+    bool,
 );
 
 /// The copies an upgrade of one release track replaces. Only the local
@@ -191,6 +205,7 @@ pub(crate) async fn held_tier_for_group(
 /// The library as the landing sees it in production.
 pub struct LibraryLanding {
     library: Imports,
+    loudness: Loudness,
     management: Management,
     releases: Prioritised<Arc<dyn ReleaseSource>>,
     /// The scan runs, which the import folder waits out.
@@ -204,6 +219,7 @@ impl LibraryLanding {
     pub fn new(library: &LibrarySetup, releases: Prioritised<Arc<dyn ReleaseSource>>) -> Self {
         Self {
             library: library.imports.clone(),
+            loudness: library.loudness.clone(),
             management: Management::new(library),
             releases,
             scans: library.coordinator.clone(),
@@ -426,6 +442,9 @@ impl LandingLibrary for LibraryLanding {
                     release_mbid: row.album_release_mbid.clone(),
                     tier: tier_of(&row.format, row.bitrate, row.depth),
                     replace_refused,
+                    dr_score: row.dr_score,
+                    loudness_outcome: row.loudness_outcome,
+                    has_v3_forensics: row.has_v3_forensics,
                 });
             }
             Ok(copies)
@@ -470,6 +489,9 @@ impl LandingLibrary for LibraryLanding {
                                 row.get(5)?,
                                 row.get(6)?,
                                 row.get(7)?,
+                                row.get(8)?,
+                                row.get(9)?,
+                                row.get::<_, i64>(10)? != 0,
                             ))
                         },
                     )
@@ -478,8 +500,19 @@ impl LandingLibrary for LibraryLanding {
                 })
                 .await;
             let row: Option<TrackVersion> = read?;
-            let Some((availability, format, bitrate, depth, on_planned, alias, on_release, album)) =
-                row
+            let Some((
+                availability,
+                format,
+                bitrate,
+                depth,
+                on_planned,
+                alias,
+                on_release,
+                album,
+                dr_score,
+                loudness_outcome,
+                has_v3_forensics,
+            )) = row
             else {
                 return Ok(None);
             };
@@ -493,6 +526,9 @@ impl LandingLibrary for LibraryLanding {
                 on_release,
                 held,
                 tier: tier_of(&format, bitrate, depth),
+                dr_score,
+                loudness_outcome,
+                has_v3_forensics,
             }))
         })
     }
@@ -555,6 +591,39 @@ impl LandingLibrary for LibraryLanding {
                 .fingerprints
                 .identify_file_releases(&files, priority)
                 .await
+        })
+    }
+
+    fn acoustid_configured(&self) -> bool {
+        self.library.fingerprints.is_configured()
+    }
+
+    fn lookup_fingerprints_detailed(
+        &self,
+        prints: Vec<(String, droppedneedle_library::tags::Fingerprint)>,
+        priority: RequestPriority,
+    ) -> BoxFuture<'_, HeardFilesDetailed> {
+        Box::pin(async move {
+            self.library
+                .fingerprints
+                .lookup_fingerprints_detailed(&prints, priority)
+                .await
+        })
+    }
+
+    fn measure_owned_track<'a>(
+        &'a self,
+        track_id: &'a str,
+        timeout: Duration,
+    ) -> BoxFuture<'a, Result<Option<MeasuredTrackSummary>, LoudnessError>> {
+        Box::pin(async move {
+            let loudness = self.loudness.clone();
+            let id = track_id.to_owned();
+            tokio::task::spawn_blocking(move || loudness.measure_and_keep_track(&id, timeout))
+                .await
+                .map_err(|error| {
+                    LoudnessError::Unavailable(format!("owned track measurement failed: {error}"))
+                })?
         })
     }
 

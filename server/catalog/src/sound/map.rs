@@ -172,6 +172,7 @@ pub(super) async fn hydrate_tracks(
                 format: row.format,
                 bit_rate: row.bit_rate,
                 sample_rate: row.sample_rate,
+                bit_depth: row.bit_depth,
                 channels: row.channels,
                 place,
                 playable,

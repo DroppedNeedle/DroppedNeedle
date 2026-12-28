@@ -77,9 +77,16 @@ export type LocalTrackInfo = {
 	duration_seconds?: number | null;
 	size_bytes: number;
 	format: string;
+	bit_depth?: number | null;
 	bitrate?: number | null;
 	sample_rate?: number | null;
 	channels?: number | null;
+	dr_score?: number | null;
+	effective_bit_depth?: number | null;
+	bit_depth_padded?: boolean | null;
+	flac_md5_status?: Schemas['FlacMd5Status'] | null;
+	transcode_verdict?: Schemas['TranscodeVerdict'] | null;
+	spectral_cutoff_hz?: number | null;
 };
 
 export type LocalAlbumMatch = {

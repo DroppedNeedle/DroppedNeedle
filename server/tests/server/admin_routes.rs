@@ -852,3 +852,64 @@ async fn queue_stats_shows_every_boot_loop_running() {
     .await;
     app.stop().await;
 }
+
+/// Admin Audio Health remeasure validates bounds (`empty -> 400`, `>500 -> 400`),
+/// refuses non-admins (`403`), and lets admins trigger bounded re-measurement (`200`).
+#[tokio::test]
+async fn audio_health_remeasure_enforces_validation_and_admin_auth() {
+    let app = crate::common::TestApp::start("audio-health-remeasure").await;
+    let admin = app.login_admin().await;
+    let admin_headers = [("authorization", admin.as_str())];
+
+    // Create a plain user and sign in to verify 403 Forbidden.
+    let user = app.login_user("listener-ah").await;
+    let user_headers = [("authorization", user.authorization.as_str())];
+
+    // Non-admin -> 403 Forbidden.
+    let (status, body) = app
+        .call(
+            "POST",
+            "/api/v3/library/management/audio-health/remeasure",
+            &user_headers,
+            Some(json!({ "all_unmeasurable": true })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    // Empty request (no track_ids and all_unmeasurable = false) -> 400 Bad Request.
+    let (status, body) = app
+        .call(
+            "POST",
+            "/api/v3/library/management/audio-health/remeasure",
+            &admin_headers,
+            Some(json!({ "track_ids": [], "all_unmeasurable": false })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    // > 500 track_ids -> 400 Bad Request.
+    let too_many: Vec<String> = (0..501).map(|i| format!("t-{i}")).collect();
+    let (status, body) = app
+        .call(
+            "POST",
+            "/api/v3/library/management/audio-health/remeasure",
+            &admin_headers,
+            Some(json!({ "track_ids": too_many, "all_unmeasurable": false })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    // Valid admin call -> 200 OK.
+    let (status, body) = app
+        .call(
+            "POST",
+            "/api/v3/library/management/audio-health/remeasure",
+            &admin_headers,
+            Some(json!({ "all_unmeasurable": true })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["cleared"], Value::from(0));
+
+    app.stop().await;
+}

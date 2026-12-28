@@ -263,6 +263,9 @@ fn state_columns() -> Vec<StateColumn> {
     use droppedneedle_library::jobs::models::Control;
     use droppedneedle_library::loudness::LoudnessOutcome;
     use droppedneedle_library::sound::{CuratedSoundTag, SoundOutcome};
+    use droppedneedle_library::tags::forensics::{
+        FlacMd5Status, TranscodeVerdict, UnmeasurableReason,
+    };
     use droppedneedle_library::jobs::{
         ControlRequest, ManagementPhase, OperationKind, OperationState, WorkState,
     };
@@ -429,6 +432,9 @@ fn state_columns() -> Vec<StateColumn> {
         state("library_identify_reviews", "state", &ReviewState::ALL, ReviewState::as_str),
         state("library_identity_repair_findings", "state", &FindingState::ALL, FindingState::as_str),
         state("library_loudness_measurements", "outcome", &LoudnessOutcome::ALL, LoudnessOutcome::as_str),
+        state("library_loudness_measurements", "flac_md5_status", &FlacMd5Status::ALL, FlacMd5Status::as_str),
+        state("library_loudness_measurements", "transcode_verdict", &TranscodeVerdict::ALL, TranscodeVerdict::as_str),
+        state("library_loudness_measurements", "unmeasurable_reason", &UnmeasurableReason::ALL, UnmeasurableReason::as_str),
         state("library_sound_analyses", "outcome", &SoundOutcome::ALL, SoundOutcome::as_str),
         state("library_track_sound_tags", "tag_slug", &CuratedSoundTag::ALL, CuratedSoundTag::as_str),
         state("library_management_job_snapshots", "mode", &JobMode::ALL, JobMode::as_str),

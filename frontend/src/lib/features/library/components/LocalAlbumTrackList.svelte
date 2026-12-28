@@ -3,6 +3,8 @@
 	import { SvelteSet } from 'svelte/reactivity';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import RatingStars from '$lib/ui/RatingStars.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
+	import { trackAnomalyChip } from './audioHealthBadges';
 	import TrackPlayCell from '$lib/media/TrackPlayCell.svelte';
 	import TrackPopularityBadge from '$lib/media/TrackPopularityBadge.svelte';
 	import type { TrackPopularityTiers } from '$lib/media/trackPopularity';
@@ -142,15 +144,21 @@
 					</span>
 				</div>
 				<div class="order-2 min-w-0 flex-1 py-1">
-					<p
-						class="text-[0.9375rem] leading-snug font-semibold break-words {isCurrentTrack
-							? 'text-primary'
-							: playable
-								? ''
-								: 'text-muted'}"
-					>
-						{track.title}
-					</p>
+					<div class="flex flex-wrap items-center gap-1.5">
+						<p
+							class="text-[0.9375rem] leading-snug font-semibold break-words {isCurrentTrack
+								? 'text-primary'
+								: playable
+									? ''
+									: 'text-muted'}"
+						>
+							{track.title}
+						</p>
+						{#if trackAnomalyChip(track)}
+							{@const anomaly = trackAnomalyChip(track)!}
+							<StatusChip size="xs" tone={anomaly.tone}>{anomaly.label}</StatusChip>
+						{/if}
+					</div>
 					{#if track.artist_mbid || track.artist_id}
 						<a
 							href={track.artist_mbid

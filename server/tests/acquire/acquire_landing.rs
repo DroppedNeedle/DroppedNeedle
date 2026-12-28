@@ -9190,12 +9190,14 @@ impl IntakeCase {
                     upgrade: row.upgrade,
                     staging: None,
                     downloads_folders: None,
+                    held_dir: None,
                 }
             },
             gate: row.gate,
             owner: Some("u-ada".to_owned()),
             holders: Vec::new(),
             sidecars: Vec::new(),
+            forensics: intake::ForensicsPolicy::default(),
         };
         let library = self.rig.acquire.landing.library().clone();
         match intake::place(library.as_ref(), &batch, pairing, None).await {

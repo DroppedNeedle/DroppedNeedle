@@ -13,6 +13,9 @@ use std::future::Future;
 use std::pin::Pin;
 
 use droppedneedle_kernel::db::DbError;
+use droppedneedle_library::tags::forensics::{
+    AlbumIntegrityStatus, FlacMd5Status, TranscodeVerdict,
+};
 use droppedneedle_library::tags::lyrics::Lyrics;
 use thiserror::Error;
 
@@ -299,6 +302,10 @@ pub struct AlbumRecord {
     pub contribution_id: Option<String>,
     /// That contribution's state (`draft`, `ready`, `seeded`, ...).
     pub contribution_state: Option<String>,
+    /// Mean DR14 score across v3-measured indexed tracks.
+    pub dr_score: Option<f64>,
+    /// Compact album mastering integrity status (`corrupt | suspect | padded | verified`).
+    pub integrity_status: Option<AlbumIntegrityStatus>,
 }
 
 /// What only an album's own page shows.
@@ -422,6 +429,22 @@ pub struct TrackRecord {
     pub row_revision: i64,
     /// Library-relative file path.
     pub relative_path: String,
+    /// Pleasurize/TT DR14 dynamic range score (v3 measurement).
+    pub dr_score: Option<f64>,
+    /// EBU R128 Loudness Range (LRA) in LU (v3 measurement).
+    pub lra_lu: Option<f64>,
+    /// ITU-R BS.1770-4 oversampled true peak in dBTP (v3 measurement).
+    pub true_peak_dbtp: Option<f64>,
+    /// MSB-normalized effective bit depth (v3 measurement).
+    pub effective_bit_depth: Option<u8>,
+    /// FLAC STREAMINFO MD5 verification status (v3 measurement).
+    pub flac_md5_status: Option<FlacMd5Status>,
+    /// Spectral cutoff / transcode verdict (v3 measurement).
+    pub transcode_verdict: Option<TranscodeVerdict>,
+    /// Measured upper spectral cutoff in Hz (v3 measurement).
+    pub spectral_cutoff_hz: Option<i64>,
+    /// True when a >=24-bit integer lossless container holds <=16-bit PCM.
+    pub bit_depth_padded: Option<bool>,
 }
 
 /// The served window fields a music app port reads: the track id and its

@@ -29,6 +29,8 @@
 		type EqPresetName
 	} from '$lib/features/player/state/eqPresets';
 	import { CircleAlert, RotateCcw } from 'lucide-svelte';
+	import AutoEqPanel from '$lib/features/player/components/AutoEqPanel.svelte';
+	import CrossfeedControl from '$lib/features/player/components/CrossfeedControl.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Knob from '$lib/ui/Knob.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
@@ -173,6 +175,29 @@
 
 		<hr class="border-line" />
 
+		<section class="flex flex-col gap-3" aria-labelledby="{id}-headphones">
+			<h3 id="{id}-headphones" class="dn-sound-head">Headphones</h3>
+			{#if isYouTube}
+				<p
+					class="flex items-center gap-2 rounded-field border border-warning bg-base-200 px-3 py-2 text-xs font-semibold text-warning"
+				>
+					<CircleAlert class="size-4 shrink-0" aria-hidden="true" />
+					AutoEQ, BS2B crossfeed, and the 10-band equalizer are not available during YouTube playback.
+				</p>
+			{:else if isPreview}
+				<p
+					class="flex items-center gap-2 rounded-field border border-info bg-base-200 px-3 py-2 text-xs font-semibold text-info"
+				>
+					<CircleAlert class="size-4 shrink-0" aria-hidden="true" />
+					AutoEQ, BS2B crossfeed, and the 10-band equalizer are bypassed during 30s previews.
+				</p>
+			{/if}
+			<AutoEqPanel bypassed={eqBypassed} />
+			<CrossfeedControl bypassed={eqBypassed} />
+		</section>
+
+		<hr class="border-line" />
+
 		<h3 class="dn-sound-head">Equalizer</h3>
 		<ToggleRow
 			leading
@@ -185,22 +210,6 @@
 				}
 			}
 		/>
-
-		{#if isYouTube}
-			<p
-				class="flex items-center gap-2 rounded-field border border-warning/50 bg-warning/12 px-3 py-2 text-xs font-semibold text-warning"
-			>
-				<CircleAlert class="size-4 shrink-0" aria-hidden="true" />
-				EQ is not available during YouTube playback.
-			</p>
-		{:else if isPreview}
-			<p
-				class="flex items-center gap-2 rounded-field border border-info/50 bg-info/12 px-3 py-2 text-xs font-semibold text-info"
-			>
-				<CircleAlert class="size-4 shrink-0" aria-hidden="true" />
-				EQ is bypassed during 30s previews.
-			</p>
-		{/if}
 
 		<div class="dn-eq-preset" class:dn-eq-locked={locked}>
 			<span class="dn-eq-preset__label text-sm font-semibold" aria-hidden="true">

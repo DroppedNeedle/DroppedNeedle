@@ -21,6 +21,7 @@
 	import { withBasePath } from '$lib/utils/basePath';
 
 	import HeldFileRow from './HeldFileRow.svelte';
+	import HeldForensicSlip from './HeldForensicSlip.svelte';
 	import HeldTrackMatchReceipt from './HeldTrackMatchReceipt.svelte';
 	import { summarizeHeldFilesAudio } from './heldAudio';
 	import { keptUntil, nextTry } from './heldExpiry';
@@ -94,11 +95,20 @@
 	);
 	const title = $derived(guess || 'Held files');
 
+	function isForensicFile(file: HeldFile): boolean {
+		return (
+			file.reason === 'suspect_transcode' ||
+			file.reason === 'lower_dynamic_range' ||
+			(file.reason === 'corrupt' && file.forensic_md5_mismatch === true)
+		);
+	}
+
 	function fileHasDiffEvidence(file: HeldFile): boolean {
 		if (
 			file.reason === 'fingerprint_mismatch' ||
 			file.reason === 'fingerprint_unconfirmed' ||
-			file.reason === 'tag_mismatch'
+			file.reason === 'tag_mismatch' ||
+			isForensicFile(file)
 		) {
 			return true;
 		}
@@ -107,6 +117,23 @@
 		}
 		return false;
 	}
+	const forensicFiles = $derived(files.filter(isForensicFile));
+	const summaryForensicFile = $derived.by((): HeldFile | null => {
+		if (forensicFiles.length === 0) return null;
+		const md5 = forensicFiles.find(
+			(f) => f.reason === 'corrupt' && f.forensic_md5_mismatch === true
+		);
+		if (md5) return md5;
+		const drFiles = forensicFiles.filter((f) => f.reason === 'lower_dynamic_range');
+		if (drFiles.length > 0) {
+			const drDrop = (f: HeldFile): number =>
+				f.forensic_existing_dr_score != null && f.forensic_dr_score != null
+					? f.forensic_existing_dr_score - f.forensic_dr_score
+					: -Infinity;
+			return drFiles.reduce((worst, cur) => (drDrop(cur) > drDrop(worst) ? cur : worst));
+		}
+		return forensicFiles[0];
+	});
 	const mismatchCount = $derived(files.filter(fileHasDiffEvidence).length);
 	const singleHasDiff = $derived(single && files[0] ? fileHasDiffEvidence(files[0]) : false);
 	const audioSummary = $derived(single ? null : summarizeHeldFilesAudio(files));
@@ -132,8 +159,12 @@
 		return files.filter((file) => file.actions.includes(action)).map((file) => file.id);
 	}
 	const importIds = $derived(idsOffering('import'));
+	const useThisFileIds = $derived(idsOffering('use_this_file'));
 	const retryIds = $derived(idsOffering('retry'));
 	const recheckIds = $derived(idsOffering('recheck'));
+	const importIsForensic = $derived(
+		importIds.length > 0 && files.some((f) => importIds.includes(f.id) && isForensicFile(f))
+	);
 	const canMatch = $derived(authStore.isTrusted);
 
 	// A better copy waits until a curator checks the album it would go on:
@@ -153,17 +184,19 @@
 		return withBasePath(`/album/${encodeURIComponent(entry.check_album_id)}?${query}`);
 	});
 
-	type PrimaryAction = 'check' | 'import' | 'retry' | 'match' | null;
+	type PrimaryAction = 'check' | 'import' | 'use_this_file' | 'retry' | 'match' | null;
 	const primaryAction = $derived<PrimaryAction>(
 		checkHref
 			? 'check'
 			: importIds.length > 0
 				? 'import'
-				: retryIds.length > 0
-					? 'retry'
-					: canMatch
-						? 'match'
-						: null
+				: useThisFileIds.length > 0
+					? 'use_this_file'
+					: retryIds.length > 0
+						? 'retry'
+						: canMatch
+							? 'match'
+							: null
 	);
 	const singleFileHasPrimary = $derived.by(() => {
 		if (!single || !files[0]) return false;
@@ -195,6 +228,7 @@
 	});
 
 	let filesOpen = $state(false);
+	let replaceOpen = $state(false);
 	let discardOpen = $state(false);
 	let matching = $state(false);
 	let MatchModal = $state.raw<MatchModalComponent | null>(null);
@@ -345,6 +379,12 @@
 					{/each}
 				</ul>
 
+				{#if summaryForensicFile}
+					<div class="mt-2.5">
+						<HeldForensicSlip file={summaryForensicFile} />
+					</div>
+				{/if}
+
 				<div class="mt-3 flex flex-wrap items-center gap-2">
 					{#if checkHref}
 						<Button
@@ -364,7 +404,30 @@
 							onclick={() => importMut.mutate(forFiles(importIds))}
 							disabled={busy}
 						>
-							{importIds.length === files.length ? 'Import all' : `Import ${importIds.length}`}
+							{#if importIsForensic}
+								{importIds.length === files.length
+									? 'Use anyway'
+									: `Use ${importIds.length} anyway`}
+							{:else}
+								{importIds.length === files.length ? 'Import all' : `Import ${importIds.length}`}
+							{/if}
+						</Button>
+					{/if}
+					{#if useThisFileIds.length > 0}
+						<Button
+							variant={primaryAction === 'use_this_file' ? 'primary' : 'outline'}
+							size="sm"
+							icon={Check}
+							onclick={() => (replaceOpen = true)}
+							disabled={busy}
+						>
+							{#if importIds.length > 0}
+								{`Replace ${useThisFileIds.length}`}
+							{:else if useThisFileIds.length === files.length}
+								Use anyway
+							{:else}
+								{`Use ${useThisFileIds.length} anyway`}
+							{/if}
 						</Button>
 					{/if}
 					{#if retryIds.length > 0}
@@ -486,6 +549,20 @@
 		{@render cardBody()}
 	</Card>
 {/if}
+
+<ConfirmDialog
+	bind:open={replaceOpen}
+	title={useThisFileIds.length === 1
+		? 'Use this file anyway?'
+		: `Use ${useThisFileIds.length} files anyway?`}
+	message="Yours goes to the recycle bin."
+	confirmLabel="Use anyway"
+	tone="warning"
+	paper
+	focusTitle
+	pending={importMut.isPending}
+	onconfirm={() => importMut.mutateAsync(forFiles(useThisFileIds))}
+/>
 
 <ConfirmDialog
 	bind:open={discardOpen}

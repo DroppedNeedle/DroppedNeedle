@@ -301,10 +301,12 @@ pub fn mark_turned_down(candidates: &mut [Candidate], turned_down: &RejectedCopi
         let Some(why) = turned_down.reason(&candidate.view.source, &identities) else {
             continue;
         };
-        let text = if why == Reason::WrongTrack {
-            "The wrong track last time."
-        } else {
-            "Not better than yours last time."
+        let text = match why {
+            Reason::WrongTrack => "The wrong track last time.",
+            Reason::SuspectTranscode => "Flagged as a lossy transcode last time.",
+            Reason::LowerDynamicRange => "Lower dynamic range than your copy last time.",
+            Reason::Corrupt => "Failed integrity verification last time.",
+            _ => "Not better than yours last time.",
         };
         if candidate.view.tier == CandidateTier::Recommended {
             candidate.view.tier = CandidateTier::Possible;

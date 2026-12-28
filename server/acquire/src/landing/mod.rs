@@ -57,7 +57,8 @@ use super::downloads::journal::Journal;
 use super::downloads::landing_rows::ImportOutcome;
 use super::downloads::store::{StoreError, TaskRow};
 use crate::edition::EditionMode;
-use crate::held::store::{FileState, GroupKey, HeldFile, HeldRows};
+use crate::held::store::{FileState, ForensicEvidence, GroupKey, HeldFile, HeldRows};
+use crate::intake::ForensicsPolicy;
 use crate::reason::Reason;
 use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::sections::{
@@ -236,6 +237,7 @@ struct Held<'a> {
     code: Reason,
     detail: String,
     evidence: Option<droppedneedle_providers::acoustid::AcoustIdEvidence>,
+    forensics: ForensicEvidence,
 }
 
 impl LandingService {
@@ -558,8 +560,10 @@ impl LandingService {
                 match &decision.outcome {
                     Outcome::Import(plan) => {
                         let plan = plan.clone();
+                        let forensics = ForensicsPolicy::from_download_policy(&settings);
                         self.act(
-                            task, &target, &landing, &matched, heard, decision, plan, &library,
+                            task, &target, &landing, &matched, heard, decision, plan, forensics,
+                            &library,
                         )
                         .await
                     }
@@ -773,6 +777,7 @@ impl LandingService {
                 code: *code,
                 detail: detail.clone(),
                 evidence: None,
+                forensics: ForensicEvidence::default(),
             })
             .collect();
         let attempted = held.len();

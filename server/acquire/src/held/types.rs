@@ -147,6 +147,29 @@ pub struct Pairing {
     pub expected_duration_seconds: Option<f64>,
 }
 
+/// Forensic measurements persisted on a held file so review screens never
+/// touch disk.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ForensicEvidence {
+    pub dr_score: Option<f64>,
+    pub existing_dr_score: Option<f64>,
+    pub cutoff_hz: Option<i64>,
+    pub confidence: Option<f64>,
+    pub md5_mismatch: Option<bool>,
+}
+
+impl ForensicEvidence {
+    /// True when no forensic measurement is attached.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.dr_score.is_none()
+            && self.existing_dr_score.is_none()
+            && self.cutoff_hz.is_none()
+            && self.confidence.is_none()
+            && self.md5_mismatch.is_none()
+    }
+}
+
 /// One held file.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeldFile {
@@ -165,6 +188,7 @@ pub struct HeldFile {
     pub evidence_title: Option<String>,
     pub evidence_artist: Option<String>,
     pub evidence_score: Option<f64>,
+    pub forensics: ForensicEvidence,
     /// `soulseek`, `usenet`, `plugin:<key>`, `upload` or `import_folder`.
     pub source: String,
     pub source_task_id: Option<String>,
@@ -209,6 +233,13 @@ impl HeldFile {
             sample_rate: row.get(24)?,
             bit_depth: row.get(25)?,
             bit_rate: row.get(26)?,
+            forensics: ForensicEvidence {
+                dr_score: row.get(27)?,
+                existing_dr_score: row.get(28)?,
+                cutoff_hz: row.get(29)?,
+                confidence: row.get(30)?,
+                md5_mismatch: row.get::<_, Option<i64>>(31)?.map(|v| v != 0),
+            },
         })
     }
 
@@ -319,6 +350,7 @@ pub struct NewFile {
     pub evidence_title: Option<String>,
     pub evidence_artist: Option<String>,
     pub evidence_score: Option<f64>,
+    pub forensics: ForensicEvidence,
     pub source: String,
     pub source_task_id: Option<String>,
     pub reason: Reason,
@@ -347,6 +379,7 @@ impl NewFile {
             evidence_title: None,
             evidence_artist: None,
             evidence_score: None,
+            forensics: ForensicEvidence::default(),
             source: source.to_owned(),
             source_task_id: None,
             reason,
@@ -395,6 +428,7 @@ mod tests {
             evidence_title: None,
             evidence_artist: None,
             evidence_score: None,
+            forensics: ForensicEvidence::default(),
             source: "upload".to_owned(),
             source_task_id: None,
             reason: Reason::NoAlbumMatch,

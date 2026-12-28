@@ -60,6 +60,8 @@
 	import FavoriteHeart from '$lib/features/library/components/FavoriteHeart.svelte';
 	import AlbumPlaceActions from './AlbumPlaceActions.svelte';
 	import PlaceMark from './PlaceMark.svelte';
+	import { albumIntegrityChip } from '$lib/features/library/components/audioHealthBadges';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import { mayPlay } from '$lib/features/library/state/place';
 	import { createSetFavoriteMutation } from '$lib/features/library/queries/FavoriteMutations.svelte';
 	import { getDownloadAccessQuery } from '$lib/features/album/queries/DownloadAccessQuery.svelte';
@@ -270,6 +272,7 @@
 			duration_seconds: track.duration_seconds,
 			size_bytes: track.file_size_bytes,
 			format: track.format,
+			bit_depth: track.bit_depth ?? null,
 			bitrate: track.bit_rate ?? null,
 			sample_rate: track.sample_rate ?? null,
 			channels: track.channels ?? null
@@ -573,14 +576,22 @@
 							showDescription
 						/>
 					</div>
-					{#if techReceiptParts.length > 0}
-						<p class="dn-tech-receipt" aria-label="Audio specifications">
-							{#each techReceiptParts as segment, idx (segment)}
-								{#if idx > 0}<span aria-hidden="true">&nbsp;·&nbsp;</span>{/if}<span>
-									{segment}
-								</span>
-							{/each}
-						</p>
+					{#if techReceiptParts.length > 0 || albumIntegrityChip(loadedAlbum.integrity_status)}
+						{@const integrityChip = albumIntegrityChip(loadedAlbum.integrity_status)}
+						<div class="flex flex-wrap items-center gap-2">
+							{#if techReceiptParts.length > 0}
+								<p class="dn-tech-receipt" aria-label="Audio specifications">
+									{#each techReceiptParts as segment, idx (segment)}
+										{#if idx > 0}<span aria-hidden="true">&nbsp;·&nbsp;</span>{/if}<span>
+											{segment}
+										</span>
+									{/each}
+								</p>
+							{/if}
+							{#if integrityChip}
+								<StatusChip size="xs" tone={integrityChip.tone}>{integrityChip.label}</StatusChip>
+							{/if}
+						</div>
 					{/if}
 					{#if hasFiles || editionSheet.open}
 						<EditionPlate

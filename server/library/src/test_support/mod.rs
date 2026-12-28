@@ -45,6 +45,7 @@ pub fn statement_files() -> Vec<StatementFile> {
     vec![
         crate::sql::registered(),
         crate::activity::sql::registered(),
+        crate::audio_health::sql::registered(),
         crate::corrections::sql::registered(),
         crate::covers::sql::registered(),
         crate::duplicates::sql::registered(),

@@ -244,7 +244,42 @@ macro_rules! shuffle_key {
     };
 }
 
-pub(super) use {album_min_tracks, album_primary_bitrate, live_track, shuffle_key};
+/// Album-level mastering aggregate columns over `t` + `lm`.
+macro_rules! album_mastering_columns {
+    () => {
+        concat!(
+            "AVG(CASE WHEN lm.measure_version >= 3 AND lm.outcome = 'measured' THEN lm.dr_score END) AS dr_score, ",
+            droppedneedle_library::album_integrity_sql!(),
+            " AS integrity_status"
+        )
+    };
+}
+
+/// Track-level v3 mastering forensic columns over `lm` (never selects `blocks` or `waveform`).
+macro_rules! track_mastering_columns {
+    () => {
+        "CASE WHEN lm.measure_version >= 3 AND lm.outcome = 'measured' THEN lm.dr_score END AS dr_score, \
+         CASE WHEN lm.measure_version >= 3 AND lm.outcome = 'measured' THEN lm.lra_lu END AS lra_lu, \
+         CASE WHEN lm.measure_version >= 3 AND lm.outcome = 'measured' THEN lm.true_peak_dbtp END AS true_peak_dbtp, \
+         CASE WHEN lm.measure_version >= 3 AND lm.outcome = 'measured' THEN lm.effective_bit_depth END AS effective_bit_depth, \
+         CASE WHEN lm.measure_version >= 3 AND lm.outcome = 'measured' THEN lm.flac_md5_status END AS flac_md5_status, \
+         CASE WHEN lm.measure_version >= 3 AND lm.outcome = 'measured' THEN lm.transcode_verdict END AS transcode_verdict, \
+         CASE WHEN lm.measure_version >= 3 AND lm.outcome = 'measured' THEN lm.spectral_cutoff_hz END AS spectral_cutoff_hz, \
+         CASE WHEN lm.measure_version >= 3 AND lm.outcome = 'measured' THEN lm.bit_depth_padded END AS bit_depth_padded"
+    };
+}
+
+/// Left join to `library_loudness_measurements lm` by PK + stat_revision.
+macro_rules! track_loudness_join {
+    () => {
+        " LEFT JOIN library_loudness_measurements lm ON lm.local_track_id = t.id AND lm.stat_revision = t.stat_revision"
+    };
+}
+
+pub(super) use {
+    album_mastering_columns, album_min_tracks, album_primary_bitrate, live_track, shuffle_key,
+    track_loudness_join, track_mastering_columns,
+};
 pub(crate) use {
     album_track, first_co_credit, live_album, musicbrainz, owned_artist, rated_within, track_codec,
 };

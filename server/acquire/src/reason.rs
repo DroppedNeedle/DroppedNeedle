@@ -44,6 +44,8 @@ pub enum Reason {
     ImportFailed,
     HeldByEarlierVersion,
     FormatNotListed,
+    SuspectTranscode,
+    LowerDynamicRange,
     // Library: our side could not take the files yet.
     TargetOccupied,
     UpgradeBlocked,
@@ -126,7 +128,7 @@ pub enum ReasonKind {
 
 impl Reason {
     /// Every reason, in declaration order.
-    pub const ALL: [Reason; 78] = [
+    pub const ALL: [Reason; 80] = [
         Self::WeakMatch,
         Self::NoArtistEvidence,
         Self::MostlyUnmatched,
@@ -151,6 +153,8 @@ impl Reason {
         Self::ImportFailed,
         Self::HeldByEarlierVersion,
         Self::FormatNotListed,
+        Self::SuspectTranscode,
+        Self::LowerDynamicRange,
         Self::TargetOccupied,
         Self::UpgradeBlocked,
         Self::LibraryChanged,
@@ -211,7 +215,7 @@ impl Reason {
     /// and library reason, the two outside lookups a held file waits on,
     /// and a file of the import folder that does not read. `acquire_held_files.reason` lists exactly these, so a reason only
     /// a download task carries needs no schema change.
-    pub const HELD: [Reason; 36] = [
+    pub const HELD: [Reason; 38] = [
         Self::WeakMatch,
         Self::NoArtistEvidence,
         Self::MostlyUnmatched,
@@ -236,6 +240,8 @@ impl Reason {
         Self::ImportFailed,
         Self::HeldByEarlierVersion,
         Self::FormatNotListed,
+        Self::SuspectTranscode,
+        Self::LowerDynamicRange,
         Self::TargetOccupied,
         Self::UpgradeBlocked,
         Self::LibraryChanged,
@@ -286,6 +292,8 @@ impl Reason {
             Self::ImportFailed => "import_failed",
             Self::HeldByEarlierVersion => "held_by_earlier_version",
             Self::FormatNotListed => "format_not_listed",
+            Self::SuspectTranscode => "suspect_transcode",
+            Self::LowerDynamicRange => "lower_dynamic_range",
             Self::TargetOccupied => "target_occupied",
             Self::UpgradeBlocked => "upgrade_blocked",
             Self::AlbumNeedsCheck => "album_needs_check",
@@ -411,6 +419,12 @@ impl Reason {
             Self::FormatNotListed => {
                 "The files are in a format or quality your download settings don't list."
             }
+            Self::SuspectTranscode => {
+                "These lossless files show a sharp high-frequency cutoff typical of a lossy transcode."
+            }
+            Self::LowerDynamicRange => {
+                "This upgrade has noticeably lower dynamic range than the copy already in your library."
+            }
             Self::TargetOccupied => {
                 "Another file already sits where this would go in your library."
             }
@@ -452,7 +466,7 @@ impl Reason {
                 "A file on disk is not the size the source advertised. It may still be downloading or be damaged."
             }
             Self::Corrupt => {
-                "None of the audio files could be read; they are damaged or not really audio."
+                "One or more audio files could not be read or failed their checksum; they may be damaged or not really audio."
             }
             Self::NoAudio => "The download contains no music files.",
             Self::Sample => "The files are short samples or previews, not the full tracks.",
@@ -575,6 +589,12 @@ impl Reason {
             Self::ImportFailed => "Try Match again. If it keeps failing, check the server log.",
             Self::FormatNotListed => {
                 "Import them from the held list if you want them. DroppedNeedle tries another source."
+            }
+            Self::SuspectTranscode => {
+                "Inspect the spectral cutoff and listen to the files: discard them, or choose Import to keep them anyway."
+            }
+            Self::LowerDynamicRange => {
+                "Compare the dynamic range with your copy: discard it, or choose Use this file to replace yours; yours goes to the recycle bin."
             }
             Self::HeldByEarlierVersion => {
                 "Review them: import the ones that are right, discard the rest."
@@ -708,6 +728,7 @@ impl Reason {
             | Self::NoTracks
             | Self::VersionLowerQuality
             | Self::NoBetterThanYours
+            | Self::LowerDynamicRange
             | Self::OwnedElsewhere
             | Self::OwnedOnAlbum
             | Self::AlbumNeedsCheck
@@ -720,7 +741,8 @@ impl Reason {
             | Self::Interrupted
             | Self::ImportFailed
             | Self::HeldByEarlierVersion
-            | Self::FormatNotListed => ReasonKind::Hold,
+            | Self::FormatNotListed
+            | Self::SuspectTranscode => ReasonKind::Hold,
             Self::TargetOccupied
             | Self::UpgradeBlocked
             | Self::LibraryChanged
@@ -787,6 +809,8 @@ impl Reason {
         match self {
             Self::WeakMatch
             | Self::FormatNotListed
+            | Self::SuspectTranscode
+            | Self::LowerDynamicRange
             | Self::NoArtistEvidence
             | Self::MostlyUnmatched
             | Self::TagMismatch
@@ -1019,6 +1043,8 @@ mod tests {
             (Reason::AlbumVersionOnly, Held { local: false }),
             (Reason::NoRelease, Held { local: false }),
             (Reason::FormatNotListed, Held { local: false }),
+            (Reason::SuspectTranscode, Held { local: false }),
+            (Reason::LowerDynamicRange, Held { local: false }),
             (Reason::NoTracks, Held { local: false }),
             (Reason::WrongTrack, Held { local: false }),
             (Reason::VersionLowerQuality, Held { local: true }),

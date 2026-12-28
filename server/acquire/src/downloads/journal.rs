@@ -15,7 +15,8 @@ use super::source_tag::SourceTag;
 use super::sources::SourceHandle;
 use super::state::TaskStatus;
 use super::store::{
-    AttemptRow, DownloadStore, ItemHolder, QuarantineRow, RetryAnchor, StoreError, TaskRow,
+    AttemptRow, DownloadStore, ItemHolder, QuarantineRow, RejectedCopiesFilter, RetryAnchor,
+    StoreError, TaskRow,
 };
 use crate::db::AcquireDb;
 use crate::dispatch::DispatchOrigin;
@@ -35,11 +36,15 @@ enum RetryLimitSource {
 }
 
 impl RetryLimitSource {
-    fn max_retries(&self) -> Option<i64> {
+    fn policy(&self) -> Option<DownloadPolicy> {
         let Self::Live(live) = self else {
             return None;
         };
-        live.read().map(|policy| {
+        live.read().map(|policy| (**policy).clone())
+    }
+
+    fn max_retries(&self) -> Option<i64> {
+        self.policy().map(|policy| {
             i64::from(super::watchdog::RetryPolicy::from_policy(&policy).auto_retry_max())
         })
     }
@@ -93,6 +98,11 @@ impl Journal {
     /// The database, for the stores beside the journal that share it.
     pub fn db(&self) -> &AcquireDb {
         &self.db
+    }
+
+    /// Snapshot of the live download policy, when wired with one.
+    pub(crate) fn policy(&self) -> Option<DownloadPolicy> {
+        self.retry_limit.policy()
     }
 
     /// Run one closure against the download store inside one background
@@ -418,10 +428,16 @@ impl Journal {
     ) -> Result<Blocklist, StoreError> {
         let group = task.release_group_mbid.clone();
         let not_better = task.origin == DispatchOrigin::Upgrade;
+        let policy = self.policy().unwrap_or_default();
+        let filter = RejectedCopiesFilter::from_policy(&policy, not_better);
         let live = self
             .read("downloads.automatic_blocklist", move |store| {
                 let mut live = store.load_quarantine_set(now, QUARANTINE_TTL_SECONDS)?;
-                live.extend(store.album_rejected_copies(&group, not_better)?.pairs());
+                live.extend(
+                    store
+                        .album_rejected_copies_filtered(&group, filter)?
+                        .pairs(),
+                );
                 Ok(live)
             })
             .await?;

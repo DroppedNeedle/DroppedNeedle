@@ -17,6 +17,7 @@
 
 pub mod fields;
 pub mod fingerprint;
+pub mod forensics;
 pub mod loudness;
 pub mod lyrics;
 pub mod mpeg_length;

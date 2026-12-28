@@ -28,6 +28,7 @@
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import { formatAudioSpecs } from '$lib/utils/formatting';
 
+	import HeldForensicSlip from './HeldForensicSlip.svelte';
 	import { keptUntil } from './heldExpiry';
 
 	interface Props {
@@ -39,6 +40,8 @@
 		showExpiry?: boolean;
 		/** Demote this row's primary CTA to outline when a parent card already holds the primary CTA. */
 		suppressPrimary?: boolean;
+		/** True when rendered inside a paper receipt so forensic evidence stays unnested. */
+		embeddedInPaper?: boolean;
 		/** More actions, placed before Discard. */
 		children?: Snippet;
 	}
@@ -49,6 +52,7 @@
 		showTitle = true,
 		showExpiry = false,
 		suppressPrimary = false,
+		embeddedInPaper = false,
 		children
 	}: Props = $props();
 
@@ -185,9 +189,19 @@
 	// you already have, so they ask first.
 	let replaceOpen = $state(false);
 	let discardOpen = $state(false);
-	const replaceLabel = $derived(
-		offers.has('use_this_version') ? 'Use this version' : 'Use this file'
+	const isForensicReason = $derived(
+		file.reason === 'suspect_transcode' ||
+			file.reason === 'lower_dynamic_range' ||
+			(file.reason === 'corrupt' && file.forensic_md5_mismatch === true)
 	);
+	const replaceLabel = $derived(
+		offers.has('use_this_version')
+			? 'Use this version'
+			: isForensicReason
+				? 'Use anyway'
+				: 'Use this file'
+	);
+	const importLabel = $derived(isForensicReason ? 'Use anyway' : 'Import');
 	const primaryAction = $derived<'import' | 'retry' | 'replace' | 'from_album' | null>(
 		offers.has('import')
 			? 'import'
@@ -241,6 +255,7 @@
 	{#if meta}
 		<p class="text-xs tabular-nums text-muted">{meta}</p>
 	{/if}
+	<HeldForensicSlip {file} embedded={embeddedInPaper} />
 
 	<div class="flex items-center gap-2">
 		<IconButton
@@ -296,7 +311,7 @@
 				onclick={() => importMut.mutate(input, settleIfGone)}
 				disabled={busy}
 			>
-				Import
+				{importLabel}
 			</Button>
 		{/if}
 		{#if offers.has('retry')}

@@ -36,6 +36,7 @@ const localTrack: LocalTrackInfo = {
 	format: 'FLAC',
 	size_bytes: 30_000_000,
 	duration_seconds: 240,
+	bit_depth: 16,
 	bitrate: 940,
 	sample_rate: 44100,
 	channels: 2
@@ -81,11 +82,12 @@ describe('buildQueueItem', () => {
 			expect(item!.albumId).toBe('album-1');
 			expect(item!.availableSources).toEqual(['local']);
 			expect(item!.duration).toBe(240);
+			expect(item!.bitDepth).toBe(16);
 			expect(item!.bitRate).toBe(940);
 			expect(item!.sampleRate).toBe(44100);
 			expect(item!.audioChannels).toBe(2);
 			expect(item!.sourceQuality).toEqual({
-				local: { bitRate: 940, sampleRate: 44100, audioChannels: 2 }
+				local: { bitDepth: 16, bitRate: 940, sampleRate: 44100, audioChannels: 2 }
 			});
 		}
 

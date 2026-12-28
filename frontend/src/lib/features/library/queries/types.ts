@@ -30,6 +30,7 @@ export type CrateTrack = {
 	album_mbid?: string | null;
 	cover_url?: string | null;
 	format?: string;
+	bit_depth?: number | null;
 	year?: number | null;
 	track_number?: number | null;
 	disc_number?: number | null;

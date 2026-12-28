@@ -41,6 +41,7 @@
 	import LibraryFormatBadge from '$lib/features/library/components/LibraryFormatBadge.svelte';
 	import FavoriteHeart from './FavoriteHeart.svelte';
 	import LibraryColumns, { readColumns } from './LibraryColumns.svelte';
+	import { formatDrBadge, trackHealthChip } from './audioHealthBadges';
 	import ColumnHeading from '$lib/ui/ColumnHeading.svelte';
 	import RatingStars from '$lib/ui/RatingStars.svelte';
 	import { createSetFavoriteMutation } from '$lib/features/library/queries/FavoriteMutations.svelte';
@@ -135,6 +136,8 @@
 		artist: 'Artist',
 		album: 'Album',
 		format: 'Format',
+		dr: 'DR',
+		health: 'Audio health',
 		duration: 'Duration',
 		position: 'Disc / track',
 		rating: 'My rating',
@@ -151,6 +154,7 @@
 	});
 	const WIDE_COLUMNS = new Set<Column>(['artist', 'album']);
 	const MONO_COLUMNS = new Set<Column>([
+		'dr',
 		'duration',
 		'position',
 		'plays',
@@ -428,6 +432,10 @@
 				const added = date.format(track.date_added * 1000);
 				return table ? added : `Added ${added}`;
 			}
+			case 'dr':
+				return formatDrBadge(track.dr_score) ?? (table ? '-' : '');
+			case 'health':
+				return trackHealthChip(track)?.label ?? (table ? '-' : '');
 		}
 	}
 
@@ -675,7 +683,14 @@
 			format={track.format}
 			bitrate={track.bit_rate}
 			size="badge-xs"
-		/>{:else if column === 'rating'}<span class="inline-flex items-center">
+		/>{:else if column === 'health'}{@const chip = trackHealthChip(track)}{#if chip}<StatusChip
+				size="xs"
+				tone={chip.tone}
+			>
+				{chip.label}
+			</StatusChip>{:else}-{/if}{:else if column === 'rating'}<span
+			class="inline-flex items-center"
+		>
 			<RatingStars
 				quiet
 				value={ratings.get(track.id) ?? 0}

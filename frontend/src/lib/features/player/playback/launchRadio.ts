@@ -90,6 +90,7 @@ export function planTrackToQueueItem(
 			sourceType: 'local',
 			artistId: track.artist_mbid || undefined,
 			format: track.file_format ?? undefined,
+			bitDepth: track.bit_depth ?? null,
 			duration: track.duration_s ?? undefined,
 			queueOrigin: 'context',
 			playlistTrackId: radioTrackKey(track),
@@ -129,6 +130,7 @@ function toPlanTrack(track: components['schemas']['RadioPlanTrack']): RadioPlanT
 		local_file_id: track.local_file_id ?? null,
 		local_album_id: track.local_album_id ?? null,
 		file_format: track.file_format ?? null,
+		bit_depth: track.bit_depth ?? null,
 		duration_s: track.duration_s ?? null,
 		reason: track.reason ?? null
 	};

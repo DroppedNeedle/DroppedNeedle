@@ -2856,7 +2856,7 @@ fn measure_replaygain(
                     "Track could not be read for ReplayGain.".to_owned(),
                 );
             }
-            Err(Unanalysed::Undecodable) => {
+            Err(Unanalysed::Undecodable | Unanalysed::Truncated | Unanalysed::Reshaped) => {
                 whole = false;
                 extras.replaygain_track_notes.insert(
                     (*track_id).to_owned(),

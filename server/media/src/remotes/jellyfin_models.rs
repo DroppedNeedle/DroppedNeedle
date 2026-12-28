@@ -232,6 +232,9 @@ pub struct MediaStream {
     /// `Audio`, `Video`, `EmbeddedImage`, ...
     #[serde(default, rename = "Type")]
     pub kind: Option<String>,
+    /// Sample bit depth, when Jellyfin reports it on the audio stream.
+    #[serde(default)]
+    pub bit_depth: Option<i64>,
 }
 
 /// The calling user's data on an item.

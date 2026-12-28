@@ -260,6 +260,7 @@ type SoundPlayableTrack = Pick<
 	| 'track_number'
 	| 'duration_seconds'
 	| 'format'
+	| 'bit_depth'
 	| 'bit_rate'
 	| 'sample_rate'
 	| 'channels'
@@ -283,6 +284,7 @@ export function soundTrackToQueueItem(track: SoundPlayableTrack): QueueItem {
 		availableSources: ['local'] as SourceType[],
 		duration: track.duration_seconds ?? undefined,
 		format: track.format || undefined,
+		bitDepth: track.bit_depth ?? undefined,
 		bitRate: track.bit_rate ?? undefined,
 		sampleRate: track.sample_rate ?? undefined,
 		audioChannels: track.channels ?? undefined,

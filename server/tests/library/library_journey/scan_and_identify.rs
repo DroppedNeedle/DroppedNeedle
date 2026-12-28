@@ -2720,14 +2720,21 @@ async fn each_track_is_measured_once_until_its_file_changes() {
             .expect("pass runs")
     };
     let levels = |id: &str| library.loudness.levels(id).expect("levels read");
-    // The fixtures are digital silence: measured, they have a peak of 0 and
-    // no gain.
+    use droppedneedle_library::loudness::LoudnessSource;
+    use droppedneedle_library::tags::forensics::{FlacMd5Status, TranscodeVerdict};
+    // The fixtures are digital silence: measured, they have a peak of 0,
+    // verified FLAC MD5, inconclusive spectral cutoff, and flat waveform.
     let measured = TrackLevels {
         track_gain_db: None,
         track_peak: Some(0.0),
         album_gain_db: None,
         album_peak: Some(0.0),
         edges: None,
+        flac_md5_status: Some(FlacMd5Status::Pass),
+        transcode_verdict: Some(TranscodeVerdict::Inconclusive),
+        waveform_peaks: Some(vec![0u8; 80]),
+        loudness_source: Some(LoudnessSource::Measured),
+        ..TrackLevels::default()
     };
 
     assert_eq!(
@@ -2738,7 +2745,7 @@ async fn each_track_is_measured_once_until_its_file_changes() {
     assert_eq!(levels("no-such-track"), None);
     let first = pass();
     assert_eq!((first.decoded, first.kept, first.finished), (2, 2, true));
-    assert_eq!(levels(&track), Some(measured));
+    assert_eq!(levels(&track), Some(measured.clone()));
     assert_eq!(pass().decoded, 0, "each track is measured once");
 
     approve_first_candidate(&library, &scratch.identify, &album).await;
@@ -2759,7 +2766,7 @@ async fn each_track_is_measured_once_until_its_file_changes() {
     );
     assert_eq!(
         levels(&track),
-        Some(measured),
+        Some(measured.clone()),
         "a move keeps the measurement"
     );
     assert_eq!(pass().decoded, 0, "a move leaves nothing to measure");
@@ -2778,6 +2785,7 @@ async fn each_track_is_measured_once_until_its_file_changes() {
         Some(TrackLevels {
             track_gain_db: Some(-3.0),
             track_peak: Some(0.5),
+            loudness_source: Some(LoudnessSource::Tags),
             ..TrackLevels::default()
         }),
         "a changed file is answered from its tags until it is measured again"
@@ -2923,10 +2931,14 @@ async fn sound_edges_are_served_and_old_measurements_are_measured_again() {
     assert_eq!(
         levels(),
         TrackLevels {
-            edges: None,
-            ..measured
+            track_gain_db: measured.track_gain_db,
+            track_peak: measured.track_peak,
+            album_gain_db: measured.album_gain_db,
+            album_peak: measured.album_peak,
+            loudness_source: measured.loudness_source,
+            ..TrackLevels::default()
         },
-        "an old measurement keeps its levelling numbers and serves no edges"
+        "an old v1 measurement keeps its levelling numbers and serves no edges or v3 forensics"
     );
     let again = pass();
     assert_eq!(
@@ -3002,10 +3014,11 @@ async fn a_failed_measure_again_keeps_the_old_measurement() {
     assert_eq!(pass().decoded, 1, "measured again for the version");
     assert_eq!(levels(), measured, "the old numbers stay");
     assert_eq!(
-        db.query_i64(
+        db.query_i64(&format!(
             "SELECT COUNT(*) FROM library_loudness_measurements \
-             WHERE measure_version = 2 AND outcome = 'measured'"
-        )
+             WHERE measure_version = {} AND outcome = 'measured'",
+            droppedneedle_library::loudness::MEASURE_VERSION
+        ))
         .expect("count reads"),
         1,
         "the row takes the new version"

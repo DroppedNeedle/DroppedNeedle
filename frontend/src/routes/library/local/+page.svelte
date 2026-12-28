@@ -203,6 +203,7 @@
 			coverUrl,
 			sourceType: 'local',
 			format: (t.format ?? '').toLowerCase(),
+			bitDepth: t.bit_depth ?? null,
 			duration: t.duration_seconds ?? undefined,
 			playedFrom: { kind: 'library' },
 			localAlbumId: t.album_id,

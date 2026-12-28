@@ -145,13 +145,28 @@ export function buildQueueItem(meta: TrackMeta, data: TrackSourceData): QueueIte
 	const sourceQuality: Partial<Record<SourceType, AudioQuality>> = {};
 	if (data.localTrack) {
 		const quality: AudioQuality = {
+			bitDepth: data.localTrack.bit_depth ?? null,
 			bitRate: data.localTrack.bitrate ?? null,
 			sampleRate: data.localTrack.sample_rate ?? null,
 			audioChannels: data.localTrack.channels ?? null
 		};
-		if (quality.bitRate != null || quality.sampleRate != null || quality.audioChannels != null) {
+		if (
+			quality.bitDepth != null ||
+			quality.bitRate != null ||
+			quality.sampleRate != null ||
+			quality.audioChannels != null
+		) {
 			sourceQuality.local = quality;
 		}
+	}
+	if (data.navidromeTrack?.bit_depth != null) {
+		sourceQuality.navidrome = { bitDepth: data.navidromeTrack.bit_depth };
+	}
+	if (data.jellyfinTrack?.bit_depth != null) {
+		sourceQuality.jellyfin = { bitDepth: data.jellyfinTrack.bit_depth };
+	}
+	if (data.plexTrack?.part_key && data.plexTrack.bit_depth != null) {
+		sourceQuality.plex = { bitDepth: data.plexTrack.bit_depth };
 	}
 	const activeQuality = sourceQuality[best.sourceType];
 
@@ -167,6 +182,7 @@ export function buildQueueItem(meta: TrackMeta, data: TrackSourceData): QueueIte
 		sourceType: best.sourceType,
 		artistId: meta.artistId,
 		format: best.format,
+		bitDepth: activeQuality?.bitDepth ?? null,
 		bitRate: activeQuality?.bitRate ?? null,
 		sampleRate: activeQuality?.sampleRate ?? null,
 		audioChannels: activeQuality?.audioChannels ?? null,
@@ -202,6 +218,7 @@ export function buildRemoteQueueItems(tracks: RemoteTrack[], meta: TrackMeta): Q
 				sourceType: t.source,
 				artistId: meta.artistId,
 				format: t.format ?? undefined,
+				bitDepth: t.bit_depth ?? null,
 				availableSources: [t.source] as SourceType[],
 				recordingIds: recordingFor(t.source, t.recording_mbid),
 				duration: t.duration_secs ?? 0,
@@ -229,6 +246,7 @@ export function buildQueueItemsFromLocal(tracks: LocalTrackInfo[], meta: TrackMe
 		sourceType: 'local' as const,
 		artistId: meta.artistId,
 		format: t.format.toLowerCase(),
+		bitDepth: t.bit_depth ?? null,
 		bitRate: t.bitrate ?? null,
 		sampleRate: t.sample_rate ?? null,
 		audioChannels: t.channels ?? null,
@@ -331,6 +349,7 @@ type LocalQueueTrack = Pick<
 	| 'album_id'
 	| 'album_title'
 	| 'format'
+	| 'bit_depth'
 	| 'bit_rate'
 	| 'sample_rate'
 	| 'channels'
@@ -353,6 +372,7 @@ export function buildDiscoveryQueueFromLocal(tracks: LocalQueueTrack[]): QueueIt
 			sourceType: 'local' as const,
 			artistId: t.artist_id ?? undefined,
 			format: (t.format ?? '').toLowerCase(),
+			bitDepth: t.bit_depth ?? null,
 			bitRate: t.bit_rate ?? null,
 			sampleRate: t.sample_rate ?? null,
 			audioChannels: t.channels ?? null,
@@ -381,6 +401,7 @@ export function buildRemoteDiscoveryQueue(tracks: RemoteTrack[]): QueueItem[] {
 				coverUrl: t.image_url ?? null,
 				sourceType: t.source,
 				format: t.format ?? undefined,
+				bitDepth: t.bit_depth ?? null,
 				availableSources: [t.source] as SourceType[],
 				recordingIds: recordingFor(t.source, t.recording_mbid),
 				duration: t.duration_secs ?? 0

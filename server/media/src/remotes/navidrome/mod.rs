@@ -555,6 +555,7 @@ pub(super) fn track_view(song: &Song) -> TrackView {
         image_url: cover_url(song.cover_art.as_deref()),
         part_key: None,
         format: audio_format(None, song.suffix.as_deref()),
+        bit_depth: song.bit_depth.filter(|&b| b > 0),
     }
 }
 

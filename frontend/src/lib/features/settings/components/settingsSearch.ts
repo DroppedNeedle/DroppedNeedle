@@ -292,6 +292,17 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 			['Upgrade until quality reaches', 'cutoff']
 		]
 	},
+	'audio-verification': {
+		label: 'Audio verification',
+		icon: ShieldCheck,
+		words: 'forensics fake flac transcode md5 checksum dynamic range dr14 loudness war',
+		settings: [
+			['Fake-FLAC / transcode check', 'spectral cutoff upsample'],
+			['Corrupt FLAC checksum (MD5)', 'bitrot streaminfo'],
+			['Protect dynamic range on upgrades', 'dr drop remaster'],
+			['Max allowed drop', 'dr threshold']
+		]
+	},
 	'picking-a-copy': {
 		label: 'Picking a copy',
 		icon: CopyCheck,

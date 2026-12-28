@@ -57,6 +57,9 @@ pub struct SoundTrackItem {
     /// Sample rate in Hz, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample_rate: Option<i64>,
+    /// Bit depth, when probed (lossless and PCM files).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bit_depth: Option<i64>,
     /// Audio channel count, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channels: Option<i64>,

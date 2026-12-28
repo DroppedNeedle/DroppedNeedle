@@ -71,10 +71,14 @@ export function changeItemSource(
 		? { [item.sourceType]: item.format, ...item.sourceFormats }
 		: item.sourceFormats;
 	const hasCurrentQuality =
-		item.bitRate != null || item.sampleRate != null || item.audioChannels != null;
+		item.bitDepth != null ||
+		item.bitRate != null ||
+		item.sampleRate != null ||
+		item.audioChannels != null;
 	const sourceQuality = hasCurrentQuality
 		? {
 				[item.sourceType]: {
+					bitDepth: item.bitDepth ?? null,
 					bitRate: item.bitRate ?? null,
 					sampleRate: item.sampleRate ?? null,
 					audioChannels: item.audioChannels ?? null
@@ -88,6 +92,7 @@ export function changeItemSource(
 		sourceType: newSourceType,
 		trackSourceId: resolvedId,
 		format: sourceFormats?.[newSourceType],
+		bitDepth: nextQuality?.bitDepth ?? undefined,
 		bitRate: nextQuality?.bitRate ?? undefined,
 		sampleRate: nextQuality?.sampleRate ?? undefined,
 		audioChannels: nextQuality?.audioChannels ?? undefined,
@@ -118,6 +123,7 @@ export function updateItemByPlaylistTrackId(
 		sourceType: newSourceType,
 		trackSourceId: newTrackSourceId,
 		format: newFormat,
+		bitDepth: sameTrack ? existing.bitDepth : undefined,
 		bitRate: sameTrack ? existing.bitRate : undefined,
 		sampleRate: sameTrack ? existing.sampleRate : undefined,
 		audioChannels: sameTrack ? existing.audioChannels : undefined,

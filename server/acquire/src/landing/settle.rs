@@ -36,6 +36,7 @@ impl LandingService {
         heard: Option<HashMap<String, HeardAudio>>,
         mut decision: Decision,
         plan: FilePlan,
+        forensics: intake::ForensicsPolicy,
         library: &Arc<dyn LandingLibrary>,
     ) -> Acted {
         let Some(found) = matched.best() else {
@@ -127,11 +128,13 @@ impl LandingService {
                 upgrade,
                 staging: None,
                 downloads_folders: Some(landing.downloads_folders.clone()),
+                held_dir: None,
             },
             gate: intake::Gate::Automatic,
             owner: Some(task.user_id.clone()),
             holders: Vec::new(),
             sidecars: Vec::new(),
+            forensics,
         };
         let placed = match intake::place(library.as_ref(), &batch, pairing, heard).await {
             Ok(placed) => placed,
@@ -141,6 +144,14 @@ impl LandingService {
                     // pass decides file by file again.
                     Reason::LibraryChanged => Rejection {
                         code: Reason::LibraryChanged,
+                        disposition: Disposition::Temporary,
+                        quarantine: None,
+                        detail: deferred.detail,
+                    },
+                    // Existing owned copy could not be read (offline mount /
+                    // transient I/O): fail closed without blaming the peer.
+                    Reason::LibraryUnavailable => Rejection {
+                        code: Reason::LibraryUnavailable,
                         disposition: Disposition::Temporary,
                         quarantine: None,
                         detail: deferred.detail,
@@ -169,6 +180,10 @@ impl LandingService {
                 return Acted::decided(decision, 0);
             }
         };
+        if let Some(rejection) = placed.rejected {
+            decision.outcome = Outcome::Reject(rejection);
+            return Acted::decided(decision, 0);
+        }
         decision.checks.extend(placed.fingerprint.clone());
 
         let held: Vec<Held<'_>> = placed
@@ -180,12 +195,14 @@ impl LandingService {
                     reason,
                     detail,
                     evidence,
+                    forensics,
                 } => Some(Held {
                     file: &landing.audio[*file],
                     track: *track,
                     code: *reason,
                     detail: detail.clone(),
                     evidence: evidence.clone(),
+                    forensics: *forensics,
                 }),
                 _ => None,
             })
@@ -207,6 +224,15 @@ impl LandingService {
                 _ => {}
             }
         }
+        let forensic_hold = held
+            .iter()
+            .find(|item| {
+                matches!(
+                    item.code,
+                    Reason::SuspectTranscode | Reason::LowerDynamicRange | Reason::Corrupt
+                )
+            })
+            .map(|item| (item.code, item.detail.clone()));
         let first_hold = held.first().map(|item| (item.code, item.detail.clone()));
         // Tracks held for a reason on our side: a new source would bring
         // the same files to the same taken destination, so they are not
@@ -294,7 +320,11 @@ impl LandingService {
                 !covered.contains(&index) && !owned_tracks.contains(&index) && !matched.owns(track)
             });
         let anything_landed = !imported_tracks.is_empty() || (!upgrade && !owned_tracks.is_empty());
-        decision.outcome = if anything_landed {
+        decision.outcome = if imported_tracks.is_empty()
+            && let Some((code, detail)) = forensic_hold
+        {
+            Outcome::Hold { code, detail }
+        } else if anything_landed {
             Outcome::Import(FilePlan {
                 complete: requested_landed,
                 ..plan
@@ -392,6 +422,7 @@ impl LandingService {
                     item.code,
                     &item.detail,
                     item.evidence.as_ref(),
+                    item.forensics,
                 )
             })
             .collect();

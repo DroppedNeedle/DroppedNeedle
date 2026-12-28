@@ -1,5 +1,5 @@
 <script module lang="ts">
-	export type ManagementTabId = 'organize' | 'rules' | 'genres' | 'activity';
+	export type ManagementTabId = 'organize' | 'rules' | 'genres' | 'activity' | 'audio-health';
 </script>
 
 <script lang="ts">
@@ -7,6 +7,7 @@
 	import {
 		ArchiveRestore,
 		FolderCog,
+		HeartPulse,
 		History,
 		RefreshCw,
 		ScanSearch,
@@ -34,6 +35,7 @@
 	} from '$lib/features/library-management/queries/LibraryOperationMutations.svelte';
 	import { getCurrentLibraryRunsQuery } from '$lib/features/library-management/queries/LibraryOperationQueries.svelte';
 	import { getLibraryActivityQuery } from '$lib/features/library-management/queries/LibraryActivityQueries.svelte';
+	import { getAudioHealthSummaryQuery } from '$lib/features/library-management/queries/AudioHealthQueries.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { toastStore } from '$lib/stores/toast';
 	import AsyncButton from '$lib/ui/AsyncButton.svelte';
@@ -85,6 +87,7 @@
 		() => authStore.user?.id,
 		() => authStore.isAdmin
 	);
+	const audioHealthSummaryQuery = getAudioHealthSummaryQuery(() => authStore.isAdmin);
 
 	const requestRun = createRequestLibraryRunMutation();
 	const pauseScan = createControlLibraryRunMutation('pause');
@@ -96,6 +99,7 @@
 	const resolveBundle = createResolveLibraryManagementImportBundleMutation();
 
 	const overview = $derived(overviewQuery.data ?? null);
+	const audioHealthAttention = $derived(audioHealthSummaryQuery.data?.counts.attention_count ?? 0);
 	const recovery = $derived(recoveryQuery.data ?? null);
 	const workItems = $derived(activityQuery.data?.work_items ?? []);
 
@@ -161,6 +165,13 @@
 			label: 'Activity',
 			href: withBasePath('/library/management?tab=activity'),
 			icon: History
+		},
+		{
+			id: 'audio-health',
+			label: 'Audio health',
+			href: withBasePath('/library/management?tab=audio-health'),
+			icon: HeartPulse,
+			count: audioHealthAttention > 0 ? audioHealthAttention : null
 		}
 	]);
 

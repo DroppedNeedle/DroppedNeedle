@@ -15,6 +15,7 @@ export type LocalTrackInfo = {
 	duration_seconds?: number | null;
 	size_bytes: number;
 	format: string;
+	bit_depth?: number | null;
 	bitrate?: number | null;
 	sample_rate?: number | null;
 	channels?: number | null;
@@ -109,6 +110,8 @@ export interface NowPlaying {
 	trackName?: string;
 	artistId?: string;
 	format?: string;
+	/** The playing file's bit depth, when the source reports one. */
+	bitDepth?: number | null;
 	/** The playing file's bitrate in kbps, when the source reports one. */
 	bitRate?: number | null;
 	/** The playing file's sample rate in Hz, when the source reports one. */
@@ -133,6 +136,7 @@ export type PlaybackMeta = {
 };
 
 export interface AudioQuality {
+	bitDepth?: number | null;
 	bitRate?: number | null;
 	sampleRate?: number | null;
 	audioChannels?: number | null;
@@ -153,6 +157,8 @@ export interface QueueItem {
 	sourceType: SourceType;
 	artistId?: string;
 	format?: string;
+	/** This source's bit depth, when it reports one. */
+	bitDepth?: number | null;
 	/** This source's bitrate in kbps, when it reports one. */
 	bitRate?: number | null;
 	/** This source's sample rate in Hz, when it reports one. */

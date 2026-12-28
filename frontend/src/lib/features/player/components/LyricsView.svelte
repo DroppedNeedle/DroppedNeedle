@@ -46,6 +46,8 @@
 		isSeekable?: boolean;
 		onseek?: (seconds: number) => void;
 		getPlaybackTime?: () => number;
+		/** Identifies the current play; resets scroll state on track change. */
+		trackKey?: string | number;
 		trackName?: string;
 		artistName?: string;
 	}
@@ -63,6 +65,7 @@
 		isSeekable = false,
 		onseek,
 		getPlaybackTime,
+		trackKey = undefined,
 		trackName = '',
 		artistName = ''
 	}: Props = $props();
@@ -168,6 +171,13 @@
 	const hasLayerToggle = $derived(preparedLines.length > 0 && layers.length > 0);
 
 	$effect(() => {
+		if (trackKey === undefined) return;
+		userScrolling = false;
+		clearTimeout(scrollTimeout);
+		if (scroller) scroller.scrollTop = 0;
+	});
+
+	$effect(() => {
 		if (activeLineIndex < 0 || !scroller) return;
 		const box = scroller;
 		const line = box.querySelector<HTMLElement>(`[data-line="${activeLineIndex}"]`);
@@ -185,6 +195,13 @@
 		clearTimeout(scrollTimeout);
 		sampledTime = seconds;
 		onseek(seconds);
+	}
+
+	function handleLineClick(event: MouseEvent, lineStart: number): void {
+		if (!canSeek || !onseek) return;
+		const hit = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-word-seek]');
+		const wordSec = hit ? Number(hit.dataset.wordSeek) : Number.NaN;
+		seekToLine(Number.isFinite(wordSec) ? wordSec : lineStart);
 	}
 
 	function cycleLayer(): void {
@@ -215,9 +232,20 @@
 		{#if isActive}{#each bg.words as word, wi (wi)}{@const cue = evaluateWordCue(
 					word,
 					effectiveTime
-				)}<span class="dn-bg-word dn-bg-word--{cue.state}" data-word-state={cue.state}>
+				)}{@const seekableWord = canSeek && word.text.trim().length > 0}<span
+					class="dn-bg-word dn-bg-word--{cue.state}"
+					class:dn-word-hit={seekableWord}
+					data-word-state={cue.state}
+					data-word-seek={seekableWord ? word.start_seconds : undefined}
+				>
 					{word.text}
-				</span>{/each}{:else}{bg.text}{/if}
+				</span>{/each}{:else if bg.words.length > 0}{#each bg.words as word, wi (wi)}{@const seekableWord =
+					canSeek && word.text.trim().length > 0}{#if seekableWord}<span
+						class="dn-word-hit"
+						data-word-seek={word.start_seconds}
+					>
+						{word.text}
+					</span>{:else}{word.text}{/if}{/each}{:else}{bg.text}{/if}
 	</span>
 {/snippet}
 
@@ -229,15 +257,24 @@
 					{#each entry.primaryCues as cueLine, ci (ci)}{#if ci > 0}<span>
 								&#32;
 							</span>{/if}{#if isActive}{#each cueLine.words as word, wi (wi)}{@const cue =
-									evaluateWordCue(word, effectiveTime)}<span
+									evaluateWordCue(word, effectiveTime)}{@const seekableWord =
+									canSeek && word.text.trim().length > 0}<span
 									class="dn-word dn-word--{cue.state}"
+									class:dn-word-hit={seekableWord}
 									data-word-state={cue.state}
+									data-word-seek={seekableWord ? word.start_seconds : undefined}
 									style:--word-progress={cue.state === 'active' && !reducedMotion
 										? cue.progress.toFixed(4)
 										: undefined}
 								>
 									{word.text}
-								</span>{/each}{:else}{cueLine.text}{/if}{/each}
+								</span>{/each}{:else if cueLine.words.length > 0}{#each cueLine.words as word, wi (wi)}{@const seekableWord =
+									canSeek && word.text.trim().length > 0}{#if seekableWord}<span
+										class="dn-word-hit"
+										data-word-seek={word.start_seconds}
+									>
+										{word.text}
+									</span>{:else}{word.text}{/if}{/each}{:else}{cueLine.text}{/if}{/each}
 				{:else}
 					{entry.line.text}
 				{/if}
@@ -333,7 +370,7 @@
 						class:dn-lyric--sung={isSung}
 						class:dn-lyric--voice={entry.isVoice}
 						aria-current={isActive ? 'true' : undefined}
-						onclick={() => seekToLine(entry.line.start_seconds!)}
+						onclick={(event) => handleLineClick(event, entry.line.start_seconds!)}
 					>
 						{@render lineContent(entry, isActive, layerTexts[i])}
 					</button>
@@ -447,6 +484,24 @@
 	.dn-lyric--seekable:focus-visible {
 		outline: 2px solid var(--dn-focus);
 		outline-offset: 2px;
+	}
+
+	.dn-lyric--seekable .dn-word-hit {
+		border-radius: 0.25rem;
+		transition: background-color 120ms;
+	}
+
+	.dn-lyric--seekable:not(.dn-lyric--now) .dn-word-hit:hover {
+		background: var(--color-neutral);
+		color: var(--color-base-content);
+		text-decoration: underline;
+		text-underline-offset: 0.16em;
+	}
+
+	.dn-lyric--seekable.dn-lyric--now .dn-word-hit:hover {
+		text-decoration: underline;
+		text-decoration-thickness: 2px;
+		text-underline-offset: 0.16em;
 	}
 
 	.dn-lyric__row {

@@ -129,6 +129,9 @@ pub struct RadioPlanTrack {
     /// File container for owned rows, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_format: Option<String>,
+    /// Bit depth for owned lossless/PCM rows, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bit_depth: Option<i64>,
     /// Duration in seconds, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_s: Option<f64>,

@@ -111,6 +111,7 @@ impl From<PlayerTrack> for PlayQueueTrack {
             format,
             bit_rate: track.bit_rate,
             sample_rate: track.sample_rate,
+            bit_depth: track.bit_depth,
             channels: track.channels,
         }
     }

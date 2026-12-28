@@ -25,7 +25,10 @@
 	import { navidromeFolderScope } from '$lib/features/remote-library/queries/RemoteQueries.svelte';
 	import { isStationItem, playingStation } from '$lib/features/player/playback/launchRadio';
 	import { getLyricsQuery } from '$lib/features/player/queries/lyrics.svelte';
+	import { autoEqStore } from '$lib/features/player/state/autoEq.svelte';
+	import { crossfeedStore } from '$lib/features/player/state/crossfeed.svelte';
 	import { eqStore } from '$lib/features/player/state/eq.svelte';
+	import { playbackTelemetry } from '$lib/features/player/state/playbackTelemetry.svelte';
 	import { playerStore, REPEAT_LABELS } from '$lib/features/player/state/player.svelte';
 	import {
 		formatPlayerTime,
@@ -37,7 +40,7 @@
 	import { queueDjModeChoice } from '$lib/features/player/state/queueDjMode.svelte';
 	import { scrobbleManager } from '$lib/features/player/state/scrobble.svelte';
 	import { skipByRating } from '$lib/features/player/state/skipByRating.svelte';
-	import AudioQualityBadge from '$lib/features/player/components/AudioQualityBadge.svelte';
+	import SignalPathBadge from '$lib/features/player/components/SignalPathBadge.svelte';
 	import EqView from '$lib/features/player/components/EqView.svelte';
 	import LyricsView from '$lib/features/player/components/LyricsView.svelte';
 	import PlayerSourcePill from '$lib/features/player/components/PlayerSourcePill.svelte';
@@ -85,8 +88,8 @@
 		() => authStore.user?.id,
 		() => navidromeFolderScope(authStore.user?.id)
 	);
-	const hasLyrics = $derived(lyricsQuery.isSuccess && lyricsQuery.data !== null);
-	const shownTab = $derived<MobileSheetTab>(tab === 'lyrics' && !hasLyrics ? 'playing' : tab);
+	const shownTab = $derived<MobileSheetTab>(tab);
+	const anyDspActive = $derived(eqStore.enabled || autoEqStore.active || crossfeedStore.active);
 
 	const shared = $derived(playerStore.shared);
 	const locked = $derived(shared?.locked ?? null);
@@ -150,7 +153,7 @@
 	const tabs = $derived<TabItem<MobileSheetTab>[]>([
 		{ id: 'playing', label: 'Playing' },
 		{ id: 'queue', label: shared?.name ?? 'Up Next', count: queueCount || null },
-		...(hasLyrics ? [{ id: 'lyrics' as const, label: 'Lyrics' }] : []),
+		{ id: 'lyrics', label: 'Lyrics' },
 		{ id: 'eq', label: 'Sound' }
 	]);
 
@@ -270,7 +273,7 @@
 				<span class="inline-flex items-center justify-center gap-1.5">
 					{#if item.id === 'queue' && djActive && !active}
 						<span class="size-1.5 shrink-0 rounded-full bg-secondary" aria-hidden="true"></span>
-					{:else if item.id === 'eq' && eqStore.enabled && !isYouTube && !isPreview && !active}
+					{:else if item.id === 'eq' && anyDspActive && !isYouTube && !isPreview && !active}
 						<span class="size-1.5 shrink-0 rounded-full bg-primary" aria-hidden="true"></span>
 					{/if}
 					<span>{item.label}</span>
@@ -364,12 +367,17 @@
 					{/if}
 
 					<div class="flex flex-wrap items-center gap-1.5">
-						<AudioQualityBadge
+						<SignalPathBadge
 							codec={np.format}
+							bitDepth={np.bitDepth}
 							bitrate={np.bitRate}
 							sampleRate={np.sampleRate}
 							audioChannels={np.audioChannels}
 							converted={playerStore.converting}
+							sourceType={np.sourceType}
+							{isPreview}
+							fallbackLabel="Signal path"
+							placement="sheet"
 						/>
 						<PlayerSourcePill nowPlaying={np} {isPreview} layout="sheet" />
 						{#if scrobbleManager.enabled && scrobbleManager.status !== 'idle'}
@@ -432,6 +440,8 @@
 							trackKey={playerStore.playId}
 							value={playerStore.progress}
 							duration={playerStore.duration}
+							peaks={playbackTelemetry.waveformPeaks}
+							fadeZone={playbackTelemetry.activeFadeZone}
 							disabled={!playerStore.isSeekable || !!locked}
 							title={locked}
 							class="w-full"
@@ -530,13 +540,14 @@
 					agents={lyricsQuery.data?.agents ?? []}
 					layers={lyricsQuery.data?.layers ?? []}
 					isSynced={lyricsQuery.data?.is_synced ?? false}
-					isLoading={lyricsQuery.isFetching}
+					isLoading={lyricsQuery.isLoading}
 					hasError={lyricsQuery.isError}
 					currentTime={playerStore.progress}
 					isPlaying={playerStore.isPlaying}
 					isSeekable={playerStore.isSeekable && !locked}
 					onseek={(seconds) => playerStore.seekTo(seconds)}
 					getPlaybackTime={() => playerStore.currentPosition()}
+					trackKey={playerStore.playId}
 					trackName={np.trackName ?? ''}
 					artistName={np.artistName ?? ''}
 				/>

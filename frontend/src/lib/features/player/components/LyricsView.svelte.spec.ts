@@ -377,4 +377,54 @@ describe('LyricsView sing-along stage', () => {
 		expect(blankSpacer?.classList.contains('dn-lyric--now')).toBe(false);
 		expect(blankSpacer?.querySelector('.dn-lyric__marker')).toBeNull();
 	});
+
+	it('seeks to exact word timestamps on word click (active and inactive), falls back to line start on keyboard, and respects isSeekable=false', async () => {
+		const onseek = vi.fn();
+		const screen = await renderWithQuery(LyricsView, {
+			lyricsText: 'Wörding two (echo)\nRock & roll\nExact',
+			lines: WORD_LINES,
+			agents: AGENTS,
+			layers: [],
+			isSynced: true,
+			isPlaying: false,
+			isSeekable: true,
+			currentTime: 1.2,
+			trackKey: 1,
+			onseek
+		});
+
+		// Click a word on the active line -> seeks to that word's start_seconds (2.0), not line start (1.0).
+		await page.getByText('two', { exact: true }).click();
+		expect(onseek).toHaveBeenLastCalledWith(2.0);
+
+		// Click a word on an inactive line -> seeks to that word's start_seconds (6.0), not line start (5.0).
+		await page.getByText('& roll', { exact: true }).click();
+		expect(onseek).toHaveBeenLastCalledWith(6.0);
+
+		// Single semantic button per line (zero nested buttons).
+		const lineBtn = page.getByRole('button', { name: /Rock & roll/ });
+		expect(lineBtn.element().querySelectorAll('button')).toHaveLength(0);
+
+		// Keyboard Enter on the line button falls back to the line start_seconds (5.0).
+		(lineBtn.element() as HTMLElement).focus();
+		await userEvent.keyboard('{Enter}');
+		expect(onseek).toHaveBeenLastCalledWith(5.0);
+
+		// When locked / non-seekable, word click attributes are removed and onseek does not fire.
+		onseek.mockClear();
+		await screen.rerender({
+			lyricsText: 'Wörding two (echo)\nRock & roll\nExact',
+			lines: WORD_LINES,
+			agents: AGENTS,
+			layers: [],
+			isSynced: true,
+			isPlaying: false,
+			isSeekable: false,
+			currentTime: 1.2,
+			trackKey: 2,
+			onseek
+		});
+		await page.getByText('two', { exact: true }).click();
+		expect(onseek).not.toHaveBeenCalled();
+	});
 });

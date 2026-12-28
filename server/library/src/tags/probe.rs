@@ -17,8 +17,19 @@ use std::sync::OnceLock;
 use lofty::file::AudioFile as _;
 use symphonia::core::audio::GenericAudioBufferRef;
 use symphonia::core::codecs::CodecParameters;
-use symphonia::core::codecs::audio::well_known::CODEC_ID_ALAC;
-use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoderOptions};
+use symphonia::core::codecs::audio::well_known::{
+    CODEC_ID_ALAC, CODEC_ID_FLAC, CODEC_ID_PCM_F32BE, CODEC_ID_PCM_F32BE_PLANAR,
+    CODEC_ID_PCM_F32LE, CODEC_ID_PCM_F32LE_PLANAR, CODEC_ID_PCM_F64BE, CODEC_ID_PCM_F64BE_PLANAR,
+    CODEC_ID_PCM_F64LE, CODEC_ID_PCM_F64LE_PLANAR, CODEC_ID_PCM_S8, CODEC_ID_PCM_S8_PLANAR,
+    CODEC_ID_PCM_S16BE, CODEC_ID_PCM_S16BE_PLANAR, CODEC_ID_PCM_S16LE, CODEC_ID_PCM_S16LE_PLANAR,
+    CODEC_ID_PCM_S24BE, CODEC_ID_PCM_S24BE_PLANAR, CODEC_ID_PCM_S24LE, CODEC_ID_PCM_S24LE_PLANAR,
+    CODEC_ID_PCM_S32BE, CODEC_ID_PCM_S32BE_PLANAR, CODEC_ID_PCM_S32LE, CODEC_ID_PCM_S32LE_PLANAR,
+    CODEC_ID_PCM_U8, CODEC_ID_PCM_U8_PLANAR, CODEC_ID_PCM_U16BE, CODEC_ID_PCM_U16BE_PLANAR,
+    CODEC_ID_PCM_U16LE, CODEC_ID_PCM_U16LE_PLANAR, CODEC_ID_PCM_U24BE, CODEC_ID_PCM_U24BE_PLANAR,
+    CODEC_ID_PCM_U24LE, CODEC_ID_PCM_U24LE_PLANAR, CODEC_ID_PCM_U32BE, CODEC_ID_PCM_U32BE_PLANAR,
+    CODEC_ID_PCM_U32LE, CODEC_ID_PCM_U32LE_PLANAR,
+};
+use symphonia::core::codecs::audio::{AudioCodecId, AudioCodecParameters, AudioDecoderOptions};
 use symphonia::core::codecs::registry::CodecRegistry;
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
@@ -278,25 +289,124 @@ fn decode_count_duration(
     Ok((frames as f64 / f64::from(sample_rate), sample_rate))
 }
 
+/// Technical metadata of an opened audio stream before decoding begins.
+#[derive(Debug, Clone)]
+pub struct StreamMeta {
+    pub format: AudioFormat,
+    pub codec: AudioCodecId,
+    pub extra_data: Option<Box<[u8]>>,
+    pub bits_per_sample: Option<u32>,
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub expected_frames: Option<u64>,
+    pub file_size: u64,
+}
+
+impl StreamMeta {
+    /// True for lossless codecs (FLAC, ALAC, and uncompressed linear PCM).
+    #[must_use]
+    pub fn is_lossless(&self) -> bool {
+        is_lossless_codec(self.codec)
+    }
+
+    /// True when the decoded stream is uncompressed integer PCM or lossless
+    /// integer codec (excludes float PCM and lossy codecs).
+    #[must_use]
+    pub fn is_integer_lossless(&self) -> bool {
+        self.is_lossless()
+            && !matches!(
+                self.codec,
+                CODEC_ID_PCM_F32LE
+                    | CODEC_ID_PCM_F32LE_PLANAR
+                    | CODEC_ID_PCM_F32BE
+                    | CODEC_ID_PCM_F32BE_PLANAR
+                    | CODEC_ID_PCM_F64LE
+                    | CODEC_ID_PCM_F64LE_PLANAR
+                    | CODEC_ID_PCM_F64BE
+                    | CODEC_ID_PCM_F64BE_PLANAR
+            )
+    }
+}
+
+/// Whether `codec` is a lossless codec (FLAC, ALAC, or linear PCM).
+#[must_use]
+pub fn is_lossless_codec(codec: AudioCodecId) -> bool {
+    matches!(
+        codec,
+        CODEC_ID_FLAC
+            | CODEC_ID_ALAC
+            | CODEC_ID_PCM_S32LE
+            | CODEC_ID_PCM_S32LE_PLANAR
+            | CODEC_ID_PCM_S32BE
+            | CODEC_ID_PCM_S32BE_PLANAR
+            | CODEC_ID_PCM_S24LE
+            | CODEC_ID_PCM_S24LE_PLANAR
+            | CODEC_ID_PCM_S24BE
+            | CODEC_ID_PCM_S24BE_PLANAR
+            | CODEC_ID_PCM_S16LE
+            | CODEC_ID_PCM_S16LE_PLANAR
+            | CODEC_ID_PCM_S16BE
+            | CODEC_ID_PCM_S16BE_PLANAR
+            | CODEC_ID_PCM_S8
+            | CODEC_ID_PCM_S8_PLANAR
+            | CODEC_ID_PCM_U32LE
+            | CODEC_ID_PCM_U32LE_PLANAR
+            | CODEC_ID_PCM_U32BE
+            | CODEC_ID_PCM_U32BE_PLANAR
+            | CODEC_ID_PCM_U24LE
+            | CODEC_ID_PCM_U24LE_PLANAR
+            | CODEC_ID_PCM_U24BE
+            | CODEC_ID_PCM_U24BE_PLANAR
+            | CODEC_ID_PCM_U16LE
+            | CODEC_ID_PCM_U16LE_PLANAR
+            | CODEC_ID_PCM_U16BE
+            | CODEC_ID_PCM_U16BE_PLANAR
+            | CODEC_ID_PCM_U8
+            | CODEC_ID_PCM_U8_PLANAR
+            | CODEC_ID_PCM_F32LE
+            | CODEC_ID_PCM_F32LE_PLANAR
+            | CODEC_ID_PCM_F32BE
+            | CODEC_ID_PCM_F32BE_PLANAR
+            | CODEC_ID_PCM_F64LE
+            | CODEC_ID_PCM_F64LE_PLANAR
+            | CODEC_ID_PCM_F64BE
+            | CODEC_ID_PCM_F64BE_PLANAR
+    )
+}
+
 /// How a streamed decode ended, short of a hard error.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct StreamEnd {
-    /// A read stopped before the stream's end: the file is shorter than
-    /// it says, or reading it failed on the way.
+    /// A read stopped before the stream's end: either truncated or hit a
+    /// transient I/O error (`truncated || transient_io`).
     pub cut_short: bool,
-    /// A packet did not decode.
+    /// The file ended early (unexpected EOF or fewer frames than declared
+    /// beyond the container tolerance).
+    pub truncated: bool,
+    /// A transient OS I/O error (`EIO`, `EACCES`, `ETIMEDOUT`, etc.) stopped
+    /// the read mid-stream.
+    pub transient_io: bool,
+    /// A packet did not decode or contained non-finite float samples.
     pub wobbled: bool,
+    /// Total frames decoded across all packets.
+    pub heard_frames: u64,
+    /// Largest packet frame count decoded.
+    pub largest_packet_frames: u64,
+    /// True when the sink returned `false` to stop early.
+    pub stopped_early: bool,
 }
 
-/// Decode a file one packet at a time, handing each block of interleaved
-/// samples (scaled to -1..1) to `sink` with the sample rate and channel
-/// count. Nothing larger than one packet is held. `sink` answers false to
+/// Decode a file one packet at a time, first handing `StreamMeta` to `on_open`,
+/// then handing each packet's raw [`GenericAudioBufferRef`] and contiguous
+/// planar `f32` scratch slices (`&[Vec<f32>]`, one `Vec<f32>` per channel) to
+/// `sink`. Nothing larger than one packet is held. `sink` answers `false` to
 /// stop early.
-pub fn decode_stream(
+pub fn decode_stream_raw<S>(
     at: TrackFile<'_>,
     format: AudioFormat,
-    mut sink: impl FnMut(u32, u32, &[f32]) -> bool,
-) -> Result<StreamEnd, TagsError> {
+    on_open: impl FnOnce(&StreamMeta) -> S,
+    mut sink: impl FnMut(&mut S, u32, u32, &GenericAudioBufferRef<'_>, &[Vec<f32>]) -> bool,
+) -> Result<(S, StreamEnd), TagsError> {
     let path = at.path();
     let opened = open_reader(at, format).map_err(|error| match error {
         TagsError::Probe { reason, .. } => TagsError::Decode {
@@ -305,6 +415,22 @@ pub fn decode_stream(
         },
         other => other,
     })?;
+    let meta = StreamMeta {
+        format,
+        codec: opened.params.codec,
+        extra_data: opened.params.extra_data.clone(),
+        bits_per_sample: opened
+            .params
+            .bits_per_sample
+            .or(opened.params.bits_per_coded_sample),
+        sample_rate: opened.sample_rate,
+        channels: opened.channels,
+        expected_frames: opened.frames,
+        file_size: opened.size,
+    };
+    let is_lossless = meta.is_lossless();
+    let mut state = on_open(&meta);
+
     let mut decoder = codec_registry()
         .make_audio_decoder(&opened.params, &AudioDecoderOptions::default())
         .map_err(|error| TagsError::Decode {
@@ -312,25 +438,61 @@ pub fn decode_stream(
             reason: error.to_string(),
         })?;
     let mut reader = opened.reader;
-    let mut block: Vec<f32> = Vec::new();
+    let mut planar: Vec<Vec<f32>> = Vec::new();
     let mut end = StreamEnd::default();
     let mut any = false;
-    let mut heard = 0u64;
-    let mut largest = 0u64;
+    let mut effective_rate = opened.sample_rate;
     loop {
         let packet = match reader.next_packet() {
             Ok(Some(packet)) => packet,
-            // The readers end a stream with `Ok(None)`.
-            Ok(None) => break,
-            // A read error is a file that stopped early, not its end.
-            // Unless, in any format whose stream states its length, no
-            // more than one block is missing: bytes after the last frame
-            // (an ID3v1 tag, stale data) fail its check, and the FLAC
-            // reader drops it.
+            Ok(None) => {
+                if let Some(expected) = opened.frames.filter(|&f| f > 0) {
+                    let trunc_tolerance = if is_lossless {
+                        end.largest_packet_frames.max(4096)
+                    } else {
+                        end.largest_packet_frames
+                            .saturating_mul(2)
+                            .max(u64::from(effective_rate.max(1)))
+                    };
+                    if expected.saturating_sub(end.heard_frames) > trunc_tolerance {
+                        end.truncated = true;
+                        end.cut_short = true;
+                    }
+                }
+                break;
+            }
+            Err(SymphoniaError::IoError(err)) => {
+                match err.kind() {
+                    std::io::ErrorKind::UnexpectedEof => {
+                        let trailing_ok = opened.frames.is_some_and(|frames| {
+                            frames.saturating_sub(end.heard_frames) <= end.largest_packet_frames
+                        });
+                        if !trailing_ok {
+                            end.truncated = true;
+                            end.cut_short = true;
+                        }
+                    }
+                    std::io::ErrorKind::InvalidData => {
+                        end.wobbled = true;
+                    }
+                    _ => {
+                        end.transient_io = true;
+                        end.cut_short = true;
+                    }
+                }
+                break;
+            }
+            // A non-IO demux error is a truncated stream unless no more than
+            // one block is missing (bytes after the last frame, such as an
+            // ID3v1 tag or stale data, fail its check and the FLAC reader drops it).
             Err(_) => {
-                end.cut_short = opened
-                    .frames
-                    .is_none_or(|frames| frames.saturating_sub(heard) > largest);
+                let trailing_ok = opened.frames.is_some_and(|frames| {
+                    frames.saturating_sub(end.heard_frames) <= end.largest_packet_frames
+                });
+                if !trailing_ok {
+                    end.truncated = true;
+                    end.cut_short = true;
+                }
                 break;
             }
         };
@@ -339,8 +501,6 @@ pub fn decode_stream(
         }
         match decoder.decode(&packet) {
             Ok(decoded) => {
-                // Straight to f32: peaks and 24-bit sources keep their
-                // precision (an i16 detour would clip and round them).
                 let spec = decoded.spec();
                 let rate = match spec.rate() {
                     0 => opened.sample_rate,
@@ -352,22 +512,55 @@ pub fn decode_stream(
                         reason: "stream has sample rate 0".to_owned(),
                     });
                 }
-                let channels = spec.channels().count() as u32;
-                heard += decoded.frames() as u64;
-                largest = largest.max(decoded.frames() as u64);
-                block.clear();
-                block.resize(decoded.frames() * channels as usize, 0.0);
-                decoded.copy_to_slice_interleaved(&mut block);
-                any |= !block.is_empty();
-                if !sink(rate, channels.max(1), &block) {
+                effective_rate = rate;
+                let channels = spec.channels().count().max(1);
+                let frames = decoded.frames();
+                end.heard_frames += frames as u64;
+                end.largest_packet_frames = end.largest_packet_frames.max(frames as u64);
+                if frames == 0 {
+                    continue;
+                }
+                if planar.len() != channels {
+                    planar.resize_with(channels, Vec::new);
+                }
+                for plane in &mut planar {
+                    plane.clear();
+                    plane.resize(frames, 0.0);
+                }
+                decoded.copy_to_slice_planar(&mut planar);
+                if matches!(
+                    decoded,
+                    GenericAudioBufferRef::F32(_) | GenericAudioBufferRef::F64(_)
+                ) && planar
+                    .iter()
+                    .any(|plane| plane.iter().any(|sample| !sample.is_finite()))
+                {
+                    end.wobbled = true;
+                    break;
+                }
+                any = true;
+                if !sink(&mut state, rate, channels as u32, &decoded, &planar) {
+                    end.stopped_early = true;
                     break;
                 }
             }
             Err(SymphoniaError::DecodeError(_)) | Err(SymphoniaError::ResetRequired) => {
                 end.wobbled = true;
             }
-            Err(SymphoniaError::IoError(_)) => {
-                end.cut_short = true;
+            Err(SymphoniaError::IoError(err)) => {
+                match err.kind() {
+                    std::io::ErrorKind::UnexpectedEof => {
+                        end.truncated = true;
+                        end.cut_short = true;
+                    }
+                    std::io::ErrorKind::InvalidData => {
+                        end.wobbled = true;
+                    }
+                    _ => {
+                        end.transient_io = true;
+                        end.cut_short = true;
+                    }
+                }
                 break;
             }
             Err(_) => {
@@ -376,12 +569,42 @@ pub fn decode_stream(
             }
         }
     }
-    if !any {
+    if !any && !end.transient_io {
         return Err(TagsError::Decode {
             path: path.display().to_string(),
             reason: "decoder produced no samples".to_owned(),
         });
     }
+    Ok((state, end))
+}
+
+/// Decode a file one packet at a time, handing each block of interleaved
+/// samples (scaled to -1..1) to `sink` with the sample rate and channel
+/// count. Nothing larger than one packet is held. `sink` answers false to
+/// stop early.
+pub fn decode_stream(
+    at: TrackFile<'_>,
+    format: AudioFormat,
+    mut sink: impl FnMut(u32, u32, &[f32]) -> bool,
+) -> Result<StreamEnd, TagsError> {
+    let mut block: Vec<f32> = Vec::new();
+    let ((), end) = decode_stream_raw(
+        at,
+        format,
+        |_| {},
+        |_, rate, channels, _, planar| {
+            let frames = planar.first().map_or(0, Vec::len);
+            let ch = channels as usize;
+            block.clear();
+            block.resize(frames * ch, 0.0);
+            for (c, plane) in planar.iter().enumerate() {
+                for (f, &sample) in plane.iter().enumerate() {
+                    block[f * ch + c] = sample;
+                }
+            }
+            sink(rate, channels, &block)
+        },
+    )?;
     Ok(end)
 }
 

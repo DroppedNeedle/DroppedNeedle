@@ -1,36 +1,42 @@
 import { EQ_FREQUENCIES, EQ_BAND_COUNT, EQ_MIN_GAIN, EQ_MAX_GAIN } from '../state/eqPresets';
+import type { AutoEqConfig, AutoEqStage } from './autoEqStage';
+import type { Bs2bPreset, Bs2bStage } from './bs2b';
+import { ParamRamps, type FadeCurve } from './paramRamp';
+
+export type { FadeCurve } from './paramRamp';
+export type { AutoEqConfig } from './autoEqStage';
+export type { Bs2bPreset } from './bs2b';
+
+export type AutoEqStageCtor = new (context: AudioContext, ramps: ParamRamps) => AutoEqStage;
+export type Bs2bStageCtor = new (context: AudioContext, ramps: ParamRamps) => Bs2bStage;
 
 const DEFAULT_Q = 1.4;
 // Small FFT keeps per-frame visualiser reads cheap; 128 yields 64 bins.
 const ANALYSER_FFT_SIZE = 128;
-// Straight lines a fade's curve is drawn with.
-const CURVE_STEPS = 16;
+// 256 samples (~5.3 ms at 48 kHz) gives crisp stereo RMS + peak meter reads.
+const STEREO_FFT_SIZE = 256;
+// Smooth graphic EQ transitions prevent audible clicks when dragging or toggling.
+const EQ_RAMP_S = 0.02;
+const FLOOR_DB = -120;
 
-/**
- * How a fade moves: `linear` keeps the sum of two decks' gains at 1, for a
- * join inside one waveform; `power` keeps the sum of their squares at 1, for
- * a crossfade between two songs.
- */
-export type FadeCurve = 'linear' | 'power';
-
-interface Fade {
-	from: number;
-	to: number;
-	start: number;
-	seconds: number;
-	curve: FadeCurve;
+export interface StereoLevels {
+	readonly leftRmsDb: number;
+	readonly rightRmsDb: number;
+	readonly leftPeak: number;
+	readonly rightPeak: number;
 }
+
+export type AudioStateListener = (
+	state: AudioContextState | null,
+	sampleRate: number | null
+) => void;
 
 interface DeckNodes {
 	source: MediaElementAudioSourceNode;
 	/** The deck's loudness level; 1 until levelling sets it. */
 	level: GainNode;
-	/** The level's last change, so its value can be worked out at any time. */
-	levelPlan: Fade;
 	/** Fades between tracks, scheduled on the context's clock. */
 	fade: GainNode;
-	/** The fade last scheduled, so its value can be worked out at any time. */
-	plan: Fade;
 }
 
 // Safari's DOM audio session, which TypeScript's DOM types do not have yet.
@@ -50,30 +56,52 @@ export function claimPlaybackSession(): void {
 	}
 }
 
-function shape(fade: Fade, x: number): number {
-	if (fade.curve === 'linear') return x;
-	return fade.to > fade.from ? Math.sin((x * Math.PI) / 2) : 1 - Math.cos((x * Math.PI) / 2);
-}
-
-function valueAt(fade: Fade, time: number): number {
-	if (fade.seconds <= 0 || time >= fade.start + fade.seconds) return fade.to;
-	if (time <= fade.start) return fade.from;
-	const x = (time - fade.start) / fade.seconds;
-	return fade.from + (fade.to - fade.from) * shape(fade, x);
+function measureChannel(buf: Float32Array<ArrayBuffer>): { rmsDb: number; peak: number } {
+	let sumSq = 0;
+	let peak = 0;
+	for (let i = 0; i < buf.length; i++) {
+		const s = buf[i];
+		sumSq += s * s;
+		const abs = s < 0 ? -s : s;
+		if (abs > peak) peak = abs;
+	}
+	const rms = Math.sqrt(sumSq / buf.length);
+	const rmsDb = rms > 1e-6 ? 20 * Math.log10(rms) : FLOOR_DB;
+	return { rmsDb, peak };
 }
 
 /**
- * Both decks, each through its own level and fade gains, into one 10-band
- * equalizer and on to the speakers, with an analyser on the end for the
- * visualiser.
+ * Both decks, each through its own level and fade gains, into one deck bus,
+ * lazy-installed headphone AutoEQ, 10-band graphic equalizer, lazy-installed
+ * native BS2B crossfeed, and master output (destination, spectrum analyser,
+ * and lazy refcounted stereo meter tap).
  */
 export class AudioEngine {
 	private context: AudioContext | null = null;
+	private readonly ramps = new ParamRamps(() => this.context);
 	private decks: DeckNodes[] = [];
+	private deckBus: GainNode | null = null;
+	private autoEqOut: GainNode | null = null;
+	private autoEq: AutoEqStage | null = null;
+	private autoEqCtor: AutoEqStageCtor | null = null;
 	private filters: BiquadFilterNode[] = [];
+	private bs2bIn: GainNode | null = null;
+	private bs2b: Bs2bStage | null = null;
+	private bs2bCtor: Bs2bStageCtor | null = null;
+	private masterOut: GainNode | null = null;
 	private analyser: AnalyserNode | null = null;
 	private freqData: Uint8Array<ArrayBuffer> | null = null;
+	private stereoMeterRefs = 0;
+	private stereoSplitter: ChannelSplitterNode | null = null;
+	private analyserL: AnalyserNode | null = null;
+	private analyserR: AnalyserNode | null = null;
+	private stereoBufL: Float32Array<ArrayBuffer> | null = null;
+	private stereoBufR: Float32Array<ArrayBuffer> | null = null;
 	private connected: readonly HTMLAudioElement[] = [];
+	private stateListeners = new Set<AudioStateListener>();
+	private lastAutoEq: AutoEqConfig | null = null;
+	private lastCrossfeed: Bs2bPreset = 'off';
+	private lastMonoBypass = false;
 
 	connect(elements: readonly HTMLAudioElement[]): void {
 		if (
@@ -82,22 +110,25 @@ export class AudioEngine {
 		) {
 			return;
 		}
-		if (this.connected.length > 0) this.destroy();
+		if (this.connected.length > 0) this.destroyGraph();
 		try {
 			this.build(elements);
 		} catch (error) {
 			// A deck that would not connect leaves no half-built graph behind.
-			this.destroy();
+			this.destroyGraph();
 			throw error;
 		}
 		this.connected = elements;
+		this.emitState();
 	}
 
 	private build(elements: readonly HTMLAudioElement[]): void {
 		const context = new AudioContext();
 		this.context = context;
 
-		this.filters = EQ_FREQUENCIES.map((freq) => {
+		const deckBus = context.createGain();
+		const autoEqOut = context.createGain();
+		const filters = EQ_FREQUENCIES.map((freq) => {
 			const filter = context.createBiquadFilter();
 			filter.type = 'peaking';
 			filter.frequency.value = freq;
@@ -105,45 +136,180 @@ export class AudioEngine {
 			filter.gain.value = 0;
 			return filter;
 		});
+		const bs2bIn = context.createGain();
+		const masterOut = context.createGain();
+
+		this.deckBus = deckBus;
+		this.autoEqOut = autoEqOut;
+		this.filters = filters;
+		this.bs2bIn = bs2bIn;
+		this.masterOut = masterOut;
 
 		for (const element of elements) {
 			const source = context.createMediaElementSource(element);
 			const level = context.createGain();
 			const fade = context.createGain();
-			this.decks.push({
-				source,
-				level,
-				levelPlan: { from: 1, to: 1, start: 0, seconds: 0, curve: 'linear' },
-				fade,
-				plan: { from: 1, to: 1, start: 0, seconds: 0, curve: 'linear' }
-			});
+			this.ramps.hold(level.gain, 1);
+			this.ramps.hold(fade.gain, 1);
+			this.decks.push({ source, level, fade });
 			source.connect(level);
 			level.connect(fade);
-			fade.connect(this.filters[0]);
+			fade.connect(deckBus);
 		}
 
-		for (let i = 1; i < this.filters.length; i++) {
-			this.filters[i - 1].connect(this.filters[i]);
+		// Bypass wires sit in place until AutoEQ / BS2B stages are lazily installed.
+		deckBus.connect(autoEqOut);
+		autoEqOut.connect(filters[0]);
+		for (let i = 1; i < filters.length; i++) {
+			filters[i - 1].connect(filters[i]);
 		}
-		const last = this.filters[this.filters.length - 1];
-		last.connect(context.destination);
+		filters[filters.length - 1].connect(bs2bIn);
+		bs2bIn.connect(masterOut);
+		masterOut.connect(context.destination);
 
 		// Analyser is a terminal sink (not connected onward), so it never alters the audio.
 		if (typeof context.createAnalyser === 'function') {
 			this.analyser = context.createAnalyser();
 			this.analyser.fftSize = ANALYSER_FFT_SIZE;
 			this.analyser.smoothingTimeConstant = 0.82;
-			last.connect(this.analyser);
+			masterOut.connect(this.analyser);
 		}
 
-		// Away from running, no fade can be heard to its end: each deck goes to where its fade was going.
+		if (this.autoEqCtor && this.lastAutoEq?.enabled && this.lastAutoEq.filters.length > 0) {
+			this.installAutoEq(this.autoEqCtor);
+			this.autoEq?.apply(this.lastAutoEq);
+		}
+		if (this.bs2bCtor && this.lastCrossfeed !== 'off' && !this.lastMonoBypass) {
+			this.installBs2b(this.bs2bCtor);
+			this.bs2b?.setPreset(this.lastCrossfeed);
+		}
+		if (this.stereoMeterRefs > 0) this.attachStereoMeter();
+
+		// Away from running, no ramp can be heard to its end: snap all params to their targets.
 		context.addEventListener('statechange', () => {
-			if (this.running) return;
-			for (let i = 0; i < this.decks.length; i++) {
-				this.holdFade(i, this.decks[i].plan.to);
-				this.setLevel(i, this.decks[i].levelPlan.to);
-			}
+			if (this.context !== context) return;
+			if (!this.running) this.ramps.snapAll();
+			this.emitState();
 		});
+	}
+
+	private installAutoEq(Ctor: AutoEqStageCtor): void {
+		this.autoEqCtor = Ctor;
+		if (this.autoEq || !this.context || !this.deckBus || !this.autoEqOut) return;
+		const stage = new Ctor(this.context, this.ramps);
+		// Stage starts dry=1, wet=0; connect it before dropping the bypass wire for click-free swap.
+		this.deckBus.connect(stage.input);
+		stage.output.connect(this.autoEqOut);
+		try {
+			this.deckBus.disconnect(this.autoEqOut);
+		} catch {
+			// Already disconnected.
+		}
+		this.autoEq = stage;
+	}
+
+	private installBs2b(Ctor: Bs2bStageCtor): void {
+		this.bs2bCtor = Ctor;
+		if (this.bs2b || !this.context || !this.bs2bIn || !this.masterOut) return;
+		const stage = new Ctor(this.context, this.ramps);
+		this.bs2bIn.connect(stage.input);
+		stage.output.connect(this.masterOut);
+		try {
+			this.bs2bIn.disconnect(this.masterOut);
+		} catch {
+			// Already disconnected.
+		}
+		this.bs2b = stage;
+		if (this.lastMonoBypass) stage.setMonoBypass(true);
+	}
+
+	private emitState(): void {
+		const state = this.state;
+		const rate = this.sampleRate;
+		for (const listener of this.stateListeners) {
+			listener(state, rate);
+		}
+	}
+
+	private attachStereoMeter(): void {
+		if (this.stereoSplitter || !this.context || !this.masterOut) return;
+		if (
+			typeof this.context.createChannelSplitter !== 'function' ||
+			typeof this.context.createAnalyser !== 'function'
+		) {
+			return;
+		}
+		const splitter = this.context.createChannelSplitter(2);
+		const left = this.context.createAnalyser();
+		const right = this.context.createAnalyser();
+		left.fftSize = STEREO_FFT_SIZE;
+		right.fftSize = STEREO_FFT_SIZE;
+		this.masterOut.connect(splitter);
+		splitter.connect(left, 0);
+		splitter.connect(right, 1);
+		this.stereoSplitter = splitter;
+		this.analyserL = left;
+		this.analyserR = right;
+		this.stereoBufL = new Float32Array(STEREO_FFT_SIZE);
+		this.stereoBufR = new Float32Array(STEREO_FFT_SIZE);
+	}
+
+	private detachStereoMeter(): void {
+		if (this.stereoSplitter && this.masterOut) {
+			try {
+				this.masterOut.disconnect(this.stereoSplitter);
+			} catch {
+				// Already disconnected.
+			}
+		}
+		this.stereoSplitter?.disconnect();
+		this.analyserL?.disconnect();
+		this.analyserR?.disconnect();
+		this.stereoSplitter = null;
+		this.analyserL = null;
+		this.analyserR = null;
+		this.stereoBufL = null;
+		this.stereoBufR = null;
+	}
+
+	/**
+	 * Refcounted stereo meter tap. Connects `masterOut -> stereoSplitter(2) ->
+	 * analyserL / analyserR` only while at least one consumer holds a lease.
+	 */
+	acquireStereoMeter(): () => void {
+		this.stereoMeterRefs++;
+		if (this.stereoMeterRefs === 1) this.attachStereoMeter();
+		let released = false;
+		return () => {
+			if (released) return;
+			released = true;
+			this.stereoMeterRefs = Math.max(0, this.stereoMeterRefs - 1);
+			if (this.stereoMeterRefs === 0) this.detachStereoMeter();
+		};
+	}
+
+	/**
+	 * Instantaneous stereo RMS (dBFS) and linear peak (0..1+) read from the
+	 * preallocated time-domain buffers, or null while the stereo tap is inactive.
+	 */
+	getStereoLevels(): StereoLevels | null {
+		if (!this.analyserL || !this.analyserR || !this.stereoBufL || !this.stereoBufR) return null;
+		if (
+			typeof this.analyserL.getFloatTimeDomainData !== 'function' ||
+			typeof this.analyserR.getFloatTimeDomainData !== 'function'
+		) {
+			return null;
+		}
+		this.analyserL.getFloatTimeDomainData(this.stereoBufL);
+		this.analyserR.getFloatTimeDomainData(this.stereoBufR);
+		const left = measureChannel(this.stereoBufL);
+		const right = measureChannel(this.stereoBufR);
+		return {
+			leftRmsDb: left.rmsDb,
+			rightRmsDb: right.rmsDb,
+			leftPeak: left.peak,
+			rightPeak: right.peak
+		};
 	}
 
 	/**
@@ -159,15 +325,70 @@ export class AudioEngine {
 		return this.freqData;
 	}
 
+	setAutoEq(config: AutoEqConfig, StageCtor?: AutoEqStageCtor): void {
+		this.lastAutoEq = config;
+		if (StageCtor) this.autoEqCtor = StageCtor;
+		if (!this.autoEq && config.enabled && config.filters.length > 0) {
+			if (this.autoEqCtor) {
+				this.installAutoEq(this.autoEqCtor);
+			} else {
+				void import('./dspStages')
+					.then(({ AutoEqStage }) => {
+						this.installAutoEq(AutoEqStage);
+						if (this.lastAutoEq) this.autoEq?.apply(this.lastAutoEq);
+					})
+					.catch((error: unknown) => {
+						console.warn('Could not load AutoEQ stage', error);
+					});
+				return;
+			}
+		}
+		this.autoEq?.apply(config);
+	}
+
+	setCrossfeed(preset: Bs2bPreset, StageCtor?: Bs2bStageCtor): void {
+		this.lastCrossfeed = preset;
+		if (StageCtor) this.bs2bCtor = StageCtor;
+		if (!this.bs2b && preset !== 'off' && !this.lastMonoBypass) {
+			if (this.bs2bCtor) {
+				this.installBs2b(this.bs2bCtor);
+			} else {
+				void import('./dspStages')
+					.then(({ Bs2bStage }) => {
+						this.installBs2b(Bs2bStage);
+						this.bs2b?.setPreset(this.lastCrossfeed);
+					})
+					.catch((error: unknown) => {
+						console.warn('Could not load BS2B crossfeed stage', error);
+					});
+				return;
+			}
+		}
+		this.bs2b?.setPreset(preset);
+	}
+
+	setMonoBypass(isMono: boolean): void {
+		this.lastMonoBypass = isMono;
+		if (!isMono && !this.bs2b && this.lastCrossfeed !== 'off') {
+			this.setCrossfeed(this.lastCrossfeed);
+			return;
+		}
+		this.bs2b?.setMonoBypass(isMono);
+	}
+
 	setBandGain(index: number, dB: number): void {
-		if (index < 0 || index >= EQ_BAND_COUNT || !this.filters[index]) return;
-		this.filters[index].gain.value = Math.max(EQ_MIN_GAIN, Math.min(EQ_MAX_GAIN, dB));
+		const filter = this.filters[index];
+		if (index < 0 || index >= EQ_BAND_COUNT || !filter) return;
+		const clamped = Math.max(EQ_MIN_GAIN, Math.min(EQ_MAX_GAIN, dB));
+		this.ramps.ramp(filter.gain, clamped, EQ_RAMP_S, 'linear');
 	}
 
 	setAllGains(gains: readonly number[]): void {
 		for (let i = 0; i < EQ_BAND_COUNT; i++) {
-			if (this.filters[i]) {
-				this.filters[i].gain.value = Math.max(EQ_MIN_GAIN, Math.min(EQ_MAX_GAIN, gains[i] ?? 0));
+			const filter = this.filters[i];
+			if (filter) {
+				const clamped = Math.max(EQ_MIN_GAIN, Math.min(EQ_MAX_GAIN, gains[i] ?? 0));
+				this.ramps.ramp(filter.gain, clamped, EQ_RAMP_S, 'linear');
 			}
 		}
 	}
@@ -177,7 +398,7 @@ export class AudioEngine {
 			this.setAllGains(storedGains);
 		} else {
 			for (const filter of this.filters) {
-				filter.gain.value = 0;
+				this.ramps.ramp(filter.gain, 0, EQ_RAMP_S, 'linear');
 			}
 		}
 	}
@@ -195,6 +416,36 @@ export class AudioEngine {
 		return this.context?.state === 'running';
 	}
 
+	get sampleRate(): number | null {
+		return this.context?.sampleRate ?? null;
+	}
+
+	get state(): AudioContextState | null {
+		return this.context?.state ?? null;
+	}
+
+	get supportsCrossfeed(): boolean {
+		if (this.bs2b) return this.bs2b.supported;
+		if (this.context) {
+			return (
+				typeof this.context.createIIRFilter === 'function' &&
+				typeof this.context.createChannelSplitter === 'function' &&
+				typeof this.context.createChannelMerger === 'function'
+			);
+		}
+		return (
+			typeof AudioContext !== 'undefined' &&
+			typeof AudioContext.prototype?.createIIRFilter === 'function'
+		);
+	}
+
+	onStateChange(cb: AudioStateListener): () => void {
+		this.stateListeners.add(cb);
+		return () => {
+			this.stateListeners.delete(cb);
+		};
+	}
+
 	/**
 	 * Sets a deck's loudness level (a linear gain), at once or in a straight
 	 * line over `rampSeconds`. It sits before the fade, so a fade never
@@ -203,14 +454,7 @@ export class AudioEngine {
 	setLevel(deck: number, gain: number, rampSeconds = 0): void {
 		const nodes = this.decks[deck];
 		if (!nodes || !this.context) return;
-		const now = this.context.currentTime;
-		const seconds = this.running ? Math.max(0, rampSeconds) : 0;
-		const from = valueAt(nodes.levelPlan, now);
-		const param = nodes.level.gain;
-		param.cancelScheduledValues(0);
-		nodes.levelPlan = { from, to: gain, start: now, seconds, curve: 'linear' };
-		param.setValueAtTime(seconds > 0 ? from : gain, now);
-		if (seconds > 0) param.linearRampToValueAtTime(gain, now + seconds);
+		this.ramps.ramp(nodes.level.gain, gain, rampSeconds, 'linear');
 	}
 
 	/** Holds a deck's fade gain at `value` from now on, dropping any fade under way. */
@@ -219,27 +463,12 @@ export class AudioEngine {
 	}
 
 	/**
-	 * Fades a deck from where it is now to `to` over `seconds`. Firefox has no
-	 * cancelAndHoldAtTime, so a fade under way is dropped and its value set again.
+	 * Fades a deck from where it is now to `to` over `seconds`.
 	 */
 	fade(deck: number, to: number, seconds: number, curve: FadeCurve): void {
 		const nodes = this.decks[deck];
 		if (!nodes || !this.context) return;
-		const now = this.context.currentTime;
-		const from = valueAt(nodes.plan, now);
-		const param = nodes.fade.gain;
-		param.cancelScheduledValues(0);
-		nodes.plan = { from, to, start: now, seconds, curve };
-		if (seconds <= 0) {
-			param.setValueAtTime(to, now);
-			return;
-		}
-		param.setValueAtTime(from, now);
-		const steps = curve === 'linear' ? 1 : CURVE_STEPS;
-		for (let i = 1; i <= steps; i++) {
-			const time = now + (seconds * i) / steps;
-			param.linearRampToValueAtTime(valueAt(nodes.plan, time), time);
-		}
+		this.ramps.ramp(nodes.fade.gain, to, seconds, curve);
 	}
 
 	async resume(): Promise<void> {
@@ -250,7 +479,10 @@ export class AudioEngine {
 		}
 	}
 
-	destroy(): void {
+	private destroyGraph(): void {
+		this.detachStereoMeter();
+		this.autoEq?.destroy();
+		this.bs2b?.destroy();
 		for (const filter of this.filters) {
 			filter.disconnect();
 		}
@@ -259,15 +491,32 @@ export class AudioEngine {
 			nodes.level.disconnect();
 			nodes.fade.disconnect();
 		}
+		this.deckBus?.disconnect();
+		this.autoEqOut?.disconnect();
+		this.bs2bIn?.disconnect();
+		this.masterOut?.disconnect();
 		this.analyser?.disconnect();
+		this.ramps.clear();
 		if (this.context && this.context.state !== 'closed') {
 			void this.context.close();
 		}
+		this.deckBus = null;
+		this.autoEqOut = null;
+		this.autoEq = null;
 		this.filters = [];
+		this.bs2bIn = null;
+		this.bs2b = null;
+		this.masterOut = null;
 		this.decks = [];
 		this.analyser = null;
 		this.freqData = null;
 		this.context = null;
 		this.connected = [];
+	}
+
+	destroy(): void {
+		this.destroyGraph();
+		this.stereoMeterRefs = 0;
+		this.emitState();
 	}
 }

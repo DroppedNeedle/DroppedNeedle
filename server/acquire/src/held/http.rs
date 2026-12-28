@@ -68,6 +68,14 @@ fn actions_for(entry: &Entry, file: &HeldFile) -> Vec<HeldFileAction> {
     match file.reason {
         Reason::AlbumVersionOnly => actions.push(HeldFileAction::GetFromAlbum),
         Reason::VersionLowerQuality => actions.push(HeldFileAction::UseThisVersion),
+        // Forensic and DR holds are excluded from bulk Import, while paired
+        // files still offer explicit per-file override buttons.
+        Reason::LowerDynamicRange if file.is_paired() => {
+            actions.push(HeldFileAction::UseThisFile);
+        }
+        Reason::SuspectTranscode | Reason::Corrupt if file.is_paired() => {
+            actions.push(HeldFileAction::Import);
+        }
         _ if !imports_in_bulk(entry, file) => {}
         Reason::NoBetterThanYours => actions.push(HeldFileAction::UseThisFile),
         reason if is_retry(reason) => actions.push(HeldFileAction::Retry),
@@ -120,6 +128,16 @@ pub struct HeldFileResponse {
     pub evidence_title: Option<String>,
     pub evidence_artist: Option<String>,
     pub evidence_score: Option<f64>,
+    /// Incoming file dynamic range score (DR14), when captured by the landing guard.
+    pub forensic_dr_score: Option<f64>,
+    /// Existing library copy dynamic range score (DR14), when captured by the landing guard.
+    pub forensic_existing_dr_score: Option<f64>,
+    /// Detected spectral cutoff frequency in Hz, when flagged as a suspect transcode.
+    pub forensic_cutoff_hz: Option<i64>,
+    /// Spectral transcode detector confidence in `[0.0, 1.0]`.
+    pub forensic_confidence: Option<f64>,
+    /// True when FLAC STREAMINFO MD5 verification failed on this file.
+    pub forensic_md5_mismatch: Option<bool>,
     /// `soulseek`, `usenet`, `plugin:<key>`, `upload` or `import_folder`.
     pub source: String,
     pub source_task_id: Option<String>,
@@ -171,6 +189,11 @@ impl HeldFileResponse {
             evidence_title: file.evidence_title,
             evidence_artist: file.evidence_artist,
             evidence_score: file.evidence_score,
+            forensic_dr_score: file.forensics.dr_score,
+            forensic_existing_dr_score: file.forensics.existing_dr_score,
+            forensic_cutoff_hz: file.forensics.cutoff_hz,
+            forensic_confidence: file.forensics.confidence,
+            forensic_md5_mismatch: file.forensics.md5_mismatch,
             source: file.source,
             source_task_id: file.source_task_id,
             reason: file.reason,

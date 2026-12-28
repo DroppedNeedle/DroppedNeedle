@@ -474,6 +474,12 @@ pub(super) fn track_view(item: &Item) -> TrackView {
                 .and_then(|stream| stream.codec.as_deref()),
             item.container.as_deref(),
         ),
+        bit_depth: item
+            .media_streams
+            .iter()
+            .find(|stream| stream.kind.as_deref() == Some("Audio"))
+            .and_then(|stream| stream.bit_depth)
+            .filter(|&b| b > 0),
     }
 }
 

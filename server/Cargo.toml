@@ -24,7 +24,7 @@ droppedneedle-auth = { path = "auth", version = "3.5.0" }
 droppedneedle-catalog = { path = "catalog", version = "3.5.0" }
 droppedneedle-compat = { path = "compat", version = "3.5.0" }
 droppedneedle-kernel = { path = "kernel", version = "3.5.0" }
-droppedneedle-library = { path = "library", version = "3.5.0" }
+droppedneedle-library = { path = "library", version = "3.5.0", default-features = false }
 droppedneedle-media = { path = "media", version = "3.5.0" }
 droppedneedle-plugins = { path = "plugins", version = "3.5.0" }
 droppedneedle-providers = { path = "providers", version = "3.5.0" }
@@ -133,7 +133,7 @@ droppedneedle-auth.workspace = true
 droppedneedle-catalog.workspace = true
 droppedneedle-compat.workspace = true
 droppedneedle-kernel.workspace = true
-droppedneedle-library.workspace = true
+droppedneedle-library = { workspace = true, features = ["spectral-forensics"] }
 droppedneedle-media.workspace = true
 droppedneedle-plugins.workspace = true
 droppedneedle-providers.workspace = true

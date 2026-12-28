@@ -63,16 +63,38 @@ droppedneedle_kernel::sql! {
               AND n.origin != 'upgrade' AND n.status = 'partial' \
              WHERE t.id = ?1)";
     /// Copies a landing turned down for album `?1` (any case): as the wrong
-    /// track, and with `?2` also as not better than the library's copy.
-    /// Each as the handle of the attempt that fetched it.
+    /// track, with `?2` as not better than the library's copy, and with
+    /// `?3`/`?4`/`?5` for active forensic/DR policies (`suspect_transcode`,
+    /// `lower_dynamic_range`, `corrupt`), covering both permanent rejections
+    /// and held batches whose files were all discarded by the user (none
+    /// imported or still held). Each as the handle of the attempt that
+    /// fetched it.
     pub(super) ALBUM_REJECTED_COPIES = "SELECT DISTINCT a.handle_json, d.reason_code \
              FROM download_tasks t \
              JOIN download_import_decisions d ON d.task_id = t.id \
              JOIN download_attempts a ON a.id = d.attempt_id \
              WHERE t.release_group_mbid != '' AND lower(t.release_group_mbid) = lower(?1) \
-               AND d.outcome = 'rejected' AND a.handle_json != '' \
-               AND (d.reason_code = 'wrong_track' \
-                    OR (?2 AND d.reason_code = 'not_an_upgrade'))";
+               AND a.handle_json != '' \
+               AND ((d.outcome = 'rejected' \
+                     AND (d.reason_code = 'wrong_track' \
+                          OR (?2 AND d.reason_code = 'not_an_upgrade') \
+                          OR (?3 AND d.reason_code = 'suspect_transcode') \
+                          OR (?4 AND d.reason_code = 'lower_dynamic_range') \
+                          OR (?5 AND d.reason_code = 'corrupt'))) \
+                    OR (d.outcome = 'held' \
+                        AND ((?3 AND d.reason_code = 'suspect_transcode') \
+                             OR (?4 AND d.reason_code = 'lower_dynamic_range') \
+                             OR (?5 AND d.reason_code = 'corrupt')) \
+                        AND EXISTS ( \
+                          SELECT 1 FROM acquire_held_files f \
+                          WHERE f.source_task_id IS NOT NULL \
+                            AND f.source_task_id = t.id \
+                            AND f.state = 'discarded') \
+                        AND NOT EXISTS ( \
+                          SELECT 1 FROM acquire_held_files f \
+                          WHERE f.source_task_id IS NOT NULL \
+                            AND f.source_task_id = t.id \
+                            AND f.state IN ('imported', 'held'))))";
     /// Soulseek copies a landing turned down as the wrong album for album
     /// `?1` (any case), each as the handle of the attempt that fetched it.
     pub(super) ALBUM_WRONG_ALBUM_COPIES = "SELECT DISTINCT a.handle_json \
@@ -959,7 +981,8 @@ droppedneedle_kernel::sql! {
              CROSS JOIN download_attempts a ON a.id = d.attempt_id \
              WHERE t.release_group_mbid IN (?1, ?2, ?3) \
                AND d.outcome = 'rejected' \
-               AND d.reason_code IN ('wrong_track', 'not_an_upgrade', 'wrong_album') \
+               AND d.reason_code IN ('wrong_track', 'not_an_upgrade', 'wrong_album', \
+                                     'suspect_transcode', 'lower_dynamic_range', 'corrupt') \
                AND a.handle_json != ''";
     /// One rejected import decision `REJECTED_DECISIONS_FOR_ALBUM` reads.
     pub(super) row RejectedDecisionRow for [REJECTED_DECISIONS_FOR_ALBUM] {

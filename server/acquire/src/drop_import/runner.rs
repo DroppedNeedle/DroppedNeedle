@@ -680,6 +680,7 @@ impl DropImports {
             owner: job.user_id.clone(),
             holders: job.uploader(),
             sidecars,
+            forensics: intake::ForensicsPolicy::default(),
         };
         let pairing_of = |file: usize, track: Option<usize>| {
             let track = track.or_else(|| found.scored.pair_for(file).map(|pair| pair.track))?;
@@ -769,6 +770,7 @@ impl DropImports {
                     detail,
                     track,
                     evidence,
+                    ..
                 } => {
                     match reason {
                         Reason::TargetOccupied => done.occupied += 1,

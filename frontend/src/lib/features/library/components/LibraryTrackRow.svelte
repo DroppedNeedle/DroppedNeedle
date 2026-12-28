@@ -1,8 +1,10 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import Button from '$lib/ui/Button.svelte';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import { Check, Copy, Pencil } from 'lucide-svelte';
 	import AudioQualityBadge from '$lib/features/player/components/AudioQualityBadge.svelte';
+	import { formatDrBadge } from './audioHealthBadges';
 	import TagEditor from './TagEditor.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { toastStore } from '$lib/stores/toast';
@@ -46,16 +48,34 @@
 			toastStore.fromError(error, "Couldn't copy path to clipboard.");
 		}
 	}
+	const drLabel = $derived(formatDrBadge(meta.dr_score));
+	const cutoffKhz = $derived(
+		meta.spectral_cutoff_hz != null &&
+			(meta.transcode_verdict === 'suspect' || meta.transcode_verdict === 'upsampled_hires')
+			? `${(meta.spectral_cutoff_hz / 1000).toFixed(1)} kHz`
+			: null
+	);
+	const hasMasteringChips = $derived(
+		Boolean(
+			drLabel ||
+			meta.lra_lu != null ||
+			meta.true_peak_dbtp != null ||
+			meta.effective_bit_depth != null ||
+			meta.flac_md5_status != null ||
+			cutoffKhz
+		)
+	);
 </script>
 
 <div class="bg-base-100/60 px-4 py-3 text-xs">
 	<div class="mb-2 flex flex-wrap items-center gap-2">
-		<AudioQualityBadge codec={meta.format} bitrate={meta.bit_rate} />
-		{#if meta.bit_depth && meta.sample_rate}
-			<span class="badge badge-ghost badge-xs font-mono">
-				{meta.bit_depth}/{Math.round(meta.sample_rate / 1000)}k
-			</span>
-		{/if}
+		<AudioQualityBadge
+			codec={meta.format}
+			bitDepth={meta.bit_depth}
+			bitrate={meta.bit_rate}
+			sampleRate={meta.sample_rate}
+			audioChannels={meta.channels}
+		/>
 		{#if authStore.isAdmin}
 			<Button
 				variant="ghost"
@@ -68,6 +88,40 @@
 			</Button>
 		{/if}
 	</div>
+
+	{#if hasMasteringChips}
+		<div class="mb-2 flex flex-wrap items-center gap-1.5" data-testid="track-mastering-stats">
+			{#if drLabel}
+				<StatusChip size="xs" tone="action">{drLabel}</StatusChip>
+			{/if}
+			{#if meta.lra_lu != null}
+				<StatusChip size="xs">LRA {meta.lra_lu.toFixed(1)} LU</StatusChip>
+			{/if}
+			{#if meta.true_peak_dbtp != null}
+				<StatusChip size="xs">True Peak {meta.true_peak_dbtp.toFixed(1)} dBTP</StatusChip>
+			{/if}
+			{#if meta.bit_depth_padded}
+				<StatusChip size="xs" tone="info">
+					Padded {meta.effective_bit_depth ?? 16}-bit in {meta.bit_depth ?? 24}-bit
+				</StatusChip>
+			{:else if meta.effective_bit_depth != null}
+				<StatusChip size="xs">Effective {meta.effective_bit_depth}-bit</StatusChip>
+			{/if}
+			{#if meta.flac_md5_status === 'pass'}
+				<StatusChip size="xs" tone="success">FLAC MD5 OK</StatusChip>
+			{:else if meta.flac_md5_status === 'fail'}
+				<StatusChip size="xs" tone="error">FLAC MD5 Mismatch</StatusChip>
+			{:else if meta.flac_md5_status === 'unset'}
+				<StatusChip size="xs">No MD5</StatusChip>
+			{/if}
+			{#if cutoffKhz}
+				<StatusChip size="xs" tone="warning">
+					{meta.transcode_verdict === 'upsampled_hires' ? 'Upsampled' : 'Cutoff'}
+					{cutoffKhz}
+				</StatusChip>
+			{/if}
+		</div>
+	{/if}
 
 	{#if meta.relative_path}
 		<div

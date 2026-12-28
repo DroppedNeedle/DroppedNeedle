@@ -471,13 +471,19 @@ impl DownloadWorker {
                     .await;
             }
             LandingResult::Held {
-                code: Reason::AlbumVersionOnly | Reason::NotChosenEdition,
+                code:
+                    Reason::AlbumVersionOnly
+                    | Reason::NotChosenEdition
+                    | Reason::SuspectTranscode
+                    | Reason::LowerDynamicRange
+                    | Reason::Corrupt,
                 ..
             } => {
-                // Only the album's track was found for a single, or a pinned
+                // Only the album's track was found for a single, a pinned
                 // edition was held for the person (read-only tags or a manual
-                // pick of another edition): stop here without failing over or
-                // quarantining the source.
+                // pick of another edition), or an opt-in forensic / DR check
+                // held the batch for human review: stop here without failing
+                // over or quarantining the source.
                 self.settle_short(task, attempt, &report.result, report.files_unheld > 0, now)
                     .await;
             }

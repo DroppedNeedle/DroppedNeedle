@@ -76,4 +76,55 @@ describe('SeekBar', () => {
 		await expect.element(slider).toHaveAttribute('aria-valuetext', '0:40 of 3:20');
 		expect(Number(el.value)).toBe(40);
 	});
+
+	it('renders the hardware waveform backdrop and Smart Fade zone (>= 2s) while preserving seek', async () => {
+		const onseek = vi.fn();
+		const peaks = Array.from({ length: 80 }, (_, i) => Math.round(40 + (i % 10) * 20));
+		const { rerender } = await render(SeekBar, {
+			trackKey: 'wave-1',
+			value: 50,
+			duration: 200,
+			peaks,
+			fadeZone: { start: 185, end: 193 },
+			class: 'w-64',
+			onseek
+		});
+
+		const wave = page.getByTestId('seek-waveform');
+		const fadeZone = page.getByTestId('seek-fade-zone');
+		await expect.element(wave).toBeInTheDocument();
+		expect(wave.element().querySelectorAll('path')).toHaveLength(2);
+		await expect.element(fadeZone).toBeInTheDocument();
+
+		const slider = page.getByRole('slider', { name: 'Seek' });
+		const el = slider.element() as HTMLInputElement;
+		await dragSeekBar(el, 0.5);
+		expect(onseek).toHaveBeenCalledTimes(1);
+		expect(Math.abs(onseek.mock.calls[0][0] - 100)).toBeLessThan(15);
+
+		// A Smart Fade zone shorter than 2 seconds is omitted.
+		await rerender({
+			trackKey: 'wave-1',
+			value: 50,
+			duration: 200,
+			peaks,
+			fadeZone: { start: 198.5, end: 200 },
+			class: 'w-64',
+			onseek
+		});
+		await expect.element(wave).toBeInTheDocument();
+		await expect.element(fadeZone).not.toBeInTheDocument();
+
+		// Null peaks falls back cleanly to the hairline rail without an SVG backdrop.
+		await rerender({
+			trackKey: 'wave-1',
+			value: 50,
+			duration: 200,
+			peaks: null,
+			fadeZone: null,
+			class: 'w-64',
+			onseek
+		});
+		await expect.element(wave).not.toBeInTheDocument();
+	});
 });

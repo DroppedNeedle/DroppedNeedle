@@ -35,9 +35,16 @@ function toLocalTrack(track: components['schemas']['TrackView']): LocalTrackInfo
 		duration_seconds: track.duration_seconds ?? null,
 		size_bytes: track.file_size_bytes,
 		format: track.format,
+		bit_depth: track.bit_depth ?? null,
 		bitrate: track.bit_rate ?? null,
 		sample_rate: track.sample_rate ?? null,
-		channels: track.channels ?? null
+		channels: track.channels ?? null,
+		dr_score: track.dr_score ?? null,
+		effective_bit_depth: track.effective_bit_depth ?? null,
+		bit_depth_padded: track.bit_depth_padded ?? null,
+		flac_md5_status: track.flac_md5_status ?? null,
+		transcode_verdict: track.transcode_verdict ?? null,
+		spectral_cutoff_hz: track.spectral_cutoff_hz ?? null
 	};
 }
 

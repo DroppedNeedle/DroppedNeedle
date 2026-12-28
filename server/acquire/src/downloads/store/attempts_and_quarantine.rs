@@ -9,8 +9,8 @@ use super::super::source_tag::SourceTag;
 use super::super::sql;
 use super::super::state::{AttemptDisposition, AttemptState, TaskStatus};
 use super::{
-    AttemptRow, DownloadStore, ItemHolder, PendingWork, QuarantineRow, RetryAnchor, StoreError,
-    StoredAttempt, TaskOutcome, TaskRow, prefix_end,
+    AttemptRow, DownloadStore, ItemHolder, PendingWork, QuarantineRow, RejectedCopiesFilter,
+    RetryAnchor, StoreError, StoredAttempt, TaskOutcome, TaskRow, prefix_end,
 };
 use crate::db::{ms_from_secs_f64 as ms, secs_f64_from_ms as secs};
 use crate::reason::Reason;
@@ -588,12 +588,34 @@ impl<'conn> DownloadStore<'conn> {
         release_group_mbid: &str,
         not_better: bool,
     ) -> Result<RejectedCopies, StoreError> {
+        self.album_rejected_copies_filtered(
+            release_group_mbid,
+            RejectedCopiesFilter {
+                not_better,
+                ..RejectedCopiesFilter::default()
+            },
+        )
+    }
+
+    /// Policy-gated version of [`Self::album_rejected_copies`], also covering
+    /// active forensic/DR rejections and discarded held copies.
+    pub fn album_rejected_copies_filtered(
+        &self,
+        release_group_mbid: &str,
+        filter: RejectedCopiesFilter,
+    ) -> Result<RejectedCopies, StoreError> {
         if release_group_mbid.trim().is_empty() {
             return Ok(RejectedCopies::default());
         }
         let rows = self.rows(
             sql::ALBUM_REJECTED_COPIES.text(),
-            rusqlite::params![release_group_mbid.trim(), not_better],
+            rusqlite::params![
+                release_group_mbid.trim(),
+                filter.not_better,
+                filter.suspect_transcode,
+                filter.lower_dynamic_range,
+                filter.corrupt,
+            ],
             sql::RejectedCopyRow::read,
         )?;
         Ok(RejectedCopies::from_handles(rows.into_iter().map(|row| {

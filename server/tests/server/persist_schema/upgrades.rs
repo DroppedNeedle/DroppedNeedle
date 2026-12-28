@@ -318,6 +318,7 @@ fn forward_walk_upgrades() {
                 244 => upgrade_0243_to_0244_and_explain_plans(step),
                 245 => upgrade_0244_to_0245_overhaul_indexes(step),
                 246 => upgrade_0245_to_0246_scheduled_requests(step),
+                247 => upgrade_0246_to_0247_audio_forensics(step),
                 other => panic!(
                     "migration {other} ({}) has no upgrade verification in forward_walk_upgrades",
                     migration.name
@@ -2616,6 +2617,10 @@ const SHIPPED: &[(&str, &str)] = &[
     (
         "0246_scheduled_requests.sql",
         "3f7946891ab29e41ae5ad0387697231fbda9e57ad61abf43b34b6100613726cb",
+    ),
+    (
+        "0247_audio_forensics.sql",
+        "817655acf7fcae8e1dd05c98130a32afabf0a29741820d11573632567310ea08",
     ),
 ];
 
@@ -11921,6 +11926,169 @@ fn upgrade_0245_to_0246_scheduled_requests(step: UpgradeStep<'_>) {
     assert_plans(&connection, "without sqlite_stat1");
 
     // Phase 2: post-ANALYZE WITH sqlite_stat1.
+    connection.execute_batch("ANALYZE;").unwrap();
+    assert_plans(&connection, "with sqlite_stat1");
+}
+
+fn upgrade_0246_to_0247_audio_forensics(step: UpgradeStep<'_>) {
+    let connection = step.pre_clone();
+    // Seed a pre-0247 v2 loudness row and a pre-0247 held file row.
+    connection
+        .execute_batch(
+            "INSERT INTO auth_users (id, display_name, created_at) VALUES ('u-247', 'Ada', 1000); \
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, album_artist_id, grouping_source, created_at, updated_at) \
+             VALUES ('alb-247', 'root-247', 'k-247', 'Album 247', 'album 247', '00000000-0000-4000-8000-000000000002', 'automatic', 1000, 1000); \
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, album_title, album_title_folded, file_format, ingest_source, imported_at, membership_source) \
+             VALUES ('trk-247', 'alb-247', 'root-247', '/music-247/01.flac', '01.flac', 'h-247', 1000000, 1000, 'rev-247', 'Track 1', 'track 1', 'Album 247', 'album 247', 'flac', 'scan', 1000, 'automatic'); \
+             INSERT INTO library_loudness_measurements (local_track_id, stat_revision, outcome, peak, blocks, measured_at, sound_start_ms, fade_start_ms, sound_end_ms, measure_version) \
+             VALUES ('trk-247', 'rev-247', 'measured', 0.9, X'01', 2000, 100, 190000, 200000, 2); \
+             INSERT INTO acquire_held_entries (id, user_id, origin, group_key, state, created_at, expires_at) \
+             VALUES (247, 'u-247', 'upload', 'upload:247', 'held', 1000, 2000); \
+             INSERT INTO acquire_held_files (id, entry_id, root, path, original_name, file_format, source, reason, state, created_at) \
+             VALUES (2470, 247, 'drop', 'sub/01.flac', '01.flac', 'flac', 'upload', 'corrupt', 'held', 1000);",
+        )
+        .unwrap();
+
+    let connection = step.apply_and_match_schema(connection);
+
+    // Existing v2 loudness row survives with NULL forensic columns.
+    let (ver, dr, wf): (i64, Option<f64>, Option<Vec<u8>>) = connection
+        .query_row(
+            "SELECT measure_version, dr_score, waveform FROM library_loudness_measurements WHERE local_track_id = 'trk-247'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!((ver, dr, wf), (2, None, None));
+
+    // Existing held file survives rebuild with NULL forensic scalars.
+    let (reason, f_dr): (String, Option<f64>) = connection
+        .query_row(
+            "SELECT reason, forensic_dr_score FROM acquire_held_files WHERE id = 2470",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(reason, "corrupt");
+    assert_eq!(f_dr, None);
+
+    // CHECKs reject cross-outcome violations and oversized waveforms.
+    assert!(
+        connection
+            .execute(
+                "UPDATE library_loudness_measurements SET unmeasurable_reason = 'truncated' WHERE local_track_id = 'trk-247'",
+                [],
+            )
+            .is_err(),
+        "unmeasurable_reason must be rejected when outcome = 'measured'"
+    );
+    assert!(
+        connection
+            .execute(
+                "UPDATE library_loudness_measurements SET dr_score = 75.0 WHERE local_track_id = 'trk-247'",
+                [],
+            )
+            .is_err(),
+        "dr_score > 60 must be rejected"
+    );
+    assert!(
+        connection
+            .execute(
+                "UPDATE library_loudness_measurements SET waveform = ?1 WHERE local_track_id = 'trk-247'",
+                [vec![1u8; 257]],
+            )
+            .is_err(),
+        "waveform > 256 bytes must be rejected"
+    );
+
+    // Valid v3 update succeeds.
+    connection
+        .execute(
+            "UPDATE library_loudness_measurements SET measure_version = 3, dr_score = 11.4, \
+             lra_lu = 7.2, true_peak_dbtp = -0.3, flac_md5_status = 'pass', \
+             transcode_verdict = 'clean', spectral_cutoff_hz = 21500, transcode_confidence = 0.0, \
+             bit_depth_padded = 0, effective_bit_depth = 24, waveform = ?1 \
+             WHERE local_track_id = 'trk-247'",
+            [vec![128u8; 80]],
+        )
+        .unwrap();
+
+    // New held reasons and forensic scalars succeed.
+    connection
+        .execute(
+            "INSERT INTO acquire_held_files (id, entry_id, root, path, original_name, file_format, source, reason, state, created_at, forensic_dr_score, forensic_existing_dr_score, forensic_cutoff_hz, forensic_confidence, forensic_md5_mismatch) \
+             VALUES (2471, 247, 'drop', 'sub/02.flac', '02.flac', 'flac', 'upload', 'suspect_transcode', 'held', 1001, NULL, NULL, 16000, 0.91, 0), \
+                    (2472, 247, 'drop', 'sub/03.flac', '03.flac', 'flac', 'upload', 'lower_dynamic_range', 'held', 1002, 5.8, 12.1, NULL, NULL, NULL)",
+            [],
+        )
+        .unwrap();
+
+    // Verify all 6 new indexes work cleanly with and without sqlite_stat1.
+    let assert_plans = |conn: &rusqlite::Connection, phase: &str| {
+        let plan_of = |sql: &str| -> Vec<String> {
+            conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query_map([], |row| row.get::<_, String>(3))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        let p_ver = plan_of(
+            "SELECT COUNT(*) FROM library_loudness_measurements \
+             INDEXED BY idx_loudness_version_outcome \
+             WHERE measure_version >= 3 AND outcome = 'measured'",
+        );
+        assert!(
+            p_ver
+                .iter()
+                .any(|l| l.contains("idx_loudness_version_outcome")),
+            "[{phase}] backfill progress must use idx_loudness_version_outcome: {p_ver:?}"
+        );
+        for (idx, pred) in [
+            (
+                "idx_loudness_issues_corrupt_md5",
+                "m.flac_md5_status = 'fail'",
+            ),
+            (
+                "idx_loudness_issues_unmeasurable",
+                "m.outcome = 'unmeasurable'",
+            ),
+            (
+                "idx_loudness_issues_transcode",
+                "m.transcode_verdict = 'suspect'",
+            ),
+            ("idx_loudness_issues_padded", "m.bit_depth_padded = 1"),
+        ] {
+            let p = plan_of(&format!(
+                "SELECT m.local_track_id FROM library_loudness_measurements m INDEXED BY {idx} \
+                 CROSS JOIN local_tracks t ON t.id = m.local_track_id \
+                 WHERE {pred} AND +t.availability = 'indexed' AND m.stat_revision = t.stat_revision \
+                 ORDER BY m.measured_at DESC, m.local_track_id DESC LIMIT 50"
+            ));
+            assert!(
+                p.iter().any(|l| l.contains(idx)),
+                "[{phase}] must use {idx}: {p:?}"
+            );
+            assert!(
+                p.iter()
+                    .all(|l| !l.contains("SCAN local_tracks") && !l.contains("TEMP B-TREE")),
+                "[{phase}] {idx} must not scan local_tracks or temp B-tree: {p:?}"
+            );
+        }
+        let p_fail = plan_of(
+            "SELECT e.local_track_id, COUNT(*), MAX(e.ended_at) \
+             FROM media_playback_events e INDEXED BY idx_media_playback_events_failed_track \
+             WHERE e.ended_by = 'failed' AND e.local_track_id IS NOT NULL \
+             GROUP BY e.local_track_id",
+        );
+        assert!(
+            p_fail
+                .iter()
+                .any(|l| l.contains("idx_media_playback_events_failed_track")),
+            "[{phase}] failed playback radar must use idx_media_playback_events_failed_track: {p_fail:?}"
+        );
+    };
+    assert_plans(&connection, "without sqlite_stat1");
     connection.execute_batch("ANALYZE;").unwrap();
     assert_plans(&connection, "with sqlite_stat1");
 }

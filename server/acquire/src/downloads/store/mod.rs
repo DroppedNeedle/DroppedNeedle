@@ -30,6 +30,45 @@ use droppedneedle_kernel::db::DbError;
 mod attempts_and_quarantine;
 mod tasks;
 
+/// Policy toggles selecting which past landing rejections and discarded holds
+/// [`DownloadStore::album_rejected_copies_filtered`] includes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RejectedCopiesFilter {
+    pub not_better: bool,
+    pub suspect_transcode: bool,
+    pub lower_dynamic_range: bool,
+    pub corrupt: bool,
+}
+
+impl RejectedCopiesFilter {
+    /// Active automatic-blocklist filter for a live [`DownloadPolicy`].
+    #[must_use]
+    pub const fn from_policy(
+        policy: &droppedneedle_kernel::runtime_config::sections::DownloadPolicy,
+        not_better: bool,
+    ) -> Self {
+        use droppedneedle_kernel::runtime_config::sections::ForensicGateMode;
+        Self {
+            not_better,
+            suspect_transcode: !matches!(policy.lossless_transcode_check, ForensicGateMode::Off),
+            lower_dynamic_range: !matches!(policy.protect_dynamic_range, ForensicGateMode::Off),
+            corrupt: !matches!(policy.flac_md5_check, ForensicGateMode::Off),
+        }
+    }
+
+    /// Include every rejection reason (used to badge candidates in manual Pick
+    /// a source while still keeping them visible).
+    #[must_use]
+    pub const fn all() -> Self {
+        Self {
+            not_better: true,
+            suspect_transcode: true,
+            lower_dynamic_range: true,
+            corrupt: true,
+        }
+    }
+}
+
 /// Journal failures: the database's own, or a lifecycle write the journal
 /// refuses. A write closure over the journal fails with this type, so a
 /// refusal rolls the whole transaction back.

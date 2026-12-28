@@ -407,25 +407,25 @@ const ALBUM_RECORDS: [&str; 4] = [
      artist_mbid: None, linked: false, guess_contradicted: false, track_count: 2, total_duration_seconds: 385.0, \
      total_size_bytes: 4000000, format: Some(\"opus\"), bit_rate: None, year: Some(1987), \
      is_compilation: false, cover_available: false, art_version: None, date_added: Some(1800.0), \
-     contribution_id: None, contribution_state: None }",
+     contribution_id: None, contribution_state: None, dr_score: None, integrity_status: None }",
     "AlbumRecord { id: \"al1\", title: \"First Light\", artist_name: \"Aurora\", \
      artist_id: \"a1\", release_group_mbid: Some(\"rg1\"), release_mbid: Some(\"r1\"), \
      artist_mbid: Some(\"m1\"), linked: true, guess_contradicted: false, track_count: 2, total_duration_seconds: 400.0, \
      total_size_bytes: 8000000, format: Some(\"flac\"), bit_rate: None, year: Some(1994), \
      is_compilation: false, cover_available: true, art_version: Some(1), date_added: Some(1000.0), \
-     contribution_id: None, contribution_state: None }",
+     contribution_id: None, contribution_state: None, dr_score: None, integrity_status: None }",
     "AlbumRecord { id: \"al3\", title: \"Lone Peak\", artist_name: \"Boreal\", \
      artist_id: \"a2\", release_group_mbid: None, release_mbid: None, artist_mbid: None, \
      linked: false, guess_contradicted: false, track_count: 2, total_duration_seconds: 430.0, \
      total_size_bytes: 6000000, format: Some(\"flac\"), bit_rate: None, year: Some(1994), \
      is_compilation: false, cover_available: false, art_version: None, date_added: Some(1500.0), \
-     contribution_id: None, contribution_state: None }",
+     contribution_id: None, contribution_state: None, dr_score: None, integrity_status: None }",
     "AlbumRecord { id: \"al2\", title: \"Second Dawn\", artist_name: \"Aurora\", \
      artist_id: \"a1\", release_group_mbid: None, release_mbid: None, \
      artist_mbid: Some(\"m1\"), linked: false, guess_contradicted: false, track_count: 1, total_duration_seconds: 180.0, \
      total_size_bytes: 3000000, format: Some(\"mp3\"), bit_rate: None, year: Some(2001), \
      is_compilation: false, cover_available: false, art_version: None, date_added: Some(2000.0), \
-     contribution_id: None, contribution_state: None }",
+     contribution_id: None, contribution_state: None, dr_score: None, integrity_status: None }",
 ];
 
 fn album_ids(albums: &[AlbumRecord]) -> Vec<&str> {
@@ -1066,7 +1066,9 @@ const TRACK_RECORDS: [&str; 7] = [
      year: Some(1994), genre: None, duration_seconds: Some(200.0), format: \"flac\", \
      bit_rate: None, sample_rate: None, bit_depth: None, channels: None, \
      file_size_bytes: 4000000, date_added: Some(1100.0), cover_available: true, row_revision: 1, \
-     relative_path: \"t2.flac\" }",
+     relative_path: \"t2.flac\", dr_score: None, lra_lu: None, true_peak_dbtp: None, \
+     effective_bit_depth: None, flac_md5_status: None, transcode_verdict: None, \
+     spectral_cutoff_hz: None, bit_depth_padded: None }",
     "TrackRecord { id: \"t1\", title: \"Opener\", album_id: \"al1\", album_title: \"First Light\", \
      artist_name: \"Aurora\", artist_id: Some(\"a1\"), album_artist_name: \"Aurora\", \
      album_artist_id: Some(\"a1\"), recording_mbid: None, release_group_mbid: Some(\"rg1\"), \
@@ -1074,7 +1076,9 @@ const TRACK_RECORDS: [&str; 7] = [
      year: Some(1994), genre: Some(\"Rock\"), duration_seconds: Some(200.0), format: \"flac\", \
      bit_rate: None, sample_rate: None, bit_depth: None, channels: None, \
      file_size_bytes: 4000000, date_added: Some(1000.0), cover_available: true, row_revision: 1, \
-     relative_path: \"t1.flac\" }",
+     relative_path: \"t1.flac\", dr_score: None, lra_lu: None, true_peak_dbtp: None, \
+     effective_bit_depth: None, flac_md5_status: None, transcode_verdict: None, \
+     spectral_cutoff_hz: None, bit_depth_padded: None }",
     "TrackRecord { id: \"t9\", title: \"Ox \\\"Q\\\" %\", album_id: \"al5\", \
      album_title: \"100% \\\"Live\\\" _Unplugged_ 'Encore'\", artist_name: \"\", \
      artist_id: Some(\"a2\"), album_artist_name: \"Boreal\", album_artist_id: Some(\"a2\"), \
@@ -1082,7 +1086,9 @@ const TRACK_RECORDS: [&str; 7] = [
      album_artist_mbid: None, disc_number: 1, track_number: 2, year: Some(1987), genre: None, \
      duration_seconds: Some(195.0), format: \"opus\", bit_rate: None, sample_rate: None, \
      bit_depth: None, channels: None, file_size_bytes: 2000000, date_added: Some(1900.0), \
-     cover_available: false, row_revision: 1, relative_path: \"t9.opus\" }",
+     cover_available: false, row_revision: 1, relative_path: \"t9.opus\", dr_score: None, \
+     lra_lu: None, true_peak_dbtp: None, effective_bit_depth: None, flac_md5_status: None, \
+     transcode_verdict: None, spectral_cutoff_hz: None, bit_depth_padded: None }",
     "TrackRecord { id: \"t6\", title: \"Peak\", album_id: \"al3\", album_title: \"Lone Peak\", \
      artist_name: \"Boreal\", artist_id: Some(\"a2\"), album_artist_name: \"Boreal\", \
      album_artist_id: Some(\"a2\"), recording_mbid: None, release_group_mbid: None, \
@@ -1090,7 +1096,9 @@ const TRACK_RECORDS: [&str; 7] = [
      year: Some(1994), genre: None, duration_seconds: Some(220.0), format: \"flac\", \
      bit_rate: None, sample_rate: None, bit_depth: None, channels: None, \
      file_size_bytes: 5000000, date_added: Some(1500.0), cover_available: false, row_revision: 1, \
-     relative_path: \"t6.flac\" }",
+     relative_path: \"t6.flac\", dr_score: None, lra_lu: None, true_peak_dbtp: None, \
+     effective_bit_depth: None, flac_md5_status: None, transcode_verdict: None, \
+     spectral_cutoff_hz: None, bit_depth_padded: None }",
     "TrackRecord { id: \"t4\", title: \"Single\", album_id: \"al2\", album_title: \"Second Dawn\", \
      artist_name: \"Aurora\", artist_id: Some(\"a1\"), album_artist_name: \"Aurora\", \
      album_artist_id: Some(\"a1\"), recording_mbid: None, release_group_mbid: None, \
@@ -1098,7 +1106,9 @@ const TRACK_RECORDS: [&str; 7] = [
      year: Some(2001), genre: None, duration_seconds: Some(180.0), format: \"mp3\", \
      bit_rate: None, sample_rate: None, bit_depth: None, channels: None, \
      file_size_bytes: 3000000, date_added: Some(2000.0), cover_available: false, row_revision: 1, \
-     relative_path: \"t4.mp3\" }",
+     relative_path: \"t4.mp3\", dr_score: None, lra_lu: None, true_peak_dbtp: None, \
+     effective_bit_depth: None, flac_md5_status: None, transcode_verdict: None, \
+     spectral_cutoff_hz: None, bit_depth_padded: None }",
     "TrackRecord { id: \"t8\", title: \"Up\", album_id: \"al5\", \
      album_title: \"100% \\\"Live\\\" _Unplugged_ 'Encore'\", artist_name: \"Boreal\", \
      artist_id: Some(\"a2\"), album_artist_name: \"Boreal\", album_artist_id: Some(\"a2\"), \
@@ -1106,7 +1116,9 @@ const TRACK_RECORDS: [&str; 7] = [
      album_artist_mbid: None, disc_number: 1, track_number: 1, year: Some(1987), genre: None, \
      duration_seconds: Some(190.0), format: \"opus\", bit_rate: None, sample_rate: None, \
      bit_depth: None, channels: None, file_size_bytes: 2000000, date_added: Some(1800.0), \
-     cover_available: false, row_revision: 1, relative_path: \"t8.opus\" }",
+     cover_available: false, row_revision: 1, relative_path: \"t8.opus\", dr_score: None, \
+     lra_lu: None, true_peak_dbtp: None, effective_bit_depth: None, flac_md5_status: None, \
+     transcode_verdict: None, spectral_cutoff_hz: None, bit_depth_padded: None }",
     "TrackRecord { id: \"t7\", title: \"Æther \\\"Mix\\\" 100%_Sure\", album_id: \"al3\", \
      album_title: \"Lone Peak\", artist_name: \"Aurora\", artist_id: Some(\"a1\"), \
      album_artist_name: \"Boreal\", album_artist_id: Some(\"a2\"), recording_mbid: None, \
@@ -1114,7 +1126,9 @@ const TRACK_RECORDS: [&str; 7] = [
      disc_number: 1, track_number: 2, year: Some(1994), genre: Some(\"Jazz\"), \
      duration_seconds: Some(210.0), format: \"ogg\", bit_rate: None, sample_rate: None, \
      bit_depth: None, channels: None, file_size_bytes: 1000000, date_added: Some(1600.0), \
-     cover_available: false, row_revision: 1, relative_path: \"t7.ogg\" }",
+     cover_available: false, row_revision: 1, relative_path: \"t7.ogg\", dr_score: None, \
+     lra_lu: None, true_peak_dbtp: None, effective_bit_depth: None, flac_md5_status: None, \
+     transcode_verdict: None, spectral_cutoff_hz: None, bit_depth_padded: None }",
 ];
 
 fn track_ids(tracks: &[TrackRecord]) -> Vec<&str> {

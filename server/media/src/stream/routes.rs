@@ -74,11 +74,24 @@ use crate::MediaEngine;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+/// Effective server-side transcode bitrates when conversion is enabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+pub struct EffectiveTranscodeBitrates {
+    /// Effective Opus output bitrate in kbps (`out_bitrate_kbps("opus", ...)`).
+    pub opus_kbps: i64,
+    /// Effective MP3 output bitrate in kbps (`out_bitrate_kbps("mp3", ...)`).
+    pub mp3_kbps: i64,
+    /// Configured server-wide transcode bitrate ceiling in kbps.
+    pub max_bitrate_kbps: i64,
+}
+
 /// Whether the web player's format asks are converted.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct PlaybackConversion {
     /// On, turned off by an admin, or impossible without ffmpeg.
     pub conversion: Conversion,
+    /// Effective transcode bitrates when `conversion == "on"`, else `null`.
+    pub bitrates: Option<EffectiveTranscodeBitrates>,
 }
 
 /// Everything the stream handlers need.
@@ -145,11 +158,14 @@ pub async fn conversion_route(
     State(state): State<StreamState<MediaEngine>>,
     _user: User,
 ) -> Result<Json<PlaybackConversion>, ApiError> {
-    let conversion = state
+    let (conversion, bitrates) = state
         .engine
-        .conversion()
+        .conversion_with_bitrates()
         .ok_or_else(|| ApiError::internal("connect_apps settings cannot be read"))?;
-    Ok(Json(PlaybackConversion { conversion }))
+    Ok(Json(PlaybackConversion {
+        conversion,
+        bitrates,
+    }))
 }
 
 /// Full or ranged audio bytes.

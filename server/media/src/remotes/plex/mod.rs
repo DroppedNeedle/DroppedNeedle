@@ -519,6 +519,7 @@ pub(super) fn track_view(track: &Metadata) -> Result<TrackView, AdapterError> {
         // Plex's `Media` codec and container are not recorded from a real
         // server yet, so a Plex track's format is left unknown.
         format: None,
+        bit_depth: None,
         id,
     })
 }

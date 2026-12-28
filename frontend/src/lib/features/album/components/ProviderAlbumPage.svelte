@@ -48,6 +48,10 @@
 	import { albumCopyHref, albumHref } from '$lib/utils/entityRoutes';
 	import { trackCountLabel } from '$lib/utils/trackCount';
 	import LibraryFormatBadge from '$lib/features/library/components/LibraryFormatBadge.svelte';
+	import {
+		albumIntegrityChip,
+		formatDrBadge
+	} from '$lib/features/library/components/audioHealthBadges';
 	import { formatCopyLabel } from '$lib/features/library/components/edition/editionCopy';
 	import AlbumGenreEditorModal from '$lib/features/library-management/components/AlbumGenreEditorModal.svelte';
 	import AlbumGroupingDialog from '$lib/features/library-management/components/AlbumGroupingDialog.svelte';
@@ -559,6 +563,9 @@
 				? (albumState.localMatch?.primary_format?.toUpperCase() ?? null)
 				: null}
 			{techReceiptParts}
+			integrityStatus={localAlbumId && !openCopyEmpty
+				? (localAlbumQuery.data?.integrity_status ?? null)
+				: null}
 			automaticUndo={showAutomaticUndoPlate
 				? {
 						pending: undoAutomaticEdition.isPending,
@@ -647,6 +654,17 @@
 													format={localCopy.format}
 													bitrate={localCopy.bit_rate}
 												/>
+											{/if}
+											{#if formatDrBadge(localCopy.dr_score)}
+												<StatusChip size="xs" tone="action">
+													{formatDrBadge(localCopy.dr_score)}
+												</StatusChip>
+											{/if}
+											{#if albumIntegrityChip(localCopy.integrity_status)}
+												{@const copyIntegrity = albumIntegrityChip(localCopy.integrity_status)!}
+												<StatusChip size="xs" tone={copyIntegrity.tone}>
+													{copyIntegrity.label}
+												</StatusChip>
 											{/if}
 										</div>
 										{#if localCopy.edition_label}

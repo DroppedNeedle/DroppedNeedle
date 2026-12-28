@@ -373,6 +373,7 @@ impl Meter {
         }
     }
 
+    #[cfg(test)]
     fn feed(&mut self, samples: &[f32]) {
         let channels = self.filters.len();
         for frame in samples.chunks_exact(channels) {
@@ -388,6 +389,36 @@ impl Meter {
             self.filled += 1;
             if self.filled == self.sub_block {
                 self.sub_blocks.push(self.energy / self.sub_block as f64);
+                self.energy = 0.0;
+                self.filled = 0;
+            }
+        }
+    }
+
+    fn feed_planar(&mut self, planar: &[Vec<f32>], mut on_sub_block: impl FnMut(f64)) {
+        let channels = self.filters.len();
+        let Some(frames) = planar.first().map(Vec::len) else {
+            return;
+        };
+        if planar.len() < channels {
+            return;
+        }
+        for frame in 0..frames {
+            let mut sum = 0.0;
+            for (index, (plane, (shelf, high_pass))) in
+                planar.iter().zip(self.filters.iter_mut()).enumerate()
+            {
+                let value = f64::from(plane[frame]);
+                self.peak = self.peak.max(value.abs());
+                let weighted = high_pass.run(shelf.run(value));
+                sum += channel_weight(channels, index) * weighted * weighted;
+            }
+            self.energy += sum;
+            self.filled += 1;
+            if self.filled == self.sub_block {
+                let block_energy = self.energy / self.sub_block as f64;
+                self.sub_blocks.push(block_energy);
+                on_sub_block(block_energy);
                 self.energy = 0.0;
                 self.filled = 0;
             }
@@ -413,8 +444,12 @@ impl Meter {
 pub enum Unanalysed {
     /// The file could not be decoded.
     Undecodable,
-    /// The file could not be opened or read to its end: it may be
-    /// mid-copy, or its folder may be failing. Worth another try later.
+    /// The file ended before its declared audio frames were decoded.
+    Truncated,
+    /// The stream changed sample rate or channel count mid-file.
+    Reshaped,
+    /// The file could not be opened or read due to a transient I/O error
+    /// (for example a failing mount or permission issue). Worth retrying later.
     Unreadable,
     /// The time allowed ran out.
     OutOfTime,
@@ -439,39 +474,112 @@ pub fn analyse_until(
     let mut ended: Option<Unanalysed> = None;
     let mut reshaped = false;
     let mut packets = 0u32;
-    let decoded = super::probe::decode_stream(at, format, |rate, channels, block| {
-        if rate == 0 {
-            ended = Some(Unanalysed::Undecodable);
-            return false;
-        }
-        let meter = meter.get_or_insert_with(|| Meter::new(rate, channels as usize));
-        if meter.filters.len() != channels as usize || meter.rate != rate {
-            // A stream that changes shape mid-file is not measured.
-            reshaped = true;
-            return false;
-        }
-        meter.feed(block);
-        packets += 1;
-        if packets.is_multiple_of(64) {
-            if stop() {
-                ended = Some(Unanalysed::Stopped);
+    let decoded = super::probe::decode_stream_raw(
+        at,
+        format,
+        |_| {},
+        |_, rate, channels, _, planar| {
+            if rate == 0 || channels == 0 {
+                ended = Some(Unanalysed::Undecodable);
                 return false;
             }
-            if Instant::now() > deadline {
-                ended = Some(Unanalysed::OutOfTime);
+            let meter = meter.get_or_insert_with(|| Meter::new(rate, channels as usize));
+            if meter.filters.len() != channels as usize || meter.rate != rate {
+                // A stream that changes shape mid-file is not measured.
+                reshaped = true;
                 return false;
             }
-        }
-        true
-    });
+            meter.feed_planar(planar, |_| {});
+            packets += 1;
+            if packets.is_multiple_of(64) {
+                if stop() {
+                    ended = Some(Unanalysed::Stopped);
+                    return false;
+                }
+                if Instant::now() > deadline {
+                    ended = Some(Unanalysed::OutOfTime);
+                    return false;
+                }
+            }
+            true
+        },
+    );
     if let Some(ended) = ended {
         return Err(ended);
     }
-    // A stream that stopped early (a decode or read error on the way) is
-    // not measured: its numbers would describe part of the track.
     match (decoded, meter) {
-        (Ok(end), Some(meter)) if !reshaped && !end.cut_short && !end.wobbled => Ok(meter.finish()),
-        (Ok(end), _) if end.cut_short && !end.wobbled => Err(Unanalysed::Unreadable),
+        (Ok(((), end)), Some(meter))
+            if !reshaped && !end.truncated && !end.transient_io && !end.wobbled =>
+        {
+            Ok(meter.finish())
+        }
+        (Ok(_), _) if reshaped => Err(Unanalysed::Reshaped),
+        (Ok(((), end)), _) if end.transient_io => Err(Unanalysed::Unreadable),
+        (Ok(((), end)), _) if end.truncated && !end.wobbled => Err(Unanalysed::Truncated),
+        (Err(super::TagsError::Io { .. }), _) => Err(Unanalysed::Unreadable),
+        _ => Err(Unanalysed::Undecodable),
+    }
+}
+
+/// Measure integrated loudness and full mastering forensics in a single
+/// streaming decode pass.
+pub fn analyse_with_forensics_until(
+    at: TrackFile<'_>,
+    deadline: Instant,
+    stop: &dyn Fn() -> bool,
+) -> Result<(TrackLoudness, super::forensics::TrackForensics), Unanalysed> {
+    let format = format_for_path(at.path()).map_err(|_| Unanalysed::Undecodable)?;
+    let mut meter: Option<Meter> = None;
+    let mut ended: Option<Unanalysed> = None;
+    let mut reshaped = false;
+    let mut packets = 0u32;
+    let decoded = super::probe::decode_stream_raw(
+        at,
+        format,
+        |meta| (meta.clone(), None::<super::forensics::ForensicsCollector>),
+        |(meta, forensics), rate, channels, raw, planar| {
+            if rate == 0 || channels == 0 {
+                ended = Some(Unanalysed::Undecodable);
+                return false;
+            }
+            let meter = meter.get_or_insert_with(|| Meter::new(rate, channels as usize));
+            if meter.filters.len() != channels as usize || meter.rate != rate {
+                reshaped = true;
+                return false;
+            }
+            let forensics = forensics.get_or_insert_with(|| {
+                meta.sample_rate = rate;
+                meta.channels = channels;
+                super::forensics::ForensicsCollector::full(meta)
+            });
+            meter.feed_planar(planar, |sub_energy| forensics.push_lra_100ms(sub_energy));
+            forensics.feed(raw, planar);
+            packets += 1;
+            if packets.is_multiple_of(64) {
+                if stop() {
+                    ended = Some(Unanalysed::Stopped);
+                    return false;
+                }
+                if Instant::now() > deadline {
+                    ended = Some(Unanalysed::OutOfTime);
+                    return false;
+                }
+            }
+            true
+        },
+    );
+    if let Some(ended) = ended {
+        return Err(ended);
+    }
+    match (decoded, meter) {
+        (Ok(((_, Some(collector)), end)), Some(meter))
+            if !reshaped && !end.truncated && !end.transient_io && !end.wobbled =>
+        {
+            Ok((meter.finish(), collector.finish()))
+        }
+        (Ok(_), _) if reshaped => Err(Unanalysed::Reshaped),
+        (Ok((_, end)), _) if end.transient_io => Err(Unanalysed::Unreadable),
+        (Ok((_, end)), _) if end.truncated && !end.wobbled => Err(Unanalysed::Truncated),
         (Err(super::TagsError::Io { .. }), _) => Err(Unanalysed::Unreadable),
         _ => Err(Unanalysed::Undecodable),
     }
@@ -770,6 +878,6 @@ mod tests {
         assert!(measure(&[&plain[..], &id3v1].concat()).is_ok());
         let stale = &plain[before_last..before_last + (last - before_last) / 2];
         assert!(measure(&[&plain[..], stale].concat()).is_ok());
-        assert_eq!(measure(&plain[..before_last]), Err(Unanalysed::Unreadable));
+        assert_eq!(measure(&plain[..before_last]), Err(Unanalysed::Truncated));
     }
 }

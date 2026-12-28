@@ -6103,6 +6103,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/library/management/audio-health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read-only admin Audio Health report: v3 measurement backfill progress,
+         *     category counts, and keyset-paged track findings.
+         */
+        get: operations["get_audio_health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/library/management/audio-health/remeasure": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Clear stored loudness/forensics measurements for selected tracks or all
+         *     unmeasurable tracks and wake the background worker to re-measure them.
+         */
+        post: operations["remeasure_audio_health"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/library/management/automatic/skipped": {
         parameters: {
             query?: never;
@@ -7603,10 +7643,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * A track's gains and peaks for evening out volume, measured first and
-         *     the file's tags second, and where its sound starts, fades out and ends.
-         */
+        /** A track's gains, peaks, sound edges, and mastering forensics. */
         get: operations["get_track_loudness"];
         put?: never;
         post?: never;
@@ -14278,6 +14315,14 @@ export interface components {
             year?: number | null;
         };
         /**
+         * @description Compact album-level mastering integrity badge.
+         *
+         *     Precedence: `Corrupt > Suspect > Padded > Verified`. Lossy-only or
+         *     unmeasured lossless albums return `None` (never `Verified`).
+         * @enum {string}
+         */
+        AlbumIntegrityStatus: "corrupt" | "suspect" | "padded" | "verified";
+        /**
          * @description How the album list is sorted.
          * @enum {string}
          */
@@ -14663,6 +14708,11 @@ export interface components {
              */
             date_added?: number | null;
             /**
+             * Format: double
+             * @description Mean DR14 dynamic range score across v3-measured indexed tracks.
+             */
+            dr_score?: number | null;
+            /**
              * @description Short edition summary (year, country, format, disambiguation) read from
              *     locally cached release metadata when present; set on album detail and
              *     copy listings only.
@@ -14696,6 +14746,8 @@ export interface components {
             id: string;
             /** @description `local_only` or `linked`. */
             identity_state: string;
+            /** @description Compact album mastering integrity status (`corrupt | suspect | padded | verified`). */
+            integrity_status?: null | components["schemas"]["AlbumIntegrityStatus"];
             /** @description True for compilations and various-artists sets. */
             is_compilation: boolean;
             /**
@@ -15974,6 +16026,43 @@ export interface components {
          * @enum {string}
          */
         AudioFormat: "flac" | "mp3" | "opus";
+        /**
+         * @description Filter category for the admin Audio Health list.
+         * @enum {string}
+         */
+        AudioHealthCategory: "all" | "corrupt_md5" | "unmeasurable" | "playback_failed" | "suspect_transcode" | "padded_bit_depth";
+        /** @description Per-category finding counts across indexed library tracks. */
+        AudioHealthCounts: {
+            /**
+             * Format: int64
+             * @description Quiet badge total: `corrupt_md5 + unmeasurable + playback_failed`.
+             */
+            attention_count: number;
+            /** Format: int64 */
+            corrupt_md5: number;
+            /** Format: int64 */
+            padded_bit_depth: number;
+            /** Format: int64 */
+            playback_failed: number;
+            /** Format: int64 */
+            suspect_transcode: number;
+            /** Format: int64 */
+            unmeasurable: number;
+        };
+        /** @description Backfill progress for v3 loudness & forensics measurement. */
+        AudioHealthProgress: {
+            /** Format: int64 */
+            measured_v3: number;
+            /** Format: int64 */
+            total_indexed: number;
+            /** Format: int64 */
+            unmeasurable_count: number;
+        };
+        /** @description One page of Audio Health findings plus backfill progress and category counts. */
+        AudioHealthResponse: components["schemas"]["Page_AudioHealthItem"] & {
+            counts: components["schemas"]["AudioHealthCounts"];
+            progress: components["schemas"]["AudioHealthProgress"];
+        };
         /** @description Sign-in methods the login page offers (v2 `AuthProvidersResponse`). */
         AuthProvidersBody: {
             /**
@@ -19499,10 +19588,27 @@ export interface components {
              */
             download_stall_timeout_minutes: number;
             /**
+             * Format: int64
+             * @description Minimum dynamic range drop (in DR points, 1 to 10) required to trigger
+             *     `protect_dynamic_range`.
+             * @default 3
+             */
+            dynamic_range_drop_threshold: number;
+            /**
+             * @description Action when incoming FLAC files fail their STREAMINFO MD5 checksum.
+             * @default off
+             */
+            flac_md5_check: components["schemas"]["ForensicGateMode"];
+            /**
              * @description Terms that reject a candidate.
              * @default []
              */
             ignored_terms: string[];
+            /**
+             * @description Action when lossless incoming downloads show a sharp lossy transcode cutoff.
+             * @default off
+             */
+            lossless_transcode_check: components["schemas"]["ForensicGateMode"];
             /**
              * Format: int64
              * @description Concurrent downloads.
@@ -19545,6 +19651,12 @@ export interface components {
              * @default 0.5
              */
             preflight_score_manual_min: number;
+            /**
+             * @description Action when an automatic upgrade or version replacement has lower dynamic range
+             *     than the existing library copy.
+             * @default off
+             */
+            protect_dynamic_range: components["schemas"]["ForensicGateMode"];
             /**
              * @description Stop-upgrading tier label.
              * @default lossless
@@ -19963,12 +20075,19 @@ export interface components {
             /** @description Its match is a guess its files contradict. */
             doubted: boolean;
             /**
+             * Format: double
+             * @description Mean DR14 dynamic range score across v3-measured tracks.
+             */
+            dr_score?: number | null;
+            /**
              * @description How the copy names its group: its match row, its files' tags, its
              *     title and album artist, or a verified recording.
              */
             evidence: components["schemas"]["DuplicateEvidence"];
             /** @description The distinct file formats of its indexed tracks, sorted. */
             formats: string[];
+            /** @description Compact album mastering integrity status (`corrupt | suspect | padded | verified`). */
+            integrity_status?: null | components["schemas"]["AlbumIntegrityStatus"];
             /** @description The release group its match row names, when it matches this group. */
             release_group_mbid?: string | null;
             /** @description The release its match row names, when the row names this group. */
@@ -20646,6 +20765,24 @@ export interface components {
          * @enum {string}
          */
         EffectivePolicy: "local_metadata" | "automatic" | "excluded";
+        /** @description Effective server-side transcode bitrates when conversion is enabled. */
+        EffectiveTranscodeBitrates: {
+            /**
+             * Format: int64
+             * @description Configured server-wide transcode bitrate ceiling in kbps.
+             */
+            max_bitrate_kbps: number;
+            /**
+             * Format: int64
+             * @description Effective MP3 output bitrate in kbps (`out_bitrate_kbps("mp3", ...)`).
+             */
+            mp3_kbps: number;
+            /**
+             * Format: int64
+             * @description Effective Opus output bitrate in kbps (`out_bitrate_kbps("opus", ...)`).
+             */
+            opus_kbps: number;
+        };
         /**
          * @description Whether a planned file will be written.
          * @enum {string}
@@ -21137,6 +21274,11 @@ export interface components {
          */
         FindingState: "open" | "applied" | "skipped" | "stale";
         /**
+         * @description Stored FLAC `STREAMINFO` MD5 verification verdict.
+         * @enum {string}
+         */
+        FlacMd5Status: "pass" | "fail" | "unset";
+        /**
          * @description How a folder look went.
          * @enum {string}
          */
@@ -21228,6 +21370,11 @@ export interface components {
              */
             not_found_count: number;
         };
+        /**
+         * @description How an incoming audio verification check acts when it trips.
+         * @enum {string}
+         */
+        ForensicGateMode: "off" | "hold" | "reject";
         /** @description Request body to forget an empty album: the revisions the page showed. */
         ForgetAlbumBody: {
             /**
@@ -21951,6 +22098,28 @@ export interface components {
             /** Format: double */
             expected_duration_seconds?: number | null;
             file_format?: string | null;
+            /**
+             * Format: double
+             * @description Spectral transcode detector confidence in `[0.0, 1.0]`.
+             */
+            forensic_confidence?: number | null;
+            /**
+             * Format: int64
+             * @description Detected spectral cutoff frequency in Hz, when flagged as a suspect transcode.
+             */
+            forensic_cutoff_hz?: number | null;
+            /**
+             * Format: double
+             * @description Incoming file dynamic range score (DR14), when captured by the landing guard.
+             */
+            forensic_dr_score?: number | null;
+            /**
+             * Format: double
+             * @description Existing library copy dynamic range score (DR14), when captured by the landing guard.
+             */
+            forensic_existing_dr_score?: number | null;
+            /** @description True when FLAC STREAMINFO MD5 verification failed on this file. */
+            forensic_md5_mismatch?: boolean | null;
             /** Format: int64 */
             id: number;
             /** @description Its name (and folder) as it came. */
@@ -24593,6 +24762,11 @@ export interface components {
          * @enum {string}
          */
         LoopState: "running" | "stopped" | "failed";
+        /**
+         * @description Where the returned ReplayGain numbers came from.
+         * @enum {string}
+         */
+        LoudnessSource: "measured" | "tags";
         /**
          * @description What part a lyric agent sings.
          * @enum {string}
@@ -27305,6 +27479,48 @@ export interface components {
             total: number | null;
         };
         /** @description One page of a list. */
+        Page_AudioHealthItem: {
+            items: {
+                album_id: string;
+                album_title: string;
+                artist_name: string;
+                /** Format: int64 */
+                bit_depth?: number | null;
+                category: components["schemas"]["AudioHealthCategory"];
+                /** Format: double */
+                dr_score?: number | null;
+                /** Format: int32 */
+                effective_bit_depth?: number | null;
+                /**
+                 * Format: int64
+                 * @description Timestamp (ms for measurements; playback event timestamp for failures).
+                 */
+                event_at: number;
+                file_format?: string | null;
+                flac_md5_status?: null | components["schemas"]["FlacMd5Status"];
+                /** Format: int64 */
+                playback_fail_count?: number | null;
+                relative_path: string;
+                /** Format: int64 */
+                sample_rate?: number | null;
+                /** Format: int64 */
+                spectral_cutoff_hz?: number | null;
+                track_id: string;
+                track_title: string;
+                /** Format: double */
+                transcode_confidence?: number | null;
+                transcode_verdict?: null | components["schemas"]["TranscodeVerdict"];
+                unmeasurable_reason?: null | components["schemas"]["UnmeasurableReason"];
+            }[];
+            /** @description Pass back as `cursor` for the next page; null on the last. */
+            next_cursor: string | null;
+            /**
+             * Format: int64
+             * @description Rows in the whole list, for lists that count them.
+             */
+            total: number | null;
+        };
+        /** @description One page of a list. */
         Page_BinRemovalView: {
             items: {
                 album?: null | components["schemas"]["BinAlbumView"];
@@ -28128,6 +28344,8 @@ export interface components {
                  * @description Bit depth, when probed (lossless and PCM files).
                  */
                 bit_depth?: number | null;
+                /** @description True when a >=24-bit integer lossless container holds <=16-bit PCM. */
+                bit_depth_padded?: boolean | null;
                 /**
                  * Format: int64
                  * @description Bit rate in kbit/s, when probed.
@@ -28155,9 +28373,19 @@ export interface components {
                 disc_number: number;
                 /**
                  * Format: double
+                 * @description Pleasurize/TT DR14 dynamic range score (v3 measurement).
+                 */
+                dr_score?: number | null;
+                /**
+                 * Format: double
                  * @description Duration, seconds.
                  */
                 duration_seconds?: number | null;
+                /**
+                 * Format: int32
+                 * @description MSB-normalized effective bit depth (v3 measurement).
+                 */
+                effective_bit_depth?: number | null;
                 /** @description True when the caller favorited this track. */
                 favorite: boolean;
                 /**
@@ -28165,12 +28393,18 @@ export interface components {
                  * @description File size, bytes.
                  */
                 file_size_bytes: number;
+                flac_md5_status?: null | components["schemas"]["FlacMd5Status"];
                 /** @description Container or codec label, e.g. `flac`. */
                 format: string;
                 /** @description First genre tag, when tagged. */
                 genre?: string | null;
                 /** @description Local track id. */
                 id: string;
+                /**
+                 * Format: double
+                 * @description EBU R128 Loudness Range (LRA) in LU (v3 measurement).
+                 */
+                lra_lu?: number | null;
                 /** @description Where the owning album stands in the caller's library. */
                 place: components["schemas"]["LibraryPlace"];
                 /** @description Linked MusicBrainz recording, when identified. */
@@ -28189,6 +28423,11 @@ export interface components {
                  * @description Sample rate, when probed.
                  */
                 sample_rate?: number | null;
+                /**
+                 * Format: int64
+                 * @description Measured upper spectral cutoff in Hz (v3 measurement).
+                 */
+                spectral_cutoff_hz?: number | null;
                 /** @description Track title. */
                 title: string;
                 /**
@@ -28196,6 +28435,12 @@ export interface components {
                  * @description Track number within the disc.
                  */
                 track_number: number;
+                transcode_verdict?: null | components["schemas"]["TranscodeVerdict"];
+                /**
+                 * Format: double
+                 * @description ITU-R BS.1770-4 oversampled true peak in dBTP (v3 measurement).
+                 */
+                true_peak_dbtp?: number | null;
                 /**
                  * Format: int64
                  * @description Release year, when known.
@@ -28623,6 +28868,11 @@ export interface components {
             artist_name: string;
             /**
              * Format: int64
+             * @description Bit depth (lossless and PCM files).
+             */
+            bit_depth?: number | null;
+            /**
+             * Format: int64
              * @description Bit rate, kbps.
              */
             bit_rate?: number | null;
@@ -28697,6 +28947,8 @@ export interface components {
         };
         /** @description Whether the web player's format asks are converted. */
         PlaybackConversion: {
+            /** @description Effective transcode bitrates when `conversion == "on"`, else `null`. */
+            bitrates?: null | components["schemas"]["EffectiveTranscodeBitrates"];
             /** @description On, turned off by an admin, or impossible without ffmpeg. */
             conversion: components["schemas"]["Conversion"];
         };
@@ -30582,6 +30834,11 @@ export interface components {
             /** @description Artist name. */
             artist_name: string;
             /**
+             * Format: int64
+             * @description Bit depth for owned lossless/PCM rows, when known.
+             */
+            bit_depth?: number | null;
+            /**
              * Format: double
              * @description Duration in seconds, when known.
              */
@@ -30742,7 +30999,7 @@ export interface components {
          * @description One reason, stored and sent by its snake_case spelling.
          * @enum {string}
          */
-        Reason: "weak_match" | "no_artist_evidence" | "mostly_unmatched" | "tag_mismatch" | "fingerprint_mismatch" | "fingerprint_unconfirmed" | "album_version_only" | "no_release" | "no_tracks" | "version_lower_quality" | "no_better_than_yours" | "owned_elsewhere" | "owned_on_album" | "album_needs_check" | "no_album_match" | "album_not_found" | "tags_disagree" | "not_chosen_edition" | "samples" | "too_many_files" | "interrupted" | "import_failed" | "held_by_earlier_version" | "format_not_listed" | "target_occupied" | "upgrade_blocked" | "library_changed" | "library_unavailable" | "naming_script_failed" | "library_folder_missing" | "library_off" | "local_fault" | "tags_unsupported" | "files_missing" | "files_unlisted" | "outside_downloads_folder" | "size_mismatch" | "corrupt" | "no_audio" | "sample" | "wrong_edition" | "not_pinned_edition" | "wrong_album" | "quality_rejected" | "not_an_upgrade" | "wrong_track" | "stalled" | "queue_timeout" | "queue_gave_way" | "never_started" | "deadline" | "source_failed" | "no_source" | "source_unanswered" | "download_failed" | "album_lookup_unavailable" | "recording_unknown" | "no_album_for_recording" | "no_album_folder" | "no_album_release" | "album_releases_exhausted" | "track_not_found" | "nothing_allowed" | "account_refused" | "client_dropped" | "no_download_source" | "settings_unreadable" | "journal_unreadable" | "musicbrainz_unavailable" | "acoustid_unavailable" | "held_for_review" | "tracks_missing" | "already_owned" | "cancelled" | "moved_on" | "no_better_copy" | "already_downloading" | "already_in_library";
+        Reason: "weak_match" | "no_artist_evidence" | "mostly_unmatched" | "tag_mismatch" | "fingerprint_mismatch" | "fingerprint_unconfirmed" | "album_version_only" | "no_release" | "no_tracks" | "version_lower_quality" | "no_better_than_yours" | "owned_elsewhere" | "owned_on_album" | "album_needs_check" | "no_album_match" | "album_not_found" | "tags_disagree" | "not_chosen_edition" | "samples" | "too_many_files" | "interrupted" | "import_failed" | "held_by_earlier_version" | "format_not_listed" | "suspect_transcode" | "lower_dynamic_range" | "target_occupied" | "upgrade_blocked" | "library_changed" | "library_unavailable" | "naming_script_failed" | "library_folder_missing" | "library_off" | "local_fault" | "tags_unsupported" | "files_missing" | "files_unlisted" | "outside_downloads_folder" | "size_mismatch" | "corrupt" | "no_audio" | "sample" | "wrong_edition" | "not_pinned_edition" | "wrong_album" | "quality_rejected" | "not_an_upgrade" | "wrong_track" | "stalled" | "queue_timeout" | "queue_gave_way" | "never_started" | "deadline" | "source_failed" | "no_source" | "source_unanswered" | "download_failed" | "album_lookup_unavailable" | "recording_unknown" | "no_album_for_recording" | "no_album_folder" | "no_album_release" | "album_releases_exhausted" | "track_not_found" | "nothing_allowed" | "account_refused" | "client_dropped" | "no_download_source" | "settings_unreadable" | "journal_unreadable" | "musicbrainz_unavailable" | "acoustid_unavailable" | "held_for_review" | "tracks_missing" | "already_owned" | "cancelled" | "moved_on" | "no_better_copy" | "already_downloading" | "already_in_library";
         /** @description How many reviews one reason holds. */
         ReasonCount: {
             /** Format: int64 */
@@ -31146,6 +31403,18 @@ export interface components {
          * @enum {string}
          */
         ReleaseWindow: "recent" | "upcoming";
+        /** @description Request body for `POST /api/v3/library/management/audio-health/remeasure`. */
+        RemeasureRequest: {
+            /** @description When true, also clear all rows currently marked `unmeasurable`. */
+            all_unmeasurable?: boolean;
+            /** @description Specific local track ids to clear and re-measure (at most 500 per call). */
+            track_ids?: string[];
+        };
+        /** @description Response body for `POST /api/v3/library/management/audio-health/remeasure`. */
+        RemeasureResponse: {
+            /** @description Number of stored measurement rows cleared for re-measurement. */
+            cleared: number;
+        };
         /** @description One page of albums. */
         RemotesAlbumPage: {
             /** @description Page items. */
@@ -31347,6 +31616,11 @@ export interface components {
             artist_id?: string | null;
             /** @description Track artist display name. */
             artist_name: string;
+            /**
+             * Format: int64
+             * @description Bit depth, when the remote server reports it.
+             */
+            bit_depth?: number | null;
             /**
              * Format: int32
              * @description Disc number.
@@ -34724,6 +34998,11 @@ export interface components {
             artist_name: string;
             /**
              * Format: int64
+             * @description Bit depth, when probed (lossless and PCM files).
+             */
+            bit_depth?: number | null;
+            /**
+             * Format: int64
              * @description Audio bitrate in kbps, when known.
              */
             bit_rate?: number | null;
@@ -35970,14 +36249,13 @@ export interface components {
          * @enum {string}
          */
         TrackListSort: "server_plays" | "title" | "date_added" | "artist" | "album" | "random";
-        /**
-         * @description A track's levelling numbers, as ReplayGain 2.0 gives them. Each is null
-         *     when neither a measurement nor the file's tags give it. The three sound
-         *     edges, in milliseconds from the start of the file, are all set or all
-         *     null: null until the server has measured the file's current bytes, and
-         *     for a song too short or too quiet to tell.
-         */
+        /** @description A track's levelling numbers, sound edges, and v3 mastering telemetry. */
         TrackLoudnessView: {
+            /**
+             * Format: double
+             * @description Mean DR14 score across v3-measured tracks on the same album.
+             */
+            album_dr_score?: number | null;
             /**
              * Format: double
              * @description Gain in dB that brings the track's album to the reference.
@@ -35988,12 +36266,33 @@ export interface components {
              * @description The album's largest sample.
              */
             album_peak?: number | null;
+            /** @description True when a >=24-bit integer lossless container only holds <=16-bit PCM. */
+            bit_depth_padded?: boolean | null;
+            /**
+             * Format: double
+             * @description Pleasurize/TT DR14 dynamic range score.
+             */
+            dr_score?: number | null;
+            /**
+             * Format: int32
+             * @description MSB-normalized effective bit depth (`null` for lossy/float/silence).
+             */
+            effective_bit_depth?: number | null;
             /**
              * Format: int64
              * @description Where the song starts to fade out; the same as `sound_end_ms` for a
              *     song that stops hard.
              */
             fade_start_ms?: number | null;
+            /** @description FLAC STREAMINFO MD5 verification status (`null` for non-FLAC). */
+            flac_md5_status?: null | components["schemas"]["FlacMd5Status"];
+            /** @description Where the returned ReplayGain numbers originated (`measured` or `tags`). */
+            loudness_source?: null | components["schemas"]["LoudnessSource"];
+            /**
+             * Format: double
+             * @description EBU R128 Loudness Range (LRA) in LU.
+             */
+            lra_lu?: number | null;
             /**
              * Format: int64
              * @description Where the song's sound ends.
@@ -36005,6 +36304,11 @@ export interface components {
              */
             sound_start_ms?: number | null;
             /**
+             * Format: int64
+             * @description Measured upper spectral cutoff in Hz.
+             */
+            spectral_cutoff_hz?: number | null;
+            /**
              * Format: double
              * @description Gain in dB that brings the track to the -18 LUFS reference.
              */
@@ -36014,6 +36318,15 @@ export interface components {
              * @description The track's largest sample, 1.0 being full scale.
              */
             track_peak?: number | null;
+            /** @description Spectral cutoff / transcode analysis verdict (`null` for lossy). */
+            transcode_verdict?: null | components["schemas"]["TranscodeVerdict"];
+            /**
+             * Format: double
+             * @description ITU-R BS.1770-4 oversampled true peak in dBTP.
+             */
+            true_peak_dbtp?: number | null;
+            /** @description Track-normalized 80-bin peak envelope (`0..=255`) for the waveform seekbar. */
+            waveform_peaks?: number[] | null;
         };
         /** @description One page of catalog tracks. */
         TrackPage: {
@@ -36233,6 +36546,8 @@ export interface components {
              * @description Bit depth, when probed (lossless and PCM files).
              */
             bit_depth?: number | null;
+            /** @description True when a >=24-bit integer lossless container holds <=16-bit PCM. */
+            bit_depth_padded?: boolean | null;
             /**
              * Format: int64
              * @description Bit rate in kbit/s, when probed.
@@ -36260,9 +36575,19 @@ export interface components {
             disc_number: number;
             /**
              * Format: double
+             * @description Pleasurize/TT DR14 dynamic range score (v3 measurement).
+             */
+            dr_score?: number | null;
+            /**
+             * Format: double
              * @description Duration, seconds.
              */
             duration_seconds?: number | null;
+            /**
+             * Format: int32
+             * @description MSB-normalized effective bit depth (v3 measurement).
+             */
+            effective_bit_depth?: number | null;
             /** @description True when the caller favorited this track. */
             favorite: boolean;
             /**
@@ -36270,12 +36595,19 @@ export interface components {
              * @description File size, bytes.
              */
             file_size_bytes: number;
+            /** @description FLAC STREAMINFO MD5 verification status (v3 measurement). */
+            flac_md5_status?: null | components["schemas"]["FlacMd5Status"];
             /** @description Container or codec label, e.g. `flac`. */
             format: string;
             /** @description First genre tag, when tagged. */
             genre?: string | null;
             /** @description Local track id. */
             id: string;
+            /**
+             * Format: double
+             * @description EBU R128 Loudness Range (LRA) in LU (v3 measurement).
+             */
+            lra_lu?: number | null;
             /** @description Where the owning album stands in the caller's library. */
             place: components["schemas"]["LibraryPlace"];
             /** @description Linked MusicBrainz recording, when identified. */
@@ -36294,6 +36626,11 @@ export interface components {
              * @description Sample rate, when probed.
              */
             sample_rate?: number | null;
+            /**
+             * Format: int64
+             * @description Measured upper spectral cutoff in Hz (v3 measurement).
+             */
+            spectral_cutoff_hz?: number | null;
             /** @description Track title. */
             title: string;
             /**
@@ -36301,6 +36638,13 @@ export interface components {
              * @description Track number within the disc.
              */
             track_number: number;
+            /** @description Spectral cutoff / transcode verdict (v3 measurement). */
+            transcode_verdict?: null | components["schemas"]["TranscodeVerdict"];
+            /**
+             * Format: double
+             * @description ITU-R BS.1770-4 oversampled true peak in dBTP (v3 measurement).
+             */
+            true_peak_dbtp?: number | null;
             /**
              * Format: int64
              * @description Release year, when known.
@@ -36312,6 +36656,11 @@ export interface components {
          * @enum {string}
          */
         TracksMode: "at_least" | "below";
+        /**
+         * @description Stored lossless spectral cutoff / transcode analysis verdict.
+         * @enum {string}
+         */
+        TranscodeVerdict: "clean" | "suspect" | "upsampled_hires" | "inconclusive";
         /**
          * @description Credential handoff for session-issuing routes. Mirrors the session login
          *     `TransportParam` (which owns the mechanism) so this layer stays the only
@@ -36371,6 +36720,11 @@ export interface components {
          * @enum {string}
          */
         UnmatchedAlbumsPolicy: "skip" | "local_tags";
+        /**
+         * @description Typed reason an indexed track was recorded as `outcome = 'unmeasurable'`.
+         * @enum {string}
+         */
+        UnmeasurableReason: "undecodable" | "truncated" | "out_of_time" | "reshaped";
         /** @description Unseen-count answer. */
         UnseenCountResponse: {
             /** @description Sightings newer than the caller's seen watermark. */
@@ -55116,6 +55470,111 @@ export interface operations {
             };
         };
     };
+    get_audio_health: {
+        parameters: {
+            query?: {
+                /** @description Category filter (`all` by default). */
+                category?: components["schemas"]["AudioHealthCategory"];
+                /** @description Cursor from the previous page's `next_cursor`. */
+                cursor?: string;
+                /** @description Items per page, 1 to 100 (50 by default). */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Audio health findings, backfill progress, and counts */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AudioHealthResponse"];
+                };
+            };
+            /** @description Bad cursor */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    remeasure_audio_health: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RemeasureRequest"];
+            };
+        };
+        responses: {
+            /** @description Cleared measurements queued for re-measurement */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemeasureResponse"];
+                };
+            };
+            /** @description Empty request or too many track ids */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     list_management_automatic_skipped: {
         parameters: {
             query?: never;
@@ -59843,7 +60302,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The track's levelling numbers */
+            /** @description The track's levelling numbers and mastering metrics */
             200: {
                 headers: {
                     [name: string]: unknown;

@@ -28,6 +28,10 @@
 	import PageShell from '$lib/ui/PageShell.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
+	import {
+		albumIntegrityChip,
+		formatDrBadge
+	} from '$lib/features/library/components/audioHealthBadges';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 
 	interface Props {
@@ -187,6 +191,8 @@
 						{/snippet}
 						<ul class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
 							{#each group.copies as copy (copy.album_id)}
+								{@const drLabel = formatDrBadge(copy.dr_score)}
+								{@const integrity = albumIntegrityChip(copy.integrity_status)}
 								<li class="min-w-0">
 									<Card
 										variant="flat"
@@ -215,6 +221,14 @@
 													{#each copy.formats as format (format)}
 														<StatusChip size="xs">{format.toUpperCase()}</StatusChip>
 													{/each}
+													{#if drLabel}
+														<StatusChip size="xs" tone="action">{drLabel}</StatusChip>
+													{/if}
+													{#if integrity}
+														<StatusChip size="xs" tone={integrity.tone}>
+															{integrity.label}
+														</StatusChip>
+													{/if}
 													{#if group.kind === 'albums' && copy.track_count < most}
 														<StatusChip size="xs" tone="warning">Fewer tracks</StatusChip>
 													{/if}

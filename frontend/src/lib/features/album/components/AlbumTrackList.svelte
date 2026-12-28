@@ -26,6 +26,8 @@
 	import PlexIcon from '$lib/media/icons/PlexIcon.svelte';
 	import LibraryFormatBadge from '$lib/features/library/components/LibraryFormatBadge.svelte';
 	import LibraryTrackRow from '$lib/features/library/components/LibraryTrackRow.svelte';
+	import { trackAnomalyChip } from '$lib/features/library/components/audioHealthBadges';
+	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import TrackPopularityBadge from '$lib/media/TrackPopularityBadge.svelte';
 	import type { TrackPopularityTiers } from '$lib/media/trackPopularity';
 	import {
@@ -375,8 +377,14 @@
 					{/if}
 
 					<div class="order-2 min-w-0 flex-1 py-1">
-						<div class="text-[0.9375rem] leading-snug font-semibold break-words">
-							{track.title}
+						<div class="flex flex-wrap items-center gap-1.5">
+							<div class="text-[0.9375rem] leading-snug font-semibold break-words">
+								{track.title}
+							</div>
+							{#if trackAnomalyChip(libMeta ?? localTrack)}
+								{@const anomaly = trackAnomalyChip(libMeta ?? localTrack)!}
+								<StatusChip size="xs" tone={anomaly.tone}>{anomaly.label}</StatusChip>
+							{/if}
 						</div>
 						{#if libMeta?.artist_name && libMeta.artist_name !== album.artist_name}
 							<div class="text-xs text-muted">{libMeta.artist_name}</div>

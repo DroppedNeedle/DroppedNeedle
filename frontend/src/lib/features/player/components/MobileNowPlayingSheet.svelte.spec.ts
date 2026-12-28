@@ -225,7 +225,7 @@ describe('MobileNowPlayingSheet and calm mobile mini-bar', () => {
 		await expect.element(page.getByRole('button', { name: 'Undo' })).toBeVisible();
 	});
 
-	it('hides the Lyrics tab when the playing track has no lyrics', async () => {
+	it('keeps the Lyrics tab visible and shows the empty state when the playing track has no lyrics', async () => {
 		api.use({
 			'GET /api/v3/library/tracks/{id}/lyrics': () => apiError(404, 'NOT_FOUND', 'Not found')
 		});
@@ -233,7 +233,11 @@ describe('MobileNowPlayingSheet and calm mobile mini-bar', () => {
 		await page.getByRole('button', { name: 'Open Now Playing' }).click();
 		const sheet = page.getByRole('dialog');
 		await expect.element(sheet).toBeVisible();
-		await expect.element(sheet.getByRole('tab', { name: 'Lyrics' })).not.toBeInTheDocument();
+		const lyricsTab = sheet.getByRole('tab', { name: 'Lyrics' });
+		await expect.element(lyricsTab).toBeVisible();
+		await lyricsTab.click();
+		await expect.element(lyricsTab).toHaveAttribute('aria-selected', 'true');
+		await expect.element(sheet.getByText("Lyrics aren't available for this track.")).toBeVisible();
 	});
 
 	it('steers a radio station track from Playing', async () => {

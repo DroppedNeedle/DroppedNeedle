@@ -30,7 +30,8 @@ const KEPT_OFF = [
 	{ name: '@codemirror', mark: 'cm-editor' },
 	{ name: 'card-bridge-host', mark: 'dn:card-bridge-host' },
 	{ name: 'uqr', mark: 'Data too long' },
-	{ name: 'problemText', mark: 'No nightly backup for two days.' }
+	{ name: 'problemText', mark: 'No nightly backup for two days.' },
+	{ name: 'autoeq-catalog', mark: 'AUTOEQ_CATALOG_V1' }
 ];
 
 const BUILD_DIR = 'build';

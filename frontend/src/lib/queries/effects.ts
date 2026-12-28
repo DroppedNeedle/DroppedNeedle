@@ -64,6 +64,7 @@ function fact<N extends keyof Facts>(name: N) {
 }
 
 export const catalogChanged = fact('catalogChanged');
+export const audioHealthChanged = fact('audioHealthChanged');
 export const libraryActivityChanged = fact('libraryActivityChanged');
 export const libraryOperationsChanged = fact('libraryOperationsChanged');
 export const localChanged = fact('localChanged');

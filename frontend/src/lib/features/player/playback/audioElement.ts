@@ -1,4 +1,5 @@
 import { AudioEngine } from './audioEngine';
+import { playbackTelemetry } from '../state/playbackTelemetry.svelte';
 
 // A clip of silence, played once on each deck at the first click or key so
 // Safari lets that element play later without one.
@@ -63,6 +64,7 @@ export function setAudioDecks(elements: readonly HTMLAudioElement[]): void {
 	if (same && engine) return;
 	engine?.destroy();
 	engine = null;
+	playbackTelemetry.attachEngine(null);
 	for (const deck of decks) deck.element.removeEventListener('playing', onDeckPlaying);
 	for (const element of elements) element.addEventListener('playing', onDeckPlaying);
 	decks = elements.map((element) => ({ element, generation: 0, held: false, playedAt: 0 }));
@@ -71,6 +73,7 @@ export function setAudioDecks(elements: readonly HTMLAudioElement[]): void {
 		const newEngine = new AudioEngine();
 		newEngine.connect(elements);
 		engine = newEngine;
+		playbackTelemetry.attachEngine(newEngine);
 	} catch {
 		// connect() can throw (InvalidStateError, SecurityError).
 		// The decks still play without EQ or fades - engine stays null.

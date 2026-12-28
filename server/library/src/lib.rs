@@ -26,6 +26,7 @@
 
 pub mod activity;
 pub mod adapters;
+pub mod audio_health;
 pub mod catalog_actions;
 mod catalog_revision;
 mod clock;

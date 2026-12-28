@@ -17,9 +17,17 @@ function formatKhzNumber(hz: number): string {
  * returns an empty array when no files or technical metadata exist.
  */
 export function buildAlbumTechReceipt(
-	album: Pick<AlbumDetailView, 'format' | 'bit_rate' | 'track_count'> | null | undefined,
+	album:
+		| (Pick<AlbumDetailView, 'format' | 'bit_rate' | 'track_count'> & {
+				dr_score?: number | null;
+		  })
+		| null
+		| undefined,
 	tracks: readonly Pick<TrackView, 'format' | 'bit_depth' | 'sample_rate' | 'bit_rate'>[],
-	loudness: Pick<TrackLoudness, 'album_gain_db' | 'track_gain_db'> | null | undefined
+	loudness:
+		| Pick<TrackLoudness, 'album_gain_db' | 'track_gain_db' | 'album_dr_score' | 'dr_score'>
+		| null
+		| undefined
 ): string[] {
 	if (!album || album.track_count <= 0) return [];
 
@@ -106,6 +114,18 @@ export function buildAlbumTechReceipt(
 		const rawLufs = LOUDNESS_REFERENCE_LUFS - gainDb;
 		const lufs = Math.abs(rawLufs) < 0.05 ? 0 : rawLufs;
 		parts.push(`${lufs.toFixed(1)} LUFS`);
+	}
+
+	const drScore =
+		album.dr_score != null && Number.isFinite(album.dr_score)
+			? album.dr_score
+			: loudness?.album_dr_score != null && Number.isFinite(loudness.album_dr_score)
+				? loudness.album_dr_score
+				: tracks.length === 1 && loudness?.dr_score != null && Number.isFinite(loudness.dr_score)
+					? loudness.dr_score
+					: null;
+	if (drScore != null) {
+		parts.push(`DR${Math.round(drScore)}`);
 	}
 
 	return parts;

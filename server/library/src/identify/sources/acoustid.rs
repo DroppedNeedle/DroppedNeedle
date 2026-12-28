@@ -134,6 +134,21 @@ pub trait FingerprintSource: Send + Sync {
     ) -> BoxFuture<'a, HeardFiles> {
         Box::pin(async { Ok(HashMap::new()) })
     }
+
+    /// True when an AcoustID API key is configured and lookups can run.
+    fn is_configured(&self) -> bool {
+        false
+    }
+
+    /// Look up pre-computed Chromaprint fingerprints (produced during a
+    /// single-pass landing decode) without decoding the files a second time.
+    fn lookup_fingerprints_detailed<'a>(
+        &'a self,
+        _prints: &'a [(String, crate::tags::Fingerprint)],
+        _priority: RequestPriority,
+    ) -> BoxFuture<'a, HeardFilesDetailed> {
+        Box::pin(async { Ok(HashMap::new()) })
+    }
 }
 
 /// No fingerprinting (tests, and wiring without a pool).
@@ -437,6 +452,61 @@ impl AcoustIdFingerprints {
             })
             .collect())
     }
+    /// Look up already-computed Chromaprint fingerprints on AcoustID without
+    /// re-decoding their audio files.
+    async fn lookup_precomputed(
+        &self,
+        prints: &[(String, crate::tags::Fingerprint)],
+        priority: RequestPriority,
+    ) -> HeardFilesDetailed {
+        if prints.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let Some((key, user)) = self.lookup_key()? else {
+            return Ok(HashMap::new());
+        };
+        let valid: Vec<(&String, &str, u32)> = prints
+            .iter()
+            .filter_map(|(id, print)| {
+                (print.duration_seconds > 0 && print.raw_items > 0).then_some((
+                    id,
+                    print.fingerprint.as_str(),
+                    print.duration_seconds,
+                ))
+            })
+            .collect();
+        if valid.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let queries: Vec<BatchQuery<'_>> = valid
+            .iter()
+            .map(|(_, print, seconds)| BatchQuery {
+                fingerprint: print,
+                duration_secs: u64::from(*seconds),
+            })
+            .collect();
+        let found = self
+            .client
+            .lookup_batch(&key, &user, &queries, priority)
+            .await
+            .map_err(|why| {
+                tracing::info!(?why, "AcoustID did not answer; the lookup waits");
+                AcoustIdUnavailable::from(why)
+            })?;
+        Ok(found
+            .into_iter()
+            .filter_map(|(index, heard)| {
+                let (id, _, _) = valid.get(index)?;
+                (!heard.recording_ids.is_empty()).then_some((
+                    (*id).clone(),
+                    HeardAudio {
+                        recording_ids: heard.recording_ids,
+                        top_evidence: heard.top_evidence,
+                    },
+                ))
+            })
+            .collect())
+    }
 }
 
 impl FingerprintSource for AcoustIdFingerprints {
@@ -494,5 +564,17 @@ impl FingerprintSource for AcoustIdFingerprints {
                 })
                 .collect())
         })
+    }
+
+    fn is_configured(&self) -> bool {
+        self.lookup_key().ok().flatten().is_some()
+    }
+
+    fn lookup_fingerprints_detailed<'a>(
+        &'a self,
+        prints: &'a [(String, crate::tags::Fingerprint)],
+        priority: RequestPriority,
+    ) -> BoxFuture<'a, HeardFilesDetailed> {
+        Box::pin(self.lookup_precomputed(prints, priority))
     }
 }

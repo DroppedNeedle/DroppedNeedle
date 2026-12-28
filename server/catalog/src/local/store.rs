@@ -722,11 +722,16 @@ pub(crate) fn album_row(row: &Row<'_>) -> rusqlite::Result<AlbumRecord> {
         date_added: row.get("date_added")?,
         contribution_id: row.get("contribution_id")?,
         contribution_state: row.get("contribution_state")?,
+        dr_score: row
+            .get::<_, Option<f64>>("dr_score")?
+            .map(|v| (v * 100.0).round() / 100.0),
+        integrity_status: row.get("integrity_status")?,
     })
 }
 
 /// The track projection's row.
 pub(crate) fn track_row(row: &Row<'_>) -> rusqlite::Result<TrackRecord> {
+    let round2 = |v: f64| (v * 100.0).round() / 100.0;
     Ok(TrackRecord {
         id: row.get("id")?,
         title: row.get("title")?,
@@ -755,6 +760,16 @@ pub(crate) fn track_row(row: &Row<'_>) -> rusqlite::Result<TrackRecord> {
         cover_available: row.get("cover_available")?,
         row_revision: row.get("row_revision")?,
         relative_path: row.get("relative_path")?,
+        dr_score: row.get::<_, Option<f64>>("dr_score")?.map(round2),
+        lra_lu: row.get::<_, Option<f64>>("lra_lu")?.map(round2),
+        true_peak_dbtp: row.get::<_, Option<f64>>("true_peak_dbtp")?.map(round2),
+        effective_bit_depth: row
+            .get::<_, Option<i64>>("effective_bit_depth")?
+            .and_then(|v| u8::try_from(v).ok()),
+        flac_md5_status: row.get("flac_md5_status")?,
+        transcode_verdict: row.get("transcode_verdict")?,
+        spectral_cutoff_hz: row.get("spectral_cutoff_hz")?,
+        bit_depth_padded: row.get("bit_depth_padded")?,
     })
 }
 

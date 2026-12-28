@@ -49,7 +49,7 @@ droppedneedle_kernel::sql! {
          WHERE +t.availability = 'indexed'";
     /// The columns radio reads from [`RADIO_TRACK_SELECT`].
     fragment RADIO_TRACK_COLUMNS = "SELECT id, title, artist_name, album_title, file_format, \
-         duration_seconds, recording_mbid, artist_mbid, album_artist_mbid, release_group_mbid, \
+         bit_depth, duration_seconds, recording_mbid, artist_mbid, album_artist_mbid, release_group_mbid, \
          local_album_id ";
     /// Owned, indexed tracks with their MusicBrainz ids. The artist and
     /// album columns prefer the identified ids over the embedded tags.
@@ -58,6 +58,7 @@ droppedneedle_kernel::sql! {
          t.album_title AS album_title, "
          + (track_codec!("t"))
          + " AS file_format, \
+         t.bit_depth AS bit_depth, \
          t.duration_seconds AS duration_seconds, t.disc_number AS disc_number, \
          t.track_number AS track_number, "
          + (recording_mbid!("te", "t"))
@@ -94,6 +95,7 @@ droppedneedle_kernel::sql! {
         artist_name: String,
         album_title: Option<String>,
         file_format: Option<String>,
+        bit_depth: Option<i64>,
         duration_seconds: Option<f64>,
         recording_mbid: Option<String>,
         artist_mbid: String,

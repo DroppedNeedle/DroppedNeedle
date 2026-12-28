@@ -14,6 +14,7 @@ export function buildNowPlayingMetadata(item: QueueItem): NowPlaying {
 		trackName: item.trackName,
 		artistId: item.artistId,
 		format: item.format,
+		bitDepth: item.bitDepth,
 		bitRate: item.bitRate,
 		sampleRate: item.sampleRate,
 		audioChannels: item.audioChannels,
