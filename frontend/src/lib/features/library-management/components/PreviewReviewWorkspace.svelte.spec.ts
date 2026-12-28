@@ -1,5 +1,5 @@
-import { page } from 'vitest/browser';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { page, userEvent } from 'vitest/browser';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { fakeApi, type FakeRoutes, type RouteData } from '$lib/test/api';
 import { signInAs } from '$lib/test/fixtures';
 import { baseSettings } from '$lib/test/libraryManagementTestFixtures';
@@ -824,5 +824,201 @@ describe('PreviewReviewWorkspace', () => {
 		await expect
 			.element(page.getByRole('button', { name: 'Showing 4 of 6 tracks (Show all 6)' }))
 			.toBeVisible();
+	});
+
+	it('renders the 1280px split diff slip, supports j/k/Space/Enter triage, and ignores keys while filtering', async () => {
+		await page.viewport(1280, 900);
+		onTestFinished(() => page.viewport(414, 896));
+
+		const secondWorth = {
+			...routineAlbum,
+			bundle_ordinal: 2,
+			local_album_id: 'album-second',
+			title: 'Amnesiac',
+			risk: 'worth_a_look' as const,
+			items: [
+				{
+					...routineAlbum.items[0],
+					ordinal: 0,
+					item_id: 'item-amnesiac-1',
+					local_album_id: 'album-second',
+					source_relative_path: 'Radiohead/Amnesiac/01 Packt.flac',
+					destination_relative_path: 'Radiohead/Amnesiac (2001)/01 Packt.flac',
+					desired_document: { fields: [{ name: 'title', value: 'Packt Like Sardines' }] },
+					diff: {
+						path_changed: true,
+						field_mutations: [
+							{ name: 'date', operation: 'set', before: '2001', after: '2001-06-05' }
+						]
+					}
+				}
+			]
+		};
+
+		serve({
+			'GET /api/v3/library/management/previews/{job_id}/albums': {
+				items: [worthAlbum, secondWorth] as unknown as PlanAlbum[],
+				total: 2,
+				next_cursor: null
+			}
+		});
+
+		await renderWithQuery(PreviewReviewWorkspace, { jobId: 'prev-1' });
+
+		const slip = page.getByRole('complementary', { name: 'Selected album diff slip' });
+		await expect.element(slip).toBeVisible();
+		await expect.element(slip.getByRole('heading', { name: 'Kid A' })).toBeVisible();
+		await expect.element(slip.getByText('Radiohead/Kid A (2000)/')).toBeVisible();
+		await expect.element(slip.getByText('~Album').first()).toBeVisible();
+		await expect
+			.element(slip.getByRole('button', { name: 'Inspect file changes for 01.flac' }))
+			.toBeVisible();
+
+		// Typing in Filter albums must not fire keyboard triage shortcuts.
+		const filterInput = page.getByRole('searchbox', { name: 'Filter albums' });
+		await filterInput.click();
+		await userEvent.keyboard('j');
+		await expect.element(filterInput).toHaveValue('j');
+		await expect.element(slip.getByRole('heading', { name: 'Kid A' })).toBeVisible();
+		await filterInput.fill('');
+		(document.activeElement as HTMLElement | null)?.blur();
+
+		// j moves to the next album; k moves back.
+		await userEvent.keyboard('j');
+		await expect.element(slip.getByRole('heading', { name: 'Amnesiac' })).toBeVisible();
+		await expect
+			.element(page.getByRole('status').filter({ hasText: 'Inspecting Amnesiac by Radiohead' }))
+			.toBeInTheDocument();
+
+		// Space toggles include/skip and syncs SaveBar + ConfirmDialog counts.
+		await userEvent.keyboard(' ');
+		await expect.element(slip.getByText('Skipped', { exact: true })).toBeVisible();
+		await expect.element(page.getByText('1 of 2 selected')).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Organize 1 album' })).toBeVisible();
+
+		await userEvent.keyboard('k');
+		await expect.element(slip.getByRole('heading', { name: 'Kid A' })).toBeVisible();
+
+		// Enter opens the first changed track in PreviewTrackDrawer.
+		await userEvent.keyboard('{Enter}');
+		const trackDrawer = page.getByRole('dialog', { name: /Track changes for/i });
+		await expect.element(trackDrawer).toBeVisible();
+		await trackDrawer.getByRole('button', { name: 'Close track changes' }).click();
+
+		// ConfirmDialog reflects the Space-toggled count.
+		await page.getByRole('button', { name: 'Organize 1 album' }).click();
+		await expect.element(page.getByRole('heading', { name: 'Organize 1 album?' })).toBeVisible();
+	});
+
+	it('falls back to inline expandable album rows below 1280px without rendering the split diff slip', async () => {
+		await page.viewport(1024, 900);
+		onTestFinished(() => page.viewport(414, 896));
+
+		serve();
+		await renderWithQuery(PreviewReviewWorkspace, { jobId: 'prev-1' });
+
+		await expect
+			.element(page.getByRole('complementary', { name: 'Selected album diff slip' }))
+			.not.toBeInTheDocument();
+		const toggleBtn = page.getByRole('button', { name: 'Toggle Kid A tracks' });
+		await expect.element(toggleBtn).toBeVisible();
+		await toggleBtn.click();
+		await expect
+			.element(page.getByRole('button', { name: 'Inspect file changes for 01.flac' }))
+			.toBeVisible();
+	});
+
+	it('ignores Space triage on settled apply runs at 1280px', async () => {
+		await page.viewport(1280, 900);
+		onTestFinished(() => page.viewport(414, 896));
+
+		serve({
+			'GET /api/v3/library/management/previews/{job_id}': basePreview({
+				mode: 'apply',
+				state: 'succeeded',
+				ready_for_confirmation: false
+			})
+		});
+		await renderWithQuery(PreviewReviewWorkspace, { jobId: 'prev-1' });
+
+		const slip = page.getByRole('complementary', { name: 'Selected album diff slip' });
+		await expect.element(slip.getByRole('heading', { name: 'Kid A' })).toBeVisible();
+		await userEvent.keyboard(' ');
+		await expect.element(slip.getByText('Skipped')).not.toBeInTheDocument();
+	});
+
+	it('activates a Tab-focused inactive row on Enter/Space without acting on the prior album, keeps focus synced on j/k, and pauses shortcuts while Filter popover is open', async () => {
+		await page.viewport(1280, 900);
+		onTestFinished(() => page.viewport(414, 896));
+
+		const secondWorth = {
+			...routineAlbum,
+			bundle_ordinal: 2,
+			local_album_id: 'album-second',
+			title: 'Amnesiac',
+			risk: 'worth_a_look' as const,
+			items: [
+				{
+					...routineAlbum.items[0],
+					ordinal: 0,
+					item_id: 'item-amnesiac-1',
+					local_album_id: 'album-second',
+					source_relative_path: 'Radiohead/Amnesiac/01 Packt.flac',
+					destination_relative_path: 'Radiohead/Amnesiac (2001)/01 Packt.flac',
+					desired_document: { fields: [{ name: 'title', value: 'Packt Like Sardines' }] },
+					will_fetch_on_apply: [],
+					diff: {
+						path_changed: true,
+						field_mutations: [
+							{ name: 'date', operation: 'set', before: '2001', after: '2001-06-05' }
+						]
+					}
+				}
+			]
+		};
+
+		serve({
+			'GET /api/v3/library/management/previews/{job_id}/albums': {
+				items: [worthAlbum, secondWorth] as unknown as PlanAlbum[],
+				total: 2,
+				next_cursor: null
+			}
+		});
+
+		await renderWithQuery(PreviewReviewWorkspace, { jobId: 'prev-1' });
+
+		const slip = page.getByRole('complementary', { name: 'Selected album diff slip' });
+		await expect.element(slip.getByRole('heading', { name: 'Kid A' })).toBeVisible();
+
+		// Focus the inactive second row trigger (as if reached via Tab) and press Enter:
+		// it must activate Amnesiac rather than opening Kid A's track drawer.
+		const amnesiacRowBtn = page.getByRole('button', { name: /Amnesiac/ });
+		const kidARowBtn = page.getByRole('button', { name: /Kid A/ });
+		(amnesiacRowBtn.element() as HTMLElement).focus();
+		await expect.element(amnesiacRowBtn).toHaveFocus();
+		await userEvent.keyboard('{Enter}');
+		await expect.element(slip.getByRole('heading', { name: 'Amnesiac' })).toBeVisible();
+		await expect
+			.element(page.getByRole('dialog', { name: /Track changes for/i }))
+			.not.toBeInTheDocument();
+
+		// Focus the now-inactive Kid A row trigger and press Space:
+		// it must activate Kid A rather than skipping Amnesiac.
+		(kidARowBtn.element() as HTMLElement).focus();
+		await expect.element(kidARowBtn).toHaveFocus();
+		await userEvent.keyboard(' ');
+		await expect.element(slip.getByRole('heading', { name: 'Kid A' })).toBeVisible();
+		await expect.element(page.getByText('2 of 2 selected')).toBeVisible();
+
+		// Pressing j while focused on Kid A's row trigger moves both selection and focus to Amnesiac.
+		await userEvent.keyboard('j');
+		await expect.element(slip.getByRole('heading', { name: 'Amnesiac' })).toBeVisible();
+		await expect.element(amnesiacRowBtn).toHaveFocus();
+
+		// Opening the Filter popover (role="dialog") pauses keyboard triage shortcuts.
+		await page.getByRole('button', { name: /^Filter$/ }).click();
+		await expect.element(page.getByRole('dialog', { name: 'Filter albums' })).toBeVisible();
+		await userEvent.keyboard('k');
+		await expect.element(slip.getByRole('heading', { name: 'Amnesiac' })).toBeVisible();
 	});
 });

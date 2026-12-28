@@ -4,6 +4,7 @@
 	import type { LibraryManagementPlanItem } from '$lib/features/library-management/queries/types';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import {
+		formatTagFieldLabel,
 		isTagLayoutOnlyChange,
 		managementAudioFormat,
 		managementPlanTitle,
@@ -25,24 +26,16 @@
 	let { open = $bindable(false), albumTitle, item, onclose }: Props = $props();
 
 	interface FieldMutation {
-		name: string;
-		operation: string;
-		before: unknown;
-		after: unknown;
+		name?: string;
+		field_name?: string;
+		operation?: string;
+		before?: unknown;
+		after?: unknown;
 	}
 
 	interface SidecarMove {
 		source_relative_path?: string;
 		destination_relative_path?: string;
-	}
-
-	function fieldLabel(name: string): string {
-		return name
-			.split('_')
-			.map((part) => (part === 'id' ? 'ID' : part.charAt(0).toUpperCase() + part.slice(1)))
-			.join(' ')
-			.replace('Musicbrainz', 'MusicBrainz')
-			.replace('Isrc', 'ISRC');
 	}
 
 	function formatTagValue(value: unknown): string {
@@ -196,7 +189,9 @@
 											mutation.before === undefined)}
 									<li class="space-y-1 px-3 py-2.5">
 										<div class="flex items-center justify-between gap-2">
-											<span class="font-medium text-title">{fieldLabel(mutation.name)}</span>
+											<span class="font-medium text-title">
+												{formatTagFieldLabel(mutation.name ?? mutation.field_name ?? 'tag')}
+											</span>
 											<StatusChip
 												size="xs"
 												tone={isCleared ? 'warning' : isAdded ? 'success' : 'info'}
@@ -283,7 +278,7 @@
 						{#if item.destination_root_id && item.destination_root_id !== item.source_root_id}
 							<p>Destination folder ID: {item.destination_root_id}</p>
 						{/if}
-						{#if item.will_fetch_on_apply.length > 0}
+						{#if item.will_fetch_on_apply?.length}
 							<p>Fetched when organizing: {item.will_fetch_on_apply.join(', ')}</p>
 						{/if}
 					</div>

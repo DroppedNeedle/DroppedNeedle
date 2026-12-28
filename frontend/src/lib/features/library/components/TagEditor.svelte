@@ -42,9 +42,11 @@
 	interface Props {
 		track: TrackView;
 		open: boolean;
+		/** Real local track count for the owning album when known by the caller. */
+		albumTrackCount?: number | null;
 	}
 
-	let { track, open = $bindable(false) }: Props = $props();
+	let { track, open = $bindable(false), albumTrackCount = null }: Props = $props();
 	let mode = $state<LibraryManagementTagEditMode>('save_override');
 	let drafts = $state<Record<string, string>>({});
 	let originals = $state<Record<string, string>>({});
@@ -53,6 +55,7 @@
 	let seededTrackRevision: number | null = null;
 	let localError = $state('');
 	let confirmDiscardOpen = $state(false);
+	let diffSlipOpen = $state(false);
 
 	let mixedUndoOpen = $state(false);
 	let mixedUndoTarget = $state<{ jobId: string; revision: number } | null>(null);
@@ -110,6 +113,67 @@
 		mode === 'reset_canonical' ? resetFields.length : changedFields.length
 	);
 	const hasChanges = $derived(changedFields.length > 0 || resetFields.length > 0);
+	const affectedTrackCount = $derived.by((): number | null => {
+		if (selectionCount === 0) return null;
+		if (!albumExpansion) return 1;
+		return typeof albumTrackCount === 'number' && albumTrackCount > 0 ? albumTrackCount : null;
+	});
+
+	interface TagDiffEntry {
+		fieldName: string;
+		label: string;
+		before: string;
+		after: string;
+	}
+
+	function formatDiffValue(raw: string | undefined, cardinality: string): string {
+		if (!raw) return '(empty)';
+		if (cardinality === 'ordered_strings') {
+			const parts = raw
+				.split('\n')
+				.map((value) => value.trim())
+				.filter(Boolean);
+			return parts.length > 0 ? parts.join(', ') : '(empty)';
+		}
+		const trimmed = raw.trim();
+		if (!trimmed) return '(empty)';
+		if (cardinality === 'boolean') return trimmed === 'true' ? 'Yes' : 'No';
+		return trimmed;
+	}
+
+	const activeDiffEntries = $derived.by((): TagDiffEntry[] => {
+		if (!context) return [];
+		if (mode === 'reset_canonical') {
+			return context.fields
+				.filter((field) => resetFields.includes(field.field_name))
+				.map((field) => ({
+					fieldName: field.field_name,
+					label: fieldLabel(field.field_name),
+					before: formatDiffValue(originals[field.field_name], field.cardinality),
+					after: 'MusicBrainz value'
+				}));
+		}
+		return changedFields.map((field) => ({
+			fieldName: field.field_name,
+			label: fieldLabel(field.field_name),
+			before: formatDiffValue(originals[field.field_name], field.cardinality),
+			after: formatDiffValue(drafts[field.field_name], field.cardinality)
+		}));
+	});
+
+	const diffSummaryLabel = $derived.by((): string => {
+		const count = activeDiffEntries.length;
+		if (count === 0) return '';
+		const actionPart =
+			mode === 'reset_canonical'
+				? `${count} ${count === 1 ? 'override' : 'overrides'} reset`
+				: `${count} ${count === 1 ? 'tag' : 'tags'} changed`;
+		if (!albumExpansion) return `${actionPart} on 1 track`;
+		if (affectedTrackCount !== null) {
+			return `${actionPart} on ${affectedTrackCount.toLocaleString()} ${affectedTrackCount === 1 ? 'file' : 'files'}`;
+		}
+		return `${actionPart} across this album`;
+	});
 
 	function requestClose() {
 		if (pending) return;
@@ -127,6 +191,7 @@
 		mode = 'save_override';
 		advancedSearch = '';
 		localError = '';
+		diffSlipOpen = false;
 		open = false;
 	}
 
@@ -140,6 +205,7 @@
 		resetFields = [];
 		mode = 'save_override';
 		localError = '';
+		diffSlipOpen = false;
 		seededTrackRevision = context.track_revision;
 	});
 
@@ -409,7 +475,7 @@
 							<div class="mt-2 grid gap-2 sm:grid-cols-2">
 								{#each overriddenFields as field (field.field_name)}
 									<label
-										class="flex cursor-pointer items-start gap-2.5 rounded-box border border-base-content/10 bg-base-200/40 p-3 text-sm"
+										class="flex cursor-pointer items-start gap-2.5 rounded-box border border-line bg-base-200/40 p-3 text-sm"
 									>
 										<input
 											type="checkbox"
@@ -487,6 +553,44 @@
 		</QueryBoundary>
 	</div>
 	{#snippet actions()}
+		{#if activeDiffEntries.length > 0}
+			<div
+				class="mb-3 rounded-field border border-line bg-base-300 px-3 py-2 text-xs"
+				aria-label="Pending tag changes"
+			>
+				<div class="flex flex-wrap items-center justify-between gap-2">
+					<p class="font-mono font-medium text-base-content tabular-nums">
+						{diffSummaryLabel}
+					</p>
+					<button
+						type="button"
+						class="inline-flex min-h-11 items-center gap-1 rounded px-2 py-1 font-mono text-xs text-primary hover:underline focus-visible:outline-2 focus-visible:outline-focus sm:min-h-7"
+						aria-expanded={diffSlipOpen}
+						onclick={() => (diffSlipOpen = !diffSlipOpen)}
+					>
+						<span>{diffSlipOpen ? 'Hide diff' : 'Review diff'}</span>
+						<ChevronDown
+							class="size-3.5 transition-transform {diffSlipOpen ? 'rotate-180' : ''}"
+							aria-hidden="true"
+						/>
+					</button>
+				</div>
+				{#if diffSlipOpen}
+					<ul
+						class="mt-2 max-h-36 space-y-1 overflow-y-auto border-t border-line pt-2 font-mono text-xs tabular-nums"
+					>
+						{#each activeDiffEntries as entry (entry.fieldName)}
+							<li class="break-words [overflow-wrap:anywhere]">
+								<span class="font-semibold text-base-content">{entry.label}:</span>
+								<span class="text-muted"> {entry.before}</span>
+								<span class="text-muted"> -&gt; </span>
+								<span class="font-medium text-title">{entry.after}</span>
+							</li>
+						{/each}
+					</ul>
+				{/if}
+			</div>
+		{/if}
 		<div class="flex flex-wrap items-center justify-between gap-2">
 			<p class="text-xs text-muted">
 				Using {context?.profile_name ?? 'your library'} format compatibility rules.
@@ -596,7 +700,7 @@
 		min-width: 0;
 		padding: 0.8rem;
 		text-align: left;
-		border: 1px solid color-mix(in oklab, var(--color-base-content) 11%, transparent);
+		border: 1px solid var(--dn-line);
 		border-radius: 0.8rem;
 		background: color-mix(in oklab, var(--color-base-100) 88%, var(--color-base-200));
 		transition:
@@ -645,7 +749,7 @@
 		gap: 0.45rem;
 		align-content: start;
 		padding: 0.75rem;
-		border: 1px solid color-mix(in oklab, var(--color-base-content) 10%, transparent);
+		border: 1px solid var(--dn-line);
 		border-radius: 0.75rem;
 		background: color-mix(in oklab, var(--color-base-100) 90%, var(--color-base-200));
 	}
@@ -657,7 +761,7 @@
 
 	.management-disclosure {
 		overflow: hidden;
-		border: 1px solid color-mix(in oklab, var(--color-base-content) 10%, transparent);
+		border: 1px solid var(--dn-line);
 		border-radius: 0.85rem;
 		background: color-mix(in oklab, var(--color-base-200) 42%, transparent);
 	}

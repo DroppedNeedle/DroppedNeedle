@@ -776,7 +776,11 @@
 			{/if}
 			{#if authStore.isAdmin && tagEditorTrack}
 				{#key tagEditorTrack.id}
-					<TagEditor track={tagEditorTrack} bind:open={tagEditorOpen} />
+					<TagEditor
+						track={tagEditorTrack}
+						albumTrackCount={loadedAlbum.track_count}
+						bind:open={tagEditorOpen}
+					/>
 				{/key}
 			{/if}
 		{/snippet}

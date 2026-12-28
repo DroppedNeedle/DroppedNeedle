@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { LibraryManagementPlanItem } from '$lib/features/library-management/queries/types';
 	import { isTagLayoutOnlyChange, managementPlanTitle } from './LibraryManagementDisplay';
+	import { basenameOf, itemTagPills } from './previewRowHelpers';
 
 	interface Props {
 		albumTitle: string;
@@ -13,32 +14,6 @@
 
 	let showAllTracks = $state(false);
 	const visibleItems = $derived(showAllTracks ? items : items.slice(0, 4));
-
-	function basenameOf(path: string | null | undefined): string {
-		if (!path) return '';
-		const idx = path.lastIndexOf('/');
-		return idx >= 0 ? path.slice(idx + 1) : path;
-	}
-
-	function tagPills(
-		item: LibraryManagementPlanItem
-	): Array<{ label: string; kind: 'clear' | 'add' | 'set' }> {
-		const raw = item.diff?.field_mutations;
-		if (!Array.isArray(raw)) return [];
-		return raw.slice(0, 4).map((entry) => {
-			const rec = entry as { name?: string; operation?: string; before?: unknown };
-			const rawName = String(rec.name ?? 'tag').replaceAll('_', ' ');
-			const label = rawName.charAt(0).toUpperCase() + rawName.slice(1);
-			const op = String(rec.operation ?? 'set');
-			const kind =
-				op === 'clear' || op === 'remove'
-					? 'clear'
-					: op === 'add' || rec.before === null || rec.before === undefined
-						? 'add'
-						: 'set';
-			return { label, kind };
-		});
-	}
 </script>
 
 <div class="border-t border-line bg-base-200/30 px-4 py-3">
@@ -54,7 +29,7 @@
 			</thead>
 			<tbody class="divide-y divide-base-content/5">
 				{#each visibleItems as item (item.ordinal)}
-					{@const pills = tagPills(item)}
+					{@const pills = itemTagPills(item)}
 					{@const trackLabel = basenameOf(item.source_relative_path) || managementPlanTitle(item)}
 					<tr
 						class="cursor-pointer transition-colors hover:bg-base-200/50 focus-visible:outline-2 focus-visible:outline-focus"

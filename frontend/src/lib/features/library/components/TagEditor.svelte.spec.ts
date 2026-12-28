@@ -323,4 +323,44 @@ describe('TagEditor.svelte', () => {
 			.element(page.getByRole('heading', { name: 'Edit tags for Airbag' }))
 			.not.toBeInTheDocument();
 	});
+
+	it('shows an inline mono diff count and expandable old -> new slip for track and album edits', async () => {
+		serve();
+		const first = await renderWithQuery(TagEditor, { track, open: true, albumTrackCount: 12 });
+
+		// Track-scoped edits report exact 1-track count and expandable old -> new pairs.
+		await page.getByRole('textbox', { name: /Artist/ }).fill('Radiohead\nThom Yorke');
+		await page.getByRole('textbox', { name: /Genre/ }).fill('Rock\nArt Rock');
+		await expect.element(page.getByText('2 tags changed on 1 track')).toBeVisible();
+
+		await page.getByRole('button', { name: 'Review diff' }).click();
+		await expect
+			.element(page.getByText(/Artist:\s*Radiohead\s*->\s*Radiohead, Thom Yorke/))
+			.toBeVisible();
+		await expect
+			.element(page.getByText(/Genre:\s*Rock, Alternative\s*->\s*Rock, Art Rock/))
+			.toBeVisible();
+
+		// Editing an album-scoped field expands count to the real albumTrackCount.
+		await page.getByRole('textbox', { name: /^Album$/ }).fill('OK Computer (OKNOTOK)');
+		await expect.element(page.getByText('3 tags changed on 12 files')).toBeVisible();
+		await expect
+			.element(page.getByText(/Album:\s*OK Computer\s*->\s*OK Computer \(OKNOTOK\)/))
+			.toBeVisible();
+
+		// Switching to reset mode reports exact override count and MusicBrainz target.
+		await page.getByRole('button', { name: /Reset to MusicBrainz values/ }).click();
+		await page.getByRole('checkbox', { name: /Album/ }).click();
+		await expect.element(page.getByText('1 override reset on 12 files')).toBeVisible();
+		await expect
+			.element(page.getByText(/Album:\s*OK Computer\s*->\s*MusicBrainz value/))
+			.toBeVisible();
+
+		first.unmount();
+
+		// Without a caller-supplied albumTrackCount, album edits stay honest without inventing a number.
+		await renderWithQuery(TagEditor, { track, open: true });
+		await page.getByRole('textbox', { name: /^Album$/ }).fill('OK Computer (2017)');
+		await expect.element(page.getByText('1 tag changed across this album')).toBeVisible();
+	});
 });
