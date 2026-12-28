@@ -76,9 +76,12 @@ pub struct AlbumView {
     pub year: Option<i64>,
     /// True for compilations and various-artists sets.
     pub is_compilation: bool,
-    /// True when the album has art of its own: a folder image or an
-    /// embedded picture.
+    /// True when the album has art of its own: a manual, folder, or embedded
+    /// picture.
     pub cover_available: bool,
+    /// Local artwork version when the album has local or manual art (`?v=` cache key).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_version: Option<i64>,
     /// True when the server knows the cover routes the web UI would ask
     /// answer 404: no art of its own, and no release group, or one whose
     /// cover is known missing with no other copy's art standing in. False
@@ -136,6 +139,7 @@ impl From<(AlbumRecord, bool, bool, LibraryPlace)> for AlbumView {
             year: album.year,
             is_compilation: album.is_compilation,
             cover_available: album.cover_available,
+            cover_version: album.art_version,
             art_missing,
             date_added: album.date_added,
             favorite,

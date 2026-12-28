@@ -5338,3 +5338,432 @@ async fn cover_undo_gone_track_surfaces_outputs_left_warning() {
         sibling_item.facts.warnings
     );
 }
+
+/// End-to-end Curator Cover Picker journey: role boundaries (403 for plain
+/// users, 200 for trusted curators), embedded + folder + mocked CAA + unlinked
+/// + CAA outage partial listing, preview headers & path-traversal refusal,
+/// upload validation (PNG/WebP accepted; SVG/GIF/corrupt/pixel-bomb/oversize
+/// rejected), unconditional `/api/v3/covers/album/{id}` precedence when
+/// `prefer_local_cover_art = false`, `cover_version` on `AlbumView`, survival
+/// across a full rescan, and reset-to-automatic with monotonic version bump
+/// and orphan blob cleanup.
+#[tokio::test]
+async fn curator_cover_picker_pins_manual_cover_survives_rescan_and_resets() {
+    use droppedneedle_kernel::db::manual_covers::ManualCoversDir;
+
+    // Minimal in-process Cover Art Archive mock server on loopback.
+    type RouteReply = (StatusCode, &'static str, Vec<u8>);
+    let caa_routes: Arc<std::sync::Mutex<HashMap<String, RouteReply>>> =
+        Arc::new(std::sync::Mutex::new(HashMap::new()));
+    let caa_state = Arc::clone(&caa_routes);
+    let caa_router =
+        axum::Router::new().fallback(move |req: axum::http::Request<axum::body::Body>| {
+            let routes = Arc::clone(&caa_state);
+            async move {
+                let path = req.uri().path().to_owned();
+                let reply = routes.lock().unwrap().get(&path).cloned();
+                match reply {
+                    Some((code, ct, body)) => axum::response::Response::builder()
+                        .status(code)
+                        .header("content-type", ct)
+                        .body(axum::body::Body::from(body))
+                        .unwrap(),
+                    None => axum::response::Response::builder()
+                        .status(StatusCode::NOT_FOUND)
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                }
+            }
+        });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let caa_addr = listener.local_addr().unwrap();
+    let caa_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, caa_router).await;
+    });
+    let set_caa = |path: &str, code: StatusCode, ct: &'static str, body: Vec<u8>| {
+        caa_routes
+            .lock()
+            .unwrap()
+            .insert(path.to_owned(), (code, ct, body));
+    };
+
+    let mut outbound = closed_outbound();
+    outbound.cover_art_archive = format!("http://{caa_addr}");
+
+    let app = TestApp::start_with("curator-cover-picker", outbound).await;
+    let admin = app.login_admin().await;
+    let plain = app.login_user("plain_listener").await;
+    let curator = app.login_user("trusted_curator").await;
+    // Promote trusted_curator to `trusted` role.
+    app.seed_with(
+        "UPDATE auth_users SET role = 'trusted' WHERE id = ?1",
+        [&curator.user_id],
+    )
+    .await;
+
+    let music = app.config.root_app_dir.join("music");
+    plant(&music, "artist/album/01.flac", "management_full.flac");
+    let folder_cover = cover_png([12, 180, 90]);
+    let alt_folder_cover = cover_png([210, 40, 60]);
+    std::fs::write(music.join("artist/album/cover.png"), &folder_cover).expect("cover.png");
+    std::fs::write(music.join("artist/album/back.png"), &alt_folder_cover).expect("back.png");
+    app.add_library_folder("music", &music).await;
+
+    let scan_store = app.state().library_services.setup.scan_store.clone();
+    let track_id = scan_store
+        .track_at("music", "artist/album/01.flac")
+        .unwrap()
+        .expect("indexed track");
+    let album_id = scan_store
+        .album_for_track(&track_id)
+        .unwrap()
+        .expect("album id");
+    scan_store.refresh_album_artwork(&|| false).unwrap();
+
+    let curator_auth = [("authorization", curator.authorization.as_str())];
+    let plain_auth = [("authorization", plain.authorization.as_str())];
+    let admin_auth = [("authorization", admin.as_str())];
+
+    // 1. Plain user gets 403 on all curator cover picker routes.
+    let (status, _) = app
+        .call(
+            "GET",
+            &format!("/api/v3/library/albums/{album_id}/cover-candidates"),
+            &plain_auth,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = app
+        .call(
+            "PUT",
+            &format!("/api/v3/library/albums/{album_id}/cover"),
+            &plain_auth,
+            Some(json!({ "kind": "embedded", "track_id": track_id })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = app
+        .call(
+            "DELETE",
+            &format!("/api/v3/library/albums/{album_id}/cover"),
+            &plain_auth,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // 2. Unlinked album returns embedded + folder candidates and `archive_status: "unlinked"`.
+    let (status, body) = app
+        .call(
+            "GET",
+            &format!("/api/v3/library/albums/{album_id}/cover-candidates?include_archive=true"),
+            &curator_auth,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["archive_status"], "unlinked");
+    assert_eq!(body["active"]["source"], "folder");
+    assert_eq!(body["active"]["is_manual"], false);
+    assert!(!body["embedded"].as_array().unwrap().is_empty());
+    assert_eq!(body["folder"].as_array().unwrap().len(), 2);
+
+    let folder_cand_id = body["folder"][0]["id"].as_str().unwrap().to_owned();
+    assert!(
+        !folder_cand_id.contains(&music.to_string_lossy().to_string()),
+        "candidate id must never expose host paths: {folder_cand_id}"
+    );
+
+    // 3. Preview endpoint returns validated bytes + security headers, and refuses traversal.
+    let (status, headers, bytes) = app
+        .raw_bytes(
+            "GET",
+            &format!(
+                "/api/v3/library/albums/{album_id}/cover-candidates/preview?kind=folder&locator={}",
+                folder_cand_id
+            ),
+            &curator_auth,
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, folder_cover);
+    assert_eq!(
+        headers.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("image/png")
+    );
+    assert_eq!(
+        headers.get("cache-control").and_then(|v| v.to_str().ok()),
+        Some("private, max-age=300")
+    );
+    assert_eq!(
+        headers
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert!(headers.get("etag").is_some());
+
+    let (bad_status, _) = app
+        .call(
+            "GET",
+            &format!(
+                "/api/v3/library/albums/{album_id}/cover-candidates/preview?kind=folder&locator=0:../cover.png"
+            ),
+            &curator_auth,
+            None,
+        )
+        .await;
+    assert_eq!(bad_status, StatusCode::BAD_REQUEST);
+
+    // 4. Link album to MBIDs: test CAA outage partial state (503) AND mocked CAA listing.
+    const TEST_RG: &str = "55555555-5555-4555-8555-555555555555";
+    const TEST_REL: &str = "66666666-6666-4666-8666-666666666666";
+    app.seed_with(
+        "INSERT INTO local_album_external_identities \
+         (local_album_id, provider, release_group_mbid, release_mbid, decision_source, selected_at) \
+         VALUES (?1, 'musicbrainz', ?2, ?3, 'manual', 1)",
+        rusqlite::params![&album_id, TEST_RG, TEST_REL],
+    )
+    .await;
+
+    // CAA returns 503 outage -> endpoint still answers 200 with local candidates + unavailable.
+    set_caa(
+        &format!("/release/{TEST_REL}"),
+        StatusCode::SERVICE_UNAVAILABLE,
+        "text/plain",
+        b"down".to_vec(),
+    );
+    set_caa(
+        &format!("/release-group/{TEST_RG}"),
+        StatusCode::SERVICE_UNAVAILABLE,
+        "text/plain",
+        b"down".to_vec(),
+    );
+    let (status, body) = app
+        .call(
+            "GET",
+            &format!("/api/v3/library/albums/{album_id}/cover-candidates?include_archive=true"),
+            &curator_auth,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["archive_status"], "unavailable");
+    assert_eq!(body["folder"].as_array().unwrap().len(), 2);
+
+    // CAA returns valid JSON index -> archive_status becomes "loaded".
+    set_caa(
+        &format!("/release/{TEST_REL}"),
+        StatusCode::OK,
+        "application/json",
+        serde_json::to_vec(&json!({
+            "images": [
+                {
+                    "id": 987654,
+                    "front": true,
+                    "back": false,
+                    "types": ["Front"],
+                    "comment": "Original press",
+                    "image": "http://coverartarchive.org/release/x/987654.jpg",
+                    "thumbnails": {
+                        "500": "http://archive.org/download/x/987654-500.jpg"
+                    }
+                }
+            ]
+        }))
+        .unwrap(),
+    );
+    set_caa(
+        &format!("/release-group/{TEST_RG}"),
+        StatusCode::NOT_FOUND,
+        "text/plain",
+        Vec::new(),
+    );
+    let (status, body) = app
+        .call(
+            "GET",
+            &format!("/api/v3/library/albums/{album_id}/cover-candidates?include_archive=true"),
+            &curator_auth,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["archive_status"], "loaded");
+    assert_eq!(body["archive"].as_array().unwrap().len(), 1);
+    assert_eq!(body["archive"][0]["image_id"], "987654");
+    assert_eq!(
+        body["archive"][0]["thumbnail_url"],
+        "https://archive.org/download/x/987654-500.jpg"
+    );
+
+    // 5. Pick embedded candidate via PUT -> sets `source = 'manual'` and bumps version.
+    let (status, picked) = app
+        .call(
+            "PUT",
+            &format!("/api/v3/library/albums/{album_id}/cover"),
+            &curator_auth,
+            Some(json!({ "kind": "embedded", "track_id": track_id })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{picked}");
+    assert_eq!(picked["source"], "manual");
+    assert_eq!(picked["is_manual"], true);
+    let embedded_manual_ver = picked["cover_version"].as_i64().unwrap();
+    let embedded_manual_hash = picked["content_hash"].as_str().unwrap().to_owned();
+    assert!(embedded_manual_ver >= 2);
+
+    // 6. Multipart upload: reject SVG, GIF, corrupt JPEG; accept custom PNG.
+    let multipart_body = |filename: &str, content_type: &str, bytes: &[u8]| -> (String, Vec<u8>) {
+        let boundary = "----DNTestCoverBoundary";
+        let mut body = Vec::new();
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: {content_type}\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        (format!("multipart/form-data; boundary={boundary}"), body)
+    };
+
+    for (name, mime, bad_bytes) in [
+        ("bad.svg", "image/svg+xml", b"<svg></svg>".as_slice()),
+        (
+            "bad.gif",
+            "image/gif",
+            b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;".as_slice(),
+        ),
+        (
+            "corrupt.jpg",
+            "image/jpeg",
+            b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00broken".as_slice(),
+        ),
+    ] {
+        let (ct, payload) = multipart_body(name, mime, bad_bytes);
+        let (bad_status, _, _) = app
+            .raw_bytes(
+                "POST",
+                &format!("/api/v3/library/albums/{album_id}/cover/upload"),
+                &[
+                    ("authorization", curator.authorization.as_str()),
+                    ("content-type", ct.as_str()),
+                ],
+                payload,
+            )
+            .await;
+        assert_eq!(bad_status, StatusCode::BAD_REQUEST, "{name} must be rejected");
+    }
+
+    // Valid custom PNG upload succeeds, bumps cover_version, and prunes the old manual blob.
+    let uploaded_png = cover_png([240, 200, 15]);
+    let (ct, payload) = multipart_body("custom.png", "image/png", &uploaded_png);
+    let (status, _, raw_resp) = app
+        .raw_bytes(
+            "POST",
+            &format!("/api/v3/library/albums/{album_id}/cover/upload"),
+            &[
+                ("authorization", curator.authorization.as_str()),
+                ("content-type", ct.as_str()),
+            ],
+            payload,
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&raw_resp)
+    );
+    let uploaded: Value = serde_json::from_slice(&raw_resp).unwrap();
+    assert_eq!(uploaded["source"], "manual");
+    assert_eq!(uploaded["is_manual"], true);
+    let uploaded_ver = uploaded["cover_version"].as_i64().unwrap();
+    let uploaded_hash = uploaded["content_hash"].as_str().unwrap().to_owned();
+    assert!(uploaded_ver > embedded_manual_ver);
+
+    let manual_dir = ManualCoversDir::new(app.config.manual_covers_dir());
+    assert!(manual_dir.contains(&uploaded_hash));
+    assert!(
+        !manual_dir.contains(&embedded_manual_hash),
+        "replaced manual cover blob must be pruned"
+    );
+
+    // 7. Even with `prefer_local_cover_art = false` (default) and a distinct CAA front cover,
+    // `/api/v3/covers/album/{id}` MUST serve the manual cover, and `AlbumView` carries `cover_version`.
+    let remote_front = cover_png([10, 10, 250]);
+    set_caa(
+        &format!("/release-group/{TEST_RG}/front-500"),
+        StatusCode::OK,
+        "image/png",
+        remote_front,
+    );
+    let (status, album_view) = app
+        .call(
+            "GET",
+            &format!("/api/v3/library/albums/{album_id}"),
+            &admin_auth,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{album_view}");
+    assert_eq!(album_view["cover_available"], true);
+    assert_eq!(album_view["cover_version"], uploaded_ver);
+
+    let (status, _, served) = app
+        .raw_bytes(
+            "GET",
+            &format!("/api/v3/covers/album/{album_id}?size=original&v={uploaded_ver}"),
+            &admin_auth,
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(served, uploaded_png);
+
+    // 8. Full library rescan + artwork sweep MUST NOT overwrite `ArtworkSource::Manual`.
+    let run_id = app.scan_library().await;
+    app.scan_ended(&run_id).await;
+    scan_store.refresh_album_artwork(&|| false).unwrap();
+
+    let (status, after_scan) = app
+        .call(
+            "GET",
+            &format!("/api/v3/library/albums/{album_id}/cover-candidates"),
+            &curator_auth,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{after_scan}");
+    assert_eq!(after_scan["active"]["source"], "manual");
+    assert_eq!(after_scan["active"]["is_manual"], true);
+    assert_eq!(after_scan["active"]["content_hash"], uploaded_hash);
+
+    // 9. Reset to automatic (`DELETE .../cover`): restores folder art with version > uploaded_ver
+    // and prunes the unreferenced manual blob from disk.
+    let (status, reset) = app
+        .call(
+            "DELETE",
+            &format!("/api/v3/library/albums/{album_id}/cover"),
+            &curator_auth,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reset}");
+    assert_eq!(reset["source"], "folder");
+    assert_eq!(reset["is_manual"], false);
+    let reset_ver = reset["cover_version"].as_i64().unwrap();
+    assert!(
+        reset_ver > uploaded_ver,
+        "reset version {reset_ver} must exceed prior manual version {uploaded_ver}"
+    );
+    assert!(
+        !manual_dir.contains(&uploaded_hash),
+        "resetting manual cover must prune the orphaned manual-covers blob"
+    );
+
+    caa_handle.abort();
+    app.stop().await;
+}

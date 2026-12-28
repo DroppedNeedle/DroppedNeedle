@@ -11,9 +11,10 @@ use thiserror::Error;
 use utoipa::ToSchema;
 
 use super::backup::{
-    BackupManifest, BackupService, PACKED_SUFFIX, PLAIN_SUFFIX, backup_undo_names, file_sha256,
-    is_packed_name, manifest_path, open_immutable,
+    BackupManifest, BackupService, PACKED_SUFFIX, PLAIN_SUFFIX, backup_manual_cover_names,
+    backup_undo_names, file_sha256, is_packed_name, manifest_path, open_immutable,
 };
+use super::manual_covers::{MANUAL_COVERS_DIR_NAME, ManualCoversDir};
 use super::migrate::{SchemaError, Stamp};
 use super::sql;
 use super::undo_dir::{UNDO_DIR_NAME, UndoDir};
@@ -21,6 +22,10 @@ use super::undo_dir::{UNDO_DIR_NAME, UndoDir};
 /// The restore report's check on the backup's undo copies. A restore
 /// does not stop on it.
 pub const UNDO_COPIES_CHECK: &str = "undo-copies";
+
+/// The restore report's check on the backup's manual album covers. A restore
+/// does not stop on it.
+pub const MANUAL_COVERS_CHECK: &str = "manual-covers";
 
 /// The restore report's check that the schema runner would open the
 /// backup at all: not an older pre-release stamp, not tables with no stamp.
@@ -225,6 +230,7 @@ pub fn restore_report(
     drop(unpacked);
 
     checks.push(undo_copies_check(backup_dir, &path, manifest.as_ref()));
+    checks.push(manual_covers_check(backup_dir, &path, manifest.as_ref()));
 
     let ok = checks.iter().all(|check| check.passed);
     Ok(RestoreReport {
@@ -265,6 +271,42 @@ fn undo_copies_check(
         } else {
             format!(
                 "{missing} of {} undo copies are missing; undo skips the files that need them",
+                named.len()
+            )
+        },
+    }
+}
+
+fn manual_covers_check(
+    backup_dir: &Path,
+    path: &Path,
+    manifest: Option<&BackupManifest>,
+) -> RestoreCheck {
+    let name = MANUAL_COVERS_CHECK.to_owned();
+    let named = match backup_manual_cover_names(path) {
+        Ok(named) => named,
+        Err(_) => {
+            return RestoreCheck {
+                name,
+                passed: false,
+                detail: "The manual covers this backup names could not be read".to_owned(),
+            };
+        }
+    };
+    let pool = ManualCoversDir::new(backup_dir.join(MANUAL_COVERS_DIR_NAME));
+    let known_missing = manifest.map_or(&[][..], |found| found.manual_cover_missing.as_slice());
+    let missing = named
+        .iter()
+        .filter(|sha256| known_missing.contains(*sha256) || !pool.contains(sha256))
+        .count();
+    RestoreCheck {
+        name,
+        passed: missing == 0,
+        detail: if missing == 0 {
+            format!("All {} manual covers are beside the backup", named.len())
+        } else {
+            format!(
+                "{missing} of {} manual covers are missing; affected albums fall back to automatic artwork",
                 named.len()
             )
         },

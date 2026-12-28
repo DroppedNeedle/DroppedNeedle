@@ -65,6 +65,7 @@
 		{#snippet art()}
 			<AlbumImage
 				albumId={album.id}
+				coverVersion={album.cover_version ?? undefined}
 				mbid={album.release_group_mbid ?? ''}
 				available={album.cover_available}
 				artMissing={album.art_missing}

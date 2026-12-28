@@ -528,7 +528,7 @@ const RENDITION_VERSION: u32 = 2;
 /// stat-keyed so on-disk replacements bust the cache immediately.
 async fn local_art_revision(art: &LocalArt) -> Option<String> {
     let stat = local_art_stamp(art).await?;
-    if art.source == "embedded"
+    if (art.source == "embedded" || art.source == "manual")
         && let Some(hash) = art.content_hash.as_deref().filter(|hash| !hash.is_empty())
     {
         return Some(format!("hash:{hash}"));
@@ -536,12 +536,13 @@ async fn local_art_revision(art: &LocalArt) -> Option<String> {
     Some(stat)
 }
 
-/// Cache key of a local art rendition: embedded art keyed by content hash
-/// omits the file path so renames and non-art tag edits stay warm; folder art
-/// keeps path + stat so replaced images miss and re-encode.
+/// Cache key of a local art rendition: embedded and manual art keyed by content
+/// hash omit the file path so renames, non-art tag edits, and content-addressed
+/// manual covers stay warm; folder art keeps path + stat so replaced images
+/// miss and re-encode.
 fn local_rendition_key(art: &LocalArt, rev: &str, max: u32) -> String {
-    if art.source == "embedded" && rev.starts_with("hash:") {
-        return format!("local:{RENDITION_VERSION}:embedded:{rev}:{max}");
+    if (art.source == "embedded" || art.source == "manual") && rev.starts_with("hash:") {
+        return format!("local:{RENDITION_VERSION}:{}:{rev}:{max}", art.source);
     }
     format!(
         "local:{RENDITION_VERSION}:{}:{}:{rev}:{max}",

@@ -47,6 +47,13 @@ crate::sql! {
     pub(super) UNDO_NAMED_IN_FOLDER = "SELECT DISTINCT r.sha256 FROM library_publish_blob_refs r \
              WHERE NOT EXISTS (SELECT 1 FROM library_publish_blobs b WHERE b.sha256 = r.sha256) \
              ORDER BY r.sha256";
+    /// Whether a database file has the local album artwork table.
+    pub(super) MANUAL_COVERS_TABLE_PRESENT = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' \
+             AND name = 'local_album_artwork'";
+    /// The manual cover blobs a database names in `manual-covers/`.
+    pub(super) MANUAL_COVERS_NAMED_IN_FOLDER = "SELECT DISTINCT content_hash FROM local_album_artwork \
+             WHERE source = 'manual' AND content_hash IS NOT NULL AND length(content_hash) = 64 \
+             ORDER BY content_hash";
     /// The health check's one read: it reads the file's first page.
     pub(super) HEALTH_PROBE = "SELECT EXISTS(SELECT 1 FROM sqlite_schema)";
     /// Foreign-key violations in a database copy.

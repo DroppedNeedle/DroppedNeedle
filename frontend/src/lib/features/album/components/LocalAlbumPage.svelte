@@ -309,6 +309,25 @@
 	let genreEditorOpen = $state(false);
 	let genreEditorAlbumId = $state('');
 	let genreEditorAlbumTitle = $state('');
+	type CoverPickerComponent =
+		typeof import('$lib/features/library/components/CuratorCoverPickerModal.svelte').default;
+	let coverPickerOpen = $state(false);
+	let CoverPickerModal = $state<CoverPickerComponent | null>(null);
+
+	async function openCoverPicker(): Promise<void> {
+		if (!authStore.isTrusted || !album) return;
+		if (!CoverPickerModal) {
+			try {
+				CoverPickerModal = (
+					await import('$lib/features/library/components/CuratorCoverPickerModal.svelte')
+				).default;
+			} catch (error) {
+				toastStore.fromError(error, 'Could not open cover picker.');
+				return;
+			}
+		}
+		coverPickerOpen = true;
+	}
 
 	function openAlbumGenreEditor(targetAlbumId: string, title?: string): void {
 		if (!authStore.isAdmin || !targetAlbumId) return;
@@ -359,6 +378,13 @@
 			});
 		}
 		if (placeMenu) items.push(...placeMenu.items());
+		if (authStore.isTrusted && album && hasFiles) {
+			items.push({
+				label: 'Choose cover...',
+				icon: ImageIcon,
+				onclick: () => void openCoverPicker()
+			});
+		}
 		if (authStore.isAdmin) {
 			if (album && Boolean(album.release_mbid || album.release_group_mbid)) {
 				items.push({
@@ -474,6 +500,7 @@
 				{#snippet cover()}
 					<AlbumImage
 						albumId={loadedAlbum.id}
+						coverVersion={loadedAlbum.cover_version ?? undefined}
 						mbid={loadedAlbum.release_group_mbid ?? ''}
 						available={loadedAlbum.cover_available}
 						artMissing={loadedAlbum.art_missing}
@@ -730,6 +757,23 @@
 				</LazySection>
 			</div>
 
+			{#if authStore.isTrusted && CoverPickerModal && coverPickerOpen}
+				<CoverPickerModal
+					bind:open={coverPickerOpen}
+					albumId={loadedAlbum.id}
+					albumTitle={loadedAlbum.title}
+					artistName={loadedAlbum.artist_name || 'Unknown album artist'}
+					releaseGroupMbid={loadedAlbum.release_group_mbid ?? null}
+					releaseMbid={loadedAlbum.release_mbid ?? null}
+					coverVersion={loadedAlbum.cover_version ?? undefined}
+					onorganizefiles={canManageFiles
+						? () => {
+								coverPickerOpen = false;
+								openSingleAlbumOrganize(loadedAlbum.id, loadedAlbum.title);
+							}
+						: undefined}
+				/>
+			{/if}
 			{#if authStore.isAdmin}
 				<AlbumGroupingDialog bind:this={organization} album={loadedAlbum} {tracks} />
 				{#if organizeFilesAlbumId}

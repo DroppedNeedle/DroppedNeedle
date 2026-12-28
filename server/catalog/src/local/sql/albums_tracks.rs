@@ -529,7 +529,7 @@ pub fn group_art_in(groups: ListLen) -> String {
         "SELECT DISTINCT lower(ae.release_group_mbid) FROM local_album_external_identities ae \
          JOIN local_albums a ON a.id = ae.local_album_id AND a.retired_into_album_id IS NULL \
          JOIN local_album_artwork w ON w.local_album_id = ae.local_album_id \
-         AND w.source IN ('folder','embedded') \
+         AND w.source IN ('folder','embedded','manual') \
          WHERE lower(ae.release_group_mbid) IN ({lowered})"
     )
 }
@@ -542,13 +542,13 @@ pub fn artist_art_in(ids: ListLen) -> String {
         "SELECT r.id FROM local_artists r WHERE r.id IN ({}) \
          AND (EXISTS (SELECT 1 FROM local_albums a \
          JOIN local_album_artwork w ON w.local_album_id = a.id \
-         AND w.source IN ('folder','embedded') \
+         AND w.source IN ('folder','embedded','manual') \
          WHERE a.album_artist_id = r.id AND a.retired_into_album_id IS NULL \
          AND a.has_indexed_track = 1) \
          OR EXISTS (SELECT 1 FROM local_album_artists laa \
          JOIN local_albums a ON a.id = laa.local_album_id \
          JOIN local_album_artwork w ON w.local_album_id = a.id \
-         AND w.source IN ('folder','embedded') \
+         AND w.source IN ('folder','embedded','manual') \
          WHERE laa.local_artist_id = r.id AND a.retired_into_album_id IS NULL \
          AND a.has_indexed_track = 1))",
         ids.marks()

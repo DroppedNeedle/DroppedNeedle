@@ -1032,7 +1032,7 @@ pub fn smart_playlist_summary_seeded(
             CROSS JOIN local_albums a ON a.id = t.local_album_id AND a.retired_into_album_id IS NULL \
             {sort_join} \
             LEFT JOIN local_album_artwork w \
-                ON w.local_album_id = a.id AND w.source IN ('folder', 'embedded') \
+                ON w.local_album_id = a.id AND w.source IN ('folder', 'embedded', 'manual') \
             LEFT JOIN local_album_external_identities ae \
                 ON ae.local_album_id = a.id AND ae.provider = 'musicbrainz' \
             WHERE 1=1{residual}{kept} \
@@ -1095,7 +1095,7 @@ pub fn smart_playlist_catalog_covers(
         CROSS JOIN local_albums a ON a.id = t.local_album_id AND +a.retired_into_album_id IS NULL \
         {sort_join} \
         LEFT JOIN local_album_artwork w \
-            ON w.local_album_id = a.id AND w.source IN ('folder', 'embedded') \
+            ON w.local_album_id = a.id AND w.source IN ('folder', 'embedded', 'manual') \
         LEFT JOIN local_album_external_identities ae \
             ON ae.local_album_id = a.id AND ae.provider = 'musicbrainz' \
         WHERE t.availability = 'indexed'{residual}{kept} \

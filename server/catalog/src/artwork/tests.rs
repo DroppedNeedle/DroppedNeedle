@@ -107,7 +107,7 @@ async fn embedded_art_rendition_key_stays_warm_across_non_art_file_changes() {
     let settings = ConfigStore::scratch(&dir.path().join("cfg"), crypto).expect("cfg");
     let service = ArtworkService::new(
         cache,
-        LocalArtwork::new(db),
+        LocalArtwork::new(db, dir.path().join("manual-covers")),
         Arc::new(NoopRemoteCovers),
         settings.live(),
         Arc::new(droppedneedle_providers::Providers::closed().images),
@@ -150,7 +150,7 @@ async fn playlist_mosaic_caches_by_ordered_hashes_and_rejects_under_four_covers(
     let settings = ConfigStore::scratch(&dir.path().join("cfg"), crypto).expect("cfg");
     let service = ArtworkService::new(
         cache,
-        LocalArtwork::new(db),
+        LocalArtwork::new(db, dir.path().join("manual-covers")),
         Arc::new(NoopRemoteCovers),
         settings.live(),
         Arc::new(droppedneedle_providers::Providers::closed().images),

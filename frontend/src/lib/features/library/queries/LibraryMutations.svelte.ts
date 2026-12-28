@@ -7,7 +7,7 @@ import { libraryStore } from '$lib/stores/library';
 import { playerStore } from '$lib/features/player/state/player.svelte';
 import { setQueryDataWithPersister } from '$lib/queries/QueryClient';
 import { LibraryQueryKeyFactory } from './LibraryQueryKeyFactory';
-import { bumpCoverRefresh } from '$lib/media/coverRefresh.svelte';
+import { albumCoverRefreshKey, bumpCoverRefresh } from '$lib/media/coverRefresh.svelte';
 import type { LibraryAlbumStatus } from '$lib/features/library/queries/types';
 import type { components } from '$lib/api/v3/openapi';
 import {
@@ -235,7 +235,12 @@ export function createRefreshAlbumCoverMutation() {
 			onSuccess: (result, vars) => {
 				if (result.outcome === 'found') {
 					bumpCoverRefresh(
-						[vars.releaseMbid, vars.releaseGroupMbid, ...(vars.bustMbids ?? [])],
+						[
+							albumCoverRefreshKey(vars.localAlbumId),
+							vars.releaseMbid,
+							vars.releaseGroupMbid,
+							...(vars.bustMbids ?? [])
+						],
 						result.cover_hash
 					);
 				}

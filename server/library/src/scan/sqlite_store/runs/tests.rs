@@ -218,3 +218,42 @@ fn write_chunked_by_shrinks_on_timeout_and_preserves_prefix() {
     landed.sort();
     assert_eq!(landed, items[..5], "the committed prefix stays");
 }
+
+#[test]
+fn write_artwork_row_does_not_overwrite_manual_cover() {
+    let (_dir, store) = scratch_store();
+    store
+        .write_once(Lane::Foreground, "test_manual_art_guard", |tx| {
+            tx.execute_batch(
+                "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, \
+                    updated_at) VALUES ('ar1', 'Artist', 'artist', 'person', 1000, 1000); \
+                 INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+                    album_artist_name, album_artist_name_folded, album_artist_id, grouping_source, \
+                    created_at, updated_at) VALUES \
+                    ('al1', 'r1', 'g1', 'Album', 'album', 'Artist', 'artist', 'ar1', 'automatic', \
+                     1000, 1000); \
+                 INSERT INTO local_album_artwork (local_album_id, source, source_locator, \
+                    content_hash, updated_at, version) VALUES \
+                    ('al1', 'manual', 'aa/aaaa', 'manual-hash', 2000, 5);",
+            )?;
+            let changed = tx.execute(
+                crate::scan::sql::WRITE_ARTWORK_ROW.text(),
+                params![
+                    "al1",
+                    crate::scan::models::ArtworkSource::Folder,
+                    "/music/cover.jpg",
+                    "folder-hash",
+                    3000i64
+                ],
+            )?;
+            assert_eq!(changed, 0, "manual artwork row must not be overwritten");
+            let brief = tx
+                .prepare_cached(crate::covers::sql::ARTWORK_ROW_BRIEF.text())?
+                .query_row(params!["al1"], crate::covers::sql::ArtworkRowBrief::read)?;
+            assert_eq!(brief.source, "manual");
+            assert_eq!(brief.content_hash.as_deref(), Some("manual-hash"));
+            assert_eq!(brief.version, 5);
+            Ok(())
+        })
+        .unwrap();
+}

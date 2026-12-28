@@ -473,6 +473,7 @@ impl HomeLibrary {
         known: HashSet<(String, String, i64)>,
     ) -> Result<(HashMap<String, i64>, String, Vec<GenreCandidates>), String> {
         let view = view.clone();
+        let manual_covers_dir = droppedneedle_kernel::db::manual_covers::beside(self.db.path());
         let asked: Vec<String> = folded.to_vec();
         let values: Vec<Value> = folded.iter().cloned().map(Value::Text).collect();
         self.db
@@ -503,7 +504,7 @@ impl HomeLibrary {
                 let candidates = if missing.is_empty() {
                     Vec::new()
                 } else {
-                    art_candidates_on_conn(conn, &seen, &missing)?
+                    art_candidates_on_conn(conn, &seen, &missing, &manual_covers_dir)?
                 };
                 Ok((revisions, key, candidates))
             })
@@ -530,10 +531,16 @@ impl HomeLibrary {
             return Ok(Vec::new());
         }
         let view = view.clone();
+        let manual_covers_dir = droppedneedle_kernel::db::manual_covers::beside(self.db.path());
         self.db
             .read("discover.home.art_candidates", move |conn| {
                 let seen = Seen::rule_in(conn, &view)?;
-                Ok::<_, DbError>(art_candidates_on_conn(conn, &seen, &folded)?)
+                Ok::<_, DbError>(art_candidates_on_conn(
+                    conn,
+                    &seen,
+                    &folded,
+                    &manual_covers_dir,
+                )?)
             })
             .await
             .map_err(|error| format!("genre artwork read: {error}"))
@@ -544,6 +551,7 @@ fn art_candidates_on_conn(
     conn: &Connection,
     seen: &Seen,
     folded: &[String],
+    manual_covers_dir: &Path,
 ) -> rusqlite::Result<Vec<GenreCandidates>> {
     if folded.is_empty() {
         return Ok(Vec::new());
@@ -591,7 +599,20 @@ fn art_candidates_on_conn(
         else {
             continue;
         };
-        let root = library_folder(Path::new(&path), row.tracks.as_deref()).map(|(root, _)| root);
+        let (path, root) = if source == "manual" {
+            if droppedneedle_kernel::db::manual_covers::parse_locator(&path).is_none() {
+                continue;
+            }
+            let full = manual_covers_dir.join(&path);
+            (
+                full.to_string_lossy().into_owned(),
+                Some(manual_covers_dir.to_path_buf()),
+            )
+        } else {
+            let root =
+                library_folder(Path::new(&path), row.tracks.as_deref()).map(|(root, _)| root);
+            (path, root)
+        };
         last.candidates.push(ArtCandidate {
             album_id,
             album_title,

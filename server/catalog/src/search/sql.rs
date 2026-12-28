@@ -43,7 +43,7 @@ droppedneedle_kernel::sql! {
          (w.local_album_id IS NOT NULL) AS own_art \
          FROM local_albums b \
          LEFT JOIN local_album_artwork w ON w.local_album_id = b.id \
-         AND w.source IN ('folder','embedded') \
+         AND w.source IN ('folder','embedded','manual') \
          LEFT JOIN local_album_external_identities e ON e.local_album_id = b.id AND ",
         musicbrainz!("e"),
         " WHERE ",
@@ -88,8 +88,8 @@ droppedneedle_kernel::sql! {
         " AS file_format, ",
         recording_mbid!("e", "t"),
         " AS mbid, ae.release_group_mbid AS release_group_mbid, \
-         COALESCE(w.source IN ('folder','embedded'), 0) AS cover_available, \
-         COALESCE(w.source IN ('folder','embedded'), 0) AS own_art, \
+         COALESCE(w.source IN ('folder','embedded','manual'), 0) AS cover_available, \
+         COALESCE(w.source IN ('folder','embedded','manual'), 0) AS own_art, \
          (SELECT ta.local_artist_id FROM local_track_artists ta \
           WHERE ta.local_track_id = t.id ORDER BY ta.position LIMIT 1) AS artist_id \
          FROM (SELECT t.rowid AS hit, \

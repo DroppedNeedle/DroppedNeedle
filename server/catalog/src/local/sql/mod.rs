@@ -89,8 +89,8 @@ droppedneedle_kernel::sql! {
         + "a.primary_format AS format, "
         + (album_primary_bitrate!("a", "t")) + " AS bit_rate, \
         a.is_compilation AS is_compilation, \
-        COALESCE(w.source IN ('folder','embedded'), 0) AS cover_available, \
-        CASE WHEN w.source IN ('folder','embedded') THEN w.version END AS art_version, \
+        COALESCE(w.source IN ('folder','embedded','manual'), 0) AS cover_available, \
+        CASE WHEN w.source IN ('folder','embedded','manual') THEN w.version END AS art_version, \
         a.created_at / 1000.0 AS date_added, \
         (SELECT c.id FROM library_contribution_drafts c WHERE c.local_album_id = a.id \
          AND c.state NOT IN ('linked','cancelled','stale')) AS contribution_id, \
@@ -293,7 +293,7 @@ droppedneedle_kernel::sql! {
         AND " + ALBUM_RELEASE_KEY + " < printf('%04d', ?2) \
         AND EXISTS ( \
             SELECT 1 FROM local_album_artwork w \
-            WHERE w.local_album_id = a.id AND w.source IN ('folder', 'embedded') \
+            WHERE w.local_album_id = a.id AND w.source IN ('folder', 'embedded', 'manual') \
         ) \
         ORDER BY " + ALBUM_RELEASE_KEY + " DESC, a.created_at DESC, a.id DESC \
         LIMIT 1";
@@ -331,7 +331,7 @@ droppedneedle_kernel::sql! {
          t.bit_rate AS bit_rate, t.sample_rate AS sample_rate, \
          t.bit_depth AS bit_depth, t.channels AS channels, \
          t.file_size_bytes AS file_size_bytes, t.imported_at / 1000.0 AS date_added, \
-         COALESCE(w.source IN ('folder','embedded'), 0) AS cover_available, \
+         COALESCE(w.source IN ('folder','embedded','manual'), 0) AS cover_available, \
          t.row_revision AS row_revision, \
          t.relative_path AS relative_path"
     ));
@@ -980,8 +980,8 @@ droppedneedle_kernel::sql! {
          ae.release_group_mbid AS release_group_mbid, t.release_type AS release_type, \
          t.replaygain_track_gain AS rg_track_gain, t.replaygain_album_gain AS rg_album_gain, \
          t.replaygain_track_peak AS rg_track_peak, t.replaygain_album_peak AS rg_album_peak, \
-         COALESCE(w.source IN ('folder','embedded'), 0) AS cover_available, \
-         CASE WHEN w.source IN ('folder','embedded') THEN w.version END AS art_version, \
+         COALESCE(w.source IN ('folder','embedded','manual'), 0) AS cover_available, \
+         CASE WHEN w.source IN ('folder','embedded','manual') THEN w.version END AS art_version, \
          EXISTS (SELECT 1 FROM local_track_lyrics l WHERE l.local_track_id = t.id) AS has_lyrics"
     ));
     /// The player track projection's joins.

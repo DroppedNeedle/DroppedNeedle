@@ -67,7 +67,7 @@ droppedneedle_kernel::sql! {
          CROSS JOIN local_albums a ON a.id = t.local_album_id AND a.retired_into_album_id IS NULL";
     /// What follows the album's own test.
     fragment SMART_RATING_SUMMARY_TAIL = " LEFT JOIN local_album_artwork w \
-           ON w.local_album_id = a.id AND w.source IN ('folder', 'embedded') \
+           ON w.local_album_id = a.id AND w.source IN ('folder', 'embedded', 'manual') \
          LEFT JOIN local_album_external_identities ae \
            ON ae.local_album_id = a.id AND ae.provider = 'musicbrainz' \
          WHERE ur.user_id = ?1 AND ur.item_kind = 'track' AND ur.rating BETWEEN 1 AND 5 \

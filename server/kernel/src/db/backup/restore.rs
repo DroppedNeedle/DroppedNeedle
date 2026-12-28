@@ -137,13 +137,17 @@ impl BackupService {
             std::fs::copy(backup_db, temp)?
         };
         std::fs::File::open(temp)?.sync_all()?;
-        let (user_version, named) = {
+        let (user_version, named, manual_named) = {
             let restored = open_immutable(temp)?;
             if source.packed {
                 check_schema(&restored, source.allow_downgrade)?;
             }
             check_clean(&restored)?;
-            (user_version(&restored)?, named_in(&restored)?)
+            (
+                user_version(&restored)?,
+                named_in(&restored)?,
+                super::manual_covers::named_manual_in(&restored)?,
+            )
         };
 
         let known_missing: HashSet<String> = read_manifest(backup_db)
@@ -204,6 +208,8 @@ impl BackupService {
         // A rename never replaces a folder that holds anything.
         std::fs::rename(staged.path(), target_dir.join(UNDO_DIR_NAME))?;
         sync_dir(target_dir)?;
+        let (manual_cover_blobs, manual_cover_missing) =
+            super::manual_covers::restore_manual_covers(backup_db, target_dir, stem, manual_named)?;
         let placement = place_new(temp, target, lock)?;
         sync_dir(target_dir)?;
         // The database is whole under its name now, so a temporary name
@@ -219,6 +225,8 @@ impl BackupService {
             user_version,
             undo_blobs,
             undo_missing,
+            manual_cover_blobs,
+            manual_cover_missing,
             placement,
         })
     }

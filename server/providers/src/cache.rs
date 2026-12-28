@@ -68,11 +68,14 @@ pub enum Source {
     /// What a song link's service (Apple Music, Spotify, YouTube) says
     /// about its song.
     SongLinks,
+    /// Cover Art Archive on-demand image listings for the cover picker.
+    #[serde(rename = "cover_art_archive")]
+    CoverArtArchive,
 }
 
 impl Source {
     /// Every source.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::MusicBrainz,
         Self::ListenBrainz,
         Self::AudioDb,
@@ -83,6 +86,7 @@ impl Source {
         Self::Lrclib,
         Self::Previews,
         Self::SongLinks,
+        Self::CoverArtArchive,
     ];
 
     /// The name keys start with and stats report.
@@ -99,6 +103,7 @@ impl Source {
             Self::Lrclib => "lrclib",
             Self::Previews => "previews",
             Self::SongLinks => "song_links",
+            Self::CoverArtArchive => "cover_art_archive",
         }
     }
 
@@ -277,6 +282,12 @@ impl Policy {
     pub const ITUNES_TOP_SONGS: Self = Self {
         fresh: Duration::from_secs(7 * 24 * HOUR),
         miss: Duration::from_secs(24 * HOUR),
+    };
+    /// Cover Art Archive image listings, fetched on demand when a curator opens
+    /// the cover picker: 24 hours fresh, 7 days negative cache on 404.
+    pub const COVER_ART_INDEX: Self = Self {
+        fresh: Duration::from_secs(24 * HOUR),
+        miss: Duration::from_secs(7 * 24 * HOUR),
     };
 }
 

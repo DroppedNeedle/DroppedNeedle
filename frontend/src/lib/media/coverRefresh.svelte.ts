@@ -4,13 +4,26 @@ const tokens = new SvelteMap<string, string>();
 let sequence = 0;
 let preferenceEpoch = $state(0);
 
-function normalizeMbid(mbid: string | null | undefined): string {
-	return (mbid ?? '').trim().toLowerCase();
+function normalizeKey(value: string | null | undefined): string {
+	return (value ?? '').trim().toLowerCase();
+}
+
+/** Cache-busting key for a local library album's preferred cover route. */
+export function albumCoverRefreshKey(albumId: string | null | undefined): string {
+	const id = (albumId ?? '').trim();
+	return id ? `album:${id}` : '';
 }
 
 /** Current cache-busting token for a refreshed MusicBrainz album cover, if any. */
 export function coverRefreshToken(mbid: string | null | undefined): string | null {
-	const key = normalizeMbid(mbid);
+	const key = normalizeKey(mbid);
+	if (!key) return null;
+	return tokens.get(key) ?? null;
+}
+
+/** Current cache-busting token for a local library album id, if any. */
+export function albumCoverRefreshToken(albumId: string | null | undefined): string | null {
+	const key = normalizeKey(albumCoverRefreshKey(albumId));
 	if (!key) return null;
 	return tokens.get(key) ?? null;
 }
@@ -25,14 +38,14 @@ export function bumpCoverPreferenceEpoch(): void {
 	preferenceEpoch += 1;
 }
 
-/** Record that Cover Art Archive art was refreshed for these MusicBrainz ids. */
+/** Record that cover art changed for these MusicBrainz ids or `album:<id>` keys. */
 export function bumpCoverRefresh(
-	mbids: ReadonlyArray<string | null | undefined>,
+	keys: ReadonlyArray<string | null | undefined>,
 	token?: string | null
 ): void {
 	const cleanToken = token?.trim() || null;
-	for (const raw of mbids) {
-		const key = normalizeMbid(raw);
+	for (const raw of keys) {
+		const key = normalizeKey(raw);
 		if (!key) continue;
 		const previous = tokens.get(key);
 		if (cleanToken && cleanToken !== previous) {

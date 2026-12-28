@@ -129,7 +129,7 @@ droppedneedle_kernel::sql! {
          LEFT JOIN local_albums la \
          ON la.id = lt.local_album_id AND la.retired_into_album_id IS NULL \
          LEFT JOIN local_album_artwork lw \
-         ON lw.local_album_id = la.id AND lw.source IN ('folder', 'embedded') \
+         ON lw.local_album_id = la.id AND lw.source IN ('folder', 'embedded', 'manual') \
          LEFT JOIN local_album_external_identities lae \
          ON lae.local_album_id = la.id AND lae.provider = 'musicbrainz'";
     /// Resolved cover URL for a playlist entry `t` joined with

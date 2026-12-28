@@ -12,6 +12,7 @@ use super::{
 use crate::db::{
     error::DbError,
     fs::same_filesystem,
+    manual_covers::{MANUAL_COVERS_DIR_NAME, ManualCoversDir},
     undo_dir::{Copied, UNDO_DIR_NAME, UndoDir, ensure_dir, sync_dir},
 };
 
@@ -166,7 +167,12 @@ impl BackupService {
         let second_pool = UndoDir::new(folder.join(UNDO_DIR_NAME));
         let pool_hold = pool.hold_shared().map_err(DbError::from)?;
         let second_hold = second_pool.hold_exclusive().map_err(DbError::from)?;
+        let manual_pool = ManualCoversDir::new(self.backup_dir.join(MANUAL_COVERS_DIR_NAME));
+        let second_manual_pool = ManualCoversDir::new(folder.join(MANUAL_COVERS_DIR_NAME));
+        let manual_pool_hold = manual_pool.hold_shared().map_err(DbError::from)?;
+        let second_manual_hold = second_manual_pool.hold_exclusive().map_err(DbError::from)?;
         let mut undo_needed: Vec<String> = Vec::new();
+        let mut manual_needed: Vec<String> = Vec::new();
         let mut needed = ROOM_MARGIN_BYTES;
         for (_, manifest) in &wanted {
             needed = needed.saturating_add(manifest.size_bytes);
@@ -174,6 +180,12 @@ impl BackupService {
                 if !second_pool.contains(sha256) && !undo_needed.contains(sha256) {
                     needed = needed.saturating_add(pool.size_of(sha256).unwrap_or(0));
                     undo_needed.push(sha256.clone());
+                }
+            }
+            for sha256 in manifest.manual_cover_named.iter().flatten() {
+                if !second_manual_pool.contains(sha256) && !manual_needed.contains(sha256) {
+                    needed = needed.saturating_add(manual_pool.size_of(sha256).unwrap_or(0));
+                    manual_needed.push(sha256.clone());
                 }
             }
         }
@@ -197,15 +209,34 @@ impl BackupService {
                     }
                 }
             }
+            for sha256 in manifest.manual_cover_named.iter().flatten() {
+                match manual_pool
+                    .copy_to(&second_manual_pool, &second_manual_hold, sha256)
+                    .map_err(DbError::from)?
+                {
+                    Copied::Copied(_) | Copied::Already(_) => {}
+                    Copied::Missing | Copied::Corrupt => {
+                        tracing::debug!(blob = %sha256, "a manual cover a backup names is not in the pool, so the second folder lacks it too");
+                    }
+                }
+            }
             copy_checked(&entry.path, folder, manifest)?;
             copied.copied += 1;
         }
+        drop(manual_pool_hold);
         drop(pool_hold);
         if let Err(error) = rotate_backups(folder, now_ms, RETENTION) {
             tracing::warn!(%error, "older backups in the second folder stay until the next copy");
         }
         if let Err(error) = clean_pool(folder, &second_pool, &second_hold) {
             tracing::warn!(%error, "undo copies in the second folder no backup there names stay until the next copy");
+        }
+        if let Err(error) = super::manual_covers::clean_manual_pool(
+            folder,
+            &second_manual_pool,
+            &second_manual_hold,
+        ) {
+            tracing::warn!(%error, "manual covers in the second folder no backup there names stay until the next copy");
         }
         Ok(copied)
     }

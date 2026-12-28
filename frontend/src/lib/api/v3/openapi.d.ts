@@ -5124,6 +5124,90 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/library/albums/{id}/cover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Pin a chosen embedded, folder, or Cover Art Archive candidate as the
+         *     album's manual cover (`ArtworkSource::Manual`).
+         */
+        put: operations["set_album_cover"];
+        post?: never;
+        /**
+         * Remove a manual cover override and immediately restore automatic local or
+         *     archive artwork precedence with a bumped version.
+         */
+        delete: operations["reset_album_cover"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/library/albums/{id}/cover-candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List available cover candidates (embedded, album folder, and optionally
+         *     Cover Art Archive) alongside the active cover summary.
+         */
+        get: operations["list_album_cover_candidates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/library/albums/{id}/cover-candidates/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview raw image bytes of one validated local cover candidate (`embedded`
+         *     or `folder`).
+         */
+        get: operations["preview_album_cover_candidate"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/library/albums/{id}/cover/upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload a custom JPEG, PNG, or WebP cover image (max 10 MiB) and pin it as
+         *     the album's manual cover (`ArtworkSource::Manual`).
+         */
+        post: operations["upload_album_cover"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/library/albums/{id}/forget": {
         parameters: {
             query?: never;
@@ -13453,6 +13537,27 @@ export interface components {
              */
             count: number;
         };
+        /**
+         * @description Which artwork source currently provides an album's cover.
+         * @enum {string}
+         */
+        ActiveCoverSourceView: "manual" | "folder" | "embedded" | "remote" | "none";
+        /** @description Current active cover summary returned by `cover-candidates`. */
+        ActiveCoverView: {
+            /** Format: int64 */
+            byte_size?: number | null;
+            content_hash?: string | null;
+            /** Format: int64 */
+            cover_version?: number | null;
+            format?: string | null;
+            /** Format: int32 */
+            height?: number | null;
+            is_manual: boolean;
+            locator_label?: string | null;
+            source: components["schemas"]["ActiveCoverSourceView"];
+            /** Format: int32 */
+            width?: number | null;
+        };
         /** @description Active-requests list. */
         ActiveRequestsResponse: {
             /**
@@ -13861,6 +13966,15 @@ export interface components {
          * @enum {string}
          */
         AlbumBucket: "ready" | "needs_call" | "organized";
+        /** @description Response for cover set, upload, and reset mutations. */
+        AlbumCoverMutationResponse: {
+            album_id: string;
+            content_hash?: string | null;
+            /** Format: int64 */
+            cover_version?: number | null;
+            is_manual: boolean;
+            source: components["schemas"]["ActiveCoverSourceView"];
+        };
         /** @description One catalog album with what its own page shows. */
         AlbumDetailView: components["schemas"]["AlbumView"] & {
             /** @description True when the album has no files and can be forgotten by an admin. */
@@ -14493,10 +14607,15 @@ export interface components {
              */
             contribution_state?: string | null;
             /**
-             * @description True when the album has art of its own: a folder image or an
-             *     embedded picture.
+             * @description True when the album has art of its own: a manual, folder, or embedded
+             *     picture.
              */
             cover_available: boolean;
+            /**
+             * Format: int64
+             * @description Local artwork version when the album has local or manual art (`?v=` cache key).
+             */
+            cover_version?: number | null;
             /**
              * Format: double
              * @description Import time, unix seconds.
@@ -15046,6 +15165,26 @@ export interface components {
              */
             expected_revision: number;
         };
+        /**
+         * @description Status of Cover Art Archive candidate loading.
+         * @enum {string}
+         */
+        ArchiveCandidateStatusView: "loaded" | "empty" | "unlinked" | "unavailable" | "skipped";
+        /** @description One Cover Art Archive image candidate. */
+        ArchiveCoverCandidateView: {
+            back: boolean;
+            comment: string;
+            entity: components["schemas"]["ArchiveEntityKindView"];
+            front: boolean;
+            image_id: string;
+            thumbnail_url: string;
+            types: string[];
+        };
+        /**
+         * @description MusicBrainz entity kind for a Cover Art Archive candidate.
+         * @enum {string}
+         */
+        ArchiveEntityKindView: "release" | "release_group";
         /** @description A MusicBrainz credit proof behind one record's credit. */
         ArtistCreditEvidence: {
             /** Format: int64 */
@@ -17757,6 +17896,15 @@ export interface components {
              */
             unchanged_count: number;
         };
+        /** @description Response for `GET /api/v3/library/albums/{id}/cover-candidates`. */
+        CoverCandidatesResponse: {
+            active: components["schemas"]["ActiveCoverView"];
+            album_id: string;
+            archive: components["schemas"]["ArchiveCoverCandidateView"][];
+            archive_status: components["schemas"]["ArchiveCandidateStatusView"];
+            embedded: components["schemas"]["LocalCoverCandidateView"][];
+            folder: components["schemas"]["LocalCoverCandidateView"][];
+        };
         /**
          * @description Outcome of refreshing one album's cover from Cover Art Archive.
          * @enum {string}
@@ -17768,6 +17916,14 @@ export interface components {
             content_type: string;
             /** @description Base64-encoded image bytes (png, jpeg, or webp, max 5 MiB decoded). */
             image_base64: string;
+        };
+        /** @description Multipart upload schema for `POST /api/v3/library/albums/{id}/cover/upload`. */
+        CoverUploadForm: {
+            /**
+             * Format: binary
+             * @description Image file (`JPEG`, `PNG`, or `WebP`, up to 10 MiB).
+             */
+            file: string;
         };
         /** @description Cover-upload answer. */
         CoverUploadResponse: {
@@ -24284,6 +24440,21 @@ export interface components {
             /** @description Linked username. */
             username?: string;
         };
+        /** @description One local cover candidate (embedded picture or unshared album folder image). */
+        LocalCoverCandidateView: {
+            /** Format: int64 */
+            byte_size: number;
+            content_hash: string;
+            format: string;
+            /** Format: int32 */
+            height: number;
+            id: string;
+            is_active: boolean;
+            label: string;
+            track_count: number;
+            /** Format: int32 */
+            width: number;
+        };
         /** @description Set the first local password on an account without one. */
         LocalPasswordSet: {
             /** @description New password (meets the configured minimum length). */
@@ -29910,7 +30081,7 @@ export interface components {
          * @description Where a cached answer came from. Every key starts with one.
          * @enum {string}
          */
-        ProviderDataSource: "musicbrainz" | "listenbrainz" | "audiodb" | "wikidata" | "purchase" | "plugins" | "youtube" | "lrclib" | "previews" | "song_links";
+        ProviderDataSource: "musicbrainz" | "listenbrainz" | "audiodb" | "wikidata" | "purchase" | "plugins" | "youtube" | "lrclib" | "previews" | "song_links" | "cover_art_archive";
         /** @description One provider's limiter posture. */
         ProviderLimiterView: {
             /**
@@ -33508,6 +33679,21 @@ export interface components {
              * @description Last use time, unix seconds.
              */
             last_seen_at: number;
+        };
+        /** @description Request body for `PUT /api/v3/library/albums/{id}/cover`. */
+        SetAlbumCoverRequest: {
+            /** @enum {string} */
+            kind: "embedded";
+            track_id: string;
+        } | {
+            candidate_id: string;
+            /** @enum {string} */
+            kind: "folder";
+        } | {
+            entity: components["schemas"]["ArchiveEntityKindView"];
+            image_id: string;
+            /** @enum {string} */
+            kind: "archive";
         };
         /** @description Link an artist to a MusicBrainz artist. */
         SetArtistLinkBody: {
@@ -51549,6 +51735,251 @@ export interface operations {
             };
             /** @description Unknown album id */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    set_album_cover: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Local library album id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetAlbumCoverRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlbumCoverMutationResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    reset_album_cover: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Local library album id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlbumCoverMutationResponse"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_album_cover_candidates: {
+        parameters: {
+            query?: {
+                /** @description When true, also load Cover Art Archive candidates for linked albums. */
+                include_archive?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Local library album id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoverCandidatesResponse"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    preview_album_cover_candidate: {
+        parameters: {
+            query: {
+                /** @description Candidate kind (`embedded` or `folder`). */
+                kind: "embedded" | "folder";
+                /** @description Server-issued candidate identifier (`track_id` or `"{dir_idx}:{filename}"`). */
+                locator: string;
+            };
+            header?: never;
+            path: {
+                /** @description Local library album id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Candidate cover image bytes */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    upload_album_cover: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Local library album id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["CoverUploadForm"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlbumCoverMutationResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };

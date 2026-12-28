@@ -27,8 +27,9 @@ impl ArtworkService {
     /// art (when preferred), or an archive answer that has not expired.
     pub async fn release_group_cover_cached(&self, mbid: &str) -> bool {
         let mbid = mbid.trim().to_ascii_lowercase();
-        if prefers_local(&self.settings)
-            && matches!(self.local.by_release_group(&mbid).await, Ok(Some(_)))
+        let prefer_local = prefers_local(&self.settings);
+        if let Ok(Some(art)) = self.local.by_release_group(&mbid).await
+            && (prefer_local || art.source == "manual")
         {
             return true;
         }
@@ -316,7 +317,15 @@ impl ArtworkService {
                 continue;
             }
             let prefer_local = prefers_local(&self.settings);
-            if prefer_local && let Some(cover) = self.local_for(entity, &mbid, None).await {
+            let local_art = match entity {
+                EntityKind::ReleaseGroup => self.local.by_release_group(&mbid).await.ok().flatten(),
+                EntityKind::Release => self.local.by_release(&mbid).await.ok().flatten(),
+            };
+            if let Some(art) = local_art
+                .as_ref()
+                .filter(|art| prefer_local || art.source == "manual")
+                && let Some(cover) = self.serve_local(art, None).await
+            {
                 return Some(Some(cover));
             }
             match self.peek_remote_cover(entity, &mbid).await {
@@ -324,7 +333,10 @@ impl ArtworkService {
                 Some(None) => {}
                 None => return None,
             }
-            if !prefer_local && let Some(cover) = self.local_for(entity, &mbid, None).await {
+            if !prefer_local
+                && let Some(art) = local_art.as_ref().filter(|art| art.source != "manual")
+                && let Some(cover) = self.serve_local(art, None).await
+            {
                 return Some(Some(cover));
             }
             if entity == EntityKind::ReleaseGroup
@@ -466,6 +478,12 @@ impl ArtworkService {
         if !is_valid_mbid(&mbid) {
             return CoverLookup::Missing;
         }
+        if let Some(cover) = self
+            .manual_local_cover(entity, &mbid, size, local_scope)
+            .await
+        {
+            return CoverLookup::Found(cover);
+        }
         let prefer_local = prefers_local(&self.settings);
         if prefer_local
             && let Some(cover) = self.local_cover(entity, &mbid, size, local_scope).await
@@ -504,6 +522,31 @@ impl ArtworkService {
         }
     }
 
+    async fn manual_local_cover(
+        &self,
+        entity: EntityKind,
+        mbid: &str,
+        size: Option<&str>,
+        local_scope: LocalArtScope<'_>,
+    ) -> Option<CoverBytes> {
+        match local_scope {
+            LocalArtScope::Exact(Some(art)) if art.source == "manual" => {
+                self.serve_local(art, size).await
+            }
+            LocalArtScope::ByMbid => {
+                let found = match entity {
+                    EntityKind::ReleaseGroup => self.local.by_release_group(mbid).await,
+                    EntityKind::Release => self.local.by_release(mbid).await,
+                };
+                match found {
+                    Ok(Some(art)) if art.source == "manual" => self.serve_local(&art, size).await,
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     async fn local_cover(
         &self,
         entity: EntityKind,
@@ -532,6 +575,11 @@ impl ArtworkService {
         else {
             return Ok(CoverLookup::Missing);
         };
+        if let Some(art) = context.local.as_ref().filter(|art| art.source == "manual")
+            && let Some(cover) = self.serve_local(art, size).await
+        {
+            return Ok(CoverLookup::Found(cover));
+        }
         if let Some(group) = context.release_group_mbid.as_deref()
             && is_valid_mbid(group.trim())
         {

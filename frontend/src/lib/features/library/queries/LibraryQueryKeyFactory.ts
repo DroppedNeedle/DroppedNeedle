@@ -181,6 +181,13 @@ export const LibraryQueryKeyFactory = {
 			[...LibraryQueryKeyFactory.catalog.root(userId), 'album-detail', albumId] as const,
 		albumCopies: (userId: LibraryV3UserId, albumId: string) =>
 			[...LibraryQueryKeyFactory.catalog.root(userId), 'album-copies', albumId] as const,
+		coverCandidatesPrefix: (userId: LibraryV3UserId, albumId: string) =>
+			[...LibraryQueryKeyFactory.catalog.root(userId), 'cover-candidates', albumId] as const,
+		coverCandidates: (userId: LibraryV3UserId, albumId: string, includeArchive: boolean) =>
+			[
+				...LibraryQueryKeyFactory.catalog.coverCandidatesPrefix(userId, albumId),
+				includeArchive
+			] as const,
 		albumTracks: (userId: LibraryV3UserId, albumId: string, params: LibraryV3PageParams) =>
 			[...LibraryQueryKeyFactory.catalog.root(userId), 'album-tracks', albumId, params] as const,
 		// The playable copies of a track's verified recording.

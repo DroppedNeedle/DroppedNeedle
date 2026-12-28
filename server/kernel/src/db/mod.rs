@@ -88,6 +88,7 @@ pub mod fs;
 pub mod handle;
 #[cfg(test)]
 mod lane_tests;
+pub mod manual_covers;
 pub mod migrate;
 pub mod read_pool;
 pub mod restore_report;
@@ -125,6 +126,7 @@ pub use fs::{
     reject_symlink, same_filesystem,
 };
 pub use handle::{Db, HealthFault};
+pub use manual_covers::ManualCoversDir;
 pub use migrate::{Chain, Migration, Plan, SchemaError, Stamp, migrate, migrate_file};
 pub use read_pool::{LONG_READERS, OldestRead, ReadActivity};
 pub use savepoint::savepoint;

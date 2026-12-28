@@ -107,6 +107,6 @@ droppedneedle_kernel::sql! {
         JOIN local_album_artwork w ON w.local_album_id = a.id \
         LEFT JOIN local_tracks t ON t.id = w.source_locator AND w.source = 'embedded' \
         AND t.availability = 'indexed' \
-        WHERE (w.source = 'folder' AND w.source_locator IS NOT NULL) \
+        WHERE (w.source IN ('folder', 'manual') AND w.source_locator IS NOT NULL) \
         OR (w.source = 'embedded' AND t.file_path IS NOT NULL)";
 }

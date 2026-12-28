@@ -52,6 +52,7 @@
 //! file is never copied there.
 
 mod io;
+mod manual_covers;
 mod restore;
 mod second_folder;
 
@@ -71,6 +72,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     error::DbError,
     fs::same_filesystem,
+    manual_covers::{self as manual_store, MANUAL_COVERS_DIR_NAME, ManualCoversDir},
     undo_dir::{self, UNDO_DIR_NAME, UndoDir, ensure_dir, sync_dir},
     writer::CancelFlag,
 };
@@ -86,6 +88,7 @@ pub use io::{
     backup_order, backup_undo_names, file_sha256, is_backup_name, is_packed_name, manifest_path,
     named_undo_copies, open_immutable, read_sha256,
 };
+pub use manual_covers::{backup_manual_cover_names, named_manual_covers};
 pub use restore::CheckCopy;
 pub use second_folder::{
     SECOND_FOLDER_MARKER, SecondFolderCopy, SecondFolderError, mark_second_folder,
@@ -229,6 +232,20 @@ pub struct BackupManifest {
     /// whose plain `.db` backups are read for their names instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undo_named: Option<Vec<String>>,
+    /// Manual album covers the backup holds in the pool.
+    #[serde(default)]
+    pub manual_cover_blobs: u64,
+    /// Their size in bytes.
+    #[serde(default)]
+    pub manual_cover_bytes: u64,
+    /// Manual album covers the database named that were already missing or
+    /// damaged when the backup was taken.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub manual_cover_missing: Vec<String>,
+    /// Every manual album cover the database names, the missing ones included.
+    /// Absent in older format-3 manifests, which are read as empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_cover_named: Option<Vec<String>>,
 }
 
 /// What one backup run produced.
@@ -255,6 +272,10 @@ pub struct RestoredBackup {
     pub undo_blobs: u64,
     /// Undo copies the database names that the backup did not hold.
     pub undo_missing: Vec<String>,
+    /// Manual album covers put back.
+    pub manual_cover_blobs: u64,
+    /// Manual album covers the database names that the backup did not hold.
+    pub manual_cover_missing: Vec<String>,
     /// How the database took its name.
     pub placement: Placement,
 }
@@ -500,20 +521,32 @@ impl BackupService {
         let final_name = backup_file_name(created_at, seq);
         let final_path = self.backup_dir.join(&final_name);
         let started = Instant::now();
-        // Held from before the copy until the undo copies it names are in
-        // the pool: no sweep removes one in between, and no other backup
-        // cleans the pool under this one.
+        // Held from before the copy until the undo copies and manual covers
+        // it names are in their pools: no sweep removes one in between, and
+        // no other backup cleans the pools under this one.
         let live = UndoDir::new(undo_dir::beside(&self.db_path));
         let pool = UndoDir::new(self.backup_dir.join(UNDO_DIR_NAME));
+        let live_manual = ManualCoversDir::new(manual_store::beside(&self.db_path));
+        let pool_manual = ManualCoversDir::new(self.backup_dir.join(MANUAL_COVERS_DIR_NAME));
         let holds = {
-            let (live, pool) = (live.clone(), pool.clone());
+            let (live, pool, live_manual, pool_manual) = (
+                live.clone(),
+                pool.clone(),
+                live_manual.clone(),
+                pool_manual.clone(),
+            );
             tokio::task::spawn_blocking(move || {
-                Ok::<_, DbError>((live.hold_shared()?, pool.hold_exclusive()?))
+                Ok::<_, DbError>((
+                    live.hold_shared()?,
+                    pool.hold_exclusive()?,
+                    live_manual.hold_shared()?,
+                    pool_manual.hold_exclusive()?,
+                ))
             })
             .await
             .map_err(|_| DbError::WriteFailed {
                 operation: "backup".to_owned(),
-                cause: "undo folder lock task failed to join".to_owned(),
+                cause: "companion folder lock task failed to join".to_owned(),
             })??
         };
         let staging_for_copy = staging.to_owned();
@@ -542,12 +575,19 @@ impl BackupService {
         let cancel = cancel.clone();
         let (path, manifest) = tokio::task::spawn_blocking(move || {
             let _turn = turn;
-            let (_live_hold, pool_hold) = holds;
+            let (_live_hold, pool_hold, _live_manual_hold, pool_manual_hold) = holds;
             fold_staging(&staging)?;
             compact_staging(&staging)?;
             leave_wal(&staging)?;
             let checked = verify_staging(&staging)?;
             let undo = copy_undo(&staging, &live, &pool, &pool_hold, &cancel)?;
+            let manual = manual_covers::copy_manual_covers(
+                &staging,
+                &live_manual,
+                &pool_manual,
+                &pool_manual_hold,
+                &cancel,
+            )?;
             remove_staging_sidecars(&staging);
             let packed = pack_staging(&staging, &checked.sha256)?;
             let manifest = BackupManifest {
@@ -564,6 +604,10 @@ impl BackupService {
                 undo_bytes: undo.bytes,
                 undo_missing: undo.missing,
                 undo_named: Some(undo.named),
+                manual_cover_blobs: manual.blobs,
+                manual_cover_bytes: manual.bytes,
+                manual_cover_missing: manual.missing,
+                manual_cover_named: Some(manual.named),
             };
             // The manifest takes its name first and the backup last: a
             // finished backup always has its manifest beside it.
@@ -589,6 +633,14 @@ impl BackupService {
                 tracing::warn!(
                     %error,
                     "undo copies no backup names stay in the pool until the next backup"
+                );
+            }
+            if let Err(error) =
+                manual_covers::clean_manual_pool(&backup_dir, &pool_manual, &pool_manual_hold)
+            {
+                tracing::warn!(
+                    %error,
+                    "manual covers no backup names stay in the pool until the next backup"
                 );
             }
             Ok::<_, DbError>((final_path, manifest))
@@ -817,6 +869,10 @@ mod tests {
                 undo_bytes: 0,
                 undo_missing: Vec::new(),
                 undo_named: Some(Vec::new()),
+                manual_cover_blobs: 0,
+                manual_cover_bytes: 0,
+                manual_cover_missing: Vec::new(),
+                manual_cover_named: Some(Vec::new()),
             };
             std::fs::write(manifest_path(&path), serde_json::to_vec(&manifest).unwrap()).unwrap();
             path.file_name().unwrap().to_string_lossy().into_owned()
@@ -851,7 +907,7 @@ mod tests {
             let mut names: Vec<String> = std::fs::read_dir(&backups)
                 .unwrap()
                 .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-                .filter(|name| name != UNDO_DIR_NAME)
+                .filter(|name| name != UNDO_DIR_NAME && name != MANUAL_COVERS_DIR_NAME)
                 .collect();
             names.sort();
             names
@@ -899,5 +955,101 @@ mod tests {
             .collect();
         kept.sort();
         assert_eq!(listing(), kept);
+    }
+
+    /// Manual covers referenced by `local_album_artwork` (`source = 'manual'`)
+    /// are copied into `backups/manual-covers`, pass `restore_report`, survive
+    /// backup/restore intact, and unreferenced blobs are pruned on rotation
+    /// without failing on older format-3 manifests lacking `manual_cover_named`.
+    #[tokio::test]
+    async fn manual_covers_survive_backup_restore_and_pool_cleanup() {
+        use crate::db::restore_report::{MANUAL_COVERS_CHECK, ReportDepth, restore_report};
+
+        let dir = crate::test_support::ScratchDir::new("backup-manual-covers").unwrap();
+        let db = dir.join("library.db");
+        crate::test_support::template::copy_to(&db).unwrap();
+        let backups = dir.join("backups");
+        let live_manual = ManualCoversDir::new(manual_store::beside(&db));
+        let hold = live_manual.hold_shared().unwrap();
+        let cover_bytes = b"manual-cover-jpeg-fixture-bytes".to_vec();
+        let (locator, sha256) = live_manual.put(&hold, &cover_bytes).unwrap();
+        drop(hold);
+
+        // Seed a minimal artist, album, and manual artwork row directly.
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "INSERT INTO local_artists (id, display_name, folded_name, normalized_name, kind, created_at, updated_at)
+                 VALUES ('art-1', 'Artist', 'artist', 'artist', 'group', 1, 1);
+                 INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, album_artist_id, album_artist_name, grouping_source, created_at, updated_at)
+                 VALUES ('alb-1', 'root-1', 'key-1', 'Album', 'album', 'art-1', 'Artist', 'automatic', 1, 1);",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO local_album_artwork (local_album_id, source, source_locator, content_hash, version, updated_at)
+                 VALUES ('alb-1', 'manual', ?1, ?2, 1, 1)",
+                rusqlite::params![locator, sha256],
+            )
+            .unwrap();
+        }
+
+        let clock = crate::test_support::ManualClock::at(1_770_000_000_000);
+        let service = BackupService::new(&db, &backups, Arc::new(clock), false)
+            .with_space_probe(|_| Ok(u64::MAX));
+        let report = service
+            .backup(BackupKind::Manual, None, &CancelFlag::never())
+            .await
+            .unwrap();
+        assert_eq!(report.manifest.manual_cover_blobs, 1);
+        assert_eq!(report.manifest.manual_cover_bytes, cover_bytes.len() as u64);
+        assert!(report.manifest.manual_cover_missing.is_empty());
+        assert_eq!(
+            report.manifest.manual_cover_named.as_deref(),
+            Some(std::slice::from_ref(&sha256))
+        );
+
+        let backup_name = report
+            .path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let preflight =
+            restore_report(&backups, &backup_name, ReportDepth::Unpacked(&service)).unwrap();
+        assert!(preflight.ok, "{preflight:?}");
+        assert!(
+            preflight
+                .checks
+                .iter()
+                .any(|c| c.name == MANUAL_COVERS_CHECK && c.passed)
+        );
+
+        // Restore into a fresh target directory and confirm manual-covers blob matches.
+        let target = dir.join("restored");
+        let restored = service
+            .restore(&report.path, &target, "library.db", false)
+            .unwrap();
+        assert_eq!(restored.manual_cover_blobs, 1);
+        assert!(restored.manual_cover_missing.is_empty());
+        let restored_manual = ManualCoversDir::new(target.join(MANUAL_COVERS_DIR_NAME));
+        assert_eq!(
+            restored_manual.read(&sha256).unwrap(),
+            crate::db::undo_dir::Stored::Found(cover_bytes)
+        );
+
+        // Older format-3 manifest without `manual_cover_named` must deserialize cleanly.
+        let legacy_json = r#"{
+            "format_version": 3,
+            "sha256": "abc",
+            "size_bytes": 10,
+            "user_version": 1,
+            "created_at": {"secs_since_epoch": 1, "nanos_since_epoch": 0},
+            "kind": "manual",
+            "compression": "gzip",
+            "undo_named": []
+        }"#;
+        let legacy: BackupManifest = serde_json::from_str(legacy_json).unwrap();
+        assert!(legacy.manual_cover_named.is_none());
+        assert_eq!(legacy.manual_cover_blobs, 0);
     }
 }

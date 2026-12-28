@@ -22,6 +22,7 @@ use crate::db::{
     datalock::{self, DataLock},
     error::DbError,
     factory::sqlite_uri_path,
+    manual_covers::MANUAL_COVERS_DIR_NAME,
     migrate::{SchemaError, Stamp},
     sql,
     undo_dir::{self, Copied, Hold, UNDO_DIR_NAME, UndoDir, shard_names, sync_dir},
@@ -81,6 +82,7 @@ pub(super) fn room_needed(db_path: &Path, backup_dir: &Path) -> Result<u64, DbEr
     let pages: i64 = source.query_row("PRAGMA page_count", [], |row| row.get(0))?;
     let page_size: i64 = source.query_row("PRAGMA page_size", [], |row| row.get(0))?;
     let named = named_in(&source)?;
+    let manual = super::manual_covers::manual_covers_room(&source, db_path, backup_dir)?;
     drop(source);
     let page_bytes = u64::try_from(pages.saturating_mul(page_size)).unwrap_or(0);
     let live = UndoDir::new(undo_dir::beside(db_path));
@@ -94,6 +96,7 @@ pub(super) fn room_needed(db_path: &Path, backup_dir: &Path) -> Result<u64, DbEr
         .saturating_mul(5)
         .div_ceil(2)
         .saturating_add(undo)
+        .saturating_add(manual)
         .saturating_add(ROOM_MARGIN_BYTES))
 }
 
@@ -211,6 +214,7 @@ pub(super) fn judge_target(
             name != db_name
                 && (name == RESTORE_MARKER
                     || name == UNDO_DIR_NAME
+                    || name == MANUAL_COVERS_DIR_NAME
                     || name.starts_with(".restore-"))
         })
     };
@@ -802,7 +806,7 @@ fn remove_orphan_sidecars(backup_dir: &Path) -> Result<(), DbError> {
 /// The finished backup files in `backup_dir`, oldest first: `.db` and
 /// `.db.gz`, never staging or restore temp files. [`backup_order`] says
 /// what oldest means.
-fn finished_backups(backup_dir: &Path) -> Result<Vec<PathBuf>, DbError> {
+pub(super) fn finished_backups(backup_dir: &Path) -> Result<Vec<PathBuf>, DbError> {
     let mut backups: Vec<PathBuf> = Vec::new();
     for entry in std::fs::read_dir(backup_dir)? {
         let entry = entry?;

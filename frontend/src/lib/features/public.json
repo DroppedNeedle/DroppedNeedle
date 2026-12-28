@@ -112,6 +112,7 @@
 		"components/ArtistLibraryAlbums.svelte",
 		"components/ArtistMergeDialog.svelte",
 		"components/ArtistMusicBrainzLink.svelte",
+		"components/CuratorCoverPickerModal.svelte",
 		"components/FavoriteHeart.svelte",
 		"components/LibraryAlbumCard.svelte",
 		"components/LibraryFormatBadge.svelte",

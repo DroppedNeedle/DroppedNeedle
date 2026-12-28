@@ -984,3 +984,61 @@ describe('automatic-edition undo receipt strip', () => {
 		expect(page.getByText('MATCHED AUTOMATICALLY').elements()).toHaveLength(0);
 	});
 });
+
+describe('curator cover picker entry on local album page', () => {
+	it('shows Choose cover for curators, hides it for plain users, and passes cover_version to the hero image', async () => {
+		const api = fakeLibrary({ downloadAllowed: true });
+		api.use({
+			'GET /api/v3/library/albums/{id}': {
+				...album,
+				cover_available: true,
+				cover_version: 7
+			},
+			'GET /api/v3/library/albums/{id}/cover-candidates': {
+				album_id: album.id,
+				active: {
+					source: 'manual',
+					is_manual: true,
+					cover_version: 7,
+					content_hash: 'manual-hash-7',
+					width: 1000,
+					height: 1000,
+					format: 'PNG',
+					byte_size: 204_800,
+					locator_label: null
+				},
+				embedded: [],
+				folder: [],
+				archive_status: 'unlinked',
+				archive: []
+			}
+		});
+
+		// Plain user does not see "Choose cover..." in the album menu.
+		signInAs('user');
+		const userView = await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+		await expect.element(page.getByText('Unmatched Song', { exact: true })).toBeVisible();
+		const heroImg = page.getByAltText(`Album cover for ${album.title} by ${album.artist_name}`);
+		await expect.element(heroImg).toHaveAttribute('src', expect.stringContaining('v=7'));
+		await page.getByLabelText('More album actions').click();
+		await expect
+			.element(page.getByRole('menuitem', { name: 'Remove from my library' }))
+			.toBeVisible();
+		expect(page.getByRole('menuitem', { name: 'Choose cover...' }).elements()).toHaveLength(0);
+		userView.unmount();
+
+		// Trusted curator sees "Choose cover..." and clicking it lazily opens the modal.
+		signInAs('trusted');
+		api.use({
+			'GET /api/v3/library/albums/{album_id}/removals': { items: [] }
+		});
+		await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+		await expect.element(page.getByText('Unmatched Song', { exact: true })).toBeVisible();
+		await page.getByLabelText('More album actions').click();
+		const chooseCoverItem = page.getByRole('menuitem', { name: 'Choose cover...' });
+		await expect.element(chooseCoverItem).toBeVisible();
+		await chooseCoverItem.click();
+		await expect.element(page.getByRole('heading', { name: 'Choose cover' })).toBeVisible();
+		await expect.element(page.getByText('Protected from library scans.')).toBeVisible();
+	});
+});

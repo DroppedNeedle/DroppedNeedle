@@ -171,7 +171,10 @@ impl Rig {
                 1024 * 1024,
                 std::sync::Arc::new(droppedneedle_kernel::clock::SystemClock),
             ),
-            LocalArtwork::new(self.runtime.db().clone()),
+            LocalArtwork::new(
+                self.runtime.db().clone(),
+                droppedneedle_kernel::db::manual_covers::beside(self.runtime.db().path()),
+            ),
             Arc::new(self.archive.providers.coverart.clone()),
             config.live(),
             Arc::new(self.archive.providers.images.clone()),
@@ -488,7 +491,10 @@ async fn a_compat_cover_joins_a_running_fetch() {
         .expect("art preference saves");
     let service = Arc::new(ArtworkService::new(
         ArtworkCache::new(rig.dir.join("covers"), 1024 * 1024, Arc::new(SystemClock)),
-        LocalArtwork::new(rig.runtime.db().clone()),
+        LocalArtwork::new(
+            rig.runtime.db().clone(),
+            droppedneedle_kernel::db::manual_covers::beside(rig.runtime.db().path()),
+        ),
         Arc::new(providers.coverart.clone()),
         config.live(),
         Arc::new(providers.images.clone()),
@@ -1699,7 +1705,10 @@ async fn fill_artist_image_populates_source_and_skips_portrait_resolve_when_blob
         .await;
     let service = ArtworkService::new(
         cache,
-        LocalArtwork::new(rig.runtime.db().clone()),
+        LocalArtwork::new(
+            rig.runtime.db().clone(),
+            droppedneedle_kernel::db::manual_covers::beside(rig.runtime.db().path()),
+        ),
         Arc::new(rig.archive.providers.coverart.clone()),
         config.live(),
         Arc::new(rig.archive.providers.images.clone()),
@@ -2120,7 +2129,10 @@ async fn stale_inflight_page_fetch_cannot_overwrite_refresh_album_cover() {
         );
         let service = Arc::new(ArtworkService::new(
             cache.clone(),
-            LocalArtwork::new(rig.runtime.db().clone()),
+            LocalArtwork::new(
+                rig.runtime.db().clone(),
+                droppedneedle_kernel::db::manual_covers::beside(rig.runtime.db().path()),
+            ),
             remote,
             config.live(),
             Arc::new(rig.archive.providers.images.clone()),
@@ -2348,7 +2360,10 @@ async fn artwork_and_group_art_lookups_match_uppercase_mbids() {
         })
         .unwrap();
 
-    let local_art = LocalArtwork::new(rig.runtime.db().clone());
+    let local_art = LocalArtwork::new(
+        rig.runtime.db().clone(),
+        droppedneedle_kernel::db::manual_covers::beside(rig.runtime.db().path()),
+    );
     for probe in [rg_lower.as_str(), rg_upper] {
         let found = local_art.by_release_group(probe).await.unwrap();
         assert_eq!(

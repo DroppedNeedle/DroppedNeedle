@@ -1484,7 +1484,10 @@ async fn a_failed_portrait_lookup_keeps_the_short_outage_marker() {
             1024 * 1024,
             std::sync::Arc::new(droppedneedle_kernel::clock::SystemClock),
         ),
-        LocalArtwork::new(droppedneedle_kernel::db::Db::open_for_tests(&app_db).unwrap()),
+        LocalArtwork::new(
+            droppedneedle_kernel::db::Db::open_for_tests(&app_db).unwrap(),
+            droppedneedle_kernel::db::manual_covers::beside(&app_db),
+        ),
         Arc::new(providers.coverart.clone()),
         config.live(),
         Arc::new(providers.images.clone()),
@@ -1690,7 +1693,10 @@ async fn a_commons_portrait_answers_its_credit_as_plain_text() {
             1024 * 1024,
             std::sync::Arc::new(droppedneedle_kernel::clock::SystemClock),
         ),
-        LocalArtwork::new(droppedneedle_kernel::db::Db::open_for_tests(&app_db).unwrap()),
+        LocalArtwork::new(
+            droppedneedle_kernel::db::Db::open_for_tests(&app_db).unwrap(),
+            droppedneedle_kernel::db::manual_covers::beside(&app_db),
+        ),
         Arc::new(providers.coverart.clone()),
         config.live(),
         Arc::new(providers.images.clone()),
@@ -5245,7 +5251,10 @@ async fn audiodb_precache_skips_albums_with_local_or_caa_art() {
 
     let artwork = ArtworkService::new(
         art_cache,
-        LocalArtwork::new(rig.platform.db.clone()),
+        LocalArtwork::new(
+            rig.platform.db.clone(),
+            rig.platform.config.manual_covers_dir(),
+        ),
         Arc::new(providers.coverart.clone()),
         rig.config.live(),
         Arc::new(providers.images.clone()),

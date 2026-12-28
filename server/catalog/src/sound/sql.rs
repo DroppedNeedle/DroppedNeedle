@@ -113,7 +113,7 @@ pub(super) fn sound_albums_by_ids(rule: MineRule) -> String {
          COALESCE({ALBUM_RELEASE_YEAR}, a.year) AS year, \
          a.indexed_track_count AS track_count, \
          ae.release_group_mbid AS release_group_mbid, \
-         COALESCE(w.source IN ('folder','embedded'), 0) AS cover_available \
+         COALESCE(w.source IN ('folder','embedded','manual'), 0) AS cover_available \
          FROM local_albums a \
          LEFT JOIN local_artists an ON an.id = a.album_artist_id \
          LEFT JOIN local_album_external_identities ae \
@@ -142,7 +142,7 @@ pub(super) fn sound_tracks_by_ids(rule: MineRule) -> String {
          t.sample_rate AS sample_rate, \
          t.channels AS channels, \
          ae.release_group_mbid AS release_group_mbid, \
-         COALESCE(w.source IN ('folder','embedded'), 0) AS cover_available \
+         COALESCE(w.source IN ('folder','embedded','manual'), 0) AS cover_available \
          FROM local_tracks t \
          JOIN local_albums a ON a.id = t.local_album_id \
          LEFT JOIN local_track_artists ta ON ta.local_track_id = t.id AND ta.position = 0 \

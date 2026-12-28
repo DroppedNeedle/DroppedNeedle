@@ -11,6 +11,7 @@ How DroppedNeedle scans your music, works out which album and edition each folde
 - [How an album is identified](#how-an-album-is-identified)
 - [Check albums](#check-albums)
 - [Album organization](#album-organization)
+- [Choosing an album cover](#choosing-an-album-cover)
 - [Artist links](#artist-links)
 - [Duplicate artists](#duplicate-artists)
 - [Duplicate albums](#duplicate-albums)
@@ -154,6 +155,12 @@ Two albums that are copies of one edition, split across folders (tracks added la
 v2 matched some albums to a release group without choosing an edition in it. Tagging and organizing need an exact edition, so the album page shows "Edition not chosen yet" for these. After the upgrade, each one v2 matched by itself is identified once more, in the background and only once: it gets the edition its files fit, or a best guess marked unconfirmed, and the automatic choice is changed in the edition sheet like any other. One that v2 carried over from its older catalog keeps its release group: it gets an edition only when no file's tags name another group and the files clearly fit one edition of that group, the album page says DroppedNeedle picked it, and **Undo last change** in its edition sheet takes it back for good. If nothing fits, the album keeps its release group as it was. An album whose release group a person chose, in v3 or in v2, keeps it as it is, a custom edition never gets a release, and albums in folders that keep their own tags are skipped.
 
 Matching now reads the release group your files' tags name. After the upgrade, an album the app matched by itself before that, on a release outside the one group all its files name, is identified once more, in the background and only once. It usually comes back as a best guess marked unconfirmed, saying which album the files name and which the guess is ("Your files say Dummy. This fits Dummy (Deluxe Edition) better."). Albums a person matched or detached, or whose suggestions they turned down, custom editions, and albums in folders that keep their own tags are left alone.
+
+## Choosing an album cover
+
+On any local album page with files, a curator (trusted user or admin) can open **More album actions > Choose cover...** to compare every available cover side by side: pictures embedded in the album's tracks, image files inside the album's unshared folder, Cover Art Archive images (for albums linked to MusicBrainz), or a custom upload (JPEG, PNG, or WebP up to 10 MB and 4096x4096 pixels).
+
+Saving a choice pins that image as the album's manual cover inside DroppedNeedle's data folder and serves it immediately across the web app, Subsonic, and Jellyfin, ahead of Cover Art Archive even when "Prefer local cover art" is off. Manual covers are protected from library scans and included automatically in database backups and restores. Choosing a cover changes only what DroppedNeedle displays; audio files on disk are never modified unless an admin runs **Organize this album...**. Click **Reset to automatic** at the top of the cover picker to clear the manual pin and return to automatic folder, embedded, or Cover Art Archive artwork.
 
 ## Artist links
 

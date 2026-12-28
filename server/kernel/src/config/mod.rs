@@ -323,6 +323,11 @@ impl AppConfig {
         crate::db::undo_dir::beside(&self.library_db_path)
     }
 
+    /// The folder of manually chosen album covers, beside the database file.
+    pub fn manual_covers_dir(&self) -> PathBuf {
+        crate::db::manual_covers::beside(&self.library_db_path)
+    }
+
     /// The web UI as served, rebuilt from [`AppConfig::static_dir`] on boot.
     pub fn served_static_dir(&self) -> PathBuf {
         self.cache_dir.join("static")

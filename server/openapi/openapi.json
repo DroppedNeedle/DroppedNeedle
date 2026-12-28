@@ -19338,6 +19338,394 @@
         ]
       }
     },
+    "/api/v3/library/albums/{id}/cover": {
+      "put": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Pin a chosen embedded, folder, or Cover Art Archive candidate as the\nalbum's manual cover (`ArtworkSource::Manual`).",
+        "operationId": "set_album_cover",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Local library album id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetAlbumCoverRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlbumCoverMutationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "curator"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Remove a manual cover override and immediately restore automatic local or\narchive artwork precedence with a bumped version.",
+        "operationId": "reset_album_cover",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Local library album id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlbumCoverMutationResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "curator"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/library/albums/{id}/cover-candidates": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "summary": "List available cover candidates (embedded, album folder, and optionally\nCover Art Archive) alongside the active cover summary.",
+        "operationId": "list_album_cover_candidates",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Local library album id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "include_archive",
+            "in": "query",
+            "description": "When true, also load Cover Art Archive candidates for linked albums.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CoverCandidatesResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "curator"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/library/albums/{id}/cover-candidates/preview": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Preview raw image bytes of one validated local cover candidate (`embedded`\nor `folder`).",
+        "operationId": "preview_album_cover_candidate",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Local library album id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "Candidate kind (`embedded` or `folder`).",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Which local candidate group a preview request targets.",
+              "enum": [
+                "embedded",
+                "folder"
+              ]
+            }
+          },
+          {
+            "name": "locator",
+            "in": "query",
+            "description": "Server-issued candidate identifier (`track_id` or `\"{dir_idx}:{filename}\"`).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Candidate cover image bytes"
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "curator"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/library/albums/{id}/cover/upload": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Upload a custom JPEG, PNG, or WebP cover image (max 10 MiB) and pin it as\nthe album's manual cover (`ArtworkSource::Manual`).",
+        "operationId": "upload_album_cover",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Local library album id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/CoverUploadForm"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlbumCoverMutationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "curator"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/library/albums/{id}/forget": {
       "post": {
         "tags": [
@@ -51329,6 +51717,82 @@
           }
         }
       },
+      "ActiveCoverSourceView": {
+        "type": "string",
+        "description": "Which artwork source currently provides an album's cover.",
+        "enum": [
+          "manual",
+          "folder",
+          "embedded",
+          "remote",
+          "none"
+        ]
+      },
+      "ActiveCoverView": {
+        "type": "object",
+        "description": "Current active cover summary returned by `cover-candidates`.",
+        "required": [
+          "source",
+          "is_manual"
+        ],
+        "properties": {
+          "byte_size": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "content_hash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cover_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "format": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "height": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "is_manual": {
+            "type": "boolean"
+          },
+          "locator_label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/ActiveCoverSourceView"
+          },
+          "width": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "ActiveRequestsResponse": {
         "type": "object",
         "description": "Active-requests list.",
@@ -52298,6 +52762,39 @@
           "needs_call",
           "organized"
         ]
+      },
+      "AlbumCoverMutationResponse": {
+        "type": "object",
+        "description": "Response for cover set, upload, and reset mutations.",
+        "required": [
+          "album_id",
+          "source",
+          "is_manual"
+        ],
+        "properties": {
+          "album_id": {
+            "type": "string"
+          },
+          "content_hash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cover_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "is_manual": {
+            "type": "boolean"
+          },
+          "source": {
+            "$ref": "#/components/schemas/ActiveCoverSourceView"
+          }
+        }
       },
       "AlbumDetailView": {
         "allOf": [
@@ -53953,7 +54450,15 @@
           },
           "cover_available": {
             "type": "boolean",
-            "description": "True when the album has art of its own: a folder image or an\nembedded picture."
+            "description": "True when the album has art of its own: a manual, folder, or embedded\npicture."
+          },
+          "cover_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Local artwork version when the album has local or manual art (`?v=` cache key)."
           },
           "date_added": {
             "type": [
@@ -55093,6 +55598,64 @@
             "description": "The review's `row_revision` when it was read."
           }
         }
+      },
+      "ArchiveCandidateStatusView": {
+        "type": "string",
+        "description": "Status of Cover Art Archive candidate loading.",
+        "enum": [
+          "loaded",
+          "empty",
+          "unlinked",
+          "unavailable",
+          "skipped"
+        ]
+      },
+      "ArchiveCoverCandidateView": {
+        "type": "object",
+        "description": "One Cover Art Archive image candidate.",
+        "required": [
+          "entity",
+          "image_id",
+          "thumbnail_url",
+          "front",
+          "back",
+          "types",
+          "comment"
+        ],
+        "properties": {
+          "back": {
+            "type": "boolean"
+          },
+          "comment": {
+            "type": "string"
+          },
+          "entity": {
+            "$ref": "#/components/schemas/ArchiveEntityKindView"
+          },
+          "front": {
+            "type": "boolean"
+          },
+          "image_id": {
+            "type": "string"
+          },
+          "thumbnail_url": {
+            "type": "string"
+          },
+          "types": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ArchiveEntityKindView": {
+        "type": "string",
+        "description": "MusicBrainz entity kind for a Cover Art Archive candidate.",
+        "enum": [
+          "release",
+          "release_group"
+        ]
       },
       "ArtistCreditEvidence": {
         "type": "object",
@@ -61074,6 +61637,47 @@
           }
         }
       },
+      "CoverCandidatesResponse": {
+        "type": "object",
+        "description": "Response for `GET /api/v3/library/albums/{id}/cover-candidates`.",
+        "required": [
+          "album_id",
+          "active",
+          "embedded",
+          "folder",
+          "archive_status",
+          "archive"
+        ],
+        "properties": {
+          "active": {
+            "$ref": "#/components/schemas/ActiveCoverView"
+          },
+          "album_id": {
+            "type": "string"
+          },
+          "archive": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArchiveCoverCandidateView"
+            }
+          },
+          "archive_status": {
+            "$ref": "#/components/schemas/ArchiveCandidateStatusView"
+          },
+          "embedded": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LocalCoverCandidateView"
+            }
+          },
+          "folder": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LocalCoverCandidateView"
+            }
+          }
+        }
+      },
       "CoverRefreshOutcome": {
         "type": "string",
         "description": "Outcome of refreshing one album's cover from Cover Art Archive.",
@@ -61099,6 +61703,20 @@
           "image_base64": {
             "type": "string",
             "description": "Base64-encoded image bytes (png, jpeg, or webp, max 5 MiB decoded)."
+          }
+        }
+      },
+      "CoverUploadForm": {
+        "type": "object",
+        "description": "Multipart upload schema for `POST /api/v3/library/albums/{id}/cover/upload`.",
+        "required": [
+          "file"
+        ],
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary",
+            "description": "Image file (`JPEG`, `PNG`, or `WebP`, up to 10 MiB)."
           }
         }
       },
@@ -75120,6 +75738,57 @@
           }
         }
       },
+      "LocalCoverCandidateView": {
+        "type": "object",
+        "description": "One local cover candidate (embedded picture or unshared album folder image).",
+        "required": [
+          "id",
+          "label",
+          "track_count",
+          "width",
+          "height",
+          "format",
+          "byte_size",
+          "content_hash",
+          "is_active"
+        ],
+        "properties": {
+          "byte_size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "content_hash": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          },
+          "height": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string"
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "label": {
+            "type": "string"
+          },
+          "track_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "width": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "LocalPasswordSet": {
         "type": "object",
         "description": "Set the first local password on an account without one.",
@@ -88088,7 +88757,8 @@
           "youtube",
           "lrclib",
           "previews",
-          "song_links"
+          "song_links",
+          "cover_art_archive"
         ]
       },
       "ProviderLimiterView": {
@@ -96405,6 +97075,72 @@
             "description": "Last use time, unix seconds."
           }
         }
+      },
+      "SetAlbumCoverRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Pin an embedded picture from one of this album's indexed tracks.",
+            "required": [
+              "track_id",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "embedded"
+                ]
+              },
+              "track_id": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Pin an image file from one of this album's unshared folders.",
+            "required": [
+              "candidate_id",
+              "kind"
+            ],
+            "properties": {
+              "candidate_id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "folder"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Download and pin a verified Cover Art Archive candidate.",
+            "required": [
+              "entity",
+              "image_id",
+              "kind"
+            ],
+            "properties": {
+              "entity": {
+                "$ref": "#/components/schemas/ArchiveEntityKindView"
+              },
+              "image_id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "archive"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Request body for `PUT /api/v3/library/albums/{id}/cover`."
       },
       "SetArtistLinkBody": {
         "type": "object",

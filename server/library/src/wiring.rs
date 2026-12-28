@@ -25,6 +25,7 @@ use super::contrib::ContribProviders;
 use super::contrib::service::ContributionService;
 use super::contrib::worker::VerificationWorker;
 use super::corrections::service::Corrections;
+use super::covers::AlbumCovers;
 use super::duplicates::Duplicates;
 use super::identify::service::{IdentifyDeps, IdentifyService};
 use super::identify::sqlite::SqliteIdentifyStore;
@@ -59,124 +60,7 @@ use droppedneedle_kernel::runtime_config::{Live, Plain};
 /// Scan coordinator over the wired seams.
 pub type ScanCoordinator = LibraryScanCoordinator<LoftyTagReader>;
 
-#[derive(Debug, Default)]
-struct RootCounts {
-    scanning: usize,
-    publishing: usize,
-}
-
-/// Per-root activity tracker coordinating scans, publishes, and the folder
-/// watcher so activity on one root never blocks unrelated roots.
-#[derive(Debug, Clone, Default)]
-pub struct RootActivityGate {
-    inner: Arc<std::sync::Mutex<HashMap<String, RootCounts>>>,
-}
-
-/// RAII guard decrementing `publishing` counts for a bundle's roots on drop.
-pub struct PublishRootGuard {
-    gate: RootActivityGate,
-    roots: Vec<String>,
-}
-
-/// RAII guard decrementing `scanning` counts for a scan's roots on drop.
-pub struct ScanRootGuard {
-    gate: RootActivityGate,
-    roots: Vec<String>,
-}
-
-impl RootActivityGate {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn enter_publish(&self, roots: impl IntoIterator<Item = String>) -> PublishRootGuard {
-        let mut unique: Vec<String> = roots.into_iter().collect();
-        unique.sort();
-        unique.dedup();
-        let mut map = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for root in &unique {
-            map.entry(root.clone()).or_default().publishing += 1;
-        }
-        PublishRootGuard {
-            gate: self.clone(),
-            roots: unique,
-        }
-    }
-
-    pub fn enter_scan(&self, roots: impl IntoIterator<Item = String>) -> ScanRootGuard {
-        let mut unique: Vec<String> = roots.into_iter().collect();
-        unique.sort();
-        unique.dedup();
-        let mut map = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for root in &unique {
-            map.entry(root.clone()).or_default().scanning += 1;
-        }
-        ScanRootGuard {
-            gate: self.clone(),
-            roots: unique,
-        }
-    }
-
-    pub fn is_scanning_any(&self, roots: &[String]) -> bool {
-        let map = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        roots
-            .iter()
-            .any(|root| map.get(root).is_some_and(|counts| counts.scanning > 0))
-    }
-
-    pub fn is_publishing(&self, root_id: &str) -> bool {
-        let map = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        map.get(root_id).is_some_and(|counts| counts.publishing > 0)
-    }
-}
-
-impl Drop for PublishRootGuard {
-    fn drop(&mut self) {
-        let mut map = self
-            .gate
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for root in &self.roots {
-            if let Some(counts) = map.get_mut(root) {
-                counts.publishing = counts.publishing.saturating_sub(1);
-                if counts.scanning == 0 && counts.publishing == 0 {
-                    map.remove(root);
-                }
-            }
-        }
-    }
-}
-
-impl Drop for ScanRootGuard {
-    fn drop(&mut self) {
-        let mut map = self
-            .gate
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for root in &self.roots {
-            if let Some(counts) = map.get_mut(root) {
-                counts.scanning = counts.scanning.saturating_sub(1);
-                if counts.scanning == 0 && counts.publishing == 0 {
-                    map.remove(root);
-                }
-            }
-        }
-    }
-}
+pub use crate::scan::root_activity::{PublishRootGuard, RootActivityGate, ScanRootGuard};
 
 /// Folded `(collision_key, exact_prefix)` pairs for every non-empty ancestor
 /// directory prefix of `rel` under `root_id` (for example, `"a/b/c.flac"`
@@ -1299,6 +1183,8 @@ pub struct LibrarySetup {
     pub loudness: Loudness,
     /// Each track's sound, the loop's passes and its status.
     pub sound: SoundAnalysis,
+    /// Curator album cover picker (`ArtworkSource::Manual`).
+    pub covers: AlbumCovers,
     /// Consecutive recovery-wait deferrals per management job id, for
     /// bounded exponential backoff when publish recovery holds an album.
     pub(crate) recovery_defers: Arc<std::sync::Mutex<HashMap<String, usize>>>,
@@ -1341,6 +1227,8 @@ impl LibrarySetup {
             Arc::new(cached(RequestPriority::UserInitiated)),
         );
         let import_acoustid = providers.acoustid.clone();
+        let coverart = providers.coverart.clone();
+        let provider_cache = providers.cache.clone();
         Self::assemble(
             platform,
             endpoints.identify,
@@ -1349,9 +1237,12 @@ impl LibrarySetup {
             ports,
             imports,
             import_acoustid,
+            coverart,
+            provider_cache,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn assemble(
         platform: &droppedneedle_kernel::platform::Platform,
         make_providers: IdentifyFactory,
@@ -1362,6 +1253,8 @@ impl LibrarySetup {
             Arc<dyn super::identify::sources::ReleaseSource>,
         >,
         import_acoustid: droppedneedle_providers::acoustid::AcoustIdClient,
+        coverart: droppedneedle_providers::coverart::CaaClient,
+        provider_cache: droppedneedle_providers::cache::ProviderCacheStore,
     ) -> Result<Self, String> {
         let db = &platform.db;
         let settings =
@@ -1495,6 +1388,14 @@ impl LibrarySetup {
             settings.sound.clone(),
             platform.clock.clone(),
         );
+        let covers = AlbumCovers::new(
+            db.clone(),
+            scan_store.clone(),
+            platform.config.manual_covers_dir(),
+            coverart,
+            provider_cache,
+            platform.clock.clone(),
+        );
         Ok(Self {
             ids: platform.ids.clone(),
             management_settings: Arc::new(LibraryManagementService::with_library(
@@ -1539,6 +1440,7 @@ impl LibrarySetup {
             imports,
             loudness,
             sound,
+            covers,
             recovery_defers: Arc::new(std::sync::Mutex::new(HashMap::new())),
         })
     }
@@ -1566,6 +1468,7 @@ pub struct LibraryServices {
     pub contrib_origin: ContribOrigin,
     pub loudness: Loudness,
     pub sound: SoundAnalysis,
+    pub covers: AlbumCovers,
 }
 
 impl LibraryServices {
@@ -1592,6 +1495,7 @@ impl LibraryServices {
             contrib_origin: setup.contrib_origin.clone(),
             loudness: setup.loudness.clone(),
             sound: setup.sound.clone(),
+            covers: setup.covers.clone(),
             scans: setup.scans.clone(),
             activity: setup.activity.clone(),
             identification: setup.identification.clone(),
@@ -1690,6 +1594,7 @@ substate!(
     contrib_origin: ContribOrigin,
     loudness: Loudness,
     sound: SoundAnalysis,
+    covers: AlbumCovers,
 );
 
 #[cfg(test)]

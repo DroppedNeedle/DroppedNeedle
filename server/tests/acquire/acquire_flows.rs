@@ -2404,7 +2404,10 @@ async fn canonical_mb_cache_shared_across_catalog_acquire_identify_and_follow_po
             1024 * 1024,
             clock.clone(),
         ),
-        droppedneedle_catalog::artwork::local::LocalArtwork::new(db.clone()),
+        droppedneedle_catalog::artwork::local::LocalArtwork::new(
+            db.clone(),
+            droppedneedle_kernel::db::manual_covers::beside(db.path()),
+        ),
         Arc::new(providers.coverart.clone()),
         config.live(),
         Arc::new(providers.images.clone()),

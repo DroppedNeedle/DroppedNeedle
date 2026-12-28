@@ -9,9 +9,13 @@
 //! passes [`check_redirect_hop`] and is not paced, so one cover costs one
 //! token.
 
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 use crate::RequestPriority;
+use crate::cache::{CacheKey, Fetched, Policy, ProviderCacheStore, Source};
 use crate::error::{PayloadKind, ProviderError};
 use crate::executor::{
     Answer, Backoff, Executor, RedirectRule, Redirects, Reply, Request, Spec, Url, WEB_PAGE_REST,
@@ -33,6 +37,10 @@ pub const TRANSPORT_MAX_BODY_BYTES: usize = 20 * 1024 * 1024;
 pub const ORIGINAL_DEADLINE: Duration = Duration::from_secs(120);
 /// Redirect hops followed for one request before giving up.
 pub const MAX_REDIRECT_HOPS: usize = 5;
+/// Largest JSON image-listing response accepted from Cover Art Archive.
+pub const MAX_INDEX_BODY_BYTES: usize = 2 * 1024 * 1024;
+/// Maximum images surfaced per release or release-group listing.
+pub const MAX_INDEX_IMAGES: usize = 12;
 
 /// The archive on the wire: standard statuses, and at most 30 seconds for
 /// a rate limit that names its wait.
@@ -137,6 +145,127 @@ impl DownloadSize {
             Self::Size250 => "250",
         }
     }
+}
+
+/// One verified image entry from Cover Art Archive's JSON index.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaaImage {
+    /// Archive image identifier (normalized from JSON integer or string).
+    pub id: String,
+    /// Marked as front cover in CAA metadata.
+    pub front: bool,
+    /// Marked as back cover in CAA metadata.
+    pub back: bool,
+    /// Cover Art Archive type tags (e.g. `Front`, `Back`, `Booklet`).
+    pub types: Vec<String>,
+    /// Optional uploader comment.
+    pub comment: String,
+    /// Verified `https://` full-size image URL on CAA/archive.org.
+    pub image_url: String,
+    /// Verified `https://` thumbnail URL on CAA/archive.org.
+    pub thumbnail_url: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawCaaIndex {
+    #[serde(default)]
+    images: Vec<RawCaaImage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawCaaImage {
+    #[serde(deserialize_with = "deserialize_string_or_u64")]
+    id: String,
+    #[serde(default)]
+    front: bool,
+    #[serde(default)]
+    back: bool,
+    #[serde(default)]
+    types: Vec<String>,
+    #[serde(default)]
+    comment: String,
+    #[serde(default)]
+    image: String,
+    #[serde(default)]
+    thumbnails: HashMap<String, String>,
+}
+
+fn deserialize_string_or_u64<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct StringOrU64;
+
+    impl serde::de::Visitor<'_> for StringOrU64 {
+        type Value = String;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a string or unsigned integer image id")
+        }
+
+        fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<String, E> {
+            Ok(value.to_string())
+        }
+
+        fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<String, E> {
+            if value >= 0 {
+                Ok(value.to_string())
+            } else {
+                Err(E::custom("negative image id"))
+            }
+        }
+
+        fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<String, E> {
+            Ok(value.trim().to_owned())
+        }
+
+        fn visit_string<E: serde::de::Error>(self, value: String) -> Result<String, E> {
+            Ok(value.trim().to_owned())
+        }
+    }
+
+    deserializer.deserialize_any(StringOrU64)
+}
+
+fn parse_archive_url(raw: &str) -> Option<String> {
+    let url = Url::parse(raw.trim()).ok()?;
+    check_redirect_hop(&url).map(String::from)
+}
+
+fn parse_caa_images(body: &[u8]) -> Result<Vec<CaaImage>, ProviderError> {
+    let raw: RawCaaIndex = serde_json::from_slice(body)
+        .map_err(|_| contract("the Cover Art Archive listing is not valid JSON"))?;
+    let mut parsed: Vec<CaaImage> = Vec::new();
+    for entry in raw.images {
+        if entry.id.is_empty() {
+            continue;
+        }
+        let Some(image_url) = parse_archive_url(&entry.image) else {
+            continue;
+        };
+        let thumbnail_url = ["500", "small", "250", "large"]
+            .into_iter()
+            .filter_map(|key| entry.thumbnails.get(key))
+            .find_map(|raw_url| parse_archive_url(raw_url))
+            .unwrap_or_else(|| image_url.clone());
+        parsed.push(CaaImage {
+            id: entry.id,
+            front: entry.front,
+            back: entry.back,
+            types: entry.types,
+            comment: entry.comment,
+            image_url,
+            thumbnail_url,
+        });
+    }
+    parsed.sort_by_key(|img| {
+        let has_front_type = img.types.iter().any(|t| t.eq_ignore_ascii_case("front"));
+        (!img.front, !has_front_type)
+    });
+    let mut seen = HashSet::new();
+    parsed.retain(|img| seen.insert(img.id.clone()));
+    parsed.truncate(MAX_INDEX_IMAGES);
+    Ok(parsed)
 }
 
 /// Downloaded artwork bytes with their effective content type.
@@ -269,6 +398,86 @@ impl CaaClient {
             ),
             _ => request.max_body(maximum_bytes),
         };
+        let Some(reply) = self.send(request, priority).await? else {
+            return Ok(None);
+        };
+        let content_type = sniff_image_content_type(reply.bytes())
+            .ok_or_else(|| contract("the artwork is not a raster image"))?;
+        Ok(Some(ArtworkBytes {
+            bytes: reply.bytes().to_vec(),
+            content_type: content_type.to_owned(),
+        }))
+    }
+
+    /// List available artwork images for a release or release group from Cover
+    /// Art Archive's JSON index (`/{entity}/{mbid}`). `Ok(None)` means the
+    /// archive returned 404 (no artwork listed). Only called on demand at
+    /// `UserInitiated` priority; never polled in the background.
+    pub async fn list_images(
+        &self,
+        entity: EntityKind,
+        mbid: &str,
+        priority: RequestPriority,
+    ) -> Result<Option<Vec<CaaImage>>, ProviderError> {
+        let normalized = normalize(mbid)?;
+        let request = Request::get(self.base()?, &[entity.path(), &normalized], &[])
+            .map_err(|_| invalid("the Cover Art Archive address cannot carry a path"))?
+            .max_body(MAX_INDEX_BODY_BYTES);
+        let Some(reply) = self.send(request, priority).await? else {
+            return Ok(None);
+        };
+        Ok(Some(parse_caa_images(reply.bytes())?))
+    }
+
+    /// Cached, singleflight-deduped [`Self::list_images`] backed by
+    /// `metadata-cache.db` (24h fresh, 7d negative cache on 404; provider
+    /// outages are never cached as missing).
+    pub async fn list_images_cached(
+        &self,
+        cache: &ProviderCacheStore,
+        entity: EntityKind,
+        mbid: &str,
+        priority: RequestPriority,
+    ) -> Result<Vec<CaaImage>, ProviderError> {
+        let normalized = normalize(mbid)?;
+        let key = CacheKey::new(
+            Source::CoverArtArchive,
+            &["images", entity.path(), &normalized],
+        );
+        let client = self.clone();
+        let found = cache
+            .get_or_fetch(
+                &key,
+                Policy::COVER_ART_INDEX,
+                priority,
+                move |prio| async move {
+                    match client.list_images(entity, &normalized, prio).await? {
+                        Some(images) => Ok(Fetched::Found(images)),
+                        None => Ok(Fetched::Missing),
+                    }
+                },
+            )
+            .await?;
+        Ok(found.unwrap_or_default())
+    }
+
+    /// Fetch a specific Cover Art Archive image URL after validating it through
+    /// [`check_redirect_hop`]. Rejects any URL off the archive hosts without
+    /// sending a request.
+    pub async fn fetch_image_url(
+        &self,
+        image_url: &str,
+        maximum_bytes: usize,
+        priority: RequestPriority,
+    ) -> Result<Option<ArtworkBytes>, ProviderError> {
+        let parsed =
+            Url::parse(image_url.trim()).map_err(|_| invalid("image URL is not a valid URL"))?;
+        let validated = check_redirect_hop(&parsed)
+            .ok_or_else(|| invalid("image URL is not on Cover Art Archive"))?;
+        let request = Request::get_url(validated).large_answer(
+            maximum_bytes.min(TRANSPORT_MAX_BODY_BYTES),
+            ORIGINAL_DEADLINE,
+        );
         let Some(reply) = self.send(request, priority).await? else {
             return Ok(None);
         };
@@ -448,5 +657,138 @@ mod tests {
         ] {
             assert!(hop(bad).is_none(), "{bad} must be refused");
         }
+    }
+
+    #[tokio::test]
+    async fn list_images_parses_int_and_string_ids_upgrades_https_and_caches_404() {
+        let wire = Arc::new(ScriptedWire::new());
+        let base = "http://127.0.0.1:9/coverart";
+        let payload = serde_json::json!({
+            "images": [
+                {
+                    "id": "200",
+                    "front": false,
+                    "back": true,
+                    "types": ["Back"],
+                    "comment": "Back cover",
+                    "image": "http://coverartarchive.org/release/x/200.jpg",
+                    "thumbnails": {
+                        "500": "http://ia800.us.archive.org/200-500.jpg"
+                    }
+                },
+                {
+                    "id": 100,
+                    "front": true,
+                    "back": false,
+                    "types": ["Front"],
+                    "comment": "",
+                    "image": "http://archive.org/download/x/100.png",
+                    "thumbnails": {
+                        "500": "https://evil.example/hijack.jpg",
+                        "small": "http://coverartarchive.org/release/x/100-250.jpg"
+                    }
+                },
+                {
+                    "id": "999",
+                    "front": true,
+                    "back": false,
+                    "types": ["Front"],
+                    "comment": "Bad host",
+                    "image": "https://evil.example/cover.jpg",
+                    "thumbnails": {}
+                }
+            ]
+        });
+        wire.answer(
+            &format!("{base}/release/{MBID}"),
+            200,
+            &[("content-type", "application/json")],
+            serde_json::to_vec(&payload).unwrap(),
+        );
+        wire.answer(
+            &format!("{base}/release-group/{MBID}"),
+            404,
+            &[],
+            Vec::new(),
+        );
+
+        let providers = Providers::unpaced(wire.clone());
+        let images = providers
+            .coverart
+            .list_images_cached(
+                &providers.cache,
+                EntityKind::Release,
+                MBID,
+                RequestPriority::UserInitiated,
+            )
+            .await
+            .unwrap();
+        assert_eq!(images.len(), 2, "evil host entry must be dropped");
+        assert_eq!(images[0].id, "100", "front image sorted first");
+        assert_eq!(
+            images[0].image_url,
+            "https://archive.org/download/x/100.png"
+        );
+        assert_eq!(
+            images[0].thumbnail_url, "https://coverartarchive.org/release/x/100-250.jpg",
+            "evil 500 thumbnail skipped in favor of safe small thumbnail"
+        );
+        assert_eq!(images[1].id, "200");
+        assert_eq!(
+            images[1].thumbnail_url,
+            "https://ia800.us.archive.org/200-500.jpg"
+        );
+
+        // Second call serves from cache without hitting the wire again.
+        let calls_after_first = wire.sent().len();
+        let cached = providers
+            .coverart
+            .list_images_cached(
+                &providers.cache,
+                EntityKind::Release,
+                MBID,
+                RequestPriority::UserInitiated,
+            )
+            .await
+            .unwrap();
+        assert_eq!(cached, images);
+        assert_eq!(wire.sent().len(), calls_after_first);
+
+        // 404 is negatively cached.
+        let missing = providers
+            .coverart
+            .list_images_cached(
+                &providers.cache,
+                EntityKind::ReleaseGroup,
+                MBID,
+                RequestPriority::UserInitiated,
+            )
+            .await
+            .unwrap();
+        assert!(missing.is_empty());
+        let calls_after_miss = wire.sent().len();
+        let missing_again = providers
+            .coverart
+            .list_images_cached(
+                &providers.cache,
+                EntityKind::ReleaseGroup,
+                MBID,
+                RequestPriority::UserInitiated,
+            )
+            .await
+            .unwrap();
+        assert!(missing_again.is_empty());
+        assert_eq!(wire.sent().len(), calls_after_miss);
+
+        // fetch_image_url rejects non-archive URLs before touching the wire.
+        let rejected = providers
+            .coverart
+            .fetch_image_url(
+                "https://evil.example/cover.jpg",
+                1024,
+                RequestPriority::UserInitiated,
+            )
+            .await;
+        assert!(matches!(rejected, Err(ProviderError::Invalid { .. })));
     }
 }

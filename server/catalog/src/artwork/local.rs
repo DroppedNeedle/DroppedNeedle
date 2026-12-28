@@ -6,8 +6,8 @@
 //! plus the hash of the image bytes and a version that goes up when the
 //! hash changes. This module looks those rows up, stats the files behind
 //! them and reads the bytes back.
-//! Only `folder` and `embedded` rows are served from here; other sources
-//! (including the ones v2 wrote) have no local bytes to read.
+//! Only `folder`, `embedded`, and `manual` rows are served from here; other
+//! sources (including legacy remote rows) have no local bytes to read.
 
 use std::fs::File;
 use std::io::Read as _;
@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{OptionalExtension as _, params};
 
 use droppedneedle_kernel::beneath::{RootLinks, open_file_beneath};
+use droppedneedle_kernel::db::manual_covers::{ManualCoversDir, parse_locator};
 use droppedneedle_kernel::db::statement::Statement;
 use droppedneedle_kernel::db::{Db, DbError};
 use droppedneedle_library::scan::{exact_stat_revision, mtime_ns_from_metadata};
@@ -93,6 +94,7 @@ pub struct AlbumCoverIdentities {
 #[derive(Debug, Clone)]
 pub struct LocalArtwork {
     db: Db,
+    manual_covers: ManualCoversDir,
 }
 
 /// The library folder `path` was scanned under, with the track that says
@@ -121,9 +123,12 @@ pub(crate) fn library_folder(path: &Path, tracks: Option<&str>) -> Option<(PathB
 }
 
 impl LocalArtwork {
-    /// Lookups over the database.
-    pub fn new(db: Db) -> Self {
-        Self { db }
+    /// Lookups over the database and its companion manual-covers directory.
+    pub fn new(db: Db, manual_covers_dir: PathBuf) -> Self {
+        Self {
+            db,
+            manual_covers: ManualCoversDir::new(manual_covers_dir),
+        }
     }
 
     /// The album's identity and local art.
@@ -149,7 +154,7 @@ impl LocalArtwork {
             .await?;
         Ok(found.map(|(release_group_mbid, rows)| AlbumArtContext {
             release_group_mbid,
-            local: servable_arts(rows).into_iter().next(),
+            local: self.servable_arts(rows).into_iter().next(),
         }))
     }
 
@@ -238,38 +243,69 @@ impl LocalArtwork {
                 Ok::<_, DbError>(rows)
             })
             .await?;
-        Ok(servable_arts(rows))
+        Ok(self.servable_arts(rows))
+    }
+
+    /// Filter SQL rows down to servable local art entries (`manual`, `folder`,
+    /// or `embedded` with a path) and compute each row's confined root.
+    fn servable_arts(&self, rows: Vec<sql::ArtColumns>) -> Vec<LocalArt> {
+        let mut arts = Vec::new();
+        for row in rows {
+            if row.source == "manual" {
+                let Some(locator) = row
+                    .path
+                    .as_deref()
+                    .filter(|loc| parse_locator(loc).is_some())
+                else {
+                    continue;
+                };
+                arts.push(LocalArt {
+                    album_id: row.album_id,
+                    source: row.source,
+                    path: self.manual_covers.path().join(locator),
+                    root: Some(self.manual_covers.path().to_path_buf()),
+                    content_hash: row.content_hash,
+                    version: row.version,
+                    stand_in_track: None,
+                });
+                continue;
+            }
+            let (true, Some(path)) = (row.source == "folder" || row.source == "embedded", row.path)
+            else {
+                continue;
+            };
+            let path = PathBuf::from(path);
+            let (root, track) = library_folder(&path, row.tracks.as_deref()).unzip();
+            arts.push(LocalArt {
+                album_id: row.album_id,
+                stand_in_track: track.filter(|_| row.source == "folder"),
+                source: row.source,
+                root,
+                path,
+                content_hash: row.content_hash,
+                version: row.version,
+            });
+        }
+        arts
     }
 }
 
-/// Filter SQL rows down to servable local art entries (`folder` or `embedded`
-/// with a path) and compute each row's library folder root.
-fn servable_arts(rows: Vec<sql::ArtColumns>) -> Vec<LocalArt> {
-    let mut arts = Vec::new();
-    for row in rows {
-        let (true, Some(path)) = (row.source == "folder" || row.source == "embedded", row.path)
-        else {
-            continue;
+/// Open the file behind a local art row beneath its confined root. Manual
+/// covers validate their `<shard>/<sha256>` locator via `ManualCoversDir::open_beneath`;
+/// folder and embedded art open beneath their library folder (`RootLinks::Follow`).
+/// `None`, logged, when there is no root or the open fails. Blocking.
+fn open_art(source: &str, root: Option<&Path>, path: &Path) -> Option<File> {
+    if source == "manual" {
+        let root = root?;
+        let locator = path.strip_prefix(root).ok()?.to_str()?;
+        return match ManualCoversDir::new(root).open_beneath(locator) {
+            Ok(file) => Some(file),
+            Err(error) => {
+                tracing::debug!(%error, path = %path.display(), "manual cover art not read");
+                None
+            }
         };
-        let path = PathBuf::from(path);
-        let (root, track) = library_folder(&path, row.tracks.as_deref()).unzip();
-        arts.push(LocalArt {
-            album_id: row.album_id,
-            stand_in_track: track.filter(|_| row.source == "folder"),
-            source: row.source,
-            root,
-            path,
-            content_hash: row.content_hash,
-            version: row.version,
-        });
     }
-    arts
-}
-
-/// Open the file behind a local art row beneath its library folder, which
-/// may itself be a link; nothing below it is followed. `None`, logged,
-/// when there is no library folder or the open fails. Blocking.
-fn open_art(root: Option<&Path>, path: &Path) -> Option<File> {
     match open_file_beneath(root?, path, RootLinks::Follow) {
         Ok(file) => Some(file),
         Err(error) => {
@@ -295,9 +331,9 @@ fn embedded_picture(file: &File, path: &Path) -> Option<Vec<u8>> {
 /// without following a link below the library folder. `None` when the
 /// path is not a regular file.
 pub async fn local_art_stamp(art: &LocalArt) -> Option<String> {
-    let (root, path) = (art.root.clone(), art.path.clone());
+    let (source, root, path) = (art.source.clone(), art.root.clone(), art.path.clone());
     let stamp = tokio::task::spawn_blocking(move || {
-        let meta = open_art(root.as_deref(), &path)?.metadata().ok()?;
+        let meta = open_art(&source, root.as_deref(), &path)?.metadata().ok()?;
         Some(exact_stat_revision(
             meta.len(),
             mtime_ns_from_metadata(&meta),
@@ -317,10 +353,10 @@ pub async fn local_art_stamp(art: &LocalArt) -> Option<String> {
 /// when the file is gone, too large, not a raster image, or reached through
 /// a link below its library folder.
 pub async fn read_local_art(art: &LocalArt) -> Option<(Vec<u8>, &'static str)> {
-    let (root, path) = (art.root.clone(), art.path.clone());
-    let embedded = art.source == "embedded";
+    let (source, root, path) = (art.source.clone(), art.root.clone(), art.path.clone());
+    let embedded = source == "embedded";
     let read = tokio::task::spawn_blocking(move || -> Option<Vec<u8>> {
-        let file = open_art(root.as_deref(), &path)?;
+        let file = open_art(&source, root.as_deref(), &path)?;
         if embedded {
             return embedded_picture(&file, &path)
                 .filter(|bytes| bytes.len() as u64 <= MAX_LOCAL_BYTES);

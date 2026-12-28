@@ -110,7 +110,7 @@ pub fn artwork(
     };
     ArtworkService::new(
         cache,
-        LocalArtwork::new(platform.db.clone()),
+        LocalArtwork::new(platform.db.clone(), platform.config.manual_covers_dir()),
         Arc::new(inputs.providers.coverart.clone()),
         platform.settings.live(),
         Arc::new(inputs.providers.images.clone()),

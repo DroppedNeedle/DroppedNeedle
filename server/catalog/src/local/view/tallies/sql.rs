@@ -178,7 +178,7 @@ pub(crate) fn view_decade_cover(lead: ViewLead, linked: bool) -> String {
         )
     } else {
         "SELECT 1 FROM local_album_artwork w \
-         WHERE w.local_album_id = a.id AND w.source IN ('folder', 'embedded')"
+         WHERE w.local_album_id = a.id AND w.source IN ('folder', 'embedded', 'manual')"
     };
     if lead == ViewLead::Walk {
         return format!(

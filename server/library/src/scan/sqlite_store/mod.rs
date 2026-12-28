@@ -421,7 +421,7 @@ fn scope_covers(existing: &ScanScope, requested_root: &str, requested: &ScanScop
 }
 
 pub(crate) mod artists;
-mod artwork;
+pub(crate) mod artwork;
 mod catalog;
 mod commit;
 mod folder_digests;

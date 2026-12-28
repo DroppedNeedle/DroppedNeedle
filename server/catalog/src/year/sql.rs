@@ -288,7 +288,7 @@ droppedneedle_kernel::sql! {
     /// Artist name, cover status, and release group for albums in JSON array `?1`.
     pub(super) ALBUM_DETAILS_BATCH = "SELECT a.id AS album_id, \
          COALESCE(an.display_name, a.album_artist_name, '') AS artist_name, \
-         COALESCE(w.source IN ('folder', 'embedded'), 0) AS cover_available, \
+         COALESCE(w.source IN ('folder', 'embedded', 'manual'), 0) AS cover_available, \
          ae.release_group_mbid AS release_group_mbid \
          FROM json_each(?1) q \
          CROSS JOIN local_albums a ON a.id = q.value \

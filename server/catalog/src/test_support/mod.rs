@@ -147,7 +147,7 @@ pub fn artwork(platform: &Platform, providers: &Providers) -> ArtworkService {
             1024 * 1024,
             Arc::clone(&platform.clock),
         ),
-        LocalArtwork::new(platform.db.clone()),
+        LocalArtwork::new(platform.db.clone(), platform.config.manual_covers_dir()),
         Arc::new(providers.coverart.clone()),
         platform.settings.live(),
         Arc::new(providers.images.clone()),

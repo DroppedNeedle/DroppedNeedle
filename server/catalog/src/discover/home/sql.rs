@@ -61,7 +61,7 @@ droppedneedle_kernel::sql! {
           ORDER BY aie.provider_artist_id LIMIT 1) AS artist_mbid, \
          " + ALBUM_RELEASE_YEAR + " AS year, \
          (SELECT w.version FROM local_album_artwork w WHERE w.local_album_id = a.id \
-          AND w.source IN ('folder','embedded')) AS art_version ";
+          AND w.source IN ('folder','embedded','manual')) AS art_version ";
     /// A live album with its identities and own art.
     fragment HOME_ALBUM_SELECT = HOME_ALBUM_COLUMNS
         + "FROM local_albums a LEFT JOIN local_artists an ON an.id = a.album_artist_id \
@@ -149,7 +149,7 @@ droppedneedle_kernel::sql! {
           WHERE aie.local_artist_id = ar.id AND aie.provider = 'musicbrainz' \
           ORDER BY aie.provider_artist_id LIMIT 1) AS artist_mbid, \
          (SELECT w.version FROM local_album_artwork w WHERE w.local_album_id = a.id \
-          AND w.source IN ('folder', 'embedded')) AS art_version \
+          AND w.source IN ('folder', 'embedded', 'manual')) AS art_version \
          FROM library_play_history p \
          LEFT JOIN local_tracks t ON t.id = p.local_track_id \
          LEFT JOIN local_albums a0 ON a0.id = COALESCE(t.local_album_id, p.local_album_id) \
@@ -430,7 +430,7 @@ pub(super) fn art_candidates(genres: ListLen, rule: MineRule) -> String {
          JOIN local_tracks t ON t.id = g.local_track_id AND +t.availability = 'indexed' \
          JOIN local_albums a ON a.id = t.local_album_id AND a.retired_into_album_id IS NULL{rule} \
          JOIN local_album_artwork w ON w.local_album_id = a.id \
-           AND w.source IN ('folder','embedded') \
+           AND w.source IN ('folder','embedded','manual') \
          LEFT JOIN local_tracks emb ON emb.id = w.source_locator AND w.source = 'embedded' \
            AND emb.availability = 'indexed' \
          GROUP BY r.genre_folded, a.id) \

@@ -40,6 +40,7 @@ pub mod naming;
 pub mod pool;
 pub mod reasons;
 pub mod revision;
+pub mod root_activity;
 pub mod roots;
 pub mod scheduler;
 pub mod seams;

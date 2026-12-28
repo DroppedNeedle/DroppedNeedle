@@ -30,4 +30,5 @@ pub fn library_routes() -> Routes<LibraryServices> {
         .merge(super::track_sound::routes())
         .merge(super::contrib::routes())
         .merge(super::artist_link::routes())
+        .merge(super::cover::routes())
 }

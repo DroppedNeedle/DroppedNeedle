@@ -167,8 +167,10 @@ const EXPECTED: Record<keyof typeof EFFECTS, Sweep[]> = {
 	albumHeaderChanged: [key(U, 'albums', 'basic', 'job')],
 	albumCoverRefreshed: [
 		key(U, 'library', 'catalog', 'album-detail', 'job'),
+		key(U, 'library', 'catalog', 'cover-candidates', 'job'),
 		key(U, 'library', 'catalog', 'album-copies'),
 		{ key: [U, 'library', 'catalog'], mark: true },
+		{ key: [U, 'home'], mark: true },
 		every('local'),
 		key(U, 'playlists', 'smart-list'),
 		key(U, 'playlists', 'smart-detail'),
@@ -956,9 +958,7 @@ describe('effects', () => {
 		const historyCheck = await predicateFor(playbackRecorded('u'));
 		expect(historyCheck(nested(2, { field: 'play_count', op: 'at_least', value: 1 }))).toBe(true);
 		expect(historyCheck(nested(2, { field: 'last_played', op: 'never' }))).toBe(true);
-		expect(historyCheck(nested(17, { field: 'play_count', op: 'at_least', value: 1 }))).toBe(
-			false
-		);
+		expect(historyCheck(nested(17, { field: 'play_count', op: 'at_least', value: 1 }))).toBe(false);
 	});
 
 	it('keeps cssSaves as a sibling of mine so myAppearanceChanged never refetches mine', async () => {
@@ -987,10 +987,7 @@ describe('effects', () => {
 		};
 		const activeSecond: Effect = {
 			name: 'discoverPoolReady',
-			sweeps: [
-				{ key: [U, 'discover', 'week'] },
-				{ everyScope: ['library-management'] }
-			]
+			sweeps: [{ key: [U, 'discover', 'week'] }, { everyScope: ['library-management'] }]
 		};
 
 		await applyEffectsIn(undefined, [markFirst, activeSecond]);

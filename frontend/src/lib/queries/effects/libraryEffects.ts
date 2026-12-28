@@ -143,10 +143,14 @@ export const LIBRARY_EFFECTS = {
 	 */
 	albumCoverRefreshed: (userId: UserId, localAlbumId?: string): Sweep[] => [
 		...(localAlbumId
-			? [{ key: LibraryQueryKeyFactory.catalog.albumDetail(userId, localAlbumId) }]
+			? [
+					{ key: LibraryQueryKeyFactory.catalog.albumDetail(userId, localAlbumId) },
+					{ key: LibraryQueryKeyFactory.catalog.coverCandidatesPrefix(userId, localAlbumId) }
+				]
 			: []),
 		{ key: LibraryQueryKeyFactory.catalog.albumCopiesPrefix(userId) },
 		{ key: LibraryQueryKeyFactory.catalog.root(userId), mark: true },
+		{ key: key(userScope(userId), HomeQueryKeyFactory.feature), mark: true },
 		{ everyScope: [LOCAL_KEYS.feature] },
 		{ key: PlaylistQueryKeyFactory.smartList(userId) },
 		{ key: PlaylistQueryKeyFactory.smartDetails(userId) },

@@ -252,7 +252,7 @@ droppedneedle_kernel::sql! {
                                      THEN version ELSE MAX(version + 1, excluded.version) END, \
                                  content_hash = excluded.content_hash, \
                                  updated_at = excluded.updated_at, \
-                                 row_revision = row_revision + 1";
+                                 row_revision = row_revision + 1 WHERE local_album_artwork.source <> 'manual'";
     pub(super) DROP_FILE_ARTWORK = "DELETE FROM local_album_artwork \
                              WHERE local_album_id = ?1 AND source IN ('folder', 'embedded')";
     pub(super) WRITE_ARTWORK_CHECK = "INSERT INTO local_album_artwork_checks \

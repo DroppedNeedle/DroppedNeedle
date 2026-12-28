@@ -63,7 +63,7 @@ droppedneedle_kernel::sql! {
            s.track_count AS track_count, s.total_size_bytes AS total_size_bytes, \
            s.formats AS formats, \
            EXISTS (SELECT 1 FROM local_album_artwork w WHERE w.local_album_id = a.id \
-           AND w.source IN ('folder', 'embedded')) AS cover_available, \
+           AND w.source IN ('folder', 'embedded', 'manual')) AS cover_available, \
            r.release_mbid AS release_mbid, r.decision_source AS decision_source, \
            r.album_id IS NOT NULL AS stored_match, c.by_names AS by_names, "
         + (crate::named_group_guess!("a.id"))
@@ -139,7 +139,7 @@ droppedneedle_kernel::sql! {
         s.track_count AS track_count, s.total_size_bytes AS total_size_bytes, \
         s.formats AS formats, \
         EXISTS (SELECT 1 FROM local_album_artwork w WHERE w.local_album_id = a.id \
-        AND w.source IN ('folder', 'embedded')) AS cover_available, \
+        AND w.source IN ('folder', 'embedded', 'manual')) AS cover_available, \
         lower(ae.release_mbid) AS release_mbid, \
         NULLIF(trim(lower(ae.release_group_mbid)), '') AS release_group_mbid, \
         ae.decision_source AS decision_source \
