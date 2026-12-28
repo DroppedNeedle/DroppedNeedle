@@ -96,10 +96,11 @@ export function showQueueMutationToast(action: 'queue' | 'next', count: number):
 	);
 }
 
+/** The volume this browser was left at; one that is no number would keep every song from loading. */
 export function getStoredVolume(): number {
 	try {
-		const stored = localStorage.getItem(VOLUME_STORAGE_KEY);
-		if (stored !== null) return Math.max(0, Math.min(100, Number(stored)));
+		const stored = Number(localStorage.getItem(VOLUME_STORAGE_KEY) ?? NaN);
+		if (Number.isFinite(stored)) return Math.max(0, Math.min(100, stored));
 	} catch {
 		/* empty */
 	}

@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import type { QueueItem } from '$lib/features/player/playback/types';
-import { nextEntryId, stampSharedList } from './playerUtils';
+import { stubLocalStorage } from '$lib/test/fixtures';
+import { getStoredVolume, nextEntryId, stampSharedList, storeVolume } from './playerUtils';
 
 function makeItem(id: string, entryId?: string): QueueItem {
 	return {
@@ -85,5 +86,32 @@ describe('stampSharedList', () => {
 		expect(withPreBefore[1]).toBe(preBefore2);
 		expect(withPreBefore[2].entryId).toBe(`q-${baseBefore + 3}`);
 		expect(new Set(withPreBefore.map((item) => item.entryId)).size).toBe(3);
+	});
+});
+
+const KEY = 'droppedneedle_player_volume';
+
+describe('the stored volume', () => {
+	const storage = stubLocalStorage();
+	beforeEach(() => storage.clear());
+
+	it('comes back as it was left, silence included', () => {
+		storeVolume(40);
+		expect(getStoredVolume()).toBe(40);
+		storeVolume(0);
+		expect(getStoredVolume()).toBe(0);
+	});
+
+	it('stays within 0 and 100', () => {
+		storage.setItem(KEY, '250');
+		expect(getStoredVolume()).toBe(100);
+		storage.setItem(KEY, '-3');
+		expect(getStoredVolume()).toBe(0);
+	});
+
+	it('is the default when nothing, or no number, is stored', () => {
+		expect(getStoredVolume()).toBe(75);
+		storage.setItem(KEY, 'loud');
+		expect(getStoredVolume()).toBe(75);
 	});
 });
