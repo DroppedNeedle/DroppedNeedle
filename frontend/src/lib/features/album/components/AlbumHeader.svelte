@@ -51,9 +51,11 @@
 		type EditionRequestPick
 	} from '$lib/features/library/components/edition/editionSheetState.svelte';
 	import AlbumDownloadButton from './AlbumDownloadButton.svelte';
+	import AsyncButton from '$lib/ui/AsyncButton.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import ContextMenu, { type MenuItem } from '$lib/ui/ContextMenu.svelte';
 	import RatingStars from '$lib/ui/RatingStars.svelte';
+	import ReceiptStrip from '$lib/ui/ReceiptStrip.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import AlbumHero, { type AlbumFact } from './AlbumHero.svelte';
 	import FavoriteHeart from '$lib/features/library/components/FavoriteHeart.svelte';
@@ -89,6 +91,8 @@
 		releaseGroupMbid?: string;
 		/** Local id of the active copy, used for per-copy rescan and organization actions. */
 		localAlbumId?: string;
+		/** Local cover artwork version for cache-busting `?v=` on the hero image. */
+		coverVersion?: number;
 		/** Where the active copy stands in the caller's library, once its status is read. */
 		place?: components['schemas']['LibraryPlace'];
 		localCopies?: AlbumView[];
@@ -96,6 +100,8 @@
 		noLocalFiles?: boolean;
 		/** Offered in the `...` menu after Start radio: a share link to the open local copy. */
 		onshare?: () => void;
+		/** Offered to curators/admins in the `...` menu on a live local copy to pick cover art. */
+		onchoosecover?: () => void;
 		/** Offered to admins in the `...` menu on an empty, forgettable local copy. */
 		onforget?: () => void;
 		/** Offered to admins in the `...` menu when a live local copy is open. */
@@ -127,6 +133,14 @@
 		laterPending?: boolean;
 		/** The formats the files are in, e.g. "FLAC". */
 		formats?: string | null;
+		/** Probed audio spec segments (format, bit depth / sample rate, LUFS) for local copies. */
+		techReceiptParts?: string[];
+		/** Admin-only torn-paper revert strip for an automatic scan edition match. */
+		automaticUndo?: {
+			pending?: boolean;
+			onundo: () => void;
+			ondismiss: () => void;
+		} | null;
 		back?: Snippet;
 		onrequest: () => void;
 		ondelete: () => void;
@@ -154,10 +168,12 @@
 		editionCounts = null,
 		releaseGroupMbid = '',
 		localAlbumId = '',
+		coverVersion = undefined,
 		place,
 		localCopies = [],
 		noLocalFiles = false,
 		onshare,
+		onchoosecover,
 		onforget,
 		onorganize,
 		onmanagefiles,
@@ -174,6 +190,8 @@
 		onlater,
 		laterPending = false,
 		formats = null,
+		techReceiptParts = [],
+		automaticUndo = null,
 		back,
 		onrequest,
 		ondelete,
@@ -326,6 +344,13 @@
 				onclick: onrefresh
 			});
 		}
+		if (onchoosecover) {
+			items.push({
+				label: 'Choose cover...',
+				icon: ImageIcon,
+				onclick: onchoosecover
+			});
+		}
 		if (authStore.isAdmin && isValidMbid(releaseGroupMbid || album.musicbrainz_id)) {
 			items.push({
 				label: refreshCover.isPending ? 'Refreshing cover...' : 'Refresh cover',
@@ -418,7 +443,8 @@
 >
 	{#snippet cover()}
 		<AlbumImage
-			albumId={localCopies[0]?.id}
+			albumId={localAlbumId || localCopies[0]?.id}
+			{coverVersion}
 			mbid={album.musicbrainz_id}
 			customUrl={album.cover_url}
 			remoteUrl={album.album_thumb_url ?? null}
@@ -450,8 +476,8 @@
 			<span class="opacity-50" aria-hidden="true">•</span>
 			<span>{formatTotalDuration(tracksInfo.total_length)}</span>
 		{/if}
-		{#if formats}
-			<span class="opacity-50" aria-hidden="true">•</span>
+		{#if formats && techReceiptParts.length === 0}
+			<span class="text-muted" aria-hidden="true">•</span>
 			<span>{formats}</span>
 		{/if}
 		{#if onrate}
@@ -467,6 +493,15 @@
 	{#snippet details()}
 		{#if noLocalFiles || (localCopies.length > 0 && localCopies.every((copy) => copy.track_count === 0))}
 			<NoFilesBadge />
+		{/if}
+		{#if techReceiptParts.length > 0}
+			<p class="dn-tech-receipt" aria-label="Audio specifications">
+				{#each techReceiptParts as segment, idx (segment)}
+					{#if idx > 0}<span aria-hidden="true">&nbsp;·&nbsp;</span>{/if}<span>
+						{segment}
+					</span>
+				{/each}
+			</p>
 		{/if}
 		{#if showPlate}
 			<EditionPlate
@@ -611,3 +646,76 @@
 		{/if}
 	{/snippet}
 </AlbumHero>
+
+{#if automaticUndo}
+	<div class="dn-album-header-strip">
+		<section aria-label="Automatic match">
+			<ReceiptStrip>
+				<p class="font-mono text-xs font-semibold tracking-widest text-muted uppercase">
+					MATCHED AUTOMATICALLY
+				</p>
+				<p class="text-sm text-base-content">
+					DroppedNeedle matched this album automatically. Undo restores its earlier match without
+					touching your audio files on disk.
+				</p>
+				{#snippet link()}
+					<div class="flex flex-wrap items-center gap-2">
+						<AsyncButton
+							variant="outline"
+							size="sm"
+							class="min-h-11 sm:min-h-8"
+							pending={Boolean(automaticUndo.pending)}
+							pendingLabel="Undoing..."
+							onclick={automaticUndo.onundo}
+						>
+							Undo match
+						</AsyncButton>
+						<Button
+							variant="ghost"
+							size="sm"
+							class="min-h-11 sm:min-h-8"
+							disabled={Boolean(automaticUndo.pending)}
+							onclick={automaticUndo.ondismiss}
+						>
+							Keep
+						</Button>
+					</div>
+				{/snippet}
+			</ReceiptStrip>
+		</section>
+	</div>
+{/if}
+
+<style>
+	.dn-tech-receipt {
+		display: inline-flex;
+		flex-wrap: wrap;
+		align-items: center;
+		max-width: 100%;
+		padding: 0.25rem 0.625rem;
+		border: 1px solid var(--dn-edge);
+		border-radius: var(--radius-field);
+		background-color: var(--color-base-200);
+		font-family: var(--font-mono);
+		font-size: 0.75rem;
+		font-variant-numeric: tabular-nums;
+		letter-spacing: 0.04em;
+		color: var(--dn-muted);
+	}
+	.dn-album-header-strip {
+		width: 100%;
+		max-width: 80rem;
+		margin: 0 auto;
+		padding: 0 1rem 2rem;
+	}
+	@media (min-width: 768px) {
+		.dn-album-header-strip {
+			padding-inline: 1.5rem;
+		}
+	}
+	@media (min-width: 1024px) {
+		.dn-album-header-strip {
+			padding-inline: 2rem;
+		}
+	}
+</style>

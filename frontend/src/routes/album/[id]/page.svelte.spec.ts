@@ -254,6 +254,7 @@ function routes(): FakeApi {
 		'GET /api/v3/library/albums/{album_id}/edition/plan': () =>
 			plan ?? apiError(404, 'NOT_FOUND', 'No edition chosen'),
 		'GET /api/v3/library/albums/{album_id}/history': () => history,
+		'GET /api/v3/library/tracks/{id}/loudness': {},
 		'GET /api/v3/albums/{album_id}/edition/acquire': () => ({ latest: editionFetch }),
 		'GET /api/v3/albums/{album_id}/about': { summary: null, source_url: null, tags: [] },
 		'GET /api/v3/albums/{album_id}/plugin-details': { links: [], tags: [] },
@@ -2273,5 +2274,121 @@ describe('track requests, video discs, and album cards', () => {
 			).toBe(true);
 		});
 		expect(api.calls('GET /api/v3/albums/{album_id}/basic')).toHaveLength(0);
+	});
+
+	it('wires cover picker, cover_version, automatic-edition undo, and tech receipt on matched albums', async () => {
+		const undoRoute = 'POST /api/v3/library/albums/{album_id}/undo-automatic-edition' as const;
+		const matchedTrack = {
+			...localTrack(0, localAlbumId),
+			bit_depth: 24,
+			sample_rate: 96000,
+			below_cutoff: false,
+			current_tier: 'lossless'
+		};
+		let undone = false;
+		const autoEdition: RouteData<'GET /api/v3/library/albums/{album_id}/edition'> = {
+			album_id: localAlbumId,
+			candidates: [],
+			edition_kind: 'release',
+			files_by_itself: true,
+			keeps_own_tags: false,
+			identifying: false,
+			identity_revision: 5,
+			placing: null,
+			reason: { code: 'SUPPORTED', message: 'Matched automatically.', action: '' },
+			release_mbid: 'release-remaster',
+			release_group_mbid: albumId,
+			state: 'confirmed',
+			undo_available: false,
+			automatic_undo: {
+				expected_album_revision: 2,
+				expected_identity_revision: 5
+			},
+			writing: false,
+			disputed_tracks: [],
+			looks_wrong: false,
+			looks_wrong_count: 0
+		};
+
+		status = () => ({
+			album_id: localAlbumId,
+			in_library: true,
+			place: 'yours',
+			track_count: 1,
+			tracks: [matchedTrack]
+		});
+		api.use({
+			'GET /api/v3/library/albums/{id}': () => ({
+				...localAlbum(),
+				format: 'flac',
+				track_count: 1,
+				cover_available: true,
+				cover_version: 7,
+				release_mbid: 'release-remaster'
+			}),
+			'GET /api/v3/library/tracks/{id}/loudness': { album_gain_db: -9.8 },
+			'GET /api/v3/library/albums/{album_id}/edition': () =>
+				undone ? { ...autoEdition, automatic_undo: undefined } : autoEdition,
+			'GET /api/v3/library/albums/{id}/cover-candidates': {
+				album_id: localAlbumId,
+				active: {
+					source: 'manual',
+					is_manual: true,
+					cover_version: 7,
+					content_hash: 'manual-7',
+					width: 1000,
+					height: 1000,
+					format: 'PNG',
+					byte_size: 204_800,
+					locator_label: null
+				},
+				embedded: [],
+				folder: [],
+				archive_status: 'empty',
+				archive: []
+			},
+			'GET /api/v3/library/retag-pairs': { items: [], next_cursor: null, total: 0 },
+			[undoRoute]: () => {
+				undone = true;
+				return {
+					local_album_id: localAlbumId,
+					outcome: 'cleared_to_review',
+					review_id: 'review-1'
+				};
+			}
+		});
+
+		// Curator sees tech receipt, cover_version v=7, and Choose cover... (without Organize or automatic undo).
+		signInAs('trusted');
+		const curatorView = await renderPage();
+		const heroImg = page.getByAltText('Album cover for Daylight Hours by Lumen');
+		await expect.element(heroImg).toHaveAttribute('src', expect.stringContaining('v=7'));
+		const strip = page.getByLabelText('Audio specifications');
+		await expect.element(strip).toBeVisible();
+		await expect.element(strip).toHaveTextContent('FLAC');
+		await expect.element(strip).toHaveTextContent('24-bit / 96 kHz');
+		await expect.element(strip).toHaveTextContent('-8.2 LUFS');
+		expect(api.calls('GET /api/v3/library/tracks/{id}/loudness')).toHaveLength(1);
+		expect(page.getByText('MATCHED AUTOMATICALLY').elements()).toHaveLength(0);
+
+		await page.getByLabelText('More album actions').click();
+		await page.getByRole('menuitem', { name: 'Choose cover...' }).click();
+		await expect.element(page.getByRole('heading', { name: 'Choose cover' })).toBeVisible();
+		expect(page.getByRole('button', { name: 'Open Organize...' }).elements()).toHaveLength(0);
+		curatorView.unmount();
+
+		// Admin sees Open Organize... inside cover picker and the torn-paper automatic-edition undo strip.
+		signInAs('admin');
+		await renderPage();
+		await expect.element(page.getByText('MATCHED AUTOMATICALLY')).toBeVisible();
+		await page.getByRole('button', { name: 'Undo match' }).click();
+		await vi.waitFor(() => expect(api.calls(undoRoute)).toHaveLength(1));
+		expect(api.calls(undoRoute)[0].body).toEqual({
+			expected_album_revision: 2,
+			expected_identity_revision: 5
+		});
+		await page.getByLabelText('More album actions').click();
+		await page.getByRole('menuitem', { name: 'Choose cover...' }).click();
+		await expect.element(page.getByRole('button', { name: 'Open Organize...' })).toBeVisible();
 	});
 });

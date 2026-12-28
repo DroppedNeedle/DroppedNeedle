@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { createQuery } from '@tanstack/svelte-query';
 	import { mayPlay } from '$lib/features/library/state/place';
 	import { tick, untrack } from 'svelte';
 	import { readonlySet } from '$lib/utils/collections';
@@ -33,6 +34,10 @@
 	import UnmatchedFilesSection from './UnmatchedFilesSection.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { toastStore } from '$lib/stores/toast';
+	import { createUserChoice } from '$lib/stores/userChoice.svelte';
+	import { getTrackLoudnessQueryOptions } from '$lib/features/player/queries/loudness';
+	import { createUndoAutomaticEditionMutation } from '$lib/features/library/queries/EditionQueries.svelte';
+	import { buildAlbumTechReceipt } from './albumTechReceipt';
 	import AlbumSourceBars from './AlbumSourceBars.svelte';
 	import AlbumTrackList from './AlbumTrackList.svelte';
 	import { editionNote as noteOver } from './albumEdition';
@@ -173,6 +178,101 @@
 	const canManageFiles = $derived(
 		Boolean(authStore.isAdmin && localAlbumId && !openCopyEmpty && !keepsOwnTags)
 	);
+	const firstIndexedTrackId = $derived(
+		localAlbumId && !openCopyEmpty ? (activeCopyTracks[0]?.id ?? '') : ''
+	);
+	const loudnessQuery = createQuery(() => ({
+		...getTrackLoudnessQueryOptions(firstIndexedTrackId),
+		enabled: Boolean(localAlbumId && !openCopyEmpty && firstIndexedTrackId),
+		retry: false
+	}));
+	const techReceiptParts = $derived(
+		localAlbumId && !openCopyEmpty
+			? buildAlbumTechReceipt(localAlbumQuery.data, activeCopyTracks, loudnessQuery.data)
+			: []
+	);
+	const undoAutomaticEdition = createUndoAutomaticEditionMutation();
+	const MAX_DISMISSED_AUTOMATIC_UNDO = 200;
+	const dismissedAutomaticUndo = createUserChoice<Record<string, string>>({
+		keyPrefix: 'dn:automatic-undo-dismissed',
+		fallback: {},
+		parse(raw) {
+			if (!raw) return {};
+			const parsed: unknown = JSON.parse(raw);
+			if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+			const out: Record<string, string> = {};
+			for (const [key, value] of Object.entries(parsed)) {
+				if (typeof value === 'string') out[key] = value;
+			}
+			return out;
+		}
+	});
+	const automaticUndo = $derived(
+		authStore.isAdmin ? (albumState.editionStatus?.automatic_undo ?? null) : null
+	);
+	const automaticUndoStamp = $derived(
+		automaticUndo
+			? `${automaticUndo.expected_album_revision}:${automaticUndo.expected_identity_revision}`
+			: null
+	);
+	const showAutomaticUndoPlate = $derived(
+		Boolean(
+			authStore.isAdmin &&
+			localAlbumId &&
+			!openCopyEmpty &&
+			automaticUndo &&
+			automaticUndoStamp &&
+			dismissedAutomaticUndo.value[localAlbumId] !== automaticUndoStamp
+		)
+	);
+
+	function dismissAutomaticUndo(): void {
+		if (!automaticUndoStamp || !localAlbumId) return;
+		const nextEntries = Object.entries(dismissedAutomaticUndo.value).filter(
+			([key]) => key !== localAlbumId
+		);
+		nextEntries.push([localAlbumId, automaticUndoStamp]);
+		dismissedAutomaticUndo.set(
+			Object.fromEntries(nextEntries.slice(-MAX_DISMISSED_AUTOMATIC_UNDO))
+		);
+	}
+
+	async function handleUndoAutomaticEdition(): Promise<void> {
+		if (!automaticUndo || !localAlbumId) return;
+		try {
+			await undoAutomaticEdition.mutateAsync({
+				userId: authStore.user?.id,
+				localId: localAlbumId,
+				rgMbid: albumState.album?.musicbrainz_id ?? data.albumId,
+				expectedAlbumRevision: automaticUndo.expected_album_revision,
+				expectedIdentityRevision: automaticUndo.expected_identity_revision
+			});
+			toastStore.notify('Automatic match undone', 'success');
+		} catch (error) {
+			toastStore.fromError(error, 'Could not undo the automatic match.');
+		}
+	}
+
+	type CoverPickerComponent =
+		typeof import('$lib/features/library/components/CuratorCoverPickerModal.svelte').default;
+	let coverPickerOpen = $state(false);
+	let CoverPickerModal = $state.raw<CoverPickerComponent | null>(null);
+
+	async function openCoverPicker(): Promise<void> {
+		if (!authStore.isTrusted || !localAlbumId || openCopyEmpty) return;
+		if (!CoverPickerModal) {
+			try {
+				CoverPickerModal = (
+					await import('$lib/features/library/components/CuratorCoverPickerModal.svelte')
+				).default;
+			} catch (error) {
+				toastStore.fromError(error, 'Could not open cover picker.');
+				return;
+			}
+		}
+		coverPickerOpen = true;
+	}
+
 	let organizeFilesOpen = $state(false);
 	let organizeFilesAlbumId = $state('');
 	let organizeFilesAlbumTitle = $state('');
@@ -420,11 +520,15 @@
 			mbTrackCount={albumState.tracksInfo?.total_tracks ?? 0}
 			releaseGroupMbid={album.musicbrainz_id}
 			{localAlbumId}
+			coverVersion={localAlbumQuery.data?.cover_version ?? undefined}
 			place={albumState.libraryStatus?.place}
 			{localCopies}
 			noLocalFiles={openCopyEmpty}
 			onshare={shareLink.can && localAlbumId && localAlbumQuery.data && !openCopyEmpty
 				? () => void shareLink.share('album', localAlbumId)
+				: undefined}
+			onchoosecover={authStore.isTrusted && localAlbumId && !openCopyEmpty
+				? () => void openCoverPicker()
 				: undefined}
 			onforget={canForgetEmpty ? () => (forgetDialogOpen = true) : undefined}
 			onorganize={authStore.isAdmin && localAlbumQuery.data && !openCopyEmpty
@@ -453,6 +557,14 @@
 			laterPending={markLater.isPending || removeLater.isPending || laterAlbum.isFetching}
 			formats={albumState.libraryInLibrary
 				? (albumState.localMatch?.primary_format?.toUpperCase() ?? null)
+				: null}
+			{techReceiptParts}
+			automaticUndo={showAutomaticUndoPlate
+				? {
+						pending: undoAutomaticEdition.isPending,
+						onundo: handleUndoAutomaticEdition,
+						ondismiss: dismissAutomaticUndo
+					}
 				: null}
 			onrequest={albumState.handleRequest}
 			ondelete={albumState.handleDeleteClick}
@@ -506,6 +618,7 @@
 									<div class="size-16 shrink-0 overflow-hidden rounded-lg">
 										<AlbumImage
 											albumId={localCopy.id}
+											coverVersion={localCopy.cover_version ?? undefined}
 											mbid={localCopy.release_group_mbid ?? album.musicbrainz_id}
 											available={localCopy.cover_available}
 											artMissing={localCopy.art_missing}
@@ -774,6 +887,25 @@
 		onclose={() => {
 			albumState.showDeleteModal = false;
 		}}
+	/>
+{/if}
+
+{#if authStore.isTrusted && CoverPickerModal && coverPickerOpen && localAlbumId && albumState.album}
+	{@const coverAlbum = albumState.album}
+	<CoverPickerModal
+		bind:open={coverPickerOpen}
+		albumId={localAlbumId}
+		albumTitle={coverAlbum.title}
+		artistName={coverAlbum.artist_name || 'Unknown album artist'}
+		releaseGroupMbid={coverAlbum.musicbrainz_id}
+		releaseMbid={localAlbumQuery.data?.release_mbid ?? null}
+		coverVersion={localAlbumQuery.data?.cover_version ?? undefined}
+		onorganizefiles={canManageFiles
+			? () => {
+					coverPickerOpen = false;
+					openSingleAlbumOrganize(localAlbumId, coverAlbum.title);
+				}
+			: undefined}
 	/>
 {/if}
 

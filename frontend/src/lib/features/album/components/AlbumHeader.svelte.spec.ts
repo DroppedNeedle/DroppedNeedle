@@ -360,3 +360,103 @@ describe('AlbumHeader unowned edition picker', () => {
 		expect(api.calls('GET /api/v3/albums/{album_id}/editions')).toHaveLength(0);
 	});
 });
+
+describe('AlbumHeader matched local album features', () => {
+	it('shows Choose cover when onchoosecover is provided, calls it on click, and hides it when omitted', async () => {
+		signInAs('trusted');
+		fakeApi({ 'GET /api/v3/discover/found': { items: [] } });
+		const onchoosecover = vi.fn();
+
+		const withCallback = await renderWithQuery(AlbumHeader, {
+			...defaultProps(),
+			libraryInLibrary: true,
+			localAlbumId: 'local-album-1',
+			onchoosecover
+		});
+
+		await page.getByLabelText('More album actions').click();
+		const chooseItem = page.getByRole('menuitem', { name: 'Choose cover...' });
+		await expect.element(chooseItem).toBeVisible();
+		await chooseItem.click();
+		expect(onchoosecover).toHaveBeenCalledTimes(1);
+		withCallback.unmount();
+
+		await renderWithQuery(AlbumHeader, {
+			...defaultProps(),
+			libraryInLibrary: true,
+			localAlbumId: 'local-album-1'
+		});
+		await page.getByLabelText('More album actions').click();
+		await expect.element(page.getByRole('menuitem', { name: 'Start radio' })).toBeVisible();
+		expect(page.getByRole('menuitem', { name: 'Choose cover...' }).elements()).toHaveLength(0);
+	});
+
+	it('forwards localAlbumId and coverVersion to the hero AlbumImage URL', async () => {
+		fakeApi({ 'GET /api/v3/discover/found': { items: [] } });
+
+		await renderWithQuery(AlbumHeader, {
+			...defaultProps(),
+			libraryInLibrary: true,
+			localAlbumId: 'local-album-42',
+			coverVersion: 7
+		});
+
+		const heroImg = page.getByAltText(
+			`Album cover for ${baseAlbum.title} by ${baseAlbum.artist_name}`
+		);
+		await expect
+			.element(heroImg)
+			.toHaveAttribute('src', expect.stringContaining('/api/v3/covers/album/local-album-42'));
+		await expect.element(heroImg).toHaveAttribute('src', expect.stringContaining('v=7'));
+	});
+
+	it('renders techReceiptParts mono strip and suppresses duplicate formats in meta', async () => {
+		fakeApi({ 'GET /api/v3/discover/found': { items: [] } });
+
+		const withReceipt = await renderWithQuery(AlbumHeader, {
+			...defaultProps(),
+			formats: 'FLAC',
+			techReceiptParts: ['FLAC', '24-bit / 96 kHz', '-8.2 LUFS']
+		});
+
+		const strip = page.getByLabelText('Audio specifications');
+		await expect.element(strip).toBeVisible();
+		await expect.element(strip).toHaveTextContent('FLAC');
+		await expect.element(strip).toHaveTextContent('24-bit / 96 kHz');
+		await expect.element(strip).toHaveTextContent('-8.2 LUFS');
+		expect(page.getByText('FLAC', { exact: true }).elements()).toHaveLength(1);
+		withReceipt.unmount();
+
+		await renderWithQuery(AlbumHeader, {
+			...defaultProps(),
+			formats: 'FLAC',
+			techReceiptParts: []
+		});
+		expect(page.getByLabelText('Audio specifications').elements()).toHaveLength(0);
+		await expect.element(page.getByText('FLAC', { exact: true })).toBeVisible();
+	});
+
+	it('renders the torn-paper automatic-edition undo ReceiptStrip when provided and wires Undo + Keep', async () => {
+		fakeApi({ 'GET /api/v3/discover/found': { items: [] } });
+		const onundo = vi.fn();
+		const ondismiss = vi.fn();
+
+		const view = await renderWithQuery(AlbumHeader, {
+			...defaultProps(),
+			automaticUndo: { pending: false, onundo, ondismiss }
+		});
+
+		await expect.element(page.getByText('MATCHED AUTOMATICALLY')).toBeVisible();
+		await page.getByRole('button', { name: 'Undo match' }).click();
+		expect(onundo).toHaveBeenCalledTimes(1);
+		await page.getByRole('button', { name: 'Keep', exact: true }).click();
+		expect(ondismiss).toHaveBeenCalledTimes(1);
+		view.unmount();
+
+		await renderWithQuery(AlbumHeader, {
+			...defaultProps(),
+			automaticUndo: null
+		});
+		expect(page.getByText('MATCHED AUTOMATICALLY').elements()).toHaveLength(0);
+	});
+});
