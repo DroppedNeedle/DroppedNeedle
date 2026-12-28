@@ -219,6 +219,7 @@
 		"components/PlaylistPlayButtons.svelte",
 		"components/RotationSwitch.svelte",
 		"queries/PlaylistQueryKeyFactory.ts",
+		"queries/PlaylistV3Mutations.svelte.ts",
 		"queries/PlaylistV3Queries.svelte.ts",
 		"queries/playlistV3Adapter.ts",
 		"queries/smart.svelte.ts",

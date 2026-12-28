@@ -382,7 +382,12 @@ export async function launchRadio(
 		return false;
 	}
 
-	const station = { request: { ...seed, mode }, ytConfigured: effectiveYt, playedFrom };
+	const station = {
+		request: { ...seed, mode },
+		ytConfigured: effectiveYt,
+		playedFrom,
+		title: plan.title
+	};
 	if (!radioSession.start(launch.generation, station)) return false;
 	playerStore.playQueue(items, 0, options.shuffle ?? false);
 	tellLibraryOnly(radioSession.station ?? station, plan);

@@ -6,11 +6,11 @@
 	`oncleared`, which shuts the drawer.
 -->
 <script lang="ts">
-	import type { Component } from 'svelte';
+	import { onDestroy, type Component } from 'svelte';
 	import { formatLabel } from '$lib/features/player/state/failureNotes';
 	import { playerStore, type UnplayableReason } from '$lib/features/player/state/player.svelte';
 	import { toastStore } from '$lib/stores/toast';
-	import { CircleSlash, ListMusic, Shuffle, Trash2 } from 'lucide-svelte';
+	import { CircleSlash, ListMusic, ListPlus, Shuffle, Trash2 } from 'lucide-svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
@@ -53,6 +53,35 @@
 			active = false;
 		};
 	});
+
+	type SaveQueueModalComponent = Component<{ open?: boolean; onclose?: () => void }>;
+	let SaveQueueModal = $state<SaveQueueModalComponent | null>(null);
+	let saveModalOpen = $state(false);
+	let loadingSaveModal = $state(false);
+	let alive = true;
+	onDestroy(() => {
+		alive = false;
+	});
+
+	async function openSavePlaylist(): Promise<void> {
+		if (queue.length === 0 || loadingSaveModal) return;
+		if (SaveQueueModal) {
+			saveModalOpen = true;
+			return;
+		}
+		loadingSaveModal = true;
+		try {
+			const mod = await import('./SaveQueuePlaylistModal.svelte');
+			if (!alive) return;
+			SaveQueueModal = mod.default;
+			saveModalOpen = true;
+		} catch (error) {
+			if (!alive) return;
+			toastStore.fromError(error, "Couldn't open Save queue as playlist");
+		} finally {
+			if (alive) loadingSaveModal = false;
+		}
+	}
 
 	const keepActions = createKeepActions();
 
@@ -170,27 +199,33 @@
 		<p class="text-xs text-muted">Add tracks from album pages or your library</p>
 	</div>
 {:else}
-	<div class="relative z-10 flex items-center gap-2 border-b border-line px-4 py-2.5 max-md:gap-1">
-		<StatusChip size="sm">{upcomingCount} upcoming</StatusChip>
-		<span class="flex-1"></span>
-		<StartJam />
-		<IconButton
-			size="sm"
-			icon={Shuffle}
-			label="Toggle shuffle"
-			active={playerStore.shuffleEnabled}
-			aria-pressed={playerStore.shuffleEnabled}
-			onclick={() => playerStore.toggleShuffle()}
-		/>
-		<Button
-			variant="danger-ghost"
-			size="sm"
-			icon={Trash2}
-			class="max-md:-mr-2"
-			onclick={handleClearQueue}
-		>
-			Clear
-		</Button>
+	<div
+		class="relative z-10 flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-line px-4 py-2.5 max-md:gap-x-1 max-md:px-3"
+	>
+		<StatusChip size="sm" class="mr-auto">{upcomingCount} upcoming</StatusChip>
+		<div class="ml-auto flex items-center gap-1">
+			<StartJam />
+			<IconButton
+				size="sm"
+				icon={ListPlus}
+				label="Save queue as playlist"
+				class="max-md:size-11 pointer-coarse:size-11"
+				loading={loadingSaveModal}
+				disabled={queue.length === 0}
+				onclick={() => void openSavePlaylist()}
+			/>
+			<IconButton
+				size="sm"
+				icon={Shuffle}
+				label="Toggle shuffle"
+				active={playerStore.shuffleEnabled}
+				aria-pressed={playerStore.shuffleEnabled}
+				onclick={() => playerStore.toggleShuffle()}
+			/>
+			<Button variant="danger-ghost" size="sm" icon={Trash2} onclick={handleClearQueue}>
+				Clear
+			</Button>
+		</div>
 	</div>
 
 	{#if soundAnalysisEnabled && QueueDjBarComponent}
@@ -257,4 +292,8 @@
 			{/if}
 		{/snippet}
 	</QueueRows>
+{/if}
+
+{#if SaveQueueModal}
+	<SaveQueueModal bind:open={saveModalOpen} />
 {/if}
