@@ -1,5 +1,5 @@
 import { page } from 'vitest/browser';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeApi, type RouteData } from '$lib/test/api';
 import { signInAs } from '$lib/test/fixtures';
 import { renderWithQuery } from '$lib/test/render';
@@ -80,6 +80,11 @@ beforeEach(() => {
 	signInAs('trusted');
 });
 
+afterEach(() => {
+	vi.restoreAllMocks();
+	toastStore.hide();
+});
+
 describe('CuratorCoverPickerModal', () => {
 	it('lists mixed candidates, lets a curator select and apply one, and busts the album cover cache', async () => {
 		const api = fakeApi({
@@ -125,15 +130,17 @@ describe('CuratorCoverPickerModal', () => {
 			image_id: 'caa-100'
 		});
 		await vi.waitFor(() => expect(albumCoverRefreshToken(ALBUM_ID)).toBe('caa-hash-100'));
-		expect(toastSpy).toHaveBeenCalledWith({
-			message: 'Album cover updated.',
-			type: 'success'
-		});
-		toastSpy.mockRestore();
+		await vi.waitFor(() =>
+			expect(toastSpy).toHaveBeenCalledWith({
+				message: 'Album cover updated.',
+				type: 'success'
+			})
+		);
 	});
 
 	it('shows Reset to automatic and scan-protection note for active manual covers, and admin-only Organize handoff', async () => {
 		const onorganizefiles = vi.fn();
+		const toastSpy = vi.spyOn(toastStore, 'show');
 		const api = fakeApi({
 			'GET /api/v3/library/albums/{id}/cover-candidates': {
 				...mixedCandidates,
@@ -176,9 +183,16 @@ describe('CuratorCoverPickerModal', () => {
 			expect(api.calls('DELETE /api/v3/library/albums/{id}/cover')).toHaveLength(1)
 		);
 		await vi.waitFor(() => expect(albumCoverRefreshToken(ALBUM_ID)).toBe('folder-hash-1'));
+		await vi.waitFor(() =>
+			expect(toastSpy).toHaveBeenCalledWith({
+				message: 'Reset to automatic album cover.',
+				type: 'success'
+			})
+		);
 	});
 
 	it('renders unlinked notice, CAA outage partial state with Retry, and validates file uploads before submitting', async () => {
+		const toastSpy = vi.spyOn(toastStore, 'show');
 		const api = fakeApi({
 			'GET /api/v3/library/albums/{id}/cover-candidates': {
 				...mixedCandidates,
@@ -233,6 +247,12 @@ describe('CuratorCoverPickerModal', () => {
 			expect(api.calls('POST /api/v3/library/albums/{id}/cover/upload')).toHaveLength(1)
 		);
 		await vi.waitFor(() => expect(albumCoverRefreshToken(ALBUM_ID)).toBe('uploaded-png-hash'));
+		await vi.waitFor(() =>
+			expect(toastSpy).toHaveBeenCalledWith({
+				message: 'Album cover updated.',
+				type: 'success'
+			})
+		);
 		view.unmount();
 
 		// Unlinked album shows calm notice.
