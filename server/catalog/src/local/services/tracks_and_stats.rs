@@ -9,9 +9,10 @@ use crate::local::models::{
     AlbumFormatCount, AlbumFormatCounts, AlbumPage, DecadeShelf, DecadesResponse, FormatMode,
     GenreView, GenresResponse, HeldTracks, LetterIndex, LibraryAlbumStatus,
     LibraryMembershipRequest, LibraryMembershipResponse, LibraryStatusTrack, ListPageQuery,
-    LyricLine, LyricsView, RecentQuery, ResolveTracksRequest, ResolveTracksResponse, ResolvedTrack,
-    StatsView, SuggestionReason, SuggestionTrack, SuggestionsQuery, SuggestionsResponse,
-    TrackListPage, TrackQuery,
+    LyricAgentRole, LyricAgentView, LyricCueLineView, LyricLayerKind, LyricLayerView, LyricLine,
+    LyricWordView, LyricsView, RecentQuery, ResolveTracksRequest, ResolveTracksResponse,
+    ResolvedTrack, StatsView, SuggestionReason, SuggestionTrack, SuggestionsQuery,
+    SuggestionsResponse, TrackListPage, TrackQuery,
 };
 use crate::local::rules::TrackRuleGroup;
 use crate::local::rules::list::smart_page_start;
@@ -450,6 +451,101 @@ pub async fn suggestions(
     })
 }
 
+fn ms_to_secs(ms: i64) -> f64 {
+    ms as f64 / 1000.0
+}
+
+fn map_agent_role(role: droppedneedle_library::tags::lyrics::AgentRole) -> LyricAgentRole {
+    match role {
+        droppedneedle_library::tags::lyrics::AgentRole::Main => LyricAgentRole::Main,
+        droppedneedle_library::tags::lyrics::AgentRole::Voice => LyricAgentRole::Voice,
+        droppedneedle_library::tags::lyrics::AgentRole::Bg => LyricAgentRole::Bg,
+        droppedneedle_library::tags::lyrics::AgentRole::Group => LyricAgentRole::Group,
+    }
+}
+
+/// Slice a cue line's text on valid UTF-8 character boundaries into ordered
+/// word and gap segments so spaces and punctuation are preserved and byte
+/// offsets never leak across the wire to UTF-16 callers.
+fn slice_cue_words(cue_line: &droppedneedle_library::tags::lyrics::CueLine) -> Vec<LyricWordView> {
+    let text = cue_line.text();
+    let mut words = Vec::with_capacity(cue_line.cues().len() * 2);
+    let mut cursor = 0_usize;
+
+    for cue in cue_line.cues() {
+        let start = cue.byte_start();
+        let Some(end) = cue.byte_end().checked_add(1) else {
+            continue;
+        };
+        if start < cursor {
+            continue;
+        }
+        let Some(slice) = text.get(start..end) else {
+            continue;
+        };
+        let cue_start = ms_to_secs(cue.start_ms());
+        let cue_end = ms_to_secs(cue.end_ms());
+        if start > cursor
+            && let Some(gap) = text.get(cursor..start)
+            && !gap.is_empty()
+        {
+            let gap_time = words
+                .last()
+                .map_or(cue_start, |prev: &LyricWordView| prev.end_seconds);
+            words.push(LyricWordView {
+                text: gap.to_owned(),
+                start_seconds: gap_time,
+                end_seconds: gap_time,
+            });
+        }
+        words.push(LyricWordView {
+            text: slice.to_owned(),
+            start_seconds: cue_start,
+            end_seconds: cue_end,
+        });
+        cursor = end;
+    }
+
+    if !words.is_empty()
+        && cursor < text.len()
+        && let Some(tail) = text.get(cursor..)
+        && !tail.is_empty()
+    {
+        let tail_time = words.last().map_or(0.0, |prev| prev.end_seconds);
+        words.push(LyricWordView {
+            text: tail.to_owned(),
+            start_seconds: tail_time,
+            end_seconds: tail_time,
+        });
+    }
+
+    words
+}
+
+fn map_lyric_line(
+    line: &droppedneedle_library::tags::lyrics::LyricLine,
+    agent_count: usize,
+) -> LyricLine {
+    let cue_lines = line
+        .cue_lines()
+        .iter()
+        .filter_map(|cue_line| {
+            let words = slice_cue_words(cue_line);
+            (!words.is_empty()).then(|| LyricCueLineView {
+                agent: cue_line.agent().filter(|&idx| idx < agent_count),
+                text: cue_line.text().to_owned(),
+                words,
+            })
+        })
+        .collect();
+    LyricLine {
+        text: line.text().to_owned(),
+        start_seconds: line.start_ms().map(ms_to_secs),
+        end_seconds: line.end_ms().map(ms_to_secs),
+        cue_lines,
+    }
+}
+
 /// Stored lyrics for one track. Unknown tracks, unstreamable tracks, and
 /// tracks without stored lyrics are all 404.
 pub async fn lyrics(deps: &LibraryDeps, track_id: &str) -> Result<LyricsView, LibraryFailure> {
@@ -464,6 +560,50 @@ pub async fn lyrics(deps: &LibraryDeps, track_id: &str) -> Result<LyricsView, Li
         .await?
         .ok_or(LibraryFailure::NotFound)?;
     let main = &doc.main;
+    let agent_count = main.agents().len();
+    let lines: Vec<LyricLine> = main
+        .lines()
+        .iter()
+        .map(|line| map_lyric_line(line, agent_count))
+        .collect();
+    let has_cues = lines.iter().any(|line| !line.cue_lines.is_empty());
+    let agents = if has_cues {
+        main.agents()
+            .iter()
+            .map(|agent| LyricAgentView {
+                id: agent.id().to_owned(),
+                role: map_agent_role(agent.role()),
+                name: agent.name().map(str::to_owned),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let layers = doc
+        .layers
+        .iter()
+        .filter_map(|layer| {
+            let kind = match layer.kind() {
+                droppedneedle_library::tags::lyrics::LyricsKind::Translation => {
+                    LyricLayerKind::Translation
+                }
+                droppedneedle_library::tags::lyrics::LyricsKind::Pronunciation => {
+                    LyricLayerKind::Pronunciation
+                }
+                droppedneedle_library::tags::lyrics::LyricsKind::Main => return None,
+            };
+            let layer_lines: Vec<LyricLine> = layer
+                .lines()
+                .iter()
+                .map(|line| map_lyric_line(line, 0))
+                .collect();
+            (!layer_lines.is_empty()).then(|| LyricLayerView {
+                kind,
+                lang: layer.lang().map(str::to_owned),
+                lines: layer_lines,
+            })
+        })
+        .collect();
     Ok(LyricsView {
         text: main
             .lines()
@@ -472,14 +612,9 @@ pub async fn lyrics(deps: &LibraryDeps, track_id: &str) -> Result<LyricsView, Li
             .collect::<Vec<_>>()
             .join("\n"),
         is_synced: main.synced(),
-        lines: main
-            .lines()
-            .iter()
-            .map(|line| LyricLine {
-                text: line.text().to_owned(),
-                start_seconds: line.start_ms().map(|ms| ms as f64 / 1000.0),
-            })
-            .collect(),
+        lines,
+        agents,
+        layers,
     })
 }
 

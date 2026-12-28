@@ -75175,6 +75175,106 @@
           "failed"
         ]
       },
+      "LyricAgentRole": {
+        "type": "string",
+        "description": "What part a lyric agent sings.",
+        "enum": [
+          "main",
+          "voice",
+          "bg",
+          "group"
+        ]
+      },
+      "LyricAgentView": {
+        "type": "object",
+        "description": "One singer, group, or background-vocal part named by cue lines.",
+        "required": [
+          "id",
+          "role"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Agent id, unique within the lyrics track."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Singer name, when the source supplies one."
+          },
+          "role": {
+            "$ref": "#/components/schemas/LyricAgentRole",
+            "description": "What part this agent sings."
+          }
+        }
+      },
+      "LyricCueLineView": {
+        "type": "object",
+        "description": "One word-timed part of a lyric line, sung by one agent.",
+        "required": [
+          "text",
+          "words"
+        ],
+        "properties": {
+          "agent": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Index into `LyricsView::agents`, when the track names agents.",
+            "minimum": 0
+          },
+          "text": {
+            "type": "string",
+            "description": "Text of this part."
+          },
+          "words": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LyricWordView"
+            },
+            "description": "Word and separator segments in order; concatenating them yields `text`."
+          }
+        }
+      },
+      "LyricLayerKind": {
+        "type": "string",
+        "description": "What kind of secondary lyric layer a track carries.",
+        "enum": [
+          "translation",
+          "pronunciation"
+        ]
+      },
+      "LyricLayerView": {
+        "type": "object",
+        "description": "One translation or pronunciation layer aligned with the main lyrics.",
+        "required": [
+          "kind",
+          "lines"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/LyricLayerKind",
+            "description": "Whether this layer is a translation or pronunciation guide."
+          },
+          "lang": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "BCP-47 language tag when named by the source."
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LyricLine"
+            },
+            "description": "Layer lines in time order."
+          }
+        }
+      },
       "LyricLine": {
         "type": "object",
         "description": "One lyric line.",
@@ -75182,6 +75282,21 @@
           "text"
         ],
         "properties": {
+          "cue_lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LyricCueLineView"
+            },
+            "description": "Word-timed parts of this line, main part first."
+          },
+          "end_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Line end, seconds, when the source carries one."
+          },
           "start_seconds": {
             "type": [
               "number",
@@ -75193,6 +75308,31 @@
           "text": {
             "type": "string",
             "description": "Line text."
+          }
+        }
+      },
+      "LyricWordView": {
+        "type": "object",
+        "description": "One word, syllable, or intervening separator segment within a cue line.",
+        "required": [
+          "text",
+          "start_seconds",
+          "end_seconds"
+        ],
+        "properties": {
+          "end_seconds": {
+            "type": "number",
+            "format": "double",
+            "description": "Segment end, seconds."
+          },
+          "start_seconds": {
+            "type": "number",
+            "format": "double",
+            "description": "Segment start, seconds."
+          },
+          "text": {
+            "type": "string",
+            "description": "Segment text, sliced safely on UTF-8 character boundaries."
           }
         }
       },
@@ -75255,9 +75395,23 @@
           "lines"
         ],
         "properties": {
+          "agents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LyricAgentView"
+            },
+            "description": "Singers, groups, and background-vocal parts named by `cue_lines`."
+          },
           "is_synced": {
             "type": "boolean",
             "description": "True when lines carry timestamps."
+          },
+          "layers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LyricLayerView"
+            },
+            "description": "Optional translation and pronunciation layers."
           },
           "lines": {
             "type": "array",

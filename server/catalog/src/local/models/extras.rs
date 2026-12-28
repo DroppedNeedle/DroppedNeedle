@@ -291,6 +291,65 @@ pub struct RecentQuery {
     pub limit: Option<i64>,
 }
 
+/// What part a lyric agent sings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LyricAgentRole {
+    /// Lead singer.
+    Main,
+    /// Another singer.
+    Voice,
+    /// Background vocals.
+    Bg,
+    /// A group singing together.
+    Group,
+}
+
+/// One singer, group, or background-vocal part named by cue lines.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct LyricAgentView {
+    /// Agent id, unique within the lyrics track.
+    pub id: String,
+    /// What part this agent sings.
+    pub role: LyricAgentRole,
+    /// Singer name, when the source supplies one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// What kind of secondary lyric layer a track carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LyricLayerKind {
+    /// A translation into another language.
+    Translation,
+    /// A pronunciation or romanization layer.
+    Pronunciation,
+}
+
+/// One word, syllable, or intervening separator segment within a cue line.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct LyricWordView {
+    /// Segment text, sliced safely on UTF-8 character boundaries.
+    pub text: String,
+    /// Segment start, seconds.
+    pub start_seconds: f64,
+    /// Segment end, seconds.
+    pub end_seconds: f64,
+}
+
+/// One word-timed part of a lyric line, sung by one agent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct LyricCueLineView {
+    /// Index into `LyricsView::agents`, when the track names agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<usize>,
+    /// Text of this part.
+    pub text: String,
+    /// Word and separator segments in order; concatenating them yields `text`.
+    pub words: Vec<LyricWordView>,
+}
+
 /// One lyric line.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct LyricLine {
@@ -298,6 +357,24 @@ pub struct LyricLine {
     pub text: String,
     /// Line start, seconds, for synced lyrics.
     pub start_seconds: Option<f64>,
+    /// Line end, seconds, when the source carries one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_seconds: Option<f64>,
+    /// Word-timed parts of this line, main part first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cue_lines: Vec<LyricCueLineView>,
+}
+
+/// One translation or pronunciation layer aligned with the main lyrics.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct LyricLayerView {
+    /// Whether this layer is a translation or pronunciation guide.
+    pub kind: LyricLayerKind,
+    /// BCP-47 language tag when named by the source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lang: Option<String>,
+    /// Layer lines in time order.
+    pub lines: Vec<LyricLine>,
 }
 
 /// Stored lyrics for one track. Missing lyrics read as 404, never empty.
@@ -309,6 +386,12 @@ pub struct LyricsView {
     pub is_synced: bool,
     /// Lyric lines in order.
     pub lines: Vec<LyricLine>,
+    /// Singers, groups, and background-vocal parts named by `cue_lines`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<LyricAgentView>,
+    /// Optional translation and pronunciation layers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<LyricLayerView>,
 }
 
 /// Which of these MusicBrainz album ids the library holds or has an open

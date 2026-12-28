@@ -459,17 +459,25 @@ fn word_synced_lyrics(word_synced: &WordSynced) -> Option<Lyrics> {
     let lines = word_synced
         .lines
         .iter()
-        .map(|line| LineInput {
-            start_ms: Some(line.start_ms),
-            end_ms: line.end_ms,
-            pieces: if line.words.is_empty() {
-                vec![Piece::plain(line.text.as_str())]
-            } else {
-                line.words
-                    .iter()
-                    .map(|word| Piece::timed(word.text.as_str(), word.start_ms, word.end_ms))
-                    .collect()
-            },
+        .map(|line| {
+            let last_word_end = line
+                .words
+                .iter()
+                .rev()
+                .find(|word| !word.text.trim().is_empty())
+                .and_then(|word| word.end_ms);
+            LineInput {
+                start_ms: Some(line.start_ms),
+                end_ms: line.end_ms.or(last_word_end),
+                pieces: if line.words.is_empty() {
+                    vec![Piece::plain(line.text.as_str())]
+                } else {
+                    line.words
+                        .iter()
+                        .map(|word| Piece::timed(word.text.as_str(), word.start_ms, word.end_ms))
+                        .collect()
+                },
+            }
         })
         .collect();
     Lyrics::from_lines(lines)
@@ -486,5 +494,152 @@ impl LyricsPort for LyricsService {
         user_id: &'a str,
     ) -> BoxFuture<'a, Result<Option<Lyrics>, StoreError>> {
         Box::pin(self.read(track_id, Some(user_id)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use droppedneedle_providers::lrclib::{
+        LyricsCandidate, SyncedWord, WordSynced, WordSyncedLine,
+    };
+
+    use super::candidate_lyrics;
+
+    #[test]
+    fn word_synced_candidate_preserves_cue_and_line_end_times() {
+        let candidate = LyricsCandidate {
+            provider_id: 42,
+            track_name: "Demo".to_owned(),
+            artist_name: "Artist".to_owned(),
+            album_name: "Album".to_owned(),
+            duration_seconds: 120.0,
+            instrumental: false,
+            plain_lyrics: Some("hello world".to_owned()),
+            synced_lyrics: Some("[00:01.00] hello world".to_owned()),
+            word_synced: Some(WordSynced {
+                lines: vec![
+                    WordSyncedLine {
+                        text: "hello world".to_owned(),
+                        start_ms: 1_000,
+                        end_ms: Some(2_500),
+                        words: vec![
+                            SyncedWord {
+                                text: "hello ".to_owned(),
+                                start_ms: 1_000,
+                                end_ms: None,
+                            },
+                            SyncedWord {
+                                text: "world".to_owned(),
+                                start_ms: 1_600,
+                                end_ms: None,
+                            },
+                        ],
+                    },
+                    WordSyncedLine {
+                        text: "final beat".to_owned(),
+                        start_ms: 3_000,
+                        end_ms: None,
+                        words: vec![
+                            SyncedWord {
+                                text: "final ".to_owned(),
+                                start_ms: 3_000,
+                                end_ms: Some(3_400),
+                            },
+                            SyncedWord {
+                                text: "beat".to_owned(),
+                                start_ms: 3_500,
+                                end_ms: Some(4_100),
+                            },
+                        ],
+                    },
+                ],
+            }),
+            provider_revision: "rev".to_owned(),
+        };
+
+        let lyrics = candidate_lyrics(&candidate)
+            .expect("valid candidate")
+            .expect("word-synced lyrics");
+        let lines = lyrics.main.lines();
+        assert_eq!(lines.len(), 2);
+
+        assert_eq!(lines[0].start_ms(), Some(1_000));
+        assert_eq!(lines[0].end_ms(), Some(2_500));
+        let cues0 = lines[0].cue_lines()[0].cues();
+        assert_eq!(cues0.len(), 2);
+        assert_eq!((cues0[0].start_ms(), cues0[0].end_ms()), (1_000, 1_600));
+        assert_eq!((cues0[1].start_ms(), cues0[1].end_ms()), (1_600, 2_500));
+
+        assert_eq!(lines[1].start_ms(), Some(3_000));
+        assert_eq!(lines[1].end_ms(), Some(4_100));
+        let cues1 = lines[1].cue_lines()[0].cues();
+        assert_eq!(cues1.len(), 2);
+        assert_eq!((cues1[0].start_ms(), cues1[0].end_ms()), (3_000, 3_400));
+        assert_eq!((cues1[1].start_ms(), cues1[1].end_ms()), (3_500, 4_100));
+    }
+
+    #[test]
+    fn word_synced_candidate_does_not_invert_end_ms_when_final_word_lacks_end() {
+        let candidate = LyricsCandidate {
+            provider_id: 43,
+            track_name: "Demo".to_owned(),
+            artist_name: "Artist".to_owned(),
+            album_name: "Album".to_owned(),
+            duration_seconds: 120.0,
+            instrumental: false,
+            plain_lyrics: Some("first second\nnext line".to_owned()),
+            synced_lyrics: Some("[00:01.00] first second\n[00:03.00] next line".to_owned()),
+            word_synced: Some(WordSynced {
+                lines: vec![
+                    WordSyncedLine {
+                        text: "first second".to_owned(),
+                        start_ms: 1_000,
+                        end_ms: None,
+                        words: vec![
+                            SyncedWord {
+                                text: "first ".to_owned(),
+                                start_ms: 1_000,
+                                end_ms: Some(1_500),
+                            },
+                            SyncedWord {
+                                text: "second".to_owned(),
+                                start_ms: 1_600,
+                                end_ms: None,
+                            },
+                        ],
+                    },
+                    WordSyncedLine {
+                        text: "next line".to_owned(),
+                        start_ms: 3_000,
+                        end_ms: Some(4_000),
+                        words: vec![
+                            SyncedWord {
+                                text: "next ".to_owned(),
+                                start_ms: 3_000,
+                                end_ms: Some(3_400),
+                            },
+                            SyncedWord {
+                                text: "line".to_owned(),
+                                start_ms: 3_500,
+                                end_ms: Some(4_000),
+                            },
+                        ],
+                    },
+                ],
+            }),
+            provider_revision: "rev".to_owned(),
+        };
+
+        let lyrics = candidate_lyrics(&candidate)
+            .expect("valid candidate")
+            .expect("word-synced lyrics");
+        let lines = lyrics.main.lines();
+        assert_eq!(lines.len(), 2);
+        // Must NOT grab word[0].end_ms (1_500) before word[1].start_ms (1_600).
+        assert_eq!(lines[0].end_ms(), None);
+        let cues0 = lines[0].cue_lines()[0].cues();
+        assert_eq!(cues0.len(), 2);
+        assert_eq!((cues0[0].start_ms(), cues0[0].end_ms()), (1_000, 1_500));
+        assert_eq!((cues0[1].start_ms(), cues0[1].end_ms()), (1_600, 3_000));
     }
 }

@@ -5131,3 +5131,180 @@ async fn album_status_scopes_to_shown_leader_copy() {
         );
     }
 }
+
+/// `/api/v3/library/tracks/{id}/lyrics` exposes word cues (with UTF-8-safe
+/// Rust slicing preserving inter-cue whitespace and leading/trailing text),
+/// line end times, singers, background vocals, and translation layers for
+/// TTML/word-synced tracks, while omitting empty optional fields on plain LRC.
+#[tokio::test]
+async fn lyrics_route_exposes_word_cues_agents_layers_and_omits_empty_for_plain_lrc() {
+    use droppedneedle_library::tags::TrackFile;
+    use droppedneedle_library::tags::lyrics::{parse_lyrics, read_ttml_file};
+
+    let fixture_root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/library");
+    let ttml_path = fixture_root.join("lyrics_words.ttml");
+    let ttml_lyrics = read_ttml_file(TrackFile::new(&fixture_root, &ttml_path))
+        .expect("committed lyrics_words.ttml parses");
+
+    let plain_lrc = parse_lyrics(
+        None,
+        Some("[00:01.00]Plain line one\n[00:04.50]Plain line two"),
+    )
+    .expect("plain lrc parses")
+    .expect("plain lrc has lines");
+
+    let unicode_lyrics = Lyrics::from_lines(vec![LineInput {
+        start_ms: Some(1_000),
+        end_ms: Some(3_000),
+        pieces: vec![
+            Piece::plain("(intro) "),
+            Piece::timed("東京", 1_000, Some(1_800)),
+            Piece::plain(" "),
+            Piece::timed("🎵", 2_000, Some(2_600)),
+            Piece::plain("!"),
+        ],
+    }])
+    .expect("unicode line builds");
+
+    let fixture = sqlite_fixture().await;
+    let beside = AuthRig::new("reads-library-word-lyrics").await;
+
+    let scripted = ScriptedLyrics(HashMap::from([
+        ("t1".to_owned(), ttml_lyrics),
+        ("t2".to_owned(), plain_lrc),
+    ]));
+    let router = app(
+        deps(&beside, fixture.runtime.db(), Some(Arc::new(scripted))),
+        Some(ADA),
+    );
+
+    // 1. Rich TTML track: word cues, duet agents, background vocals, and French translation layer.
+    let (status, body) = get(router.clone(), "/api/v3/library/tracks/t1/lyrics").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["is_synced"], true);
+
+    let agents = body["agents"].as_array().expect("agents present");
+    assert_eq!(agents.len(), 3, "{body}");
+    assert_eq!(agents[0]["role"], "main");
+    assert_eq!(agents[0]["name"], "Singer One");
+    assert_eq!(agents[1]["role"], "voice");
+    assert_eq!(agents[1]["name"], "Singer Two");
+    assert_eq!(agents[2]["role"], "bg");
+    assert!(
+        agents[2].get("name").is_none(),
+        "unnamed bg agent omits name"
+    );
+
+    let lines = body["lines"].as_array().expect("lines array");
+    assert_eq!(lines.len(), 3, "{body}");
+
+    // Line 0 (L1): multi-byte UTF-8 ("Wörd" + "ing" + " " + "two") plus bg "(echo)".
+    assert_eq!(lines[0]["start_seconds"], 1.0);
+    assert_eq!(lines[0]["end_seconds"], 4.0);
+    let cue_lines0 = lines[0]["cue_lines"].as_array().expect("L1 cue_lines");
+    assert_eq!(cue_lines0.len(), 2, "L1 has main + bg cue lines: {body}");
+    assert_eq!(cue_lines0[0]["agent"], 0);
+    assert_eq!(cue_lines0[0]["text"], "Wörding two");
+    let words0: Vec<(&str, f64, f64)> = cue_lines0[0]["words"]
+        .as_array()
+        .expect("L1 main words")
+        .iter()
+        .map(|w| {
+            (
+                w["text"].as_str().expect("word text"),
+                w["start_seconds"].as_f64().expect("start"),
+                w["end_seconds"].as_f64().expect("end"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        words0,
+        vec![
+            ("Wörd", 1.0, 1.5),
+            ("ing", 1.5, 2.0),
+            (" ", 2.0, 2.0),
+            ("two", 2.0, 2.5),
+        ]
+    );
+    let rejoined0: String = words0.iter().map(|(text, _, _)| *text).collect();
+    assert_eq!(rejoined0, "Wörding two");
+
+    assert_eq!(cue_lines0[1]["agent"], 2);
+    assert_eq!(cue_lines0[1]["text"], "(echo)");
+    assert_eq!(cue_lines0[1]["words"][0]["text"], "(echo)");
+    assert_eq!(cue_lines0[1]["words"][0]["start_seconds"], 3.0);
+    assert_eq!(cue_lines0[1]["words"][0]["end_seconds"], 4.5);
+
+    // Line 1 (L2): secondary singer v2 ("Rock" + " " + "& roll").
+    assert_eq!(lines[1]["start_seconds"], 5.0);
+    assert_eq!(lines[1]["end_seconds"], 6.5);
+    assert_eq!(lines[1]["cue_lines"][0]["agent"], 1);
+    let rejoined1: String = lines[1]["cue_lines"][0]["words"]
+        .as_array()
+        .expect("L2 words")
+        .iter()
+        .map(|w| w["text"].as_str().expect("text"))
+        .collect();
+    assert_eq!(rejoined1, "Rock & roll");
+
+    // Translation layer (fr).
+    let layers = body["layers"].as_array().expect("layers present");
+    assert_eq!(layers.len(), 1, "{body}");
+    assert_eq!(layers[0]["kind"], "translation");
+    assert_eq!(layers[0]["lang"], "fr");
+    let layer_texts: Vec<&str> = layers[0]["lines"]
+        .as_array()
+        .expect("layer lines")
+        .iter()
+        .map(|l| l["text"].as_str().expect("text"))
+        .collect();
+    assert_eq!(layer_texts, vec!["Un", "Deux mots", "Exacte"]);
+
+    // 2. Plain line-synced LRC: empty word/agent/layer/end fields are omitted (0 extra bytes).
+    let (plain_status, plain_body) = get(router, "/api/v3/library/tracks/t2/lyrics").await;
+    assert_eq!(plain_status, StatusCode::OK, "{plain_body}");
+    let plain_obj = plain_body.as_object().expect("lyrics json object");
+    assert!(
+        plain_obj.get("agents").is_none(),
+        "plain LRC omits agents: {plain_body}"
+    );
+    assert!(
+        plain_obj.get("layers").is_none(),
+        "plain LRC omits layers: {plain_body}"
+    );
+    for line in plain_body["lines"].as_array().expect("plain lines") {
+        let line_obj = line.as_object().expect("line object");
+        assert!(
+            line_obj.get("end_seconds").is_none(),
+            "plain LRC omits end_seconds: {line}"
+        );
+        assert!(
+            line_obj.get("cue_lines").is_none(),
+            "plain LRC omits cue_lines: {line}"
+        );
+    }
+
+    // 3. Leading, inter-cue, and trailing multi-byte UTF-8 (CJK + emoji) segments survive intact.
+    let unicode_router = app(
+        deps(
+            &beside,
+            fixture.runtime.db(),
+            Some(Arc::new(ScriptedLyrics(HashMap::from([(
+                "t1".to_owned(),
+                unicode_lyrics,
+            )])))),
+        ),
+        Some(ADA),
+    );
+    let (u_status, u_body) = get(unicode_router, "/api/v3/library/tracks/t1/lyrics").await;
+    assert_eq!(u_status, StatusCode::OK, "{u_body}");
+    let u_words: Vec<&str> = u_body["lines"][0]["cue_lines"][0]["words"]
+        .as_array()
+        .expect("unicode words")
+        .iter()
+        .map(|w| w["text"].as_str().expect("text"))
+        .collect();
+    assert_eq!(u_words, vec!["(intro) ", "東京", " ", "🎵", "!"]);
+    assert_eq!(u_words.concat(), "(intro) 東京 🎵!");
+}

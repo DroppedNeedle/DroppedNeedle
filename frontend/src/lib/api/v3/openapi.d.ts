@@ -24301,14 +24301,73 @@ export interface components {
          * @enum {string}
          */
         LoopState: "running" | "stopped" | "failed";
+        /**
+         * @description What part a lyric agent sings.
+         * @enum {string}
+         */
+        LyricAgentRole: "main" | "voice" | "bg" | "group";
+        /** @description One singer, group, or background-vocal part named by cue lines. */
+        LyricAgentView: {
+            /** @description Agent id, unique within the lyrics track. */
+            id: string;
+            /** @description Singer name, when the source supplies one. */
+            name?: string | null;
+            /** @description What part this agent sings. */
+            role: components["schemas"]["LyricAgentRole"];
+        };
+        /** @description One word-timed part of a lyric line, sung by one agent. */
+        LyricCueLineView: {
+            /** @description Index into `LyricsView::agents`, when the track names agents. */
+            agent?: number | null;
+            /** @description Text of this part. */
+            text: string;
+            /** @description Word and separator segments in order; concatenating them yields `text`. */
+            words: components["schemas"]["LyricWordView"][];
+        };
+        /**
+         * @description What kind of secondary lyric layer a track carries.
+         * @enum {string}
+         */
+        LyricLayerKind: "translation" | "pronunciation";
+        /** @description One translation or pronunciation layer aligned with the main lyrics. */
+        LyricLayerView: {
+            /** @description Whether this layer is a translation or pronunciation guide. */
+            kind: components["schemas"]["LyricLayerKind"];
+            /** @description BCP-47 language tag when named by the source. */
+            lang?: string | null;
+            /** @description Layer lines in time order. */
+            lines: components["schemas"]["LyricLine"][];
+        };
         /** @description One lyric line. */
         LyricLine: {
+            /** @description Word-timed parts of this line, main part first. */
+            cue_lines?: components["schemas"]["LyricCueLineView"][];
+            /**
+             * Format: double
+             * @description Line end, seconds, when the source carries one.
+             */
+            end_seconds?: number | null;
             /**
              * Format: double
              * @description Line start, seconds, for synced lyrics.
              */
             start_seconds?: number | null;
             /** @description Line text. */
+            text: string;
+        };
+        /** @description One word, syllable, or intervening separator segment within a cue line. */
+        LyricWordView: {
+            /**
+             * Format: double
+             * @description Segment end, seconds.
+             */
+            end_seconds: number;
+            /**
+             * Format: double
+             * @description Segment start, seconds.
+             */
+            start_seconds: number;
+            /** @description Segment text, sliced safely on UTF-8 character boundaries. */
             text: string;
         };
         /** @description Lyrics enrichment block. */
@@ -24358,8 +24417,12 @@ export interface components {
         };
         /** @description Stored lyrics for one track. Missing lyrics read as 404, never empty. */
         LyricsView: {
+            /** @description Singers, groups, and background-vocal parts named by `cue_lines`. */
+            agents?: components["schemas"]["LyricAgentView"][];
             /** @description True when lines carry timestamps. */
             is_synced: boolean;
+            /** @description Optional translation and pronunciation layers. */
+            layers?: components["schemas"]["LyricLayerView"][];
             /** @description Lyric lines in order. */
             lines: components["schemas"]["LyricLine"][];
             /** @description Full text, lines joined with newlines. */

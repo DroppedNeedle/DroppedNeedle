@@ -526,10 +526,16 @@
 				<LyricsView
 					lyricsText={lyricsQuery.data?.text ?? ''}
 					lines={lyricsQuery.data?.lines ?? []}
+					agents={lyricsQuery.data?.agents ?? []}
+					layers={lyricsQuery.data?.layers ?? []}
 					isSynced={lyricsQuery.data?.is_synced ?? false}
 					isLoading={lyricsQuery.isFetching}
 					hasError={lyricsQuery.isError}
 					currentTime={playerStore.progress}
+					isPlaying={playerStore.isPlaying}
+					isSeekable={playerStore.isSeekable && !locked}
+					onseek={(seconds) => playerStore.seekTo(seconds)}
+					getPlaybackTime={() => playerStore.currentPosition()}
 					trackName={np.trackName ?? ''}
 					artistName={np.artistName ?? ''}
 				/>
