@@ -71,4 +71,131 @@ describe('SoundMapTab dynamic canvas import resilience', () => {
 		await expect.element(page.getByRole('application', { name: /2D Sound Map/i })).toBeVisible();
 		expect(loadCanvas).toHaveBeenCalledTimes(2);
 	});
+
+	it('focuses the deep-linked album, highlights the target track in the inspector, and clears highlight on another album', async () => {
+		fakeApi({
+			'GET /api/v3/sound/map': MAP_DATA,
+			'POST /api/v3/sound/map/inspect': ({ body }) => {
+				const ids = (body as { album_ids: string[] }).album_ids ?? [];
+				return {
+					albums: ids.map((id) => ({
+						album_id: id,
+						title: id === 'al-2' ? 'Slow Air' : `Album ${id}`,
+						artist_id: `ar-${id}`,
+						artist_name: 'Still Corners',
+						year: 2018,
+						track_count: 2,
+						analysed_count: 2,
+						art_missing: true,
+						place: 'yours' as const,
+						playable: true,
+						sample_track_id: 'tr-1',
+						top_tags: ['mellow' as const]
+					}))
+				};
+			},
+			'GET /api/v3/library/albums/{id}/tracks': {
+				items: [
+					{
+						id: 'tr-1',
+						album_id: 'al-2',
+						album_title: 'Slow Air',
+						artist_id: 'ar-al-2',
+						artist_name: 'Still Corners',
+						album_artist_id: 'ar-al-2',
+						album_artist_name: 'Still Corners',
+						title: 'In the Middle of the Night',
+						disc_number: 1,
+						track_number: 1,
+						duration_seconds: 224,
+						format: 'flac',
+						file_size_bytes: 1024,
+						favorite: false,
+						cover_available: false,
+						art_missing: true,
+						place: 'yours' as const,
+						row_revision: 1
+					},
+					{
+						id: 'tr-2',
+						album_id: 'al-2',
+						album_title: 'Slow Air',
+						artist_id: 'ar-al-2',
+						artist_name: 'Still Corners',
+						album_artist_id: 'ar-al-2',
+						album_artist_name: 'Still Corners',
+						title: 'The Message',
+						disc_number: 1,
+						track_number: 2,
+						duration_seconds: 211,
+						format: 'flac',
+						file_size_bytes: 1024,
+						favorite: false,
+						cover_available: false,
+						art_missing: true,
+						place: 'yours' as const,
+						row_revision: 1
+					}
+				],
+				total: 2,
+				offset: 0,
+				limit: 500,
+				verified_track_ids: []
+			},
+			'GET /api/v3/library/albums': {
+				items: [
+					{
+						id: 'al-3',
+						title: 'Other Album',
+						artist_id: 'ar-al-3',
+						artist_name: 'Other Artist',
+						identity_state: 'local_only',
+						guess_contradicted: false,
+						is_compilation: false,
+						track_count: 8,
+						total_duration_seconds: 1800,
+						total_size_bytes: 1024,
+						format: 'flac',
+						cover_available: false,
+						art_missing: true,
+						favorite: false,
+						place: 'yours' as const
+					}
+				],
+				total: 1,
+				next: null
+			}
+		});
+
+		await renderWithQuery(SoundMapTab, {
+			view: 'mine',
+			spotlightTags: [],
+			initialAlbumId: 'al-2',
+			initialTrackId: 'tr-2',
+			journeyFromId: '',
+			journeyToId: '',
+			journeySteps: 7,
+			enabled: true,
+			ontagschange: () => {},
+			onalbumchange: () => {},
+			onopenjourney: () => {},
+			onclearroute: () => {}
+		});
+
+		const tracksRegion = page.getByRole('region', { name: 'Album tracks' });
+		await expect.element(tracksRegion).toBeVisible();
+		await expect.element(tracksRegion).toHaveAttribute('data-theme', 'light');
+		const targetRow = tracksRegion.getByRole('listitem').filter({ hasText: 'The Message' });
+		await expect.element(targetRow).toHaveAttribute('aria-current', 'true');
+		const otherRow = tracksRegion
+			.getByRole('listitem')
+			.filter({ hasText: 'In the Middle of the Night' });
+		await expect.element(otherRow).not.toHaveAttribute('aria-current');
+
+		// Selecting another album via jump search clears the track highlight.
+		await page.getByRole('searchbox', { name: 'Find album on map' }).fill('Other');
+		await page.getByRole('button', { name: /Other Album/ }).click();
+		await expect.element(page.getByRole('heading', { name: 'Album al-3' })).toBeVisible();
+		await expect.element(tracksRegion).not.toBeInTheDocument();
+	});
 });

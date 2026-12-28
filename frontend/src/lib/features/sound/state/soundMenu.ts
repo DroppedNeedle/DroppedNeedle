@@ -1,5 +1,5 @@
 import { goto } from '$app/navigation';
-import { AudioWaveform, Route } from 'lucide-svelte';
+import { AudioWaveform, Map as MapIcon, Route } from 'lucide-svelte';
 import { readIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 import type { MenuItem } from '$lib/ui/ContextMenu.svelte';
 import { withBasePath } from '$lib/utils/basePath';
@@ -22,7 +22,8 @@ export interface SoundSeedTrack {
 /**
  * Sound Hub context-menu actions for any playable local library track.
  * Passes optional track metadata in SvelteKit navigation state for instant
- * frame-1 hydration on By Ear Bench and Sonic Journeys.
+ * frame-1 hydration on By Ear Bench and Sonic Journeys, plus a one-shot
+ * Sound Map jump when the owning local album id is present.
  * Shown only while sound analysis is enabled on the server.
  */
 export function soundTrackMenuItems(
@@ -35,7 +36,7 @@ export function soundTrackMenuItems(
 	const state: App.PageState = seedTrack
 		? { soundSeedTrack: { id: localTrackId, ...seedTrack } }
 		: {};
-	return [
+	const items: MenuItem[] = [
 		{
 			label: 'Sounds like this',
 			icon: AudioWaveform,
@@ -47,4 +48,18 @@ export function soundTrackMenuItems(
 			onclick: () => void goto(withBasePath(`/sound?tab=journey&from=${encoded}`), { state })
 		}
 	];
+	const albumId = seedTrack?.album_id?.trim() ?? '';
+	if (albumId) {
+		items.push({
+			label: 'See on Sound Map',
+			icon: MapIcon,
+			iconClass: 'text-secondary',
+			onclick: () =>
+				void goto(
+					withBasePath(`/sound?tab=map&album=${encodeURIComponent(albumId)}&track=${encoded}`),
+					{ state }
+				)
+		});
+	}
+	return items;
 }

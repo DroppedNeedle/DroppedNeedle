@@ -1,10 +1,9 @@
 <script lang="ts">
-	import { ChevronDown, ChevronUp, FileText, Play } from 'lucide-svelte';
+	import { ChevronDown, ChevronUp, FileText } from 'lucide-svelte';
 	import { SvelteSet } from 'svelte/reactivity';
-	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import RatingStars from '$lib/ui/RatingStars.svelte';
-	import LocalFilesIcon from '$lib/media/icons/LocalFilesIcon.svelte';
+	import TrackPlayCell from '$lib/media/TrackPlayCell.svelte';
 	import TrackPopularityBadge from '$lib/media/TrackPopularityBadge.svelte';
 	import type { TrackPopularityTiers } from '$lib/media/trackPopularity';
 	import FavoriteHeart from '$lib/features/library/components/FavoriteHeart.svelte';
@@ -81,23 +80,46 @@
 
 <ol
 	class="divide-y {framed
-		? 'mt-3 divide-base-content/10 overflow-hidden rounded-box border border-base-content/10 bg-base-100'
-		: 'divide-paper-border/70'}"
+		? 'mt-3 divide-line overflow-hidden rounded-box border border-line bg-base-100'
+		: 'divide-paper-border'}"
 >
 	{#each tracks as track, index (track.id)}
-		{@const isCurrentlyPlaying =
-			playerStore.isPlaying &&
-			playerStore.nowPlaying?.albumId === track.album_id &&
-			(playerStore.currentQueueItem?.discNumber ?? 1) === track.disc_number &&
-			playerStore.currentQueueItem?.trackNumber === track.track_number}
+		{@const isCurrentTrack =
+			Boolean(playerStore.nowPlaying) &&
+			(playerStore.currentQueueItem?.trackSourceId === track.id ||
+				(playerStore.nowPlaying?.albumId === track.album_id &&
+					(playerStore.currentQueueItem?.discNumber ?? 1) === track.disc_number &&
+					playerStore.currentQueueItem?.trackNumber === track.track_number))}
+		{@const isCurrentlyPlaying = isCurrentTrack && playerStore.isPlaying}
+		{@const isCurrentlyPaused = isCurrentTrack && !playerStore.isPlaying}
 		<li
-			class="px-2 py-0.5 transition-colors hover:bg-base-content/4 hover:[--dn-quiet-ink:currentColor] focus-within:[--dn-quiet-ink:currentColor] sm:px-4"
+			class="group px-2 py-0.5 transition-colors hover:[--dn-quiet-ink:currentColor] focus-within:[--dn-quiet-ink:currentColor] sm:px-4 {isCurrentTrack
+				? 'bg-selected'
+				: 'hover:bg-base-content/4'}"
 		>
 			<!-- One line from 640 up; narrower, the format and length drop under the title. -->
 			<div class="flex min-h-9 flex-wrap items-center gap-x-2 sm:flex-nowrap sm:gap-x-3">
-				<span class="w-8 shrink-0 text-center text-sm text-muted tabular-nums">
-					{track.disc_number}.{track.track_number}
-				</span>
+				<TrackPlayCell
+					index={`${track.disc_number}.${track.track_number}`}
+					width="wide"
+					playing={isCurrentlyPlaying}
+					paused={isCurrentlyPaused}
+					{playable}
+					disabledButton={!playable}
+					label={`Play ${track.title}`}
+					pauseLabel={`Pause ${track.title}`}
+					onclick={() =>
+						isCurrentTrack
+							? playerStore.togglePlay()
+							: playerStore.playQueue(
+									withPlayedFrom(buildDiscoveryQueueFromLocal(tracks), {
+										kind: 'album',
+										id: track.album_id
+									}),
+									index,
+									false
+								)}
+				/>
 				{#if popularRecordings}
 					<TrackPopularityBadge
 						tier={track.recording_mbid
@@ -121,9 +143,11 @@
 				</div>
 				<div class="order-2 min-w-0 flex-1 py-1">
 					<p
-						class="text-[0.9375rem] leading-snug font-semibold break-words {playable
-							? ''
-							: 'text-muted'}"
+						class="text-[0.9375rem] leading-snug font-semibold break-words {isCurrentTrack
+							? 'text-primary'
+							: playable
+								? ''
+								: 'text-muted'}"
 					>
 						{track.title}
 					</p>
@@ -153,27 +177,8 @@
 				<span class="order-6 hidden w-16 shrink-0 text-right text-sm tabular-nums sm:block">
 					{track.file_size_bytes > 0 ? formatBytes(track.file_size_bytes) : '-'}
 				</span>
-				<Button
-					variant={isCurrentlyPlaying ? 'primary' : 'ghost'}
-					size="xs"
-					icon={Play}
-					class="order-7 shrink-0 [@media(pointer:coarse)]:min-h-11 [&_.lucide-play]:fill-current"
-					aria-label={`Play ${track.title}`}
-					disabled={!playable}
-					onclick={() =>
-						playerStore.playQueue(
-							withPlayedFrom(buildDiscoveryQueueFromLocal(tracks), {
-								kind: 'album',
-								id: track.album_id
-							}),
-							index,
-							false
-						)}
-				>
-					<LocalFilesIcon class="h-4 w-4" />
-				</Button>
 				{#if getTrackMenuItems}
-					<div class="order-7 [@media(pointer:coarse)]:[&_summary]:size-11">
+					<div class="la-coarse-menu order-7">
 						<ContextMenu
 							items={[
 								...getTrackMenuItems(track),
@@ -192,7 +197,7 @@
 					size="xs"
 					icon={opened.has(track.id) ? ChevronUp : ChevronDown}
 					label={opened.has(track.id) ? 'Hide file details' : 'Show file details'}
-					class="order-8 shrink-0 [@media(pointer:coarse)]:size-11"
+					class="la-coarse-btn order-8 shrink-0"
 					aria-expanded={opened.has(track.id)}
 					onclick={() => toggle(track.id)}
 				/>
@@ -213,8 +218,8 @@
 				</div>
 				<div
 					class="-mx-2 mt-1 -mb-0.5 border-t {framed
-						? 'border-base-content/10'
-						: 'border-paper-border/70'} sm:-mx-4"
+						? 'border-line'
+						: 'border-paper-border'} sm:-mx-4"
 				>
 					<LibraryTrackRow meta={track} />
 				</div>
@@ -222,3 +227,13 @@
 		</li>
 	{/each}
 </ol>
+
+<style>
+	@media (pointer: coarse) {
+		.la-coarse-menu :global(summary),
+		ol :global(.la-coarse-btn) {
+			width: 2.75rem;
+			height: 2.75rem;
+		}
+	}
+</style>

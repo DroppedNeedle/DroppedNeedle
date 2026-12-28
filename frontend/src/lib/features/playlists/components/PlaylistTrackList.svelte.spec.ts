@@ -1,10 +1,18 @@
 import { page } from 'vitest/browser';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+
+const mockGoto = vi.fn();
+vi.mock('$app/navigation', () => ({
+	goto: (...args: unknown[]) => mockGoto(...args)
+}));
+
 import { fakeApi, type RouteData } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
+import { queryClient } from '$lib/queries/QueryClient';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import { toPageDetail } from '$lib/features/playlists/queries/playlistV3Adapter';
+import { HomeQueryKeyFactory } from '$lib/queries/featureKeys';
 
 import PlaylistTrackList from './PlaylistTrackList.svelte';
 
@@ -83,6 +91,8 @@ const STATE: RouteData<'GET /api/v3/playlists/{playlist_id}/request-state'> = {
 };
 
 beforeEach(() => {
+	mockGoto.mockReset();
+	queryClient.clear();
 	localStorage.clear();
 	authStore.setUser(
 		toAuthUser({
@@ -271,7 +281,10 @@ describe('missing songs on a playlist', () => {
 
 describe("a playlist song's source", () => {
 	it('shows Local, with nothing to switch to, on a song linked to the library', async () => {
-		fakeApi({});
+		fakeApi({
+			'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} },
+			'GET /api/v3/library/tracks': { items: [], total: 0, next: null }
+		});
 		const linked = track('e5', 'Night Drive', {
 			source_type: 'youtube',
 			track_source_id: 'yt-1',
@@ -292,7 +305,9 @@ describe("a playlist song's source", () => {
 describe('songs outside your library', () => {
 	it("adds an on-server song's album by its local id, and a waiting song does not play", async () => {
 		const api = fakeApi({
-			'POST /api/v3/me/library/albums': { albums: [{ id: 'album-7', place: 'yours' }] }
+			'POST /api/v3/me/library/albums': { albums: [{ id: 'album-7', place: 'yours' }] },
+			'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} },
+			'GET /api/v3/library/tracks': { items: [], total: 0, next: null }
 		});
 		const local = { source_type: 'local', library_file_id: 'lt-7', available_sources: ['local'] };
 		await renderWithQuery(PlaylistTrackList, {
@@ -365,5 +380,86 @@ describe('modal-safe keyboard deletion', () => {
 		expect(api.calls('POST /api/v3/playlists/{playlist_id}/tracks/remove')).toHaveLength(0);
 		await expect.element(page.getByText('Paper Lanterns')).toBeVisible();
 		await expect.element(page.getByText('1 selected')).toBeVisible();
+	});
+});
+
+describe('inline ratings, hearts, TrackPlayCell, and Sound Map jump on playlist rows', () => {
+	it('batch-warms visible local ratings once, toggles heart/stars without playing, and jumps to Sound Map', async () => {
+		const [beforeW, beforeH] = [window.innerWidth, window.innerHeight];
+		await page.viewport(1280, 800);
+		onTestFinished(() => page.viewport(beforeW, beforeH));
+		queryClient.setQueryData(HomeQueryKeyFactory.integrationStatus('editor-1'), {
+			sound_analysis: true
+		});
+		const api = fakeApi({
+			'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: { 'lt-1': 3 } },
+			'GET /api/v3/library/tracks': { items: [], total: 0, next: null },
+			'PUT /api/v3/ratings/{kind}/{item_id}': ({ params, body }) => ({
+				kind: 'track' as const,
+				item_id: params.item_id,
+				rating: (body as { rating: number }).rating,
+				recording_copy_ids: []
+			}),
+			'PUT /api/v3/favorites/{kind}/{item_id}': ({ params, body }) => ({
+				kind: params.kind,
+				item_id: params.item_id,
+				favorited: (body as { favorited: boolean }).favorited
+			})
+		});
+		const onplaytrack = vi.fn();
+		const localRows = [
+			track('e1', 'Harbour Mist', {
+				position: 0,
+				source_type: 'local',
+				available_sources: ['local'],
+				library_file_id: 'lt-1',
+				local_album_id: 'alb-local-1'
+			}),
+			track('e2', 'Low Tide', {
+				position: 1,
+				source_type: 'local',
+				available_sources: ['local'],
+				library_file_id: 'lt-2',
+				local_album_id: 'alb-local-2'
+			})
+		];
+
+		await renderWithQuery(
+			PlaylistTrackList,
+			{
+				playlist: playlist(localRows),
+				ontrackchange: () => {},
+				onplaytrack
+			},
+			{ client: queryClient }
+		);
+
+		const stars = page.getByRole('group', { name: 'Harbour Mist: 3 of 5 stars' });
+		await expect.element(stars).toBeVisible();
+		// Single batch lookup for both local rows in the visible window.
+		expect(api.calls('POST /api/v3/ratings/lookup')).toHaveLength(1);
+		expect(
+			(api.calls('POST /api/v3/ratings/lookup')[0]?.body as { track_ids: string[] }).track_ids
+		).toEqual(['lt-1', 'lt-2']);
+
+		// Inline rating and heart never trigger playback.
+		await stars.getByRole('button', { name: '5 stars' }).click();
+		await expect.poll(() => api.calls('PUT /api/v3/ratings/{kind}/{item_id}').length).toBe(1);
+		const hearts = await page.getByRole('button', { name: 'Add to favourites' }).all();
+		await hearts[0].click();
+		await expect.poll(() => api.calls('PUT /api/v3/favorites/{kind}/{item_id}').length).toBe(1);
+		expect(onplaytrack).not.toHaveBeenCalled();
+
+		// TrackPlayCell button starts playback on the clicked row.
+		await page.getByRole('button', { name: 'Play Harbour Mist' }).click();
+		expect(onplaytrack).toHaveBeenCalledWith(0);
+
+		// ContextMenu exposes "See on Sound Map" for local tracks with local_album_id.
+		await page.getByLabelText('More actions for Harbour Mist').click();
+		await page.getByRole('menuitem', { name: 'See on Sound Map' }).click();
+		expect(mockGoto).toHaveBeenCalledWith(
+			'/sound?tab=map&album=alb-local-1&track=lt-1',
+			expect.anything()
+		);
 	});
 });

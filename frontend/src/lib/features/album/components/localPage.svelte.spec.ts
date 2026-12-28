@@ -111,6 +111,7 @@ function fakeLibrary(options: { downloadAllowed: boolean; verified?: string[] })
 			looks_wrong_count: 0
 		},
 		'GET /api/v3/library/albums/{album_id}/history': { items: [] },
+		'GET /api/v3/library/tracks/{id}/loudness': {},
 		'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} },
 		'GET /api/v3/discover/found': { items: [] }
 	});
@@ -1040,5 +1041,31 @@ describe('curator cover picker entry on local album page', () => {
 		await chooseCoverItem.click();
 		await expect.element(page.getByRole('heading', { name: 'Choose cover' })).toBeVisible();
 		await expect.element(page.getByText('Protected from library scans.')).toBeVisible();
+	});
+});
+
+describe('mono technical receipt strip', () => {
+	it('renders probed format, depth/rate, and measured album LUFS, and omits LUFS when unmeasured', async () => {
+		const api = fakeLibrary({ downloadAllowed: false });
+		api.use({
+			'GET /api/v3/library/tracks/{id}/loudness': { album_gain_db: -9.8 }
+		});
+		const measured = await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+		const strip = page.getByLabelText('Audio specifications');
+		await expect.element(strip).toBeVisible();
+		await expect.element(strip).toHaveTextContent('FLAC');
+		await expect.element(strip).toHaveTextContent('24-bit / 48 kHz');
+		await expect.element(strip).toHaveTextContent('-8.2 LUFS');
+		measured.unmount();
+
+		api.use({
+			'GET /api/v3/library/tracks/{id}/loudness': {}
+		});
+		await renderWithQuery(LocalAlbumPage, { albumId: album.id });
+		const unmeasuredStrip = page.getByLabelText('Audio specifications');
+		await expect.element(unmeasuredStrip).toBeVisible();
+		await expect.element(unmeasuredStrip).toHaveTextContent('FLAC');
+		await expect.element(unmeasuredStrip).toHaveTextContent('24-bit / 48 kHz');
+		expect(unmeasuredStrip.element().textContent).not.toContain('LUFS');
 	});
 });

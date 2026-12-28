@@ -1,0 +1,112 @@
+import type { AlbumDetailView, TrackView } from '$lib/features/library/queries/types';
+import type { TrackLoudness } from '$lib/features/player/queries/loudness';
+import { formatSampleRate } from '$lib/utils/formatting';
+
+const LOSSLESS_FORMATS = new Set(['flac', 'alac', 'wav', 'aiff', 'dsd', 'ape', 'wv', 'pcm']);
+// DroppedNeedle computes ReplayGain against the -18.0 LUFS reference (`gain = -18 - lufs`).
+const LOUDNESS_REFERENCE_LUFS = -18;
+
+function formatKhzNumber(hz: number): string {
+	const khz = hz / 1000;
+	return Number.isInteger(khz) ? String(khz) : khz.toFixed(1);
+}
+
+/**
+ * Quiet mono technical receipt segments for a local album header, built strictly
+ * from probed file metadata and measured loudness. Missing fields are omitted;
+ * returns an empty array when no files or technical metadata exist.
+ */
+export function buildAlbumTechReceipt(
+	album: Pick<AlbumDetailView, 'format' | 'bit_rate' | 'track_count'> | null | undefined,
+	tracks: readonly Pick<TrackView, 'format' | 'bit_depth' | 'sample_rate' | 'bit_rate'>[],
+	loudness: Pick<TrackLoudness, 'album_gain_db' | 'track_gain_db'> | null | undefined
+): string[] {
+	if (!album || album.track_count <= 0) return [];
+
+	const parts: string[] = [];
+
+	const rawFormat = album.format?.trim().toLowerCase() ?? '';
+	const trackFormats = [
+		...new Set(
+			tracks.map((t) => t.format?.trim().toLowerCase()).filter((f): f is string => Boolean(f))
+		)
+	];
+	const effectiveFormat =
+		rawFormat ||
+		(trackFormats.length === 1 ? trackFormats[0] : trackFormats.length > 1 ? 'mixed' : '');
+
+	if (effectiveFormat) {
+		parts.push(effectiveFormat === 'mixed' ? 'Mixed formats' : effectiveFormat.toUpperCase());
+	}
+
+	const bitDepths = [
+		...new Set(
+			tracks
+				.map((t) => t.bit_depth)
+				.filter((d): d is number => d != null && Number.isFinite(d) && d > 0)
+		)
+	].sort((a, b) => a - b);
+
+	const sampleRates = [
+		...new Set(
+			tracks
+				.map((t) => t.sample_rate)
+				.filter((sr): sr is number => sr != null && Number.isFinite(sr) && sr > 0)
+		)
+	].sort((a, b) => a - b);
+
+	const lossless = LOSSLESS_FORMATS.has(effectiveFormat) || bitDepths.length > 0;
+
+	const depthLabel =
+		bitDepths.length === 1
+			? `${bitDepths[0]}-bit`
+			: bitDepths.length > 1
+				? `${bitDepths[0]}-${bitDepths.at(-1)}-bit`
+				: '';
+
+	const rateLabel =
+		sampleRates.length === 1
+			? formatSampleRate(sampleRates[0])
+			: sampleRates.length > 1
+				? `${formatKhzNumber(sampleRates[0])}-${formatSampleRate(sampleRates.at(-1))}`
+				: '';
+
+	if (lossless) {
+		if (depthLabel && rateLabel) parts.push(`${depthLabel} / ${rateLabel}`);
+		else if (depthLabel) parts.push(depthLabel);
+		else if (rateLabel) parts.push(rateLabel);
+	} else {
+		const albumKbps =
+			album.bit_rate != null && Number.isFinite(album.bit_rate) && album.bit_rate > 0
+				? Math.round(album.bit_rate)
+				: null;
+		const trackBitrates = [
+			...new Set(
+				tracks
+					.map((t) => t.bit_rate)
+					.filter((b): b is number => b != null && Number.isFinite(b) && b > 0 && b <= 10_000)
+					.map((b) => Math.round(b))
+			)
+		];
+		const kbps = albumKbps ?? (trackBitrates.length === 1 ? trackBitrates[0] : null);
+		if (kbps) parts.push(`${kbps} kbps`);
+		if (rateLabel) parts.push(rateLabel);
+	}
+
+	const gainDb =
+		loudness?.album_gain_db != null && Number.isFinite(loudness.album_gain_db)
+			? loudness.album_gain_db
+			: tracks.length === 1 &&
+				  loudness?.track_gain_db != null &&
+				  Number.isFinite(loudness.track_gain_db)
+				? loudness.track_gain_db
+				: null;
+
+	if (gainDb != null) {
+		const rawLufs = LOUDNESS_REFERENCE_LUFS - gainDb;
+		const lufs = Math.abs(rawLufs) < 0.05 ? 0 : rawLufs;
+		parts.push(`${lufs.toFixed(1)} LUFS`);
+	}
+
+	return parts;
+}

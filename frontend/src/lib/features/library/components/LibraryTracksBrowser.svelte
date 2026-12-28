@@ -39,10 +39,14 @@
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import ListPageHeader from '$lib/ui/ListPageHeader.svelte';
 	import LibraryFormatBadge from '$lib/features/library/components/LibraryFormatBadge.svelte';
+	import FavoriteHeart from './FavoriteHeart.svelte';
 	import LibraryColumns, { readColumns } from './LibraryColumns.svelte';
 	import ColumnHeading from '$lib/ui/ColumnHeading.svelte';
+	import RatingStars from '$lib/ui/RatingStars.svelte';
+	import { createSetFavoriteMutation } from '$lib/features/library/queries/FavoriteMutations.svelte';
 	import {
 		cachedTrackRatings,
+		createSetRatingMutation,
 		warmTrackRatings
 	} from '$lib/features/library/queries/ratings.svelte';
 	import Input from '$lib/ui/Input.svelte';
@@ -149,7 +153,6 @@
 	const MONO_COLUMNS = new Set<Column>([
 		'duration',
 		'position',
-		'rating',
 		'plays',
 		'serverPlays',
 		'lastPlayed',
@@ -172,21 +175,27 @@
 	);
 	const wide = new MediaQuery('min-width: 1024px');
 	const compactColumns = $derived(
-		columns.filter((column) => column !== 'artist' && column !== 'album')
+		columns.filter((column) => column !== 'artist' && column !== 'album' && column !== 'rating')
 	);
-	const hasCompactDetails = $derived(!wide.current && compactColumns.length > 0);
+	const hasCompactDetails = $derived(
+		!wide.current && (compactColumns.length > 0 || columns.includes('rating'))
+	);
 	const tableColumns = $derived(
 		[
 			'minmax(12rem, 2fr)',
 			...columns.map((column) =>
-				WIDE_COLUMNS.has(column) ? 'minmax(8rem, 1fr)' : 'minmax(5.5rem, 8rem)'
+				column === 'rating'
+					? '10.5rem'
+					: WIDE_COLUMNS.has(column)
+						? 'minmax(8rem, 1fr)'
+						: 'minmax(5.5rem, 8rem)'
 			),
 			'2rem'
 		].join(' ')
 	);
 	// Below this the table scrolls sideways in its box rather than crush a column.
 	const tableMinimum = $derived(
-		`${16 + columns.reduce((sum, column) => sum + (WIDE_COLUMNS.has(column) ? 8.75 : 6.25), 0)}rem`
+		`${16 + columns.reduce((sum, column) => sum + (column === 'rating' ? 10.5 : WIDE_COLUMNS.has(column) ? 8.75 : 6.25), 0)}rem`
 	);
 	const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 
@@ -344,6 +353,8 @@
 	$effect(() => {
 		if (ratingTrackIds.length > 0) warmTrackRatings(ratingTrackIds);
 	});
+	const rate = createSetRatingMutation();
+	const heart = createSetFavoriteMutation();
 	const firstBlock = $derived(blocks[0]);
 	const lettersQuery = getLibraryTrackLettersQuery(
 		() => blockParams,
@@ -376,7 +387,7 @@
 	// A column's text in the table, or with its own words on a narrow row,
 	// where an unknown or empty value is left out.
 	function cellText(
-		column: Exclude<Column, 'format'>,
+		column: Exclude<Column, 'format' | 'rating'>,
 		track: TrackView,
 		plays: PlayStatView | undefined,
 		serverPlays: number | undefined
@@ -396,12 +407,6 @@
 				return track.disc_number != null && track.disc_number > 1
 					? `Disc ${track.disc_number}, track ${track.track_number}`
 					: `Track ${track.track_number}`;
-			case 'rating': {
-				const rating = ratings.get(track.id);
-				if (rating === undefined) return '';
-				if (rating === 0) return table ? 'Unrated' : '';
-				return table ? `${rating} / 5` : `Rated ${rating}/5`;
-			}
 			case 'plays':
 				if (!plays) return '';
 				return table
@@ -670,7 +675,19 @@
 			format={track.format}
 			bitrate={track.bit_rate}
 			size="badge-xs"
-		/>{:else}{cellText(column, track, plays, serverPlays)}{/if}
+		/>{:else if column === 'rating'}<span class="inline-flex items-center">
+			<RatingStars
+				quiet
+				value={ratings.get(track.id) ?? 0}
+				label={track.title}
+				onchange={(rating) => rate.mutate({ kind: 'track', itemId: track.id, rating })}
+			/>
+			<FavoriteHeart
+				quiet
+				favorite={track.favorite ?? false}
+				onchange={(favorited) => heart.mutate({ kind: 'track', itemId: track.id, favorited })}
+			/>
+		</span>{:else}{cellText(column, track, plays, serverPlays)}{/if}
 {/snippet}
 
 {#snippet row(track: TrackView, index: number)}
@@ -681,8 +698,8 @@
 	{@const playable = mayPlay(track.place)}
 	<div
 		role="presentation"
-		class="group grid items-center gap-3 px-3 transition-colors {hasCompactDetails
-			? 'h-20'
+		class="group grid items-center gap-3 px-3 transition-colors hover:[--dn-quiet-ink:currentColor] focus-within:[--dn-quiet-ink:currentColor] {hasCompactDetails
+			? 'lt-row--compact'
 			: 'h-16'} {playable ? 'cursor-pointer' : ''} {playing ? 'bg-selected' : 'hover:bg-neutral'}"
 		style:grid-template-columns={wide.current ? tableColumns : 'minmax(0, 1fr) auto'}
 		onclick={(event) => handleTrackRowClick(event, index, playable)}
@@ -767,14 +784,24 @@
 					{/if}
 				</span>
 			</button>
+			{#if !wide.current && columns.includes('rating')}
+				<div class="pb-1 pl-14">
+					<RatingStars
+						quiet
+						value={ratings.get(track.id) ?? 0}
+						label={track.title}
+						onchange={(rating) => rate.mutate({ kind: 'track', itemId: track.id, rating })}
+					/>
+				</div>
+			{/if}
 		</div>
 		{#if wide.current}
 			{#each columns as column (column)}
 				<div
 					role="cell"
-					class="truncate text-xs text-muted {MONO_COLUMNS.has(column)
-						? 'font-mono tabular-nums'
-						: ''}"
+					class={column === 'rating'
+						? 'flex items-center'
+						: `truncate text-xs text-muted ${MONO_COLUMNS.has(column) ? 'font-mono tabular-nums' : ''}`}
 				>
 					{@render trackCell(column, track, plays, serverPlays)}
 				</div>
@@ -782,15 +809,27 @@
 		{/if}
 		<div
 			role="cell"
-			class="shrink-0 transition-opacity [@media(hover:hover)]:lg:opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
+			class="lt-row__actions flex shrink-0 items-center justify-end gap-1 transition-opacity {wide.current
+				? '[@media(hover:hover)]:lg:opacity-0 group-focus-within:opacity-100 group-hover:opacity-100'
+				: ''}"
 		>
-			{#if playable}
-				<ContextMenu
-					items={getTrackMenuItems(track)}
-					position="end"
-					size="xs"
-					label="More actions for {track.title}"
+			{#if !wide.current}
+				<FavoriteHeart
+					quiet
+					favorite={track.favorite ?? false}
+					class="lt-coarse-btn"
+					onchange={(favorited) => heart.mutate({ kind: 'track', itemId: track.id, favorited })}
 				/>
+			{/if}
+			{#if playable}
+				<div class="lt-coarse-menu">
+					<ContextMenu
+						items={getTrackMenuItems(track)}
+						position="end"
+						size="xs"
+						label="More actions for {track.title}"
+					/>
+				</div>
 			{/if}
 		</div>
 	</div>
@@ -1039,3 +1078,17 @@
 	onapply={applyRules}
 	onSaveSmartPlaylist={onSaveSmartPlaylist ? handleSaveSmartPlaylist : undefined}
 />
+
+<style>
+	.lt-row--compact {
+		min-height: 5rem;
+		padding-block: 0.25rem;
+	}
+	@media (pointer: coarse) {
+		.lt-coarse-menu :global(summary),
+		.lt-row__actions :global(.lt-coarse-btn) {
+			width: 2.75rem;
+			height: 2.75rem;
+		}
+	}
+</style>

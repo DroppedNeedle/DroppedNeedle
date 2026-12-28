@@ -3,13 +3,22 @@
 	Sits beside the canvas on desktop (>=1024px) and directly below it on phones.
 -->
 <script lang="ts">
+	import type { Attachment } from 'svelte/attachments';
 	import { AudioWaveform, ExternalLink, MapPin, Play, Users } from 'lucide-svelte';
+	import { getLibraryAlbumTracksQuery } from '$lib/features/library/queries/LibraryQueries.svelte';
 	import { curatedSoundTagLabel } from '$lib/features/library/state/rules/types';
+	import {
+		buildDiscoveryQueueFromLocal,
+		withPlayedFrom
+	} from '$lib/features/player/playback/queueHelpers';
+	import { playerStore } from '$lib/features/player/state/player.svelte';
+	import { themeStore } from '$lib/stores/theme.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { localAlbumHref } from '$lib/utils/entityRoutes';
+	import { formatDurationSec } from '$lib/utils/formatting';
 	import type { CuratedSoundTag, SoundMapAlbumDetail } from '../queries/soundQueries.svelte';
 
 	interface Props {
@@ -17,6 +26,8 @@
 		loading?: boolean;
 		coordinate?: string | null;
 		spotlightTags?: readonly CuratedSoundTag[];
+		/** Highlighted local track id from a `?album=<id>&track=<id>` Sound Map jump. */
+		highlightedTrackId?: string | null;
 		playingAlbumId?: string | null;
 		pinAAlbumId?: string | null;
 		pinBAlbumId?: string | null;
@@ -37,6 +48,7 @@
 		loading = false,
 		coordinate = null,
 		spotlightTags = [],
+		highlightedTrackId = null,
 		playingAlbumId = null,
 		pinAAlbumId = null,
 		pinBAlbumId = null,
@@ -58,6 +70,38 @@
 			? withBasePath(`/sound?tab=bench&seed=${encodeURIComponent(album.sample_track_id)}`)
 			: null
 	);
+
+	// Load the inspected album's tracks when jumping to a specific track on the map.
+	const tracksQuery = getLibraryAlbumTracksQuery(() =>
+		album && highlightedTrackId ? album.album_id : ''
+	);
+	const albumTracks = $derived(highlightedTrackId ? (tracksQuery.data?.items ?? []) : []);
+
+	let tracksListEl = $state<HTMLOListElement | null>(null);
+
+	const scrollTargetIntoView: Attachment<HTMLElement> = (node) => {
+		const list = tracksListEl;
+		if (!list) return;
+		const listRect = list.getBoundingClientRect();
+		const nodeRect = node.getBoundingClientRect();
+		if (nodeRect.top < listRect.top) {
+			list.scrollTop -= listRect.top - nodeRect.top;
+		} else if (nodeRect.bottom > listRect.bottom) {
+			list.scrollTop += nodeRect.bottom - listRect.bottom;
+		}
+	};
+
+	function playInspectedTrack(index: number): void {
+		if (!album?.playable || albumTracks.length === 0) return;
+		playerStore.playQueue(
+			withPlayedFrom(buildDiscoveryQueueFromLocal(albumTracks), {
+				kind: 'album',
+				id: album.album_id
+			}),
+			index,
+			false
+		);
+	}
 </script>
 
 <Card variant="paper" padding="md" as="section" aria-label="Selected map album" class="dn-map-slip">
@@ -171,6 +215,51 @@
 				</Button>
 			</div>
 
+			{#if highlightedTrackId && albumTracks.length > 0}
+				<div
+					class="dn-map-tracks"
+					data-theme={themeStore.paper}
+					role="region"
+					aria-label="Album tracks"
+				>
+					<p class="dn-map-tracks__head">Tracks on this album</p>
+					<ol class="dn-map-tracks__list" bind:this={tracksListEl}>
+						{#each albumTracks as track, index (track.id)}
+							{@const isTarget = track.id === highlightedTrackId}
+							<li
+								class="dn-map-track"
+								class:dn-map-track--target={isTarget}
+								aria-current={isTarget ? 'true' : undefined}
+								{@attach isTarget && scrollTargetIntoView}
+							>
+								{#if album.playable}
+									<button
+										type="button"
+										class="dn-map-track__btn"
+										aria-label="Play {track.title}"
+										onclick={() => playInspectedTrack(index)}
+									>
+										<span class="dn-map-track__num">{track.track_number}</span>
+										<span class="dn-map-track__title">{track.title}</span>
+										<span class="dn-map-track__time">
+											{formatDurationSec(track.duration_seconds)}
+										</span>
+									</button>
+								{:else}
+									<div class="dn-map-track__btn dn-map-track__btn--static">
+										<span class="dn-map-track__num">{track.track_number}</span>
+										<span class="dn-map-track__title">{track.title}</span>
+										<span class="dn-map-track__time">
+											{formatDurationSec(track.duration_seconds)}
+										</span>
+									</div>
+								{/if}
+							</li>
+						{/each}
+					</ol>
+				</div>
+			{/if}
+
 			<div class="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-paper-border pt-2.5">
 				<Button
 					variant="caps-link"
@@ -235,6 +324,88 @@
 	}
 	.dn-map-slip__meta {
 		margin: 0;
+		font-family: var(--font-mono);
+		font-size: 0.75rem;
+		font-variant-numeric: tabular-nums;
+		color: var(--dn-muted);
+	}
+	.dn-map-tracks {
+		border-top: 1px solid var(--dn-paper-border);
+		padding-top: 0.75rem;
+	}
+	.dn-map-tracks__head {
+		margin: 0 0 0.375rem;
+		font-family: var(--font-mono);
+		font-size: 0.75rem;
+		font-weight: 700;
+		letter-spacing: 0.1em;
+		text-transform: uppercase;
+		color: var(--dn-muted);
+	}
+	.dn-map-tracks__list {
+		margin: 0;
+		padding: 0;
+		list-style: none;
+		max-height: 12rem;
+		overflow-y: auto;
+		display: flex;
+		flex-direction: column;
+		gap: 0.125rem;
+	}
+	.dn-map-track {
+		border: 1px solid transparent;
+		border-radius: var(--radius-field);
+	}
+	.dn-map-track--target {
+		background-color: var(--dn-selected);
+		border-color: var(--dn-edge);
+		color: var(--dn-paper-content);
+	}
+	.dn-map-track__btn {
+		display: flex;
+		width: 100%;
+		align-items: center;
+		gap: 0.5rem;
+		padding: 0.375rem 0.5rem;
+		text-align: left;
+		font-size: 0.8125rem;
+		line-height: 1.3;
+		border-radius: var(--radius-field);
+		cursor: pointer;
+	}
+	.dn-map-track__btn--static {
+		cursor: default;
+	}
+	.dn-map-track__btn:focus-visible {
+		outline: 2px solid var(--dn-focus);
+		outline-offset: 2px;
+	}
+	.dn-map-track__num {
+		flex: none;
+		width: 1.5rem;
+		font-family: var(--font-mono);
+		font-size: 0.75rem;
+		font-variant-numeric: tabular-nums;
+		text-align: right;
+		color: var(--dn-muted);
+	}
+	.dn-map-track--target .dn-map-track__num {
+		color: var(--color-primary);
+		font-weight: 700;
+	}
+	.dn-map-track__title {
+		min-width: 0;
+		flex: 1;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-weight: 500;
+	}
+	.dn-map-track--target .dn-map-track__title {
+		font-weight: 700;
+	}
+	.dn-map-track__time {
+		flex: none;
 		font-family: var(--font-mono);
 		font-size: 0.75rem;
 		font-variant-numeric: tabular-nums;

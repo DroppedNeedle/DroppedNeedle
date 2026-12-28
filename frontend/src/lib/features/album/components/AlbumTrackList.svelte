@@ -15,7 +15,7 @@
 	import { normalizeDiscNumber, getDiscTrackKey } from '$lib/features/player/playback/queueHelpers';
 	import { formatBytes, formatDuration } from '$lib/utils/formatting';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
-	import NowPlayingIndicator from '$lib/features/player/components/NowPlayingIndicator.svelte';
+	import TrackPlayCell from '$lib/media/TrackPlayCell.svelte';
 	import TrackPlayButton from '$lib/features/album/components/TrackPlayButton.svelte';
 	import SampleButton from '$lib/features/discover/components/SampleButton.svelte';
 	import TrackSourceButton from '$lib/features/album/components/TrackSourceButton.svelte';
@@ -280,11 +280,13 @@
 				plexTrackMap,
 				plexTracks
 			)}
-			{@const isCurrentlyPlaying =
+			{@const isCurrentTrack =
+				Boolean(playerStore.nowPlaying) &&
 				playerStore.nowPlaying?.albumId === album.musicbrainz_id &&
 				(playerStore.currentQueueItem?.discNumber ?? 1) === trackDiscNumber &&
-				playerStore.currentQueueItem?.trackNumber === track.position &&
-				playerStore.isPlaying}
+				playerStore.currentQueueItem?.trackNumber === track.position}
+			{@const isCurrentlyPlaying = isCurrentTrack && playerStore.isPlaying}
+			{@const isCurrentlyPaused = isCurrentTrack && !playerStore.isPlaying}
 			{@const showJellyfinBtn = !video && jellyfinEnabled && jellyfinMatch?.found}
 			{@const showLocalBtn = !video && localfilesEnabled && localMatch?.found}
 			{@const showNavidromeBtn = !video && navidromeEnabled && navidromeMatch?.found}
@@ -326,25 +328,44 @@
 				!trackTask &&
 				integrations.current.download_client}
 			{@const rateTrack = libMeta && onRateTrack ? onRateTrack : null}
+			{@const primaryPlaySource = !video
+				? showLocalBtn && localTrack
+					? ('local' as const)
+					: showJellyfinBtn && jellyfinTrack
+						? ('jellyfin' as const)
+						: showNavidromeBtn && navidromeTrack
+							? ('navidrome' as const)
+							: showPlexBtn && plexTrack
+								? ('plex' as const)
+								: null
+				: null}
 			<li
-				class="px-2 py-0.5 transition-colors hover:[--dn-quiet-ink:currentColor] focus-within:[--dn-quiet-ink:currentColor] sm:px-4 {isCurrentlyPlaying
+				class="group px-2 py-0.5 transition-colors hover:[--dn-quiet-ink:currentColor] focus-within:[--dn-quiet-ink:currentColor] sm:px-4 {isCurrentTrack
 					? 'bg-selected'
 					: 'hover:bg-base-content/4'} {video ? 'text-muted' : ''}"
 			>
 				<!-- One line from 640 up. Narrower, the format, length and status
 				     drop to a line under the title so the title keeps its room. -->
 				<div class="flex min-h-9 w-full flex-wrap items-center gap-x-2 sm:flex-nowrap sm:gap-x-3">
-					<div
-						class="w-6 shrink-0 text-center text-sm tabular-nums {isCurrentlyPlaying
-							? 'text-primary'
-							: 'text-muted'}"
-					>
-						{#if isCurrentlyPlaying}
-							<NowPlayingIndicator color="bg-primary" />
-						{:else}
-							{track.position}
-						{/if}
-					</div>
+					<TrackPlayCell
+						index={track.position}
+						playing={isCurrentlyPlaying}
+						paused={isCurrentlyPaused}
+						playable={isCurrentTrack || primaryPlaySource !== null}
+						label={`Play ${track.title}`}
+						pauseLabel={`Pause ${track.title}`}
+						onclick={isCurrentTrack
+							? () => playerStore.togglePlay()
+							: primaryPlaySource
+								? () =>
+										onPlaySourceTrack(
+											primaryPlaySource,
+											track.position,
+											trackDiscNumber,
+											track.title
+										)
+								: undefined}
+					/>
 					{#if popularRecordings}
 						<TrackPopularityBadge
 							tier={track.recording_id

@@ -67,6 +67,7 @@
 		view: SoundViewScope;
 		spotlightTags: CuratedSoundTag[];
 		initialAlbumId: string;
+		initialTrackId?: string;
 		journeyFromId: string;
 		journeyToId: string;
 		journeySteps: number;
@@ -86,6 +87,7 @@
 		view,
 		spotlightTags,
 		initialAlbumId,
+		initialTrackId = '',
 		journeyFromId,
 		journeyToId,
 		journeySteps,
@@ -139,6 +141,7 @@
 
 	let mode = $state<MapInteractionMode>('pan');
 	let selectedAlbumId = $state<string | null>(null);
+	let highlightedTrackId = $state<string | null>(null);
 	let spotlightArtistGroup = $state<number | null>(null);
 	let lassoIds = $state.raw<string[]>([]);
 	let lassoTrackCount = $state(0);
@@ -235,7 +238,8 @@
 				void ensureInspected([id]);
 			} else {
 				selectedAlbumId = null;
-				handledInitialAlbum = '';
+				highlightedTrackId = null;
+				handledInitialKey = '';
 				onalbumchange('');
 			}
 		});
@@ -259,10 +263,20 @@
 			.filter((item): item is SoundMapAlbumDetail => Boolean(item));
 	}
 
-	async function selectAlbum(albumId: string, focusOnMap = false) {
+	async function selectAlbum(
+		albumId: string,
+		focusOnMap = false,
+		targetTrackId: string | null = null
+	) {
 		pendingViewSync = false;
+		const sameAlbum = selectedAlbumId === albumId;
 		selectedAlbumId = albumId;
-		handledInitialAlbum = albumId;
+		if (targetTrackId) {
+			highlightedTrackId = targetTrackId;
+		} else if (!sameAlbum) {
+			highlightedTrackId = null;
+		}
+		handledInitialKey = `${albumId}|${highlightedTrackId ?? ''}`;
 		onalbumchange(albumId);
 		if (focusOnMap) {
 			focusSeq += 1;
@@ -271,15 +285,16 @@
 		await ensureInspected([albumId]);
 	}
 
-	// Handle deep-linked `?album=<id>` once the map is loaded.
-	let handledInitialAlbum = '';
+	// Handle deep-linked `?album=<id>` (and optional `&track=<id>`) once the map is loaded.
+	let handledInitialKey = '';
 	$effect(() => {
 		const mapData = mapQuery.data;
-		if (!enabled || !mapData || !initialAlbumId || initialAlbumId === handledInitialAlbum) return;
+		const key = `${initialAlbumId}|${initialTrackId}`;
+		if (!enabled || !mapData || !initialAlbumId || key === handledInitialKey) return;
 		if (!albumIndexById.has(initialAlbumId)) return;
-		handledInitialAlbum = initialAlbumId;
+		handledInitialKey = key;
 		untrack(() => {
-			void selectAlbum(initialAlbumId, true);
+			void selectAlbum(initialAlbumId, true, initialTrackId || null);
 		});
 	});
 
@@ -325,6 +340,7 @@
 	async function handlePinClick(albumId: string) {
 		pendingViewSync = false;
 		const [detail] = await ensureInspected([albumId]);
+		if (selectedAlbumId !== albumId) highlightedTrackId = null;
 		selectedAlbumId = albumId;
 		if (!detail?.sample_track_id) {
 			toastStore.show({ message: 'That album has no analysed seed track yet', type: 'info' });
@@ -750,6 +766,7 @@
 						loading={inspectMutation.isPending && Boolean(selectedAlbumId)}
 						coordinate={selectedCoordinate}
 						{spotlightTags}
+						{highlightedTrackId}
 						playingAlbumId={playerStore.currentQueueItem?.localAlbumId ||
 							playerStore.currentQueueItem?.albumId ||
 							null}

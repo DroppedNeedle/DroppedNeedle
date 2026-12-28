@@ -14,7 +14,7 @@
 	import { queueMenuItems, songNamed } from '$lib/features/player/state/queueMenu';
 	import { toastStore } from '$lib/stores/toast';
 	import { createLibraryTrackLoader } from '$lib/features/remote-library/state/libraryTrackLoader.svelte';
-	import NowPlayingIndicator from '$lib/features/player/components/NowPlayingIndicator.svelte';
+	import TrackPlayCell from '$lib/media/TrackPlayCell.svelte';
 	import ContextMenu from '$lib/ui/ContextMenu.svelte';
 	import LibraryFilterBar from '$lib/features/remote-library/components/LibraryFilterBar.svelte';
 	import { formatDurationSec } from '$lib/utils/formatting';
@@ -121,10 +121,10 @@
 		});
 	}
 
-	function isTrackPlaying(track: RemoteTrack): boolean {
+	function isCurrentTrack(track: RemoteTrack): boolean {
 		const key = remote.playKey(track);
 		return (
-			playerStore.isPlaying &&
+			Boolean(playerStore.nowPlaying) &&
 			key !== null &&
 			playerStore.currentQueueItem?.trackSourceId === key &&
 			playerStore.currentQueueItem?.sourceType === remote.source
@@ -214,95 +214,77 @@
 				</div>
 			{/if}
 
-			<div class="rounded-xl bg-base-100/40 shadow-sm overflow-hidden" use:reveal>
+			<div class="overflow-hidden rounded-box border border-line bg-base-200" use:reveal>
 				<table class="table table-sm w-full table-fixed">
 					<thead>
-						<tr class="text-muted border-b border-base-content/5">
-							<th scope="col" class="w-12 text-center">#</th>
+						<tr class="border-b border-line text-muted">
+							<th scope="col" class="rm-col-icon w-12 px-1 text-center">#</th>
 							<th scope="col">Title</th>
 							<th scope="col" class="hidden md:table-cell">Artist</th>
 							<th scope="col" class="hidden lg:table-cell">Album</th>
-							<th scope="col" class="w-16 text-right hidden sm:table-cell"></th>
-							<th scope="col" class="w-12 text-right"></th>
+							<th scope="col" class="hidden w-16 text-right sm:table-cell"></th>
+							<th scope="col" class="rm-col-icon w-12 px-1 text-right"></th>
 						</tr>
 					</thead>
 					<tbody>
 						{#each tracks.items as track, i (track.id)}
-							{@const playing = isTrackPlaying(track)}
+							{@const current = isCurrentTrack(track)}
+							{@const playing = current && playerStore.isPlaying}
+							{@const paused = current && !playerStore.isPlaying}
 							{@const playable = remote.playKey(track) !== null}
 							<tr
-								class="group transition-colors {playing
-									? 'bg-accent/10'
+								class="group transition-colors {current
+									? 'bg-selected'
 									: playable
-										? 'hover:bg-base-200/50'
+										? 'hover:bg-neutral'
 										: 'text-muted'}"
 							>
-								<td colspan="2" class="overflow-hidden">
-									{#if playable}
-										<button
-											type="button"
-											class="flex w-full min-w-0 cursor-pointer items-center gap-3 rounded text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
-											aria-label="Play {track.title}"
-											onclick={() => playTrack(track)}
-										>
-											<span class="flex h-8 w-8 shrink-0 items-center justify-center">
-												{#if playing}
-													<NowPlayingIndicator />
-												{:else}
-													<span
-														class="text-muted text-sm tabular-nums group-hover:hidden group-focus-within:hidden"
-													>
-														{i + 1}
-													</span>
-													<Play
-														class="hidden h-3.5 w-3.5 fill-current text-primary group-hover:block group-focus-within:block"
-														aria-hidden="true"
-													/>
-												{/if}
-											</span>
-											<span class="min-w-0 flex-1">
-												<span
-													class="block truncate text-sm font-medium {playing ? 'text-accent' : ''}"
-												>
-													{track.title}
-												</span>
-												<span class="block truncate text-xs text-muted md:hidden">
-													{track.artist_name}
-												</span>
-											</span>
-										</button>
-									{:else}
-										<div class="flex min-w-0 items-center gap-3">
-											<span class="flex h-8 w-8 shrink-0 items-center justify-center">
-												<span class="text-muted text-sm tabular-nums">{i + 1}</span>
-											</span>
-											<span class="min-w-0 flex-1">
-												<span class="block truncate text-sm font-medium">{track.title}</span>
-												<span class="block truncate text-xs text-muted md:hidden">
-													{track.artist_name}
-												</span>
-											</span>
-										</div>
-									{/if}
+								<td class="px-1 text-center">
+									<div class="flex items-center justify-center">
+										<TrackPlayCell
+											index={i + 1}
+											{playing}
+											{paused}
+											{playable}
+											label={`Play ${track.title}`}
+											pauseLabel={`Pause ${track.title}`}
+											onclick={() => (current ? playerStore.togglePlay() : playTrack(track))}
+										/>
+									</div>
 								</td>
-								<td class="hidden md:table-cell overflow-hidden">
-									<span class="text-sm truncate block {playing ? 'text-accent' : 'text-muted'}">
+								<td class="overflow-hidden">
+									<span class="block truncate text-sm font-medium {current ? 'text-primary' : ''}">
+										{track.title}
+									</span>
+									<span class="block truncate text-xs text-muted md:hidden">
 										{track.artist_name}
 									</span>
 								</td>
-								<td class="hidden lg:table-cell overflow-hidden">
-									<span class="text-sm text-muted truncate block">{track.album_name}</span>
+								<td class="hidden overflow-hidden md:table-cell">
+									<span class="block truncate text-sm {current ? 'text-primary' : 'text-muted'}">
+										{track.artist_name}
+									</span>
 								</td>
-								<td class="text-right hidden sm:table-cell">
-									<span class="text-sm tabular-nums {playing ? 'text-accent' : 'text-muted'}">
+								<td class="hidden overflow-hidden lg:table-cell">
+									<span class="block truncate text-sm text-muted">{track.album_name}</span>
+								</td>
+								<td class="hidden text-right sm:table-cell">
+									<span
+										class="font-mono text-sm tabular-nums {current ? 'text-primary' : 'text-muted'}"
+									>
 										{formatDurationSec(track.duration_secs ?? 0)}
 									</span>
 								</td>
-								<td class="text-right">
+								<td class="px-1 text-right">
 									<div
-										class="flex items-center justify-end gap-1 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(pointer:coarse)]:[&_summary]:size-11 transition-opacity"
+										class="rm-menu flex items-center justify-end gap-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
 									>
-										<ContextMenu items={getTrackMenuItems(track)} position="end" size="xs" />
+										<ContextMenu
+											items={getTrackMenuItems(track)}
+											position="end"
+											size="xs"
+											label="More actions for {track.title}"
+										/>
 									</div>
 								</td>
 							</tr>
@@ -315,3 +297,15 @@
 		{/snippet}
 	</QueryBoundary>
 </div>
+
+<style>
+	@media (pointer: coarse) {
+		.rm-col-icon {
+			width: 3.5rem;
+		}
+		.rm-menu :global(summary) {
+			width: 2.75rem;
+			height: 2.75rem;
+		}
+	}
+</style>

@@ -29,6 +29,7 @@
 		onclick: () => void;
 		disabled?: boolean;
 		className?: string;
+		iconClass?: string;
 	}
 
 	interface Props {
@@ -391,7 +392,7 @@
 						handleItemClick(item);
 					}}
 				>
-					<item.icon class="h-4 w-4" aria-hidden="true" />
+					<item.icon class="h-4 w-4 {item.iconClass ?? ''}" aria-hidden="true" />
 					{item.label}
 				</button>
 			</li>

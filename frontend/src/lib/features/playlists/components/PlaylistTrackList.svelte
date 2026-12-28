@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { tick } from 'svelte';
-	import { fly } from '$lib/ui/motion';
 	import type { PlaylistDetail, PlaylistTrack } from '$lib/api/playlists';
 	import {
 		createRemovePlaylistTrackV3Mutation,
@@ -17,6 +16,7 @@
 	import { refusalMessage } from './syncStates';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import { createUuid } from '$lib/utils/uuid';
+	import { readonlySet } from '$lib/utils/collections';
 	import { toPageTrack } from '$lib/features/playlists/queries/playlistV3Adapter';
 	import {
 		playlistRowSource,
@@ -39,17 +39,25 @@
 	import { withBasePath } from '$lib/utils/basePath';
 	import { outsideLink } from '$lib/ui/outsideLink';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
+	import TrackPlayCell from '$lib/media/TrackPlayCell.svelte';
 	import ContextMenu from '$lib/ui/ContextMenu.svelte';
 	import type { MenuItem } from '$lib/ui/ContextMenu.svelte';
+	import RatingStars from '$lib/ui/RatingStars.svelte';
+	import FavoriteHeart from '$lib/features/library/components/FavoriteHeart.svelte';
+	import {
+		cachedTrackRatings,
+		createSetRatingMutation,
+		warmTrackRatings
+	} from '$lib/features/library/queries/ratings.svelte';
 	import SourcePickerDropdown from '$lib/features/playlists/components/SourcePickerDropdown.svelte';
-	import NowPlayingIndicator from '$lib/features/player/components/NowPlayingIndicator.svelte';
+	import PlaylistSelectionBar from './PlaylistSelectionBar.svelte';
+	import { createPlaylistTrackFavorites } from './playlistTrackFavorites.svelte';
 	import {
 		Undo2,
 		Trash2,
 		GripVertical,
-		Play,
+		Heart,
 		Plus,
-		X,
 		Download,
 		Music,
 		ExternalLink
@@ -57,10 +65,9 @@
 	import PlaceMark from '$lib/features/album/components/PlaceMark.svelte';
 	import { createAddToLibraryMutation } from '$lib/features/library/queries/LibraryPlaces.svelte';
 	import { addWord } from '$lib/features/library/state/place';
-	import Button from '$lib/ui/Button.svelte';
 	import VinylRecord from '$lib/ui/VinylRecord.svelte';
 	import PaperPanel from '$lib/ui/PaperPanel.svelte';
-	import VirtualRows from '$lib/ui/VirtualRows.svelte';
+	import VirtualRows, { type VirtualRange } from '$lib/ui/VirtualRows.svelte';
 	import { SvelteSet } from 'svelte/reactivity';
 
 	interface Props {
@@ -170,7 +177,30 @@
 	let removingTrackIds = $state<Set<string>>(new Set());
 	let liveMessage = $state('');
 	let virtualList = $state<VirtualRows>();
+	let range = $state<VirtualRange>({ start: 0, end: 0, top: 0 });
 	const ROW_PITCH = 60;
+
+	const visibleLocalIds = $derived.by(() => {
+		const start = Math.max(0, range.start);
+		const end = Math.min(playlist.tracks.length, range.end);
+		const seen = readonlySet<string>();
+		const ids: string[] = [];
+		for (let idx = start; idx < end; idx++) {
+			const id = playlist.tracks[idx]?.library_file_id;
+			if (id && !seen.has(id)) {
+				seen.add(id);
+				ids.push(id);
+			}
+		}
+		return ids;
+	});
+	const ratings = $derived(cachedTrackRatings(visibleLocalIds));
+	$effect(() => {
+		if (visibleLocalIds.length > 0) warmTrackRatings(visibleLocalIds);
+	});
+	const rate = createSetRatingMutation();
+	const hasLocalTracks = $derived(playlist.tracks.some((t) => Boolean(t.library_file_id)));
+	const favorites = createPlaylistTrackFavorites(() => hasLocalTracks);
 
 	let reorderTimeout: ReturnType<typeof setTimeout> | null = null;
 	let pendingReorderTrackId: string | null = null;
@@ -546,6 +576,15 @@
 							duration_seconds: track.duration ?? null
 						})
 					];
+		const localTrackId = track.library_file_id;
+		if (localTrackId && track.place !== 'waiting') {
+			const fav = favorites.isFavorite(localTrackId);
+			items.push({
+				label: fav ? 'Remove from favourites' : 'Add to favourites',
+				icon: Heart,
+				onclick: () => favorites.toggle(localTrackId, !fav)
+			});
+		}
 		const albumId = track.local_album_id;
 		if (track.place === 'on_server' && albumId) {
 			items.push({
@@ -645,6 +684,9 @@
 				<span class="pl-row__cover" aria-hidden="true"></span>
 				<span class="pl-row__title">Title</span>
 				<span class="pl-row__album">Album</span>
+				{#if hasLocalTracks}
+					<span class="pl-row__marks" aria-hidden="true"></span>
+				{/if}
 				<span class="pl-row__time">Duration</span>
 				<span class="pl-row__menu" aria-hidden="true"></span>
 			</div>
@@ -656,16 +698,19 @@
 				pitch={ROW_PITCH}
 				label="Playlist tracks"
 				class="divide-y divide-paper-border"
+				onrange={(next) => (range = next)}
 			>
 				{#snippet item(i)}
 					{@const track = playlist.tracks[i]}
 					{#if track}
-						{@const isCurrentlyPlaying =
-							playerStore.isPlaying &&
+						{@const isCurrentTrack =
+							Boolean(playerStore.nowPlaying) &&
 							(playerStore.currentQueueItem?.playlistTrackId
 								? playerStore.currentQueueItem.playlistTrackId === track.id
 								: playerStore.currentQueueItem?.trackSourceId === track.track_source_id &&
 									playerStore.currentQueueItem?.sourceType === track.source_type)}
+						{@const isCurrentlyPlaying = isCurrentTrack && playerStore.isPlaying}
+						{@const isCurrentlyPaused = isCurrentTrack && !playerStore.isPlaying}
 						{@const albumLinked = isValidMbid(track.album_id)}
 						{@const entry = entries.get(track.id)}
 						{@const chip = entry ? ENTRY_CHIPS[entry.state] : null}
@@ -674,7 +719,7 @@
 							data-track-index={i}
 							class="pl-row group {selectedIds.has(track.id)
 								? 'pl-row--selected'
-								: isCurrentlyPlaying
+								: isCurrentTrack
 									? 'pl-row--playing'
 									: ''}"
 							class:opacity-50={dragIndex === i}
@@ -720,25 +765,17 @@
 								</span>
 							{/if}
 
-							<span class="pl-row__num">
-								{#if isCurrentlyPlaying}
-									<NowPlayingIndicator color="bg-primary" />
-								{:else}
-									<span class="pl-row__index">{i + 1}</span>
-									<button
-										type="button"
-										class="pl-row__play"
-										aria-label={waits ? "Can't play yet" : `Play ${track.track_name}`}
-										disabled={waits}
-										onclick={(e) => {
-											e.stopPropagation();
-											onplaytrack?.(i);
-										}}
-									>
-										<Play class="size-4 fill-current" />
-									</button>
-								{/if}
-							</span>
+							<TrackPlayCell
+								index={i + 1}
+								playing={isCurrentlyPlaying}
+								paused={isCurrentlyPaused}
+								playable={!waits}
+								disabledButton={waits}
+								disabledLabel="Can't play yet"
+								label={`Play ${track.track_name}`}
+								pauseLabel={`Pause ${track.track_name}`}
+								onclick={() => (isCurrentTrack ? playerStore.togglePlay() : onplaytrack?.(i))}
+							/>
 
 							<AlbumImage
 								customUrl={track.cover_url ?? null}
@@ -826,6 +863,33 @@
 								{/if}
 							</span>
 
+							{#if hasLocalTracks}
+								<span
+									class="pl-row__marks"
+									role="presentation"
+									draggable="true"
+									ondragstart={(e) => {
+										e.preventDefault();
+										e.stopPropagation();
+									}}
+								>
+									{#if track.library_file_id && !waits}
+										{@const localId = track.library_file_id}
+										<RatingStars
+											quiet
+											value={ratings.get(localId) ?? 0}
+											label={track.track_name}
+											onchange={(rating) => rate.mutate({ kind: 'track', itemId: localId, rating })}
+										/>
+										<FavoriteHeart
+											quiet
+											favorite={favorites.isFavorite(localId)}
+											onchange={(favorited) => favorites.toggle(localId, favorited)}
+										/>
+									{/if}
+								</span>
+							{/if}
+
 							<span class="pl-row__time">{formatDurationSec(track.duration)}</span>
 
 							<span class="pl-row__menu">
@@ -844,39 +908,16 @@
 	</PaperPanel>
 
 	{#if selectionMode}
-		<div
-			class="pl-selection"
-			style:bottom="calc(var(--ms-bottom-nav-offset, 0px) + {playerStore.isPlayerVisible &&
-			playerStore.nowPlaying
-				? 'var(--ms-player-clearance, var(--ms-player-height, 0px)) + '
-				: ''}0.75rem)"
-			transition:fly={{ y: 40, duration: 200 }}
-		>
-			<span class="pl-selection__count">{selectedIds.size} selected</span>
-			{#if canRequest && selectedRequestableIds.length > 0}
-				<Button
-					variant="outline"
-					size="sm"
-					icon={Download}
-					loading={tracksMutation.isPending}
-					disabled={bulkRemoving}
-					onclick={() => void requestSelectedTracks()}
-				>
-					Request {selectedRequestableIds.length}
-					{selectedRequestableIds.length === 1 ? 'song' : 'songs'}
-				</Button>
-			{/if}
-			<Button variant="ghost" size="sm" icon={X} onclick={clearSelection}>Deselect</Button>
-			<Button
-				variant="danger"
-				size="sm"
-				icon={Trash2}
-				loading={bulkRemoving}
-				onclick={() => void removeSelectedTracks()}
-			>
-				Delete
-			</Button>
-		</div>
+		<PlaylistSelectionBar
+			selectedCount={selectedIds.size}
+			requestableCount={selectedRequestableIds.length}
+			{canRequest}
+			requesting={tracksMutation.isPending}
+			removing={bulkRemoving}
+			onrequest={() => void requestSelectedTracks()}
+			onclear={clearSelection}
+			onremove={() => void removeSelectedTracks()}
+		/>
 	{/if}
 {/if}
 
@@ -893,6 +934,9 @@
 	}
 	.pl-row:not(.pl-row--head):hover {
 		background-color: color-mix(in oklab, var(--dn-paper-content) 5%, transparent);
+	}
+	.pl-row:not(.pl-row--head):is(:hover, :focus-within) {
+		--dn-quiet-ink: currentColor;
 	}
 	.pl-row--playing,
 	.pl-row--playing:not(.pl-row--head):hover {
@@ -943,36 +987,19 @@
 	}
 
 	.pl-row__num {
-		position: relative;
 		display: grid;
 		flex: none;
 		place-items: center;
-		width: 1.75rem;
+		width: 2rem;
 		font-family: var(--font-mono);
-		font-size: 0.875rem;
+		font-size: 0.6875rem;
 		font-variant-numeric: tabular-nums;
 		color: var(--dn-muted);
 	}
-	.pl-row--head .pl-row__num {
-		font-size: 0.6875rem;
-	}
-	/* the row's play sits over its number and shows on hover or focus */
-	.pl-row__play {
-		position: absolute;
-		inset: 0;
-		display: grid;
-		place-items: center;
-		border-radius: 0.25rem;
-		color: var(--color-primary);
-		opacity: 0;
-	}
-	.pl-row__play:focus-visible,
-	.pl-row:hover .pl-row__play:enabled {
-		opacity: 1;
-	}
-	.pl-row:hover:has(.pl-row__play:enabled) .pl-row__index,
-	.pl-row:has(.pl-row__play:focus-visible) .pl-row__index {
-		opacity: 0;
+	@media (pointer: coarse) {
+		.pl-row__num {
+			min-width: 2.75rem;
+		}
 	}
 
 	.pl-row--head .pl-row__cover {
@@ -999,7 +1026,7 @@
 		text-decoration: underline;
 	}
 	/* a song waiting for approval: muted ink, never faded */
-	.pl-row--waiting :is(.pl-row__name, .pl-row__index, .pl-row__album) {
+	.pl-row--waiting :is(.pl-row__name, .pl-row__album) {
 		color: var(--dn-muted);
 	}
 	.pl-row--playing .pl-row__name {
@@ -1051,6 +1078,14 @@
 		min-width: 6.5rem;
 	}
 
+	.pl-row__marks {
+		display: flex;
+		flex: none;
+		align-items: center;
+		justify-content: flex-end;
+		width: 9.25rem;
+	}
+
 	.pl-row__time {
 		flex: none;
 		width: 4.25rem;
@@ -1070,14 +1105,24 @@
 		place-items: center;
 		width: 1.75rem;
 	}
+	@media (pointer: coarse) {
+		.pl-row__menu {
+			min-width: 2.75rem;
+		}
+		.pl-row__menu :global(summary) {
+			width: 2.75rem;
+			height: 2.75rem;
+		}
+	}
 
 	/* A phone keeps the number, the title, the duration and the menu: the
-	   cover, the handle (touch screens cannot drag) and a source with
-	   nothing to choose give the title their room. */
+	   cover, the handle (touch screens cannot drag), inline marks (heart sits in
+	   the row menu) and a source with nothing to choose give the title their room. */
 	@media (max-width: 639px) {
 		.pl-row :global(.pl-row__art),
 		.pl-row--head .pl-row__cover,
-		.pl-row__grip {
+		.pl-row__grip,
+		.pl-row__marks {
 			display: none;
 		}
 		.pl-row__source:not(:has(button)) {
@@ -1098,47 +1143,6 @@
 		}
 		.pl-row--head .pl-row__time {
 			width: 3rem;
-		}
-	}
-
-	/* the selection bar floats over the page, above the player and phone bar */
-	.pl-selection {
-		position: fixed;
-		left: 50%;
-		z-index: 50;
-		display: flex;
-		align-items: center;
-		gap: 0.75rem;
-		padding: 0.625rem 0.75rem 0.625rem 1.125rem;
-		translate: -50% 0;
-		border: 1px solid var(--dn-edge);
-		border-radius: var(--radius-box);
-		background-color: var(--color-base-200);
-		box-shadow: 0 18px 40px -16px rgb(0 0 0 / 0.65);
-		white-space: nowrap;
-	}
-	.pl-selection__count {
-		margin-right: 0.25rem;
-		font-family: var(--font-mono);
-		font-size: 0.8125rem;
-		font-weight: 600;
-		letter-spacing: 0.12em;
-		text-transform: uppercase;
-	}
-	@media (max-width: 639px) {
-		.pl-selection {
-			left: 0.75rem;
-			right: 0.75rem;
-			translate: none;
-			width: auto;
-			flex-wrap: wrap;
-			justify-content: center;
-			gap: 0.5rem;
-			padding: 0.5rem 0.75rem;
-			white-space: normal;
-		}
-		.pl-selection :global(.btn) {
-			min-height: 2.75rem;
 		}
 	}
 </style>

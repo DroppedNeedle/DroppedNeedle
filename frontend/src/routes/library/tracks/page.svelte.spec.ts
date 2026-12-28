@@ -203,8 +203,11 @@ describe('library tracks page', () => {
 		await expect
 			.element(play)
 			.toHaveTextContent(
-				`FLAC · 3:20 · Disc 2, track 3 · Rated 4/5 · 12 plays · Played ${date(1_725_000_000)} · Added ${date(1_700_000_000)}`
+				`FLAC · 3:20 · Disc 2, track 3 · 12 plays · Played ${date(1_725_000_000)} · Added ${date(1_700_000_000)}`
 			);
+		await expect
+			.element(page.getByRole('group', { name: 'First Song: 4 of 5 stars' }))
+			.toBeVisible();
 		expect(play.element().textContent).not.toContain('—');
 		const cell = play.element().parentElement;
 		expect(cell?.nextElementSibling?.getBoundingClientRect().right).toBeLessThanOrEqual(
@@ -271,8 +274,10 @@ describe('library tracks page', () => {
 		await expect.poll(() => api.calls('POST /api/v3/ratings/lookup').length).toBeGreaterThan(0);
 
 		await expect.element(list.getByRole('cell', { name: '2 / 3', exact: true })).toBeVisible();
-		await expect.element(list.getByRole('cell', { name: '4 / 5', exact: true })).toBeVisible();
-		await expect.element(list.getByRole('cell', { name: 'Unrated', exact: true })).toBeVisible();
+		await expect
+			.element(list.getByRole('group', { name: 'First Song: 4 of 5 stars' }))
+			.toBeVisible();
+		await expect.element(list.getByRole('group', { name: 'Second Song: not rated' })).toBeVisible();
 		await expect.element(list.getByRole('cell', { name: '12', exact: true })).toBeVisible();
 		await expect
 			.element(list.getByRole('cell', { name: date(1_725_000_000), exact: true }))

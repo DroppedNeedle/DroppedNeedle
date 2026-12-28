@@ -111,6 +111,7 @@
 		return VALID_STEPS.has(n) ? n : 7;
 	});
 	const albumParam = $derived(page.url.searchParams.get('album')?.trim() || '');
+	const trackParam = $derived(page.url.searchParams.get('track')?.trim() || '');
 	const selectedTags = $derived.by<CuratedSoundTag[]>(() => {
 		const raw = page.url.searchParams.get('tag') ?? '';
 		return raw
@@ -326,13 +327,18 @@
 										view={viewScope}
 										spotlightTags={selectedTags}
 										initialAlbumId={albumParam}
+										initialTrackId={trackParam}
 										journeyFromId={fromParam}
 										journeyToId={toParam}
 										journeySteps={stepsParam}
 										enabled={true}
 										ontagschange={(tags) =>
 											updateUrl({ tag: tags.length > 0 ? tags.join(',') : null })}
-										onalbumchange={(id) => updateUrl({ album: id || null })}
+										onalbumchange={(id) =>
+											updateUrl({
+												album: id || null,
+												track: id && id === albumParam ? trackParam || null : null
+											})}
 										onopenjourney={(from, to, steps) =>
 											updateUrl({ tab: 'journey', from, to, steps: String(steps) })}
 										onclearroute={() => updateUrl({ from: null, to: null, steps: null })}

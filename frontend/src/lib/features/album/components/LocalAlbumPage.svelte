@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { createQuery } from '@tanstack/svelte-query';
 	import { goto } from '$app/navigation';
 	import {
 		Disc3,
@@ -81,6 +82,8 @@
 	import { toastStore } from '$lib/stores/toast';
 	import { createUserChoice } from '$lib/stores/userChoice.svelte';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
+	import { getTrackLoudnessQueryOptions } from '$lib/features/player/queries/loudness';
+	import { buildAlbumTechReceipt } from './albumTechReceipt';
 	import {
 		buildDiscoveryQueueFromLocal,
 		withPlayedFrom
@@ -299,6 +302,15 @@
 		if (!format) return null;
 		return format === 'mixed' ? 'Mixed formats' : format.toUpperCase();
 	});
+	const firstTrackId = $derived(hasFiles ? (tracks[0]?.id ?? '') : '');
+	const loudnessQuery = createQuery(() => ({
+		...getTrackLoudnessQueryOptions(firstTrackId),
+		enabled: Boolean(firstTrackId),
+		retry: false
+	}));
+	const techReceiptParts = $derived(
+		hasFiles ? buildAlbumTechReceipt(album, tracks, loudnessQuery.data) : []
+	);
 
 	let organization = $state<{
 		start: (action: 'split' | 'merge' | 'move' | 'reset') => void;
@@ -531,7 +543,7 @@
 						<span class="text-muted" aria-hidden="true">•</span>
 						<span>{formatTotalDurationSec(loadedAlbum.total_duration_seconds)}</span>
 					{/if}
-					{#if hasFiles && formatLabel}
+					{#if hasFiles && formatLabel && techReceiptParts.length === 0}
 						<span class="text-muted" aria-hidden="true">•</span>
 						<span>{formatLabel}</span>
 					{/if}
@@ -561,6 +573,15 @@
 							showDescription
 						/>
 					</div>
+					{#if techReceiptParts.length > 0}
+						<p class="dn-tech-receipt" aria-label="Audio specifications">
+							{#each techReceiptParts as segment, idx (segment)}
+								{#if idx > 0}<span aria-hidden="true">&nbsp;·&nbsp;</span>{/if}<span>
+									{segment}
+								</span>
+							{/each}
+						</p>
+					{/if}
 					{#if hasFiles || editionSheet.open}
 						<EditionPlate
 							copies={hasFiles ? [loadedAlbum] : []}
@@ -832,6 +853,21 @@
 </div>
 
 <style>
+	.dn-tech-receipt {
+		display: inline-flex;
+		flex-wrap: wrap;
+		align-items: center;
+		max-width: 100%;
+		padding: 0.25rem 0.625rem;
+		border: 1px solid var(--dn-edge);
+		border-radius: var(--radius-field);
+		background-color: var(--color-base-200);
+		font-family: var(--font-mono);
+		font-size: 0.75rem;
+		font-variant-numeric: tabular-nums;
+		letter-spacing: 0.04em;
+		color: var(--dn-muted);
+	}
 	.dn-album-page {
 		width: 100%;
 		max-width: 80rem;
