@@ -2396,8 +2396,8 @@ async fn caller_keyed_state_stays_with_its_caller() {
     ok(status, &body, "A reads follow status");
     assert_eq!(body, adas, "B's writes changed A's follow");
 
-    // Play marks: the snapshot shows everyone by design, and B's stop
-    // never ends A's.
+    // Play marks: the snapshot shows everyone by design, unchosen display
+    // names stay empty, and B's stop clears only B's play while A's stays.
     let (status, body) = call(
         &app,
         &ada,
@@ -2407,14 +2407,36 @@ async fn caller_keyed_state_stays_with_its_caller() {
     )
     .await;
     ok(status, &body, "A plays");
+    let (status, body) = call(
+        &app,
+        &bob,
+        "POST",
+        "/api/v3/now-playing",
+        Some(json!({"track_name": "Two", "artist_name": "Other", "device": "web"})),
+    )
+    .await;
+    ok(status, &body, "B plays");
     let (status, body) = call(&app, &bob, "DELETE", "/api/v3/now-playing?device=web", None).await;
     ok(status, &body, "B stops");
     let (status, body) = call(&app, &ada, "GET", "/api/v3/now-playing", None).await;
     ok(status, &body, "A reads now playing");
     let playing = body["sessions"].as_array().expect("sessions");
+    let ada_session_id = format!("{}:web", ada.id);
+    let bob_session_id = format!("{}:web", bob.id);
     assert!(
-        playing.iter().any(|row| row["user_name"] == json!("ada")),
+        playing.iter().any(|row| {
+            row["id"] == json!(ada_session_id)
+                && row["track_name"] == json!("One")
+                && row["artist_name"] == json!("Someone")
+                && row["user_name"] == json!("")
+        }),
         "B's stop ended A's play: {body}"
+    );
+    assert!(
+        !playing
+            .iter()
+            .any(|row| row["id"] == json!(bob_session_id) || row["track_name"] == json!("Two")),
+        "B's stop left B's play behind: {body}"
     );
 
     // What each told Discover: both passed on the same album and hid the
@@ -3021,7 +3043,13 @@ async fn caller_keyed_state_stays_with_its_caller() {
         ok(status, &body, &format!("{what} lists their years"));
         assert_eq!(
             body["years"],
-            json!([{"year": year, "plays": 0, "state": "too_few_plays"}]),
+            json!([{
+                "year": year,
+                "plays": 0,
+                "state": "too_few_plays",
+                "listened_ms": 0,
+                "includes_listens": false,
+            }]),
             "{what} sees A's plays: {body}"
         );
         let (status, body) = call(&app, who, "GET", &review, None).await;
