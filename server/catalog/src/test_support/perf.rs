@@ -89,13 +89,16 @@ pub mod rules {
     pub use crate::local::rules::artists::sql::{
         ArtistSeedProbe, WebArtistScope, artist_seed_probe,
     };
-    pub use crate::local::rules::eval::by_genre;
+    pub use crate::local::rules::eval::{
+        by_genre, list_smart_tracks_on_conn, smart_track_letters_on_conn,
+    };
     pub use crate::local::rules::plan::{SmartPlan, plan_track_rules};
     pub use crate::local::rules::sql::{
         CURRENT_ARTISTS, MatchMode, SmartSort, SmartTrackShape, SummarySort, TrackMatch,
         TrackSeedProbe, smart_playlist_catalog_count, smart_playlist_catalog_covers,
         smart_playlist_summary_seeded, smart_track_catalog_page_like,
-        smart_track_seeded_count_like, smart_track_seeded_page_like, track_seed_probe,
+        smart_track_seeded_count_like, smart_track_seeded_page_like, smart_track_sound_tag_count,
+        track_seed_probe,
     };
 }
 
@@ -185,6 +188,12 @@ impl ViewScope {
     }
 }
 
+/// Search binds resolved from a [`TrackFilter`] for direct `*_on_conn` calls in tests.
+pub type TrackFilterBinds = (
+    Option<droppedneedle_kernel::db::statement::ListLen>,
+    Vec<Value>,
+);
+
 /// Test-only inspection and cold-cache helpers on [`LocalCatalog`].
 pub trait LocalCatalogPerfExt {
     fn watch_missing(&self) -> watch::Receiver<MissingState>;
@@ -194,6 +203,10 @@ pub trait LocalCatalogPerfExt {
         &self,
     ) -> impl std::future::Future<Output = Result<MissingAlbums, StoreError>> + Send;
     fn catalog_memo(&self) -> CatalogMemo;
+    fn track_filter<'a>(
+        &'a self,
+        filter: &'a TrackFilter,
+    ) -> impl std::future::Future<Output = Result<Option<TrackFilterBinds>, StoreError>> + Send + 'a;
     fn read<R, F>(
         &self,
         name: &'static str,
@@ -285,6 +298,13 @@ impl LocalCatalogPerfExt for LocalCatalog {
 
     fn catalog_memo(&self) -> CatalogMemo {
         LocalCatalog::catalog_memo(self)
+    }
+
+    async fn track_filter(
+        &self,
+        filter: &TrackFilter,
+    ) -> Result<Option<TrackFilterBinds>, StoreError> {
+        LocalCatalog::track_filter(self, filter).await
     }
 
     async fn read<R, F>(&self, name: &'static str, op: F) -> Result<R, StoreError>
@@ -398,6 +418,26 @@ impl LocalCatalogPerfExt for LocalCatalog {
             Seen::read_in(conn, &view, &memo)
         })
         .await
+    }
+}
+
+/// Test-only inspection helpers on [`CatalogMemo`].
+pub trait CatalogMemoPerfExt {
+    fn sound_revision(&self) -> Option<u64>;
+    fn counted_len(&self) -> usize;
+}
+
+impl CatalogMemoPerfExt for CatalogMemo {
+    fn sound_revision(&self) -> Option<u64> {
+        CatalogMemo::sound_revision(self)
+    }
+
+    fn counted_len(&self) -> usize {
+        self.totals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .counted
+            .len()
     }
 }
 

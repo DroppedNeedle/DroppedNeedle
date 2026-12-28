@@ -626,12 +626,34 @@ impl Seen {
     where
         F: Fn(&Connection, &Self, ViewLead) -> rusqlite::Result<Vec<u64>>,
     {
+        self.totals_on_conn_guarded(conn, memo, key, personal, None, count)
+    }
+
+    /// [`Seen::totals_on_conn`] with an optional pre-snapshot `topics::SOUND`
+    /// revision guard: when `expected_sound` is `Some(rev)` and `topics::SOUND`
+    /// has moved past `rev`, bypasses both recall and storage so a stale WAL
+    /// snapshot can never populate `memo` under a newer sound revision.
+    pub(crate) fn totals_on_conn_guarded<F>(
+        &self,
+        conn: &Connection,
+        memo: &CatalogMemo,
+        key: &str,
+        personal: bool,
+        expected_sound: Option<u64>,
+        count: F,
+    ) -> rusqlite::Result<Vec<u64>>
+    where
+        F: Fn(&Connection, &Self, ViewLead) -> rusqlite::Result<Vec<u64>>,
+    {
         let revision = match self.revision {
             Some(rev) => rev,
             None => scalar(conn, CATALOG_REVISION.text(), &[])?,
         };
+        let sound_fresh = || expected_sound.is_none_or(|rev| memo.sound_revision() == Some(rev));
         let recall_or = |lead: ViewLead| -> rusqlite::Result<Vec<u64>> {
-            let remembered = self.remembered_as(lead.rule(), key).filter(|_| !personal);
+            let remembered = self
+                .remembered_as(lead.rule(), key)
+                .filter(|_| !personal && sound_fresh());
             if let Some(ref k) = remembered
                 && let Some(cached) = memo.recall_counted(revision, k)
             {
@@ -639,7 +661,7 @@ impl Seen {
             }
             let value = count(conn, self, lead)?;
             if let Some(k) = remembered {
-                memo.keep_counted(revision, k, value.clone());
+                memo.keep_counted_if_sound(revision, k, value.clone(), expected_sound);
             }
             Ok(value)
         };

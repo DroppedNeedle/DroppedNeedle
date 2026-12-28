@@ -12242,11 +12242,14 @@ async fn time_smart_app_port(fixture: &Fixture) -> (Vec<String>, Vec<String>) {
     (report, over)
 }
 
-/// Read Linux process resident set size (`VmRSS`) in bytes from `/proc/self/status`.
-fn current_rss_bytes() -> Option<u64> {
+/// Read Linux process anonymous heap resident set size (`RssAnon`) in bytes
+/// from `/proc/self/status` so `SoundIndex` heap growth is measured directly
+/// without double-counting SQLite's shared `PRAGMA mmap_size` (`64 MiB`)
+/// file/shmem mapping on the first `read_long` scan.
+fn current_anon_rss_bytes() -> Option<u64> {
     let text = std::fs::read_to_string("/proc/self/status").ok()?;
     for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("VmRSS:") {
+        if let Some(rest) = line.strip_prefix("RssAnon:") {
             let kib: u64 = rest.split_whitespace().next()?.parse().ok()?;
             return Some(kib * 1024);
         }
@@ -12276,7 +12279,7 @@ async fn seed_100k_sound(fixture: &Fixture) {
                 let mut ins_tag = tx.prepare_cached(
                     "INSERT INTO library_track_sound_tags \
                      (local_track_id, analysis_version, tag_slug, score, stat_revision) \
-                     VALUES (?1, 1, ?2, 0.85, ?3)",
+                     VALUES (?1, 1, ?2, 220, ?3)",
                 )?;
                 let mut vec_bytes = vec![0u8; EMBEDDING * 4];
                 let mut raw_tags = vec![20u8; TAG_COUNT];
@@ -12465,22 +12468,24 @@ async fn perf_100k_sound_index_and_queries_hold_budget() {
         .expect("enable sound analysis");
 
     let search = SoundSearch::new(fixture.runtime.db().clone(), config.live());
-    let rss_before = current_rss_bytes();
+    let rss_before = current_anon_rss_bytes();
     let load_start = std::time::Instant::now();
     let index = search
         .index()
         .expect("cold load sound index")
         .expect("sound enabled");
     let load_ms = load_start.elapsed().as_secs_f64() * 1000.0;
-    let rss_after = current_rss_bytes();
+    let rss_after = current_anon_rss_bytes();
     assert_eq!(index.len(), 100_000);
     assert_eq!(index.album_count(), 10_000);
     if let (Some(before), Some(after)) = (rss_before, rss_after) {
         let delta_mib = after.saturating_sub(before) as f64 / (1024.0 * 1024.0);
-        eprintln!("perf_100k_sound_index: cold load {load_ms:.1} ms, RSS delta {delta_mib:.1} MiB");
+        eprintln!(
+            "perf_100k_sound_index: cold load {load_ms:.1} ms, RssAnon delta {delta_mib:.1} MiB"
+        );
         assert!(
             delta_mib < 150.0,
-            "100k SoundIndex cold-load RSS delta {delta_mib:.1} MiB exceeded 150 MiB budget"
+            "100k SoundIndex cold-load RssAnon delta {delta_mib:.1} MiB exceeded 150 MiB budget"
         );
     }
 

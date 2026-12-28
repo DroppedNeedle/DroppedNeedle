@@ -526,6 +526,7 @@ pub(crate) fn write_track_tags(
     stat_revision: &str,
     raw_tags: Option<&[u8]>,
 ) -> rusqlite::Result<()> {
+    droppedneedle_kernel::db::notify_on_commit(droppedneedle_kernel::db::topics::SOUND);
     tx.prepare_cached(sql::DELETE_TRACK_TAGS.text())?
         .execute(params![track_id, analysis_version])?;
     let Some(bytes) = raw_tags else {

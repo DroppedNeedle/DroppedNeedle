@@ -78,6 +78,7 @@ impl LocalCatalog {
         let view = view.clone();
         let filter = filter.clone();
         let memo = self.catalog_memo();
+        let sound_revision = memo.sound_revision();
         self.read("library.tracks.letters", move |conn| {
             let seen = Seen::read_totals_in(conn, &view, &memo)?;
             if !seen.is_everything() || filter.rules.is_some() {
@@ -85,6 +86,7 @@ impl LocalCatalog {
                     conn,
                     &seen,
                     &memo,
+                    sound_revision,
                     view.user_id(),
                     &filter,
                     short,
@@ -131,12 +133,13 @@ impl LocalCatalog {
         self.read_track_page(
             view,
             filter,
-            move |conn, seen, memo, user_id, short, filter_values, filter| {
+            move |conn, seen, memo, sound_revision, user_id, short, filter_values, filter| {
                 if !seen.is_everything() || filter.rules.is_some() {
                     return list_smart_tracks_on_conn(
                         conn,
                         seen,
                         memo,
+                        sound_revision,
                         user_id,
                         filter,
                         short,

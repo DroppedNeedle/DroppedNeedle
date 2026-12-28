@@ -128,12 +128,16 @@ pub(crate) fn carry_forward_stat(
             old_stat_revision,
             new_stat_revision
         ])?;
-    conn.prepare_cached(sql::CARRY_FORWARD_TAG_STAT.text())?
+    let moved_tags = conn
+        .prepare_cached(sql::CARRY_FORWARD_TAG_STAT.text())?
         .execute(rusqlite::params![
             track_id,
             old_stat_revision,
             new_stat_revision
         ])?;
+    if moved > 0 || moved_tags > 0 {
+        droppedneedle_kernel::db::notify_on_commit(droppedneedle_kernel::db::topics::SOUND);
+    }
     Ok(moved)
 }
 
@@ -149,8 +153,12 @@ pub(crate) fn invalidate_stat(
     let dropped = conn
         .prepare_cached(sql::INVALIDATE_STAT.text())?
         .execute(rusqlite::params![track_id, stat_revision])?;
-    conn.prepare_cached(sql::INVALIDATE_TAG_STAT.text())?
+    let dropped_tags = conn
+        .prepare_cached(sql::INVALIDATE_TAG_STAT.text())?
         .execute(rusqlite::params![track_id, stat_revision])?;
+    if dropped > 0 || dropped_tags > 0 {
+        droppedneedle_kernel::db::notify_on_commit(droppedneedle_kernel::db::topics::SOUND);
+    }
     Ok(dropped)
 }
 
@@ -545,9 +553,16 @@ impl SoundAnalysis {
                                 Lane::Background,
                                 "library.sound_drop_old",
                                 |tx| {
-                                    tx.prepare_cached(sql::DROP_OLD_ANALYSES_CHUNK.text())?
+                                    let deleted = tx
+                                        .prepare_cached(sql::DROP_OLD_ANALYSES_CHUNK.text())?
                                         .execute([old_ver])
-                                        .map_err(SoundError::from)
+                                        .map_err(SoundError::from)?;
+                                    if deleted > 0 {
+                                        droppedneedle_kernel::db::notify_on_commit(
+                                            droppedneedle_kernel::db::topics::SOUND,
+                                        );
+                                    }
+                                    Ok::<_, SoundError>(deleted)
                                 },
                             )?;
                             if deleted > 0 {
@@ -601,9 +616,16 @@ impl SoundAnalysis {
                         Lane::Background,
                         "library.sound_drop_old_tags",
                         |tx| {
-                            tx.prepare_cached(sql::DROP_OLD_TAG_VERSIONS_CHUNK.text())?
+                            let deleted = tx
+                                .prepare_cached(sql::DROP_OLD_TAG_VERSIONS_CHUNK.text())?
                                 .execute([old_tag_ver])
-                                .map_err(SoundError::from)
+                                .map_err(SoundError::from)?;
+                            if deleted > 0 {
+                                droppedneedle_kernel::db::notify_on_commit(
+                                    droppedneedle_kernel::db::topics::SOUND,
+                                );
+                            }
+                            Ok::<_, SoundError>(deleted)
                         },
                     )?;
                     heartbeat();

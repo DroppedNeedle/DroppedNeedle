@@ -50,6 +50,7 @@ impl LocalCatalog {
                 &Connection,
                 &Seen,
                 &CatalogMemo,
+                Option<u64>,
                 &str,
                 Option<ListLen>,
                 Vec<Value>,
@@ -74,6 +75,7 @@ impl LocalCatalog {
                 &Connection,
                 &Seen,
                 &CatalogMemo,
+                Option<u64>,
                 &str,
                 Option<ListLen>,
                 Vec<Value>,
@@ -92,6 +94,7 @@ impl LocalCatalog {
         let view = view.clone();
         let filter = filter.clone();
         let memo = self.catalog_memo();
+        let sound_revision = memo.sound_revision();
         if long {
             self.read_long("library.tracks.list_long", move |conn| {
                 let seen = if filter.genre.is_some() {
@@ -103,6 +106,7 @@ impl LocalCatalog {
                     conn,
                     &seen,
                     &memo,
+                    sound_revision,
                     view.user_id(),
                     short,
                     filter_values,
@@ -121,6 +125,7 @@ impl LocalCatalog {
                     conn,
                     &seen,
                     &memo,
+                    sound_revision,
                     view.user_id(),
                     short,
                     filter_values,
@@ -146,11 +151,12 @@ impl LocalCatalog {
         self.read_track_page(
             view,
             filter,
-            move |conn, seen, memo, user_id, short, filter_values, filter| {
+            move |conn, seen, memo, sound_revision, user_id, short, filter_values, filter| {
                 list_smart_tracks_on_conn(
                     conn,
                     seen,
                     memo,
+                    sound_revision,
                     user_id,
                     filter,
                     short,
@@ -181,11 +187,12 @@ impl LocalCatalog {
             view,
             filter,
             false,
-            move |conn, seen, memo, user_id, short, filter_values, filter| {
+            move |conn, seen, memo, sound_revision, user_id, short, filter_values, filter| {
                 list_smart_tracks_window_on_conn(
                     conn,
                     seen,
                     memo,
+                    sound_revision,
                     user_id,
                     filter,
                     short,
@@ -216,11 +223,12 @@ impl LocalCatalog {
             view,
             filter,
             true,
-            move |conn, seen, memo, user_id, short, filter_values, filter| {
+            move |conn, seen, memo, sound_revision, user_id, short, filter_values, filter| {
                 list_smart_tracks_window_on_conn(
                     conn,
                     seen,
                     memo,
+                    sound_revision,
                     user_id,
                     filter,
                     short,

@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use droppedneedle_kernel::db::{CancelFlag, Db, DbError};
+use droppedneedle_kernel::db::{CancelFlag, Db, DbError, topics};
 use droppedneedle_library::edition::coverage;
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension as _, Row};
@@ -28,12 +28,15 @@ use super::stores::{AlbumRecord, ArtistRecord, StoreError, TrackRecord, WindowTr
 pub struct LocalCatalog {
     db: Db,
     pub(crate) totals: Arc<Mutex<Totals>>,
+    sound_topic: watch::Receiver<u64>,
     pub(crate) missing: Arc<watch::Sender<MissingState>>,
 }
 
 pub(crate) mod internals {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
+
+    use tokio::sync::watch;
 
     use super::{MissingKey, StoreError, Totals};
 
@@ -79,7 +82,10 @@ pub(crate) mod internals {
     /// single WAL snapshot can recall or populate cached counts without an extra
     /// pooled read.
     #[derive(Clone, Debug, Default)]
-    pub struct CatalogMemo(pub(super) Arc<Mutex<Totals>>);
+    pub struct CatalogMemo {
+        pub(crate) totals: Arc<Mutex<Totals>>,
+        pub(super) sound_topic: Option<watch::Receiver<u64>>,
+    }
 }
 
 pub(crate) use internals::{CatalogMemo, MissingAlbums, MissingState};
@@ -184,7 +190,7 @@ const WAIT_FOR_NEWER: std::time::Duration = std::time::Duration::from_secs(2);
 #[derive(Debug, Default)]
 pub(crate) struct Totals {
     revision: i64,
-    counted: HashMap<String, Vec<u64>>,
+    pub(crate) counted: HashMap<String, Vec<u64>>,
     tallies: HashMap<String, Vec<Tally>>,
     genre_probes: HashMap<String, u64>,
     owned_albums: Option<Arc<[(String, String)]>>,
@@ -282,9 +288,15 @@ pub(crate) struct Tally {
 }
 
 impl CatalogMemo {
+    /// Current `topics::SOUND` commit counter, or `None` for a standalone memo
+    /// without a database handle.
+    pub(crate) fn sound_revision(&self) -> Option<u64> {
+        self.sound_topic.as_ref().map(|rx| *rx.borrow())
+    }
+
     /// Remembered owned library albums `(album_id, group_mbid)` at `revision`.
     pub(crate) fn recall_owned_albums(&self, revision: i64) -> Option<Arc<[(String, String)]>> {
-        let memo = lock(&self.0);
+        let memo = lock(&self.totals);
         if memo.revision != revision {
             return None;
         }
@@ -293,7 +305,7 @@ impl CatalogMemo {
 
     /// Remember `owners` at `revision`, unless a later revision is already kept.
     pub(crate) fn keep_owned_albums(&self, revision: i64, owners: Arc<[(String, String)]>) {
-        let mut memo = lock(&self.0);
+        let mut memo = lock(&self.totals);
         if !memo.advance(revision) {
             return;
         }
@@ -302,28 +314,46 @@ impl CatalogMemo {
 
     /// Remembered counted vector under `key` at `revision`.
     pub(crate) fn recall_counted(&self, revision: i64, key: &str) -> Option<Vec<u64>> {
-        lock(&self.0).recall(revision, |memo| &mut memo.counted, key)
+        lock(&self.totals).recall(revision, |memo| &mut memo.counted, key)
     }
 
     /// Remember `value` under `key` at `revision`.
     pub(crate) fn keep_counted(&self, revision: i64, key: String, value: Vec<u64>) {
-        lock(&self.0).keep(revision, |memo| &mut memo.counted, TOTALS_CAP, key, value);
+        lock(&self.totals).keep(revision, |memo| &mut memo.counted, TOTALS_CAP, key, value);
+    }
+
+    /// Remember `value` under `key` at `revision`, skipping storage when
+    /// `expected_sound` is set and `topics::SOUND` has moved since the caller
+    /// captured it before opening its WAL snapshot.
+    pub(crate) fn keep_counted_if_sound(
+        &self,
+        revision: i64,
+        key: String,
+        value: Vec<u64>,
+        expected_sound: Option<u64>,
+    ) {
+        if let Some(expected) = expected_sound
+            && self.sound_revision() != Some(expected)
+        {
+            return;
+        }
+        self.keep_counted(revision, key, value);
     }
 
     /// Remembered tallies under `key` at `revision`.
     pub(crate) fn recall_tallies(&self, revision: i64, key: &str) -> Option<Vec<Tally>> {
-        lock(&self.0).recall(revision, |memo| &mut memo.tallies, key)
+        lock(&self.totals).recall(revision, |memo| &mut memo.tallies, key)
     }
 
     /// Remember `value` tallies under `key` at `revision`.
     pub(crate) fn keep_tallies(&self, revision: i64, key: String, value: Vec<Tally>) {
-        lock(&self.0).keep(revision, |memo| &mut memo.tallies, TALLIES_CAP, key, value);
+        lock(&self.totals).keep(revision, |memo| &mut memo.tallies, TALLIES_CAP, key, value);
     }
 
     /// Live track count of `folded_genre` at `revision`, from the warm genres
     /// tally if remembered, else from a previous per-genre probe at `revision`.
     pub(crate) fn genre_tracks(&self, revision: i64, folded_genre: &str) -> Option<u64> {
-        let memo = lock(&self.0);
+        let memo = lock(&self.totals);
         if memo.revision != revision {
             return None;
         }
@@ -341,7 +371,7 @@ impl CatalogMemo {
     /// Remember a per-genre track probe at `revision` in its own bounded slot,
     /// skipping storage when the full `library.genres` tally is already warm.
     pub(crate) fn keep_genre_tracks(&self, revision: i64, folded_genre: &str, tracks: u64) {
-        let mut memo = lock(&self.0);
+        let mut memo = lock(&self.totals);
         if !memo.advance(revision) {
             return;
         }
@@ -358,9 +388,11 @@ impl CatalogMemo {
 impl LocalCatalog {
     /// Reads over `db`.
     pub fn new(db: Db) -> Self {
+        let sound_topic = db.topic(topics::SOUND);
         Self {
             db,
             totals: Arc::default(),
+            sound_topic,
             missing: Arc::new(watch::channel(MissingState::default()).0),
         }
     }
@@ -489,7 +521,10 @@ impl LocalCatalog {
 
     /// Shared handle to the per-revision memo.
     pub(crate) fn catalog_memo(&self) -> CatalogMemo {
-        CatalogMemo(Arc::clone(&self.totals))
+        CatalogMemo {
+            totals: Arc::clone(&self.totals),
+            sound_topic: Some(self.sound_topic.clone()),
+        }
     }
 
     /// The totals `key` names at the catalog revision now: remembered from

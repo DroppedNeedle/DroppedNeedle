@@ -2587,26 +2587,280 @@ async fn sound_tag_rule_uses_covering_index_and_respects_off_state() {
         "summary invalidates when flipped off"
     );
 
-    // EXPLAIN QUERY PLAN check: lookup query uses covering index `idx_library_track_sound_tags_lookup`.
-    let plan = db
-        .read("explain sound tag lookup", |conn| {
-            let mut stmt = conn.prepare(
-                "EXPLAIN QUERY PLAN \
-                 SELECT st.local_track_id \
-                 FROM library_track_sound_tags st INDEXED BY idx_library_track_sound_tags_lookup \
-                 CROSS JOIN local_tracks st_t ON st_t.id = st.local_track_id AND st_t.stat_revision = st.stat_revision \
-                 WHERE st.analysis_version = 1 AND st.tag_slug = 'ambient'",
+    // EXPLAIN QUERY PLAN check: smart_track_sound_tag_count uses covering index
+    // `idx_library_track_sound_tags_lookup` + PK lookup with zero full-table scans,
+    // both before and after ANALYZE populates `sqlite_stat1`.
+    let count_sql = droppedneedle_catalog::test_support::perf::rules::smart_track_sound_tag_count(
+        droppedneedle_catalog::test_support::perf::view_sql::ViewRule::Everything,
+    );
+    for with_stats in [false, true] {
+        if with_stats {
+            db.write(
+                Lane::Foreground,
+                "analyze for sound tag plan check",
+                |tx| -> Result<(), droppedneedle_kernel::db::DbError> {
+                    tx.execute_batch("ANALYZE;")?;
+                    Ok(())
+                },
+            )
+            .await
+            .expect("analyze runs");
+        }
+        let sql_text = count_sql.clone();
+        let plan = db
+            .read("explain smart_track_sound_tag_count", move |conn| {
+                let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql_text}"))?;
+                let lines = stmt
+                    .query_map(rusqlite::params![1i64, "ambient"], |row| {
+                        row.get::<_, String>(3)
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok::<_, droppedneedle_kernel::db::DbError>(lines)
+            })
+            .await
+            .expect("explain runs");
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("COVERING INDEX idx_library_track_sound_tags_lookup")),
+            "with_stats={with_stats}: expected COVERING INDEX idx_library_track_sound_tags_lookup in {plan:?}"
+        );
+        assert!(
+            !plan.iter().any(|line| line.starts_with("SCAN ")),
+            "with_stats={with_stats}: unexpected full-table SCAN in {plan:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn sound_tag_memo_skips_stale_snapshot_after_sound_revision_advances() {
+    use droppedneedle_catalog::local::{
+        rules::TrackRuleGroup,
+        stores::{After, TrackFilter, TrackRulesFilter, TrackSort},
+        view::LibraryView,
+    };
+    use droppedneedle_catalog::test_support::perf::{
+        CatalogMemoPerfExt as _, LocalCatalogPerfExt as _, Seen,
+        rules::{SmartSort, list_smart_tracks_on_conn, smart_track_letters_on_conn},
+    };
+    use droppedneedle_kernel::db::{Lane, notify_on_commit, topics};
+
+    let rig = AuthRig::new("smart-sound-memo-race").await;
+    let user = rig.seed_user("race-ada", Role::User).await;
+    let db = &rig.platform.db;
+    let catalog = LocalCatalog::new(db.clone());
+
+    // Seed 3 live tracks on a live album + 1 indexed track on a retired album.
+    // Initially t1, t2 (live) and t_ret (retired album) carry `ambient`.
+    db.write(
+        Lane::Foreground,
+        "seed sound memo race fixtures",
+        |tx| -> Result<(), droppedneedle_kernel::db::DbError> {
+            let vector = vec![0u8; 200 * 4];
+            let tags = vec![0u8; 50];
+            tx.execute_batch(
+                "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) \
+                  VALUES ('ra1', 'Race Artist', 'race artist', 'person', 1, 1); \
+                 INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+                  album_artist_name, album_artist_name_folded, album_artist_id, year, \
+                  grouping_source, created_at, updated_at) VALUES \
+                  ('ral1', 'r1', 'ral1', 'Live Album', 'live album', 'Race Artist', \
+                   'race artist', 'ra1', 2022, 'automatic', 1000, 1000), \
+                  ('ral_ret', 'r1', 'ral_ret', 'Retired Album', 'retired album', 'Race Artist', \
+                   'race artist', 'ra1', 2022, 'automatic', 1000, 1000); \
+                 UPDATE local_albums SET retired_into_album_id = 'ral1' WHERE id = 'ral_ret'; \
+                 INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+                  path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+                  artist_name, artist_name_folded, album_title, album_title_folded, \
+                  album_artist_name, album_artist_name_folded, disc_number, track_number, year, \
+                  duration_seconds, file_format, availability, ingest_source, imported_at, \
+                  membership_source) VALUES \
+                  ('rt1', 'ral1', 'r1', '/m/rt1.flac', 'rt1.flac', 'hrt1', 1000, 1, 'rev-1', \
+                   'Alpha', 'alpha', 'Race Artist', 'race artist', 'Live Album', 'live album', \
+                   'Race Artist', 'race artist', 1, 1, 2022, 200.0, 'flac', 'indexed', 'scan', 1000, 'automatic'), \
+                  ('rt2', 'ral1', 'r1', '/m/rt2.flac', 'rt2.flac', 'hrt2', 1000, 1, 'rev-2', \
+                   'Beta', 'beta', 'Race Artist', 'race artist', 'Live Album', 'live album', \
+                   'Race Artist', 'race artist', 1, 2, 2022, 200.0, 'flac', 'indexed', 'scan', 1000, 'automatic'), \
+                  ('rt3', 'ral1', 'r1', '/m/rt3.flac', 'rt3.flac', 'hrt3', 1000, 1, 'rev-3', \
+                   'Gamma', 'gamma', 'Race Artist', 'race artist', 'Live Album', 'live album', \
+                   'Race Artist', 'race artist', 1, 3, 2022, 200.0, 'flac', 'indexed', 'scan', 1000, 'automatic'), \
+                  ('rt_ret', 'ral_ret', 'r1', '/m/rt_ret.flac', 'rt_ret.flac', 'hrt_ret', 1000, 1, 'rev-ret', \
+                   'Ghost', 'ghost', 'Race Artist', 'race artist', 'Retired Album', 'retired album', \
+                   'Race Artist', 'race artist', 1, 1, 2022, 200.0, 'flac', 'indexed', 'scan', 1000, 'automatic');",
             )?;
-            let lines = stmt
-                .query_map([], |row| row.get::<_, String>(3))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok::<_, droppedneedle_kernel::db::DbError>(lines)
-        })
+            for (tid, rev) in [
+                ("rt1", "rev-1"),
+                ("rt2", "rev-2"),
+                ("rt3", "rev-3"),
+                ("rt_ret", "rev-ret"),
+            ] {
+                tx.execute(
+                    "INSERT INTO library_sound_analyses (local_track_id, analysis_version, \
+                     stat_revision, model, outcome, vector, tags, analysed_seconds, analysed_at, \
+                     tags_indexed_version) VALUES (?1, 1, ?2, 'MSD_musicnn', 'analysed', ?3, ?4, 1.0, 1000, 1)",
+                    rusqlite::params![tid, rev, &vector, &tags],
+                )?;
+            }
+            tx.execute_batch(
+                "INSERT INTO library_track_sound_tags (local_track_id, analysis_version, tag_slug, score, stat_revision) VALUES \
+                  ('rt1', 1, 'ambient', 220, 'rev-1'), \
+                  ('rt2', 1, 'ambient', 220, 'rev-2'), \
+                  ('rt_ret', 1, 'ambient', 220, 'rev-ret');",
+            )?;
+            notify_on_commit(topics::SOUND);
+            Ok(())
+        },
+    )
+    .await
+    .expect("seed fixtures");
+
+    let group: TrackRuleGroup = serde_json::from_value(json!({
+        "match": "all",
+        "rules": [{"field": "sound_tag", "op": "is", "value": "ambient"}]
+    }))
+    .expect("valid sound_tag group");
+    let filter = TrackFilter {
+        rules: Some(TrackRulesFilter {
+            user_id: user.id.clone(),
+            group,
+            now_ms: 1_000,
+            sound_enabled: true,
+        }),
+        ..TrackFilter::default()
+    };
+    let (short, filter_values) = catalog
+        .track_filter(&filter)
         .await
-        .expect("explain runs");
+        .expect("track_filter")
+        .expect("non-empty search");
+
+    let memo = catalog.catalog_memo();
+    let sound_rev_before = memo.sound_revision();
     assert!(
-        plan.iter()
-            .any(|line| line.contains("COVERING INDEX idx_library_track_sound_tags_lookup")),
-        "expected COVERING INDEX idx_library_track_sound_tags_lookup in {plan:?}"
+        sound_rev_before.is_some(),
+        "catalog memo tracks topics::SOUND"
+    );
+
+    // Pin a WAL read snapshot at T0 (2 live ambient tracks; rt_ret on retired album is excluded).
+    let (snap_tx, snap_rx) = tokio::sync::oneshot::channel::<()>();
+    let (write_tx, write_rx) = std::sync::mpsc::channel::<()>();
+
+    let db_reader = db.clone();
+    let memo_reader = memo.clone();
+    let filter_reader = filter.clone();
+    let user_reader = user.id.clone();
+    let reader = tokio::spawn(async move {
+        db_reader
+            .read("pin wal snapshot for sound memo race", move |conn| {
+                // First SQL statement opens and pins the BEGIN DEFERRED WAL snapshot at T0.
+                let _: i64 =
+                    conn.query_row("SELECT COUNT(*) FROM local_tracks", [], |row| row.get(0))?;
+                let seen = Seen::everything();
+                let _ = snap_tx.send(());
+                write_rx
+                    .recv()
+                    .expect("writer signals commit while T0 snapshot is open");
+                let page = list_smart_tracks_on_conn(
+                    conn,
+                    &seen,
+                    &memo_reader,
+                    sound_rev_before,
+                    &user_reader,
+                    &filter_reader,
+                    short,
+                    filter_values.clone(),
+                    SmartSort::Title,
+                    false,
+                    1,
+                    &After::default(),
+                )?;
+                let letters = smart_track_letters_on_conn(
+                    conn,
+                    &seen,
+                    &memo_reader,
+                    sound_rev_before,
+                    &user_reader,
+                    &filter_reader,
+                    short,
+                    filter_values,
+                    TrackSort::Title,
+                )?;
+                Ok::<_, droppedneedle_kernel::db::DbError>((page.total, letters))
+            })
+            .await
+            .expect("pinned T0 read succeeds")
+    });
+
+    snap_rx.await.expect("T0 WAL snapshot pinned");
+
+    // While the T0 snapshot is open, commit a 3rd live ambient tag and advance topics::SOUND.
+    db.write(
+        Lane::Foreground,
+        "advance sound tag while T0 snapshot open",
+        |tx| -> Result<(), droppedneedle_kernel::db::DbError> {
+            tx.execute(
+                "INSERT INTO library_track_sound_tags (local_track_id, analysis_version, tag_slug, score, stat_revision) \
+                 VALUES ('rt3', 1, 'ambient', 220, 'rev-3')",
+                [],
+            )?;
+            notify_on_commit(topics::SOUND);
+            Ok(())
+        },
+    )
+    .await
+    .expect("commit T1 sound tag");
+
+    assert_ne!(
+        memo.sound_revision(),
+        sound_rev_before,
+        "topics::SOUND must advance after T1 commit"
+    );
+    write_tx.send(()).expect("release T0 reader");
+
+    let (t0_total, t0_letters) = reader.await.expect("reader task completes");
+    assert_eq!(
+        t0_total, 2,
+        "T0 snapshot sees 2 live ambient tracks (excluding rt_ret on retired album)"
+    );
+    assert_eq!(
+        t0_letters.iter().sum::<u64>(),
+        2,
+        "T0 snapshot letters sum to 2"
+    );
+    assert_eq!(
+        memo.counted_len(),
+        0,
+        "stale T0 snapshot must NOT populate CatalogMemo after topics::SOUND advanced"
+    );
+
+    // Subsequent normal reads at T1 must see all 3 live ambient tracks (not poisoned 2!)
+    // and populate CatalogMemo cleanly under the T1 sound revision.
+    let t1_page = catalog
+        .list_tracks(
+            &LibraryView::everything(),
+            &filter,
+            TrackSort::Title,
+            false,
+            1,
+            &After::default(),
+        )
+        .await
+        .expect("T1 list_tracks");
+    assert_eq!(
+        t1_page.total, 3,
+        "T1 list_tracks must see all 3 live ambient tracks (no cache poisoning)"
+    );
+    let t1_letters = catalog
+        .track_letters(&LibraryView::everything(), &filter, TrackSort::Title)
+        .await
+        .expect("T1 track_letters");
+    assert_eq!(
+        t1_letters.iter().sum::<u64>(),
+        3,
+        "T1 track_letters must see all 3 live ambient tracks"
+    );
+    assert_eq!(
+        memo.counted_len(),
+        2,
+        "T1 reads cache both track total and track letters in CatalogMemo"
     );
 }

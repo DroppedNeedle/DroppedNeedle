@@ -332,6 +332,7 @@ droppedneedle_kernel::sql! {
     family SMART_TRACK_CATALOG_LETTERS_WORDS = smart_track_catalog_letters_words;
     family SMART_TRACK_CATALOG_COUNT_LIKE = smart_track_catalog_count_like;
     family SMART_TRACK_CATALOG_COUNT_WORDS = smart_track_catalog_count_words;
+    family SMART_TRACK_SOUND_TAG_COUNT = smart_track_sound_tag_count;
 
     /// Seeded live-track count used by the single-rule complement fast-path
     /// for saved smart playlist summaries.
@@ -997,6 +998,27 @@ pub fn smart_track_catalog_count_words(short: ListLen, mode: TrackMatch, lead: V
     format!(
         "{TRACK_CATALOG_WITH}SELECT COUNT(*) FROM {from} WHERE {}{TRACK_SCOPE}{EFFECTIVE_FAV_PRED}{residual}{view}",
         track_words(short)
+    )
+}
+
+/// Direct covering-index count for a single `sound_tag` rule when
+/// `SmartPlan::Catalog` avoids scanning `local_tracks` with residual CTEs.
+/// Uses the same O(1) retired-album short-circuit guard as `LIVE_TRACK_WALK`.
+/// Binds: `analysis_version`, `tag_slug`.
+pub fn smart_track_sound_tag_count(rule: ViewRule) -> String {
+    format!(
+        "SELECT COUNT(*) \
+         FROM library_track_sound_tags st INDEXED BY idx_library_track_sound_tags_lookup \
+         CROSS JOIN local_tracks t ON t.id = st.local_track_id \
+           AND t.stat_revision = st.stat_revision \
+           AND +t.availability = 'indexed' \
+         WHERE st.analysis_version = ? AND st.tag_slug = ? \
+           AND (NOT EXISTS (SELECT 1 FROM local_albums ra \
+                CROSS JOIN local_tracks rt ON rt.local_album_id = ra.id \
+                AND rt.availability = 'indexed' WHERE ra.retired_into_album_id >= '') \
+             OR NOT EXISTS (SELECT 1 FROM local_albums ra \
+                WHERE ra.id = t.local_album_id AND +ra.retired_into_album_id IS NOT NULL)){}",
+        rule.on("t.local_album_id")
     )
 }
 

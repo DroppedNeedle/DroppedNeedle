@@ -13,6 +13,7 @@
 
 pub(crate) mod albums;
 pub(crate) mod artists;
+mod binds;
 pub(crate) mod eval;
 pub(crate) mod list;
 pub(crate) mod plan;

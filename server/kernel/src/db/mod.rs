@@ -151,6 +151,8 @@ pub mod topics {
     /// Fired on commit whenever playlists, playlist tracks, or smart playlists
     /// change.
     pub const PLAYLISTS: &str = "playlists";
+    /// Fired on commit whenever sound analyses or curated sound tags change.
+    pub const SOUND: &str = "sound";
 }
 
 /// Read SQLite's `PRAGMA user_version` stamp from an open connection.

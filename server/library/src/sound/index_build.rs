@@ -161,14 +161,48 @@ fn may_have_collab_tokens(name: &str) -> bool {
 /// Scratch accumulators held across a streaming cold load or incremental
 /// append into [`SoundIndex`].
 pub(in crate::sound) struct AppendState {
-    dirty_sums: HashMap<u32, Vec<f64>>,
+    /// Contiguous `dirty_slots.len() * EMBEDDING` sum buffer so cold loads
+    /// allocate one large mmap block (immediately returned to the OS on drop)
+    /// instead of thousands of small heap `Vec<f64>`s retained in VmRSS.
+    dirty_sums_buf: Vec<f64>,
+    dirty_slots: HashMap<u32, usize>,
     stale_sample_albums: HashSet<u32>,
     unit: Vec<f32>,
     artist_key_buf: String,
 }
 
+impl AppendState {
+    fn dirty_sum_slot(
+        &mut self,
+        album_idx: u32,
+        album_centroids: &[f32],
+        album_centroid_norms: &[f32],
+    ) -> usize {
+        *self.dirty_slots.entry(album_idx).or_insert_with(|| {
+            let slot = self.dirty_sums_buf.len();
+            let a = album_idx as usize;
+            let scale = f64::from(album_centroid_norms[a]);
+            if scale == 0.0 {
+                self.dirty_sums_buf.resize(slot + EMBEDDING, 0.0);
+            } else {
+                self.dirty_sums_buf.extend(
+                    album_centroids[a * EMBEDDING..(a + 1) * EMBEDDING]
+                        .iter()
+                        .map(|&v| f64::from(v) * scale),
+                );
+            }
+            slot
+        })
+    }
+}
+
 impl SoundIndex {
     pub(in crate::sound) fn empty(analysis_version: i64, capacity: usize) -> Self {
+        let album_cap = if capacity == 0 {
+            0
+        } else {
+            (capacity / 8).max(16)
+        };
         Self {
             analysis_version,
             vectors: Vec::with_capacity(capacity * EMBEDDING),
@@ -181,14 +215,14 @@ impl SoundIndex {
             collab_token_sets: Vec::new(),
             collab_set_at: HashMap::new(),
             track_collab_tokens: HashMap::new(),
-            albums: Vec::new(),
-            album_at: HashMap::new(),
-            album_centroids: Vec::new(),
-            album_centroid_norms: Vec::new(),
-            album_tag_sums: Vec::new(),
-            album_mean_tags: Vec::new(),
-            album_tag_hits: Vec::new(),
-            album_curated_masks: Vec::new(),
+            albums: Vec::with_capacity(album_cap),
+            album_at: HashMap::with_capacity(album_cap),
+            album_centroids: Vec::with_capacity(album_cap * EMBEDDING),
+            album_centroid_norms: Vec::with_capacity(album_cap),
+            album_tag_sums: Vec::with_capacity(album_cap * TAG_COUNT),
+            album_mean_tags: Vec::with_capacity(album_cap * TAG_COUNT),
+            album_tag_hits: Vec::with_capacity(album_cap),
+            album_curated_masks: Vec::with_capacity(album_cap),
         }
     }
 
@@ -333,8 +367,14 @@ impl SoundIndex {
 
     /// Begin a streaming ingest batch (cold load or incremental delta).
     pub(in crate::sound) fn begin_append(&self) -> AppendState {
+        let album_cap = if self.albums.is_empty() {
+            self.albums.capacity()
+        } else {
+            0
+        };
         AppendState {
-            dirty_sums: HashMap::new(),
+            dirty_sums_buf: Vec::with_capacity(album_cap * EMBEDDING),
+            dirty_slots: HashMap::with_capacity(album_cap),
             stale_sample_albums: HashSet::new(),
             unit: vec![0.0f32; EMBEDDING],
             artist_key_buf: String::with_capacity(64),
@@ -480,15 +520,12 @@ impl SoundIndex {
             let old_mask = self.tracks[pos].curated_mask;
             let old_vec_start = pos * EMBEDDING;
             let old_tag_start = pos * TAG_COUNT;
-            let old_sum = state.dirty_sums.entry(old_album_idx).or_insert_with(|| {
-                let a = old_album_idx as usize;
-                let scale = f64::from(self.album_centroid_norms[a]);
-                self.album_centroids[a * EMBEDDING..(a + 1) * EMBEDDING]
-                    .iter()
-                    .map(|&v| f64::from(v) * scale)
-                    .collect()
-            });
-            for (acc, &old_v) in old_sum
+            let old_slot = state.dirty_sum_slot(
+                old_album_idx,
+                &self.album_centroids,
+                &self.album_centroid_norms,
+            );
+            for (acc, &old_v) in state.dirty_sums_buf[old_slot..old_slot + EMBEDDING]
                 .iter_mut()
                 .zip(&self.vectors[old_vec_start..old_vec_start + EMBEDDING])
             {
@@ -549,15 +586,12 @@ impl SoundIndex {
             self.albums[album_idx as usize].sample_track_pos = Some(pos as u32);
         }
 
-        let sum = state.dirty_sums.entry(album_idx).or_insert_with(|| {
-            let a = album_idx as usize;
-            let scale = f64::from(self.album_centroid_norms[a]);
-            self.album_centroids[a * EMBEDDING..(a + 1) * EMBEDDING]
-                .iter()
-                .map(|&v| f64::from(v) * scale)
-                .collect()
-        });
-        for (acc, &v) in sum.iter_mut().zip(state.unit.iter()) {
+        let slot =
+            state.dirty_sum_slot(album_idx, &self.album_centroids, &self.album_centroid_norms);
+        for (acc, &v) in state.dirty_sums_buf[slot..slot + EMBEDDING]
+            .iter_mut()
+            .zip(state.unit.iter())
+        {
             *acc += f64::from(v);
         }
         let a_tag_start = album_idx as usize * TAG_COUNT;
@@ -583,7 +617,8 @@ impl SoundIndex {
     /// mean tags and hit-share curated mask (`hits >= 1 && hits * 4 >= analysed_count`,
     /// capped to top 4 by hit share, tie-broken by mean-tag lift).
     pub(in crate::sound) fn finish_append(&mut self, state: AppendState) {
-        for (album_idx, sum) in state.dirty_sums {
+        for (album_idx, slot) in state.dirty_slots {
+            let sum = &state.dirty_sums_buf[slot..slot + EMBEDDING];
             let a = album_idx as usize;
             let count = self.albums[a].analysed_count;
             let c_start = a * EMBEDDING;
@@ -672,9 +707,18 @@ impl SoundIndex {
         self.vectors.shrink_to_fit();
         self.raw_tags.shrink_to_fit();
         self.tracks.shrink_to_fit();
+        self.at.shrink_to_fit();
+        self.artists.shrink_to_fit();
+        self.artist_at.shrink_to_fit();
+        self.artist_token_at.shrink_to_fit();
+        self.albums.shrink_to_fit();
+        self.album_at.shrink_to_fit();
         self.album_centroids.shrink_to_fit();
+        self.album_centroid_norms.shrink_to_fit();
         self.album_tag_sums.shrink_to_fit();
         self.album_mean_tags.shrink_to_fit();
+        self.album_tag_hits.shrink_to_fit();
+        self.album_curated_masks.shrink_to_fit();
     }
 
     /// Merge newly analysed rows into this index, updating album centroids,
