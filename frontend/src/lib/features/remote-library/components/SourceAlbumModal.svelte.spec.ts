@@ -1,6 +1,10 @@
 import { page } from 'vitest/browser';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '$lib/queries/QueryClient';
+import {
+	registerPlaylistModal,
+	resetPlaylistModal
+} from '$lib/features/playlists/state/playlistModal.svelte';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { apiError, fakeApi, type RouteData } from '$lib/test/api';
 import { signInAs } from '$lib/test/fixtures';
@@ -14,12 +18,13 @@ import type { RemoteAlbum } from '../queries/types';
 import SourceAlbumModal from './SourceAlbumModal.svelte';
 
 const ALBUM_TRACKS = 'GET /api/v3/remotes/{source}/albums/{id}/tracks';
+const ALBUM_INFO = 'GET /api/v3/remotes/{source}/info/albums/{id}';
 const REMOTE_TRACKS = 'GET /api/v3/remotes/{source}/tracks';
 const GENRE_SONGS = 'GET /api/v3/remotes/{source}/genres/songs';
 
-function makeAlbum(id: string, title: string): RemoteAlbum {
+function makeAlbum(id: string, title: string, source: RemoteAlbum['source'] = 'plex'): RemoteAlbum {
 	return {
-		source: 'plex',
+		source,
 		id,
 		title,
 		artist_name: `Artist ${id}`,
@@ -32,11 +37,14 @@ function makeAlbum(id: string, title: string): RemoteAlbum {
 	};
 }
 
-function tracksPage(prefix: string): RouteData<typeof ALBUM_TRACKS> {
+function tracksPage(
+	prefix: string,
+	source: RemoteAlbum['source'] = 'plex'
+): RouteData<typeof ALBUM_TRACKS> {
 	return {
 		items: [
 			{
-				source: 'plex',
+				source,
 				id: `${prefix}-t1`,
 				title: `${prefix} Opener`,
 				artist_name: `Artist ${prefix}`,
@@ -45,7 +53,8 @@ function tracksPage(prefix: string): RouteData<typeof ALBUM_TRACKS> {
 				track_number: 1,
 				disc_number: 1,
 				duration_secs: 200,
-				image_url: null
+				image_url: null,
+				part_key: source === 'plex' ? `/library/parts/${prefix}.flac` : undefined
 			}
 		],
 		total: 1,
@@ -61,6 +70,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	vi.restoreAllMocks();
+	resetPlaylistModal();
 	queryClient.clear();
 	authStore.clear();
 });
@@ -139,6 +149,130 @@ describe('SourceAlbumModal AbortSignal cancellation', () => {
 
 		await alert.getByRole('button', { name: 'Try again' }).click();
 		await expect.element(page.getByText('album-b Opener')).toBeVisible();
+	});
+});
+
+describe('SourceAlbumModal non-nested dialog invariants', () => {
+	it('renders Navidrome album info inline in a tab without opening a second dialog', async () => {
+		fakeApi({
+			[ALBUM_TRACKS]: () => tracksPage('navi-1', 'navidrome'),
+			[ALBUM_INFO]: () => ({
+				id: 'navi-1',
+				source: 'navidrome',
+				biography: '<p>Recorded in Bristol in 1991.</p>',
+				lastfm_url: 'https://www.last.fm/music/Massive+Attack/Blue+Lines',
+				musicbrainz_id: '0a1b2c3d-0000-4000-8000-000000000000',
+				image_url: '',
+				similar_artists: []
+			})
+		});
+
+		await renderWithQuery(
+			SourceAlbumModal,
+			{
+				open: true,
+				sourceType: 'navidrome',
+				album: makeAlbum('navi-1', 'Blue Lines', 'navidrome'),
+				onclose: () => undefined
+			},
+			{ client: queryClient }
+		);
+
+		await expect.element(page.getByText('navi-1 Opener')).toBeVisible();
+		expect(document.querySelectorAll('dialog[open]')).toHaveLength(1);
+
+		await page.getByRole('tab', { name: 'Album info' }).click();
+		await expect.element(page.getByText('Recorded in Bristol in 1991.')).toBeVisible();
+		await expect.element(page.getByRole('link', { name: 'Last.fm' })).toBeVisible();
+		await expect.element(page.getByRole('link', { name: 'MusicBrainz' })).toBeVisible();
+		expect(document.querySelectorAll('dialog[open]')).toHaveLength(1);
+
+		await page.getByRole('tab', { name: /Tracks/ }).click();
+		await expect.element(page.getByText('navi-1 Opener')).toBeVisible();
+		expect(document.querySelectorAll('dialog[open]')).toHaveLength(1);
+	});
+
+	it('shows the Album info loading skeleton while retrying after an error', async () => {
+		const retryGate = Promise.withResolvers<RouteData<typeof ALBUM_INFO>>();
+		let attempt = 0;
+		fakeApi({
+			[ALBUM_TRACKS]: () => tracksPage('navi-retry', 'navidrome'),
+			[ALBUM_INFO]: () => {
+				attempt += 1;
+				if (attempt === 1) return apiError(500, 'INTERNAL', 'Info failed');
+				return retryGate.promise;
+			}
+		});
+
+		await renderWithQuery(
+			SourceAlbumModal,
+			{
+				open: true,
+				sourceType: 'navidrome',
+				album: makeAlbum('navi-retry', 'Protection', 'navidrome'),
+				onclose: () => undefined
+			},
+			{ client: queryClient }
+		);
+
+		await page.getByRole('tab', { name: 'Album info' }).click();
+		const alert = page.getByRole('alert');
+		await expect.element(alert).toHaveTextContent('Info failed');
+
+		await alert.getByRole('button', { name: 'Try again' }).click();
+		await expect
+			.element(page.getByRole('status', { name: 'Loading album info' }))
+			.toBeInTheDocument();
+		await expect.element(alert).not.toBeInTheDocument();
+
+		retryGate.resolve({
+			id: 'navi-retry',
+			source: 'navidrome',
+			biography: '<p>Recovered liner notes.</p>',
+			lastfm_url: '',
+			musicbrainz_id: '',
+			image_url: '',
+			similar_artists: []
+		});
+
+		await expect.element(page.getByText('Recovered liner notes.')).toBeVisible();
+	});
+
+	it('closes SourceAlbumModal synchronously before opening the global playlist dialog', async () => {
+		fakeApi({
+			[ALBUM_TRACKS]: () => tracksPage('plex-1', 'plex')
+		});
+
+		let openDialogsAtPlaylistOpen = -1;
+		const openedItems: unknown[] = [];
+		registerPlaylistModal({
+			open(items) {
+				openDialogsAtPlaylistOpen = document.querySelectorAll('dialog[open]').length;
+				openedItems.push(...items);
+			}
+		});
+
+		const onclose = vi.fn();
+		await renderWithQuery(
+			SourceAlbumModal,
+			{
+				open: true,
+				sourceType: 'plex',
+				album: makeAlbum('plex-1', 'Night Garden', 'plex'),
+				onclose
+			},
+			{ client: queryClient }
+		);
+
+		await expect.element(page.getByText('plex-1 Opener')).toBeVisible();
+		expect(document.querySelectorAll('dialog[open]')).toHaveLength(1);
+
+		await page.getByLabelText('More actions for Night Garden').click();
+		await page.getByRole('menuitem', { name: 'Add All to Playlist' }).click();
+
+		expect(onclose).toHaveBeenCalledOnce();
+		expect(openDialogsAtPlaylistOpen).toBe(0);
+		expect(openedItems).toHaveLength(1);
 	});
 });
 

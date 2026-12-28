@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { untrack } from 'svelte';
+	import EmptyState from '$lib/ui/EmptyState.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import { getRemoteArtistsQuery } from '$lib/features/remote-library/queries/RemoteQueries.svelte';
 	import { defaultSortOrder } from '$lib/features/remote-library/queries/remoteSources';
@@ -8,6 +9,7 @@
 	import ArtistCardSkeleton from '$lib/features/artist/components/ArtistCardSkeleton.svelte';
 	import LibraryFilterBar from '$lib/features/remote-library/components/LibraryFilterBar.svelte';
 	import { artistHrefOrNull } from '$lib/utils/entityRoutes';
+	import { count } from '$lib/utils/formatting';
 	import { reveal } from '$lib/actions/reveal';
 	import ListHeader from '$lib/features/remote-library/components/ListHeader.svelte';
 	import Pager from '$lib/features/remote-library/components/Pager.svelte';
@@ -70,13 +72,17 @@
 
 <svelte:head><title>{remote.label} Artists - DroppedNeedle</title></svelte:head>
 
-<div class="container mx-auto max-w-7xl px-4 py-6">
-	<ListHeader {remote} kind="Artists" {total} />
+<ListHeader
+	{remote}
+	kind="Artists"
+	count={artistsQuery.data ? count(total, 'artist', 'artists') : null}
+/>
 
+<div class="px-4 pb-10 sm:px-6 lg:px-8">
 	<LibraryFilterBar
 		bind:searchQuery
 		onSearchInput={handleSearchInput}
-		placeholder="Search artists..."
+		placeholder="Search artists"
 		ariaLabel="Search artists"
 		sortOptions={sorts ?? undefined}
 		sortBy={sorts ? sortBy : undefined}
@@ -90,28 +96,26 @@
 
 	<QueryBoundary query={artistsQuery} what="{remote.label} artists">
 		{#snippet loading()}
-			<div class="rounded-xl bg-base-100/40 p-5 shadow-sm">
-				<div class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
-					{#each Array(PAGE_SIZE) as _, i (i)}
+			<div class="rounded-box border border-line bg-base-200 p-4 sm:p-5">
+				<div class="dn-list-grid">
+					{#each Array(12) as _, i (i)}
 						<ArtistCardSkeleton />
 					{/each}
 				</div>
 			</div>
 		{/snippet}
 		{#snippet empty()}
-			<div class="flex flex-col items-center justify-center py-20 text-muted">
-				<remote.icon class="mb-4 h-12 w-12 opacity-20" />
-				<p class="text-lg font-medium">{search ? 'No results found' : 'No artists found'}</p>
-				<p class="mt-1 text-sm">
-					{search
-						? 'Try a different search term'
-						: `Make sure ${remote.label} has music in its library`}
-				</p>
-			</div>
+			<EmptyState
+				icon={remote.icon}
+				title={search ? 'No results found' : 'No artists found'}
+				description={search
+					? 'Try a different search term.'
+					: `Make sure ${remote.label} has music in its library.`}
+			/>
 		{/snippet}
 		{#snippet children(artists)}
-			<div class="rounded-xl bg-base-100/40 p-5 shadow-sm" use:reveal>
-				<div class="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+			<div class="rounded-box border border-line bg-base-200 p-4 sm:p-5" use:reveal>
+				<div class="dn-list-grid">
 					{#each artists.items as artist (artist.id)}
 						<SourceArtistCard
 							name={artist.name}

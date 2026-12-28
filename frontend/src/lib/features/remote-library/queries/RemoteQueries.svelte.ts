@@ -531,13 +531,25 @@ export const fetchRemoteMix = (source: RemoteSource, id: string, params: RemoteM
 		)
 	);
 
-/** An album's notes and links, for its info panel. */
-export const fetchRemoteAlbumInfo = (source: RemoteSource, id: string) =>
-	readNow(RemoteQueryKeyFactory.infoAlbum(userId(), source, id), (signal) =>
-		api.v3.GET(v3('/api/v3/remotes/{source}/info/albums/{id}', { path: { source, id } }), {
-			signal
-		})
-	);
+/** An album's notes and links, for its inline info panel. */
+export const getRemoteAlbumInfoQuery = (
+	getSource: Source,
+	getId: Getter<string>,
+	getEnabled: Enabled = () => true
+) =>
+	query(() => ({
+		meta: PERSIST,
+		key: RemoteQueryKeyFactory.infoAlbum(userId(), getSource(), getId()),
+		load: (signal: AbortSignal) =>
+			api.v3.GET(
+				v3('/api/v3/remotes/{source}/info/albums/{id}', {
+					path: { source: getSource(), id: getId() }
+				}),
+				{ signal }
+			),
+		getEnabled,
+		extraGate: getId().length > 0
+	}));
 
 /** One album's tracks, read fresh past the cache (e.g. Play All on an album tile). */
 export const readRemoteAlbumTracks = (source: RemoteSource, id: string, signal?: AbortSignal) =>

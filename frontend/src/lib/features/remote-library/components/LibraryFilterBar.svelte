@@ -89,7 +89,7 @@
 </script>
 
 <div class="mb-6">
-	<div class="relative">
+	<div class="lfb-search relative">
 		<Input
 			icon={Search}
 			label={ariaLabel}
@@ -103,23 +103,25 @@
 				size="sm"
 				icon={X}
 				label="Clear search"
-				class="absolute right-2 top-1/2 -translate-y-1/2"
+				class="lfb-clear absolute right-2 top-1/2 -translate-y-1/2"
 				onclick={clearSearch}
 			/>
 		{/if}
 	</div>
 
 	{#if hasSecondRow}
-		<div class="flex flex-wrap items-center gap-3 mt-3">
+		<div class="lfb-controls mt-3 flex flex-wrap items-center gap-2.5">
 			{#if hasSortControls}
 				<SelectField
 					bare
 					size="sm"
 					label="Sort by"
+					class="max-w-full"
 					options={sortOptions!}
 					bind:value={() => sortBy ?? sortOptions![0]?.value ?? '', (next) => onSortChange?.(next)}
 				/>
 				<IconButton
+					variant="neutral"
 					size="sm"
 					icon={ArrowDown}
 					label={isAscending ? 'Switch to descending sort' : 'Switch to ascending sort'}
@@ -133,6 +135,7 @@
 					bare
 					size="sm"
 					label="Filter by genre"
+					class="max-w-full"
 					options={genreOptions}
 					bind:value={() => selectedGenre ?? '', (next) => onGenreChange?.(next)}
 				/>
@@ -143,13 +146,16 @@
 					bare
 					size="sm"
 					label="Filter by {moodLabel.toLowerCase()}"
+					class="max-w-full"
 					options={moodOptions}
 					bind:value={() => selectedMood ?? '', (next) => onMoodChange?.(next)}
 				/>
 			{/if}
 
 			{#if resultCount != null && !loading}
-				<span class="text-sm text-muted">{count(resultCount, 'result', 'results')}</span>
+				<span class="font-mono text-xs tracking-wider text-muted uppercase tabular-nums">
+					{count(resultCount, 'result', 'results')}
+				</span>
 			{/if}
 		</div>
 	{/if}
@@ -174,7 +180,39 @@
 </div>
 
 {#snippet chip(text: string, selected: boolean, onclick: () => void)}
-	<Button variant={selected ? 'primary' : 'ghost'} size="xs" pill aria-pressed={selected} {onclick}>
+	<Button
+		variant={selected ? 'primary' : 'neutral'}
+		size="xs"
+		pill
+		aria-pressed={selected}
+		class="lfb-chip"
+		{onclick}
+	>
 		{text}
 	</Button>
 {/snippet}
+
+<style>
+	@media (pointer: coarse) {
+		.lfb-search :global(.input) {
+			--size: 2.75rem;
+			min-height: 2.75rem;
+			padding-right: 3.5rem;
+		}
+		.lfb-search :global(.lfb-clear),
+		.lfb-controls :global(.btn) {
+			--size: 2.75rem;
+			min-width: 2.75rem;
+			min-height: 2.75rem;
+		}
+		.lfb-controls :global(.select) {
+			--size: 2.75rem;
+			min-height: 2.75rem;
+		}
+		:global(.lfb-chip) {
+			--size: 2.75rem;
+			min-height: 2.75rem;
+			padding-inline: 0.875rem;
+		}
+	}
+</style>
