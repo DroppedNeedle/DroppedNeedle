@@ -317,6 +317,7 @@ fn forward_walk_upgrades() {
                 243 => import_request_batches_upgrade_widens_source_check_and_keeps_rows(step),
                 244 => upgrade_0243_to_0244_and_explain_plans(step),
                 245 => upgrade_0244_to_0245_overhaul_indexes(step),
+                246 => upgrade_0245_to_0246_scheduled_requests(step),
                 other => panic!(
                     "migration {other} ({}) has no upgrade verification in forward_walk_upgrades",
                     migration.name
@@ -2611,6 +2612,10 @@ const SHIPPED: &[(&str, &str)] = &[
     (
         "0245_overhaul_indexes.sql",
         "38861ceec3105be592622b1eb409a4a14c872d5cc6d28041b1c8f00b2dc55817",
+    ),
+    (
+        "0246_scheduled_requests.sql",
+        "3f7946891ab29e41ae5ad0387697231fbda9e57ad61abf43b34b6100613726cb",
     ),
 ];
 
@@ -11766,4 +11771,156 @@ fn upgrade_0244_to_0245_overhaul_indexes(step: UpgradeStep<'_>) {
             "expected dead/shadowed index {dropped} to be dropped by 0245"
         );
     }
+}
+
+/// Upgrading `0245 -> 0246` adds nullable `scheduled_for TEXT` with ISO
+/// `YYYY-MM-DD` CHECK and partial index `idx_request_history_scheduled`
+/// while preserving existing `request_history` rows with `scheduled_for = NULL`.
+/// Verifies `EXPLAIN QUERY PLAN` for scheduled-request and upcoming-feed
+/// statements BOTH without `sqlite_stat1` (fresh install) and with
+/// `sqlite_stat1` (post-`ANALYZE`).
+fn upgrade_0245_to_0246_scheduled_requests(step: UpgradeStep<'_>) {
+    let pre = step.pre_clone();
+    pre.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         INSERT INTO auth_users (id, display_name, role, created_at)
+           VALUES ('u1', 'Ada', 'admin', 1000);
+         INSERT INTO request_history (
+           musicbrainz_id_lower, musicbrainz_id, artist_name, album_title,
+           requested_at, status, monitor_artist, auto_download_artist,
+           user_id, requested_by_name, request_kind, dispatch_authorized,
+           generation, origin
+         ) VALUES (
+           'rg-existing', 'rg-existing', 'Artist', 'Existing Album',
+           1000, 'pending', 0, 0, 'u1', 'Ada', 'album', 1, 1, 'user'
+         );
+         INSERT INTO acquire_followed_artists (
+           user_id, artist_mbid_lower, artist_mbid, artist_name,
+           auto_download, followed_at, updated_at
+         ) VALUES ('u1', 'ar-1', 'ar-1', 'Artist', 0, 1000, 1000);
+         INSERT INTO acquire_new_release_feed (
+           release_group_mbid_lower, release_group_mbid, artist_mbid_lower,
+           artist_name, title, primary_type, first_release_date, discovered_at
+         ) VALUES (
+           'rg-future', 'rg-future', 'ar-1', 'Artist', 'Future Album',
+           'Album', '2027-10-16', 2000
+         );",
+    )
+    .unwrap();
+
+    let connection = step.apply_and_match_schema(pre);
+
+    // Existing row preserved with scheduled_for = NULL.
+    let existing_sched: Option<String> = connection
+        .query_row(
+            "SELECT scheduled_for FROM request_history WHERE musicbrainz_id_lower = 'rg-existing'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(existing_sched, None);
+
+    // CHECK rejects partial/malformed dates and accepts valid YYYY-MM-DD.
+    for bad in ["2026-10", "bad", "2026/10/16", "20261016", ""] {
+        let err = connection
+            .execute(
+                "UPDATE request_history SET scheduled_for = ?1 \
+                 WHERE musicbrainz_id_lower = 'rg-existing'",
+                [bad],
+            )
+            .expect_err("CHECK must reject malformed scheduled_for");
+        assert!(
+            matches!(err, rusqlite::Error::SqliteFailure(_, _)),
+            "unexpected error for {bad:?}: {err:?}"
+        );
+    }
+    connection
+        .execute(
+            "INSERT INTO request_history (
+               musicbrainz_id_lower, musicbrainz_id, artist_name, album_title,
+               requested_at, status, monitor_artist, auto_download_artist,
+               user_id, requested_by_name, request_kind, dispatch_authorized,
+               generation, origin, scheduled_for
+             ) VALUES (
+               'rg-sched', 'rg-sched', 'Artist', 'Scheduled Album',
+               2000, 'queued', 0, 0, 'u1', 'Ada', 'album', 1, 1, 'user', '2027-10-16'
+             )",
+            [],
+        )
+        .unwrap();
+
+    let assert_plans = |conn: &rusqlite::Connection, phase: &str| {
+        let plan_of = |sql: &str| -> Vec<String> {
+            conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query_map([], |row| row.get::<_, String>(3))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+
+        let next_sched = plan_of(
+            "SELECT MIN(scheduled_for) FROM request_history \
+             INDEXED BY idx_request_history_scheduled \
+             WHERE scheduled_for IS NOT NULL AND status = 'queued' AND download_task_id IS NULL",
+        );
+        assert!(
+            next_sched
+                .iter()
+                .any(|l| l.contains("idx_request_history_scheduled")),
+            "[{phase}] NEXT_SCHEDULED_DATE must use idx_request_history_scheduled: {next_sched:?}"
+        );
+        assert!(
+            next_sched
+                .iter()
+                .all(|l| !l.contains("SCAN") && !l.contains("TEMP B-TREE")),
+            "[{phase}] NEXT_SCHEDULED_DATE must not scan or use temp B-tree: {next_sched:?}"
+        );
+
+        let due_sched = plan_of(
+            "SELECT rh.musicbrainz_id_lower FROM request_history rh \
+             INDEXED BY idx_request_history_scheduled \
+             WHERE rh.scheduled_for IS NOT NULL AND rh.scheduled_for <= '2027-10-16' \
+               AND rh.status = 'queued' AND rh.download_task_id IS NULL \
+             ORDER BY rh.scheduled_for, rh.requested_at, rh.musicbrainz_id_lower LIMIT 50",
+        );
+        assert!(
+            due_sched
+                .iter()
+                .any(|l| l.contains("idx_request_history_scheduled")),
+            "[{phase}] DUE_SCHEDULED must use idx_request_history_scheduled: {due_sched:?}"
+        );
+        assert!(
+            due_sched
+                .iter()
+                .all(|l| !l.contains("SCAN") && !l.contains("TEMP B-TREE")),
+            "[{phase}] DUE_SCHEDULED must not scan or use temp B-tree: {due_sched:?}"
+        );
+
+        let upcoming_page = plan_of(
+            "SELECT n.release_group_mbid, n.title FROM acquire_new_release_feed n \
+             INDEXED BY idx_acquire_new_release_feed_date \
+             CROSS JOIN acquire_followed_artists f \
+               ON f.artist_mbid_lower = n.artist_mbid_lower AND f.user_id = 'u1' \
+             WHERE n.first_release_date > '2026-12-27' \
+             ORDER BY n.first_release_date ASC, n.discovered_at DESC LIMIT 20 OFFSET 0",
+        );
+        assert!(
+            upcoming_page
+                .iter()
+                .any(|l| l.contains("idx_acquire_new_release_feed_date")),
+            "[{phase}] UPCOMING_FEED_PAGE must use idx_acquire_new_release_feed_date: {upcoming_page:?}"
+        );
+        assert!(
+            upcoming_page.iter().all(|l| !l.contains("SCAN")),
+            "[{phase}] UPCOMING_FEED_PAGE must not table-scan: {upcoming_page:?}"
+        );
+    };
+
+    // Phase 1: fresh install WITHOUT sqlite_stat1.
+    assert_plans(&connection, "without sqlite_stat1");
+
+    // Phase 2: post-ANALYZE WITH sqlite_stat1.
+    connection.execute_batch("ANALYZE;").unwrap();
+    assert_plans(&connection, "with sqlite_stat1");
 }

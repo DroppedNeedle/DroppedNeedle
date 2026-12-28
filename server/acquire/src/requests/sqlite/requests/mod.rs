@@ -104,6 +104,7 @@ fn record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RequestRecord> {
         auto_download_artist: row.get::<_, i64>(19)? != 0,
         reviewed_by_name: row.get(20)?,
         reviewed_at: row.get::<_, Option<i64>>(21)?.map(secs_from_ms),
+        scheduled_for: row.get(24)?,
     })
 }
 
@@ -263,6 +264,7 @@ pub(super) fn begin_tx(
             record.dispatch_authorized,
             generation,
             record.origin.as_str(),
+            record.scheduled_for,
         ],
     )?;
     if let Some(at) = record.direct_at {
@@ -720,6 +722,92 @@ impl RequestStore {
             )
         })
         .await
+    }
+
+    /// Earliest UTC release date (`YYYY-MM-DD`) among active scheduled rows,
+    /// read via the partial index `idx_request_history_scheduled`.
+    pub async fn next_scheduled_date(&self) -> Result<Option<String>, RequestsError> {
+        read(&self.db, "requests.next_scheduled_date", |conn| {
+            conn.prepare_cached(sql::NEXT_SCHEDULED_DATE.text())?
+                .query_row([], |row| row.get::<_, Option<String>>(0))
+        })
+        .await
+    }
+
+    /// Due scheduled rows (`scheduled_for <= today_utc`), oldest first, capped
+    /// at `limit`, read via `idx_request_history_scheduled`.
+    pub async fn due_scheduled(
+        &self,
+        today_utc: &str,
+        limit: usize,
+    ) -> Result<Vec<RequestRecord>, RequestsError> {
+        let today = today_utc.to_owned();
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        read(&self.db, "requests.due_scheduled", move |conn| {
+            read_records(conn, sql::DUE_SCHEDULED.text(), params![today, limit])
+        })
+        .await
+    }
+
+    /// Clear `scheduled_for` on a queued row behind the generation CAS so it
+    /// enters normal admission (`start_one` / `start_waiting`). Answers the
+    /// updated row when the CAS won, or `None` when the row moved on.
+    pub async fn clear_scheduled_for(
+        &self,
+        kind: RequestKind,
+        key: &str,
+        expected_generation: u64,
+    ) -> Result<Option<RequestRecord>, RequestsError> {
+        let stored = row_key(kind, key);
+        let expected = to_i64(expected_generation);
+        self.db
+            .write_background("requests.clear_scheduled_for", move |tx| {
+                let moved =
+                    tx.execute(sql::CLEAR_SCHEDULED_FOR.text(), params![stored, expected])?;
+                if moved == 0 {
+                    return Ok(None);
+                }
+                Ok(load_record_tx(tx, &stored)?)
+            })
+            .await
+            .map_err(|error| lane_error("requests.clear_scheduled_for", error))
+    }
+
+    /// Atomically check `asker`'s quota gate, clear `scheduled_for`, move a
+    /// queued scheduled row to `pending` behind its generation CAS, and
+    /// restamp asks to `now` on the foreground writer lane.
+    pub async fn claim_scheduled_dispatch(
+        &self,
+        kind: RequestKind,
+        key: &str,
+        asker: &str,
+        gate: Option<QuotaGate>,
+        expected_generation: u64,
+        now: u64,
+    ) -> Result<Result<Option<RequestRecord>, QuotaRefusal>, RequestsError> {
+        let stored = row_key(kind, key);
+        let asker = asker.to_owned();
+        let expected = to_i64(expected_generation);
+        self.db
+            .write("requests.claim_scheduled_dispatch", move |tx| {
+                if let Some(refusal) = gate_refusal(tx, &asker, gate, now)? {
+                    return Ok(Err(refusal));
+                }
+                let moved = tx.execute(
+                    sql::CLAIM_SCHEDULED_DISPATCH.text(),
+                    params![stored, expected],
+                )?;
+                if moved == 0 {
+                    return Ok(Ok(None));
+                }
+                tx.execute(
+                    sql::RESTAMP_ASKS.text(),
+                    params![stored, asker, ms_from_secs(now)],
+                )?;
+                Ok(Ok(load_record_tx(tx, &stored)?))
+            })
+            .await
+            .map_err(|error| lane_error("requests.claim_scheduled_dispatch", error))
     }
 
     /// One account as its row has it now, as the principal work done for

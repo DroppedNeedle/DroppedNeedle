@@ -40,11 +40,6 @@ struct MonolithCeiling {
 /// past `max_prod_lines`, shrinking to `<= 1,200` lines, or disappearing fails.
 const RUST_MONOLITH_CEILINGS: &[MonolithCeiling] = &[
     MonolithCeiling {
-        path: "acquire/src/requests/service/intake.rs",
-        max_prod_lines: 1_208,
-        why: "cohesive request intake and duplicate-attachment engine",
-    },
-    MonolithCeiling {
         path: "catalog/src/local/sql/mod.rs",
         max_prod_lines: 1_283,
         why: "pure declarative sql! catalog for local library queries",

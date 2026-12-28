@@ -1771,7 +1771,7 @@ mod views {
             };
             for owned_too in [true, false] {
                 let filter = droppedneedle_catalog::collections::store::follows::ReleaseFilter {
-                    since: None,
+                    scope: droppedneedle_catalog::collections::store::follows::ReleaseScope::All,
                     owned_too,
                     limit: 10,
                     offset: 0,

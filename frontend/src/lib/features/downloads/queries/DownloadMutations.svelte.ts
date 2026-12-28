@@ -42,6 +42,10 @@ interface AlbumRequestInput {
 	artist_mbid?: string | null;
 	/** The edition to fetch; omitted, the library's chosen edition is fetched. */
 	release_mbid?: string | null;
+	/** Release date (`YYYY-MM-DD` or `YYYY-MM`) from the catalog; future dates hold until release day. */
+	release_date?: string | null;
+	/** Skip release-day holding and search immediately. */
+	search_now?: boolean;
 	monitor_artist?: boolean;
 	auto_download_artist?: boolean;
 }
@@ -87,6 +91,8 @@ export function createRequestAlbumMutation() {
 					artist_mbid: input.artist_mbid ?? null,
 					release_mbid: input.release_mbid ?? null,
 					made_from: input.made_from,
+					...(input.release_date ? { release_date: input.release_date } : {}),
+					...(input.search_now ? { search_now: true } : {}),
 					...(input.monitor_artist || input.auto_download_artist
 						? {
 								monitor_artist: input.monitor_artist === true,
@@ -119,6 +125,23 @@ export function createRequestAlbumMutation() {
 				toastStore.show({
 					message: data.message || 'Request is being cancelled',
 					type: 'info'
+				});
+				return data;
+			}
+			if (data.scheduled_for) {
+				const shortDate = await import('$lib/features/following/state/releaseDate')
+					.then((m) => m.formatScheduledShort(data.scheduled_for))
+					.catch(() => data.scheduled_for ?? '');
+				const isDuplicate = data.message.toLowerCase().startsWith('already scheduled');
+				const message =
+					data.status === 'awaiting_approval'
+						? `Submitted for approval - scheduled for ${shortDate} once approved.`
+						: isDuplicate
+							? `Already scheduled for ${shortDate}.`
+							: `Scheduled for ${shortDate} - DroppedNeedle will search on release day.`;
+				toastStore.show({
+					message,
+					type: isDuplicate ? 'info' : 'success'
 				});
 				return data;
 			}

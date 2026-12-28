@@ -70,17 +70,21 @@ droppedneedle_kernel::sql! {
     /// The oldest admin.
     pub(crate) OLDEST_ADMIN = "SELECT id FROM auth_users WHERE role = 'admin' \
          ORDER BY created_at, id LIMIT 1";
-    /// Up to 500 follow new-release feed ids discovered before `?1` (unix ms),
+    /// Up to 500 follow new-release feed ids discovered before `?1` (unix ms)
+    /// whose release date is undated or already on/before `?2` (UTC `YYYY-MM-DD`),
     /// pre-read on `read_long` before taking the writer lane.
     pub(crate) NEW_RELEASE_FEED_CANDIDATES = "SELECT release_group_mbid_lower \
          FROM acquire_new_release_feed \
          WHERE discovered_at < ?1 \
+           AND (first_release_date IS NULL OR first_release_date <= ?2) \
          LIMIT 500";
     /// Delete pre-read new-release feed rows (`?1`, JSON array of primary keys),
-    /// re-verifying `discovered_at < ?2` by primary key.
+    /// re-verifying `discovered_at < ?2` and non-future release date (`?3`) by
+    /// primary key.
     pub(crate) DELETE_NEW_RELEASE_FEED_BY_IDS = "DELETE FROM acquire_new_release_feed \
          WHERE release_group_mbid_lower IN (SELECT value FROM json_each(?1)) \
-           AND +discovered_at < ?2";
+           AND +discovered_at < ?2 \
+           AND (first_release_date IS NULL OR first_release_date <= ?3)";
     /// Up to 500 terminal drop-import job ids created before `?1` (unix ms)
     /// whose items are all settled and not referenced by an open held entry,
     /// pre-read on `read_long`.

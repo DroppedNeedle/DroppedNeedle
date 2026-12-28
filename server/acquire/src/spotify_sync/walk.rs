@@ -865,6 +865,8 @@ impl SpotifySync {
             monitor_artist: false,
             auto_download_artist: false,
             made_from: None,
+            release_date: None,
+            search_now: false,
         };
         RequestsService::new(&self.requests)
             .request_album_granted(owner, &intake)

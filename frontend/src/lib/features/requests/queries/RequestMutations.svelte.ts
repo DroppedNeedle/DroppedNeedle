@@ -107,6 +107,36 @@ export const createRetryRequestMutation = () =>
 		}
 	}));
 
+// Override release-day holding on a scheduled album request and start searching
+// immediately. Owner or admin only.
+export const createDispatchScheduledRequestMutation = () =>
+	createAppMutation(() => ({
+		mutationFn: (mbid: string) =>
+			api.v3.POST(
+				v3('/api/v3/requests/active/{musicbrainz_id}/dispatch-now', {
+					path: { musicbrainz_id: mbid }
+				})
+			),
+		onMutate: () => ({ userId: authStore.user?.id }),
+		effects: (_data, mbid, context) =>
+			sameUser(context.userId) ? requestSurface([mbid], false) : [],
+		onSuccess: (data, _mbid, context) => {
+			if (!sameUser(context.userId)) return;
+			toastStore.show({
+				message: data.message || 'Searching for this release now.',
+				type: 'success'
+			});
+		},
+		onError: (err) => {
+			refreshIfGone(err);
+			if (isAlreadyInLibrary(err)) {
+				toastStore.show({ message: err.message, type: 'info' });
+				return;
+			}
+			toastStore.fromError(err, 'Could not start searching now');
+		}
+	}));
+
 // A single found only on its album: fetch it again and take the album's
 // track as the song.
 export const createFromAlbumMutation = () =>

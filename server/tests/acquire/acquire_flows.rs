@@ -174,6 +174,7 @@ async fn seed_request_with_release(
         auto_download_artist: false,
         reviewed_by_name: None,
         reviewed_at: None,
+        scheduled_for: None,
     };
     let outcomes = store
         .begin_batch(vec![record], "user-1", None)
@@ -1399,6 +1400,7 @@ async fn follow_downloads_wait_and_start_by_themselves() {
             auto_download_artist: false,
             reviewed_by_name: None,
             reviewed_at: None,
+            scheduled_for: None,
         };
         ledger
             .begin_batch(vec![record], "user-2", None)
@@ -1503,6 +1505,7 @@ async fn follow_downloads_wait_and_start_by_themselves() {
             auto_download_artist: false,
             reviewed_by_name: None,
             reviewed_at: None,
+            scheduled_for: None,
         };
         ledger
             .begin_batch(vec![asked], "user-3", None)
@@ -1665,6 +1668,8 @@ async fn a_rejected_re_ask_stops_its_watch() {
         monitor_artist: false,
         auto_download_artist: false,
         made_from: None,
+        release_date: None,
+        search_now: false,
     };
     requests.request_album(&owner, &ask).await.unwrap();
     requests
@@ -2586,4 +2591,152 @@ async fn canonical_mb_cache_shared_across_catalog_acquire_identify_and_follow_po
         .filter(|r| r.url.path() == "/ws/2/release-group")
         .count();
     assert_eq!(browse_day8, 2, "day-8 follow_poll refreshes once");
+}
+
+/// Baseline follow polls seed strictly future releases (`YYYY-MM-DD` and
+/// future `YYYY-MM`) into `acquire_new_release_feed` without auto-downloading
+/// them, while excluding non-future partial dates; operational retention
+/// never prunes future-dated feed rows even past 180 days after discovery.
+#[tokio::test]
+async fn follow_baseline_seeds_future_releases_and_retention_preserves_future_rows() {
+    let db = AcquireDb::scratch().unwrap();
+    db.write("seed follows", |tx| {
+        tx.execute_batch(
+            "INSERT INTO auth_users (id, display_name, role, created_at) VALUES \
+               ('user-1', 'Ada', 'admin', 0); \
+             INSERT INTO auth_tokens (id, user_id, token_hash, issued_at, expires_at, last_seen_at) VALUES \
+               ('tok-1', 'user-1', 'hash-1', 1, 9999999999000, 9999999999000); \
+             INSERT INTO acquire_followed_artists (user_id, artist_mbid, artist_mbid_lower, \
+               artist_name, auto_download, followed_at, updated_at) VALUES \
+               ('user-1', 'artist-1', 'artist-1', 'The Band', 1, 1, 1);",
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let follows = Follows::new(db.clone(), EventHub::new());
+
+    const MB: &str = "http://musicbrainz.test/ws/2";
+    let wire = Arc::new(ScriptedWire::new());
+    let json = [("content-type", "application/json")];
+    wire.answer(
+        &format!("{MB}/release-group"),
+        200,
+        &json,
+        browse_page(&[
+            ("rg-past", "2020-01-01", "Album", &[]),
+            ("rg-cur-month", "2024-06", "Album", &[]),
+            ("rg-year-only", "2027", "Album", &[]),
+            ("rg-future-day", "2025-10-16", "Album", &[]),
+            ("rg-future-month", "2025-11", "Album", &[]),
+            ("rg-future-owned", "2025-12-01", "Album", &[]),
+        ]),
+    );
+    let clock = droppedneedle_kernel::test_support::ManualClock::at(NOW * 1_000);
+    let providers = droppedneedle_providers::Providers::unpaced_on(
+        wire,
+        Arc::new(clock.clone()),
+        droppedneedle_providers::ProviderEndpoints::closed(),
+    );
+    let poll = droppedneedle_acquire::search::MusicBrainzReleasePoll::new(
+        providers.musicbrainz.fixed(
+            MbSource::Mirror {
+                base_url: MB.to_owned(),
+                rate_per_sec: 0.0,
+            },
+            RequestPriority::BackgroundSync,
+        ),
+        providers.cache.clone(),
+        providers.cache.clock(),
+    );
+    let library = Arc::new(LibraryPresence::over_catalog(db.db().clone()));
+    library.add(&["rg-future-owned"]);
+    let settings = settings(&db);
+    let downloads = dispatch(&db, &settings);
+    let requests = Arc::new(RequestsService::new(&RequestsState {
+        quota: Arc::new(QuotaLedger::new(settings.live(), db.clone())),
+        dispatch: downloads.clone(),
+        ..requests_over(&db).await
+    }));
+    let deps = FollowDeps {
+        follows: follows.clone(),
+        poll: Arc::new(poll),
+        downloads,
+        requests,
+        library,
+        ticks: ticks(&db, &EventHub::new()).await,
+        preferences: settings.live(),
+        today: Arc::new(|| "2024-06-01".to_owned()),
+    };
+
+    let first = follow_tick(NOW, &deps).await;
+    assert_eq!(first.baselined, 1);
+    assert!(
+        tasks(&db).await.is_empty(),
+        "baseline poll must never auto-download"
+    );
+    let cursor = follows.cursor("artist-1").await.unwrap().unwrap();
+    assert!(
+        cursor.pending.is_empty(),
+        "baseline poll must not enqueue auto-download pending holds"
+    );
+
+    let feed: Vec<(String, Option<String>)> = db
+        .db()
+        .read("test.feed", |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT release_group_mbid, first_release_date \
+                 FROM acquire_new_release_feed ORDER BY release_group_mbid",
+            )?;
+            let rows = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok::<_, droppedneedle_kernel::db::DbError>(rows)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        feed,
+        vec![
+            ("rg-future-day".to_owned(), Some("2025-10-16".to_owned())),
+            ("rg-future-month".to_owned(), Some("2025-11".to_owned())),
+        ],
+        "baseline seeds only unowned strictly future YYYY-MM-DD and YYYY-MM releases with raw dates"
+    );
+
+    // Retention prune 200 days later (still in 2024-12-18, before 2025-10-16)
+    // must preserve future-dated rows while pruning old past/undated rows.
+    db.write("test.seed_old_past", |tx| {
+        tx.execute(
+            "INSERT INTO acquire_new_release_feed (
+               release_group_mbid_lower, release_group_mbid, artist_mbid_lower,
+               artist_name, title, primary_type, first_release_date, discovered_at
+             ) VALUES ('rg-old-past', 'rg-old-past', 'artist-1', 'The Band',
+               'Old Past', 'Album', '2024-01-01', 1000)",
+            [],
+        )?;
+        tx.execute(
+            "UPDATE acquire_new_release_feed SET discovered_at = 1000",
+            [],
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    let late_2024 = time::Date::from_calendar_date(2024, time::Month::December, 18)
+        .unwrap()
+        .with_hms(0, 0, 0)
+        .unwrap()
+        .assume_utc()
+        .unix_timestamp();
+    let pruned = droppedneedle_acquire::flows::retention::prune_operational_history(&db, late_2024)
+        .await
+        .unwrap();
+    assert_eq!(pruned.new_release_feed, 1, "only rg-old-past is pruned");
+    let remaining: Vec<String> = db.db().column(
+        "SELECT release_group_mbid FROM acquire_new_release_feed ORDER BY release_group_mbid",
+        [],
+    );
+    assert_eq!(remaining, vec!["rg-future-day", "rg-future-month"]);
 }

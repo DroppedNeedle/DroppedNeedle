@@ -1130,6 +1130,18 @@ impl AcquireSetup {
     pub fn spawn_loops(&self, supervisor: &Supervisor) -> Result<(), AlreadyRunning> {
         spawn_wanted_loop(supervisor, self.flows.wanted_deps.clone())?;
         spawn_follow_loop(supervisor, self.flows.follow_deps.clone())?;
+        let mut scheduled_wake = self.requests.scheduled_wake.subscribe();
+        scheduled_wake.mark_changed();
+        crate::flows::loops::spawn_scheduled_requests_loop(
+            supervisor,
+            scheduled_wake,
+            Arc::new(crate::flows::loops::ScheduledDeps {
+                requests: Arc::new(crate::requests::service::RequestsService::new(
+                    &self.requests,
+                )),
+                clock: Arc::clone(supervisor.clock()),
+            }),
+        )?;
         spawn_sweep_loop(supervisor, self.flows.sweep_deps.clone())?;
         spawn_sync_loop(supervisor, self.flows.sync_deps.clone())?;
         spawn_prune_loop(supervisor, self.prune.clone())?;

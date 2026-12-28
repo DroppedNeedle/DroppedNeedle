@@ -63,6 +63,7 @@ export function createEventHandlers(deps: EventHandlerDeps) {
 					year: album.year ?? undefined,
 					artist_mbid: album.artist_id,
 					release_mbid: deps.getSelectedRelease?.() ?? null,
+					release_date: album.release_date ?? null,
 					made_from: 'album_page'
 				})
 				.catch(() => null);

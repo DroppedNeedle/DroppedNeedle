@@ -10,10 +10,15 @@
 //! interval; the sync and prune loops wait the exact interval.
 
 mod follow;
+mod scheduled;
 mod sweep_sync_prune;
 mod wanted;
 
 pub use follow::{FollowDeps, FollowSummary, follow_tick};
+pub use scheduled::{
+    SCHEDULED_REQUESTS_JOB, ScheduledDeps, ScheduledTick, scheduled_tick,
+    spawn_scheduled_requests_loop,
+};
 pub use sweep_sync_prune::{
     PruneDeps, PruneSettings, PruneSummary, SweepDeps, SweepSummary, SyncDeps, SyncSummary,
     prune_tick, sweep_tick, sync_tick,

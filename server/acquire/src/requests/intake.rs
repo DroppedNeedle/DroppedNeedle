@@ -155,6 +155,34 @@ pub async fn cancel_one_handler(
     Ok(Json(decided_reply(response)))
 }
 
+/// Search now for one scheduled album request.
+/// `POST /api/v3/requests/active/{musicbrainz_id}/dispatch-now`.
+/// Overrides release-day holding and dispatches immediately. Only the request
+/// owner or an admin may override; non-members receive 404.
+#[utoipa::path(
+    post,
+    tag = "requests",
+    path = "/api/v3/requests/active/{musicbrainz_id}/dispatch-now",
+    params(("musicbrainz_id" = String, Path, description = "Release-group MBID")),
+    responses(
+        (status = 200, body = ActionResponse),
+        (status = 403, description = "Only the requester or an admin can search early, or storage is full"),
+        (status = 404, description = "No such request on the caller's list"),
+        (status = 409, description = "The request needs approval first, is not scheduled, or is already in the library"),
+        (status = 429, description = "Request quota reached (QUOTA_EXCEEDED)"),
+    )
+)]
+pub async fn dispatch_now_handler(
+    State(state): State<RequestsState>,
+    User(principal): User,
+    Path(musicbrainz_id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let response = RequestsService::new(&state)
+        .dispatch_scheduled_now(&principal, &musicbrainz_id)
+        .await?;
+    Ok(Json(decided_reply(response)))
+}
+
 /// Retry one terminal ask. `POST /api/v3/requests/retry/{musicbrainz_id}`.
 /// Plain users rejoin the queue unless the generation already carries
 /// approval provenance. A song the library now holds is not fetched again.

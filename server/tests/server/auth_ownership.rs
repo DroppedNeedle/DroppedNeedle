@@ -685,6 +685,13 @@ const PATH_ID_ROWS: &[(Owned, &str, &str, u16, u16)] = &[
         ADMITTED,
     ),
     (
+        Owned::LiveRequest,
+        "POST",
+        "/api/v3/requests/active/{musicbrainz_id}/dispatch-now",
+        404,
+        ADMITTED,
+    ),
+    (
         Owned::Wanted,
         "POST",
         "/api/v3/requests/wanted/{musicbrainz_id}/seen",

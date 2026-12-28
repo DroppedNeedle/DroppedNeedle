@@ -19,6 +19,7 @@
 	import RequestsAlert from './RequestsAlert.svelte';
 	import RequestsEmpty from './RequestsEmpty.svelte';
 	import RequestSkeleton from './RequestSkeleton.svelte';
+	import { formatScheduledLong } from '$lib/features/following/state/releaseDate';
 	import { itemKind, itemRequestKey, requestKey } from './requestItems';
 
 	interface Props {
@@ -172,6 +173,9 @@
 							<p class="rq-meta mt-2">
 								{#if item.year}
 									<span>{item.year}</span>
+								{/if}
+								{#if item.scheduled_for}
+									<span>Scheduled for {formatScheduledLong(item.scheduled_for)}</span>
 								{/if}
 								{#if item.requested_by_name}
 									<span>Requested by {item.requested_by_name}</span>

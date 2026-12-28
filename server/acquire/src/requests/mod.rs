@@ -48,6 +48,7 @@ pub fn routes() -> Routes<RequestsState> {
         .user(routes!(active_handler))
         .user(routes!(active_count_handler))
         .user(routes!(cancel_one_handler))
+        .user(routes!(dispatch_now_handler))
         .user(routes!(retry_one_handler))
         .user(routes!(from_album_handler))
         .user(routes!(history_handler))

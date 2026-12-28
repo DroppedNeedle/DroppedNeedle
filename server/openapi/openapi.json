@@ -12787,7 +12787,7 @@
           {
             "name": "days",
             "in": "query",
-            "description": "Window in days, 1-365 (default 30).",
+            "description": "Window in days, 1-365 (default 30; ignored when `window = upcoming`).",
             "required": false,
             "schema": {
               "type": "integer",
@@ -12812,6 +12812,15 @@
             "required": false,
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "name": "window",
+            "in": "query",
+            "description": "`recent` (default) or `upcoming`.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ReleaseWindow"
             }
           }
         ],
@@ -40787,6 +40796,85 @@
         ]
       }
     },
+    "/api/v3/requests/active/{musicbrainz_id}/dispatch-now": {
+      "post": {
+        "tags": [
+          "requests"
+        ],
+        "summary": "Search now for one scheduled album request.\n`POST /api/v3/requests/active/{musicbrainz_id}/dispatch-now`.\nOverrides release-day holding and dispatches immediately. Only the request\nowner or an admin may override; non-members receive 404.",
+        "operationId": "dispatch_now_handler",
+        "parameters": [
+          {
+            "name": "musicbrainz_id",
+            "in": "path",
+            "description": "Release-group MBID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the requester or an admin can search early, or storage is full",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such request on the caller's list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request needs approval first, is not scheduled, or is already in the library",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request quota reached (QUOTA_EXCEEDED)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/requests/albums": {
       "post": {
         "tags": [
@@ -52898,12 +52986,23 @@
             "type": "string",
             "description": "Release-group MBID."
           },
+          "release_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Release date (`YYYY-MM-DD` or `YYYY-MM`) from the catalog page, when known.\nA strictly future date holds the request until release day unless\n`search_now` is set."
+          },
           "release_mbid": {
             "type": [
               "string",
               "null"
             ],
             "description": "The edition (release MBID) the page showed. An album the library\nholds is always fetched in its chosen edition; this fills in for\none it does not hold."
+          },
+          "search_now": {
+            "type": "boolean",
+            "description": "Skip release-day holding and search immediately."
           },
           "year": {
             "type": [
@@ -71110,6 +71209,13 @@
               }
             ],
             "description": "Where the album stands in the caller's library when the server\nalready held it (`yours`, or `waiting` for an admin); absent when\nthe ask downloads."
+          },
+          "scheduled_for": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Release date (`YYYY-MM-DD`, UTC) when the request is held until release day."
           },
           "status": {
             "$ref": "#/components/schemas/RequestStatus",
@@ -90093,6 +90199,14 @@
           "other"
         ]
       },
+      "ReleaseWindow": {
+        "type": "string",
+        "description": "Which release-date window the followed-artist release log reads.",
+        "enum": [
+          "recent",
+          "upcoming"
+        ]
+      },
       "RemotesAlbumPage": {
         "type": "object",
         "description": "One page of albums.",
@@ -91317,6 +91431,13 @@
               "null"
             ],
             "description": "Reviewer display name."
+          },
+          "scheduled_for": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Release date (`YYYY-MM-DD`, UTC) when held until release day."
           },
           "size": {
             "type": [
@@ -104293,7 +104414,8 @@
           "settings_unreadable",
           "request_quota_full",
           "storage_full",
-          "waiting_to_start"
+          "waiting_to_start",
+          "scheduled_for_release"
         ]
       },
       "WantedActionResponse": {

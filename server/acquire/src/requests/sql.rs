@@ -107,7 +107,8 @@ droppedneedle_kernel::sql! {
     /// completed task imports them: a cancel that lost the race to the
     /// download reads as what happened).
     pub(crate) SETTLE_TASK_ROWS = "UPDATE request_history SET status = ?2, \
-             completed_at = COALESCE(?3, completed_at), generation = generation + 1 \
+             completed_at = COALESCE(?3, completed_at), scheduled_for = NULL, \
+             generation = generation + 1 \
          WHERE download_task_id = ?1 \
            AND (status IN ('pending', 'queued', 'downloading') \
                 OR (?4 AND status IN ('failed', 'incomplete', 'cancelling'))) \
@@ -115,7 +116,7 @@ droppedneedle_kernel::sql! {
     /// An album row (`?1`, lowercased) whose album the library holds:
     /// imported at `?2` unless a person decided it or it is mid-cancel.
     pub(crate) SETTLE_ALBUM_ROW = "UPDATE request_history SET status = 'imported', \
-             completed_at = ?2, generation = generation + 1 \
+             completed_at = ?2, scheduled_for = NULL, generation = generation + 1 \
          WHERE musicbrainz_id_lower = ?1 AND request_kind = 'album' \
            AND status IN ('pending', 'queued', 'downloading', 'awaiting_approval', \
                           'failed', 'incomplete') \
@@ -277,7 +278,8 @@ droppedneedle_kernel::sql! {
     /// generation guard `?3`. Only a row a download may serve moves; it
     /// then reads downloading.
     pub(crate) LINK_ROW = "UPDATE request_history SET download_task_id = ?2, \
-             status = 'downloading', completed_at = NULL, generation = generation + 1 \
+             status = 'downloading', completed_at = NULL, scheduled_for = NULL, \
+             generation = generation + 1 \
          WHERE musicbrainz_id_lower = ?1 AND (?3 IS NULL OR generation = ?3) \
            AND status IN ('pending', 'queued', 'downloading', 'failed', 'incomplete', \
                           'cancelled') RETURNING direct_at IS NOT NULL";
@@ -333,7 +335,7 @@ droppedneedle_kernel::sql! {
          rh.track_title, rh.duration_seconds, rh.track_release_group_mbid, rh.user_id, \
          rh.requested_by_name, rh.requested_at, rh.completed_at, rh.download_task_id, \
          rh.generation, rh.dispatch_authorized, rh.monitor_artist, rh.auto_download_artist, \
-         rh.reviewed_by_name, rh.reviewed_at, rh.origin, rh.direct_at \
+         rh.reviewed_by_name, rh.reviewed_at, rh.origin, rh.direct_at, rh.scheduled_for \
          FROM request_history rh";
     /// Per-user filter: with `?1` NULL every row passes; otherwise the
     /// row's owner or a listener is `?1` and that user has not hidden it.
@@ -404,9 +406,9 @@ droppedneedle_kernel::sql! {
          status, monitor_artist, auto_download_artist, user_id, requested_by_name, \
          reviewed_by_id, reviewed_by_name, reviewed_at, download_task_id, release_mbid, \
          request_kind, track_title, duration_seconds, track_release_group_mbid, \
-         dispatch_authorized, generation, origin) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, \
-         ?8, ?9, ?10, ?11, ?12, ?13, NULL, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, \
-         ?24)";
+         dispatch_authorized, generation, origin, scheduled_for) VALUES (?1, ?2, ?3, ?4, ?5, ?6, \
+         NULL, ?7, ?8, ?9, ?10, ?11, ?12, ?13, NULL, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, \
+         ?23, ?24, ?25)";
     /// The owner as the new row's first listener, with where they asked
     /// (`?5`).
     pub(crate) INSERT_OWNER = "INSERT INTO request_history_requesters (user_id, \
@@ -431,7 +433,7 @@ droppedneedle_kernel::sql! {
     /// Start row `?1` that waits for quota room.
     pub(crate) START_WAITING = "UPDATE request_history SET status = 'pending', \
          generation = generation + 1 WHERE musicbrainz_id_lower = ?1 \
-         AND status = 'queued' AND download_task_id IS NULL";
+         AND status = 'queued' AND download_task_id IS NULL AND scheduled_for IS NULL";
     /// The asks of `?2` and of row `?1`'s owner count from `?3`.
     pub(crate) RESTAMP_ASKS = "UPDATE request_history_requesters SET requested_at = ?3 \
          WHERE musicbrainz_id_lower = ?1 AND (user_id = ?2 OR user_id = \
@@ -441,10 +443,34 @@ droppedneedle_kernel::sql! {
          generation = generation + 1 WHERE musicbrainz_id_lower = ?1 \
          AND status = 'pending' AND download_task_id IS NULL AND generation = ?2";
     /// Rows waiting to start, oldest first: waiting for quota room, or
-    /// put back by a busy database.
+    /// put back by a busy database. Excludes rows held for a future release.
     pub(crate) WAITING_FOR_QUOTA = RECORD_SELECT
         + " WHERE rh.status = 'queued' AND rh.download_task_id IS NULL \
+         AND rh.scheduled_for IS NULL \
          ORDER BY rh.requested_at ASC, rh.musicbrainz_id_lower";
+    /// Earliest UTC release date (`YYYY-MM-DD`) among active scheduled rows.
+    pub(crate) NEXT_SCHEDULED_DATE = "SELECT MIN(scheduled_for) \
+         FROM request_history INDEXED BY idx_request_history_scheduled \
+         WHERE scheduled_for IS NOT NULL AND status = 'queued' AND download_task_id IS NULL";
+    /// Due scheduled rows (`scheduled_for <= ?1`, UTC `YYYY-MM-DD`), oldest first, at most `?2`.
+    pub(crate) DUE_SCHEDULED = RECORD_SELECT
+        + " INDEXED BY idx_request_history_scheduled \
+         WHERE rh.scheduled_for IS NOT NULL AND rh.scheduled_for <= ?1 \
+           AND rh.status = 'queued' AND rh.download_task_id IS NULL \
+         ORDER BY rh.scheduled_for, rh.requested_at, rh.musicbrainz_id_lower LIMIT ?2";
+    /// Clear `scheduled_for` on queued row `?1` behind generation guard `?2` so
+    /// it enters normal admission without hot-looping.
+    pub(crate) CLEAR_SCHEDULED_FOR = "UPDATE request_history SET scheduled_for = NULL, \
+         generation = generation + 1 \
+         WHERE musicbrainz_id_lower = ?1 AND scheduled_for IS NOT NULL \
+           AND status = 'queued' AND download_task_id IS NULL AND generation = ?2";
+    /// Atomically claim queued scheduled row `?1` at generation `?2` into
+    /// `pending` while clearing `scheduled_for`, used by foreground
+    /// `dispatch-now`.
+    pub(crate) CLAIM_SCHEDULED_DISPATCH = "UPDATE request_history SET status = 'pending', \
+         scheduled_for = NULL, generation = generation + 1 \
+         WHERE musicbrainz_id_lower = ?1 AND scheduled_for IS NOT NULL \
+           AND status = 'queued' AND download_task_id IS NULL AND generation = ?2";
     /// Authorized pending rows with no task, asked or approved before `?1`,
     /// oldest first.
     pub(crate) STALLED_STARTS = RECORD_SELECT
@@ -463,25 +489,34 @@ droppedneedle_kernel::sql! {
            AND download_task_id IS NULL AND status IN ('queued', 'awaiting_approval')";
     /// Move row `?1` to status `?2` behind the optional generation guard `?4`.
     pub(crate) UPDATE_STATUS = "UPDATE request_history SET status = ?2, completed_at = ?3, \
+         scheduled_for = CASE WHEN ?2 IN ('cancelled', 'rejected', 'failed', 'imported', \
+           'incomplete') THEN NULL ELSE scheduled_for END, \
          generation = generation + 1 WHERE musicbrainz_id_lower = ?1 \
          AND (?4 IS NULL OR generation = ?4)";
-    /// Approve row `?1` from status `?5` at generation `?6`.
+    /// Approve row `?1` from status `?5` at generation `?6`, clearing any
+    /// expired `scheduled_for` so it dispatches immediately.
     pub(crate) CLAIM_APPROVAL = "UPDATE request_history SET status = ?2, \
+         dispatch_authorized = 1, reviewed_by_name = ?3, reviewed_at = ?4, \
+         download_task_id = NULL, scheduled_for = NULL, generation = generation + 1 \
+         WHERE musicbrainz_id_lower = ?1 AND status = ?5 AND generation = ?6";
+    /// Approve scheduled row `?1` from status `?5` at generation `?6` into
+    /// `?2` (`queued`), keeping `scheduled_for` intact until release day.
+    pub(crate) CLAIM_APPROVAL_SCHEDULED = "UPDATE request_history SET status = ?2, \
          dispatch_authorized = 1, reviewed_by_name = ?3, reviewed_at = ?4, \
          download_task_id = NULL, generation = generation + 1 \
          WHERE musicbrainz_id_lower = ?1 AND status = ?5 AND generation = ?6";
     /// Reject row `?1` from status `?5` at generation `?6`.
     pub(crate) CLAIM_REJECTION = "UPDATE request_history SET status = ?2, \
          dispatch_authorized = 0, reviewed_by_name = ?3, reviewed_at = ?4, completed_at = ?4, \
-         generation = generation + 1 WHERE musicbrainz_id_lower = ?1 \
+         scheduled_for = NULL, generation = generation + 1 WHERE musicbrainz_id_lower = ?1 \
          AND status = ?5 AND generation = ?6";
     /// Start row `?1` again as `?2`.
     pub(crate) CLAIM_RETRY = "UPDATE request_history SET status = ?2, dispatch_authorized = ?3, \
-         requested_at = ?4, completed_at = NULL, download_task_id = NULL, \
+         requested_at = ?4, completed_at = NULL, download_task_id = NULL, scheduled_for = NULL, \
          generation = generation + 1 WHERE musicbrainz_id_lower = ?1";
     /// Cancel row `?1` outright as `?2` at `?3`.
     pub(crate) CANCEL_ROW = "UPDATE request_history SET status = ?2, completed_at = ?3, \
-         dispatch_authorized = 0, generation = generation + 1 \
+         dispatch_authorized = 0, scheduled_for = NULL, generation = generation + 1 \
          WHERE musicbrainz_id_lower = ?1";
     /// Move row `?1` to status `?2`, nothing else.
     pub(crate) SET_STATUS = "UPDATE request_history SET status = ?2, \

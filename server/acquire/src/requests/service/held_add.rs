@@ -340,6 +340,7 @@ impl RequestsService {
             status,
             task_id: None,
             place,
+            scheduled_for: None,
         }))
     }
 

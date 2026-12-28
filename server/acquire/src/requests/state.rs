@@ -3,6 +3,7 @@
 //! Services take this handle and clone what they need.
 
 use std::sync::Arc;
+use tokio::sync::watch;
 
 use super::quota::QuotaLedger;
 use super::sqlite::{EditionStore, PersonalMixStore, RequestStore, WantedStore};
@@ -49,6 +50,8 @@ pub struct RequestsState {
     /// Users' notices: a follower hears when someone else's ask starts
     /// their followed artist's release.
     pub events: droppedneedle_kernel::events::EventHub,
+    /// Wake signal for the zero-polling scheduled-requests supervisor loop.
+    pub scheduled_wake: Arc<watch::Sender<u64>>,
 }
 
 /// What the Weekly Mix routes read: the requests state and the mix
@@ -114,6 +117,14 @@ impl RequestsState {
             readiness: ports.readiness,
             albums: ports.albums,
             events: ports.events,
+            scheduled_wake: Arc::new(watch::channel(0_u64).0),
         }
+    }
+
+    /// Wake the scheduled-requests loop after creating, approving, overriding,
+    /// or cancelling a scheduled request.
+    pub fn wake_scheduled(&self) {
+        self.scheduled_wake
+            .send_modify(|counter| *counter = counter.wrapping_add(1));
     }
 }

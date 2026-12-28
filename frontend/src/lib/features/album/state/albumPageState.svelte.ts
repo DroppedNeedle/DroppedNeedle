@@ -547,11 +547,12 @@ export function createAlbumPageState(
 	// request's, which a pick switches until its download starts. Only a
 	// pick holds the request to its edition.
 	let pickedRelease = $state<string | null>(null);
-	const activeRequestsQuery = getActiveRequestsQuery(() => isRequested && authStore.isTrusted);
+	const activeRequestsQuery = getActiveRequestsQuery(() => isRequested);
 	const liveRequest = $derived(
 		activeRequestsQuery.data?.items.find(
 			(item) =>
-				item.request_kind === 'album' && item.musicbrainz_id === album?.musicbrainz_id.toLowerCase()
+				item.request_kind === 'album' &&
+				item.musicbrainz_id.toLowerCase() === album?.musicbrainz_id.toLowerCase()
 		) ?? null
 	);
 	const switchEdition = createSwitchRequestedEditionMutation();
@@ -934,6 +935,9 @@ export function createAlbumPageState(
 		},
 		get isRequested() {
 			return isRequested;
+		},
+		get liveRequest() {
+			return liveRequest;
 		},
 		get editionPick() {
 			return editionPick;

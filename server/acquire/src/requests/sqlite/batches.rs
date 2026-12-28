@@ -136,19 +136,21 @@ impl RequestStore {
 
     /// Decide an approval card's albums or songs in one write: each `(key,
     /// generation, approve)` still waiting at that generation is approved as
-    /// [`Self::claim_approval`] approves, or rejected as
-    /// [`Self::claim_rejection`] rejects. Answers the approved rows as the
-    /// claim left them and how many were rejected; a row that moved on is
-    /// neither.
+    /// [`Self::claim_approval`] approves (holding future-dated rows in `queued`
+    /// until `today_utc` arrives), or rejected as [`Self::claim_rejection`]
+    /// rejects. Answers the approved rows as the claim left them and how many
+    /// were rejected; a row that moved on is neither.
     pub(crate) async fn decide_card(
         &self,
         kind: RequestKind,
         claims: Vec<(String, u64, bool)>,
         reviewer_name: Option<String>,
         now: u64,
+        today_utc: &str,
         card: Option<CardNotifyMeta>,
     ) -> Result<(Vec<RequestRecord>, u32), RequestsError> {
         let notifications = self.db.notifications().clone();
+        let today = today_utc.to_owned();
         self.db
             .write("requests.decide_card", move |tx| {
                 let mut approved = Vec::new();
@@ -156,7 +158,14 @@ impl RequestStore {
                 for (key, generation, approve) in claims {
                     let stored = row_key(kind, &key);
                     let (statement, status) = if approve {
-                        (sql::CLAIM_APPROVAL.text(), RequestStatus::Pending)
+                        let hold_until_release = load_record_tx(tx, &stored)?
+                            .and_then(|row| row.scheduled_for)
+                            .is_some_and(|date| date.as_str() > today.as_str());
+                        if hold_until_release {
+                            (sql::CLAIM_APPROVAL_SCHEDULED.text(), RequestStatus::Queued)
+                        } else {
+                            (sql::CLAIM_APPROVAL.text(), RequestStatus::Pending)
+                        }
                     } else {
                         (sql::CLAIM_REJECTION.text(), RequestStatus::Rejected)
                     };

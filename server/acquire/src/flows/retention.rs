@@ -57,18 +57,22 @@ pub async fn prune_operational_history(
         },
     )
     .await?;
+    let today = crate::requests::service::today_utc(now_secs);
+    let today_read = today.clone();
     let new_release_feed = prune_by_ids(
         db,
         "acquire.retention.new_release_feed.candidates",
         "acquire.retention.new_release_feed",
         move |conn| {
             conn.prepare_cached(sql::NEW_RELEASE_FEED_CANDIDATES.text())?
-                .query_map(params![cutoff_ms], |row| row.get::<_, String>(0))?
+                .query_map(params![cutoff_ms, &today_read], |row| {
+                    row.get::<_, String>(0)
+                })?
                 .collect()
         },
         move |tx, ids_json| {
             tx.prepare_cached(sql::DELETE_NEW_RELEASE_FEED_BY_IDS.text())?
-                .execute(params![ids_json, cutoff_ms])
+                .execute(params![ids_json, cutoff_ms, &today])
         },
     )
     .await?;

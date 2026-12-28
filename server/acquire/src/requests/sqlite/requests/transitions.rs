@@ -303,12 +303,15 @@ impl RequestStore {
             .map_err(|error| lane_error("requests.albums_without_task", error))
     }
 
-    /// Claim an approval: `awaiting_approval` becomes `pending` with the
-    /// reviewer stamped and dispatch authorized.
+    /// Claim an approval: `awaiting_approval` becomes `target` (`pending` for
+    /// immediate dispatch, clearing any expired `scheduled_for`, or `queued`
+    /// keeping `scheduled_for` intact for unreleased albums) with the reviewer
+    /// stamped and dispatch authorized.
     pub async fn claim_approval(
         &self,
         kind: RequestKind,
         key: &str,
+        target: RequestStatus,
         reviewer_name: Option<String>,
         reviewed_at: u64,
         expected_generation: u64,
@@ -317,11 +320,16 @@ impl RequestStore {
         let notifications = self.db.notifications().clone();
         self.db
             .write("requests.claim_approval", move |tx| {
+                let statement = if target == RequestStatus::Queued {
+                    sql::CLAIM_APPROVAL_SCHEDULED.text()
+                } else {
+                    sql::CLAIM_APPROVAL.text()
+                };
                 let changed = tx.execute(
-                    sql::CLAIM_APPROVAL.text(),
+                    statement,
                     params![
                         stored,
-                        RequestStatus::Pending,
+                        target,
                         reviewer_name,
                         ms_from_secs(reviewed_at),
                         RequestStatus::AwaitingApproval,
@@ -579,7 +587,9 @@ impl RequestStore {
                     waits::end(tx, &stored, &user_id)?;
                     return Ok(Some(CancelDecision::Detached));
                 }
-                if record.status == RequestStatus::AwaitingApproval {
+                if record.status == RequestStatus::AwaitingApproval
+                    || (record.status == RequestStatus::Queued && record.task_id.is_none())
+                {
                     tx.execute(
                         sql::CANCEL_ROW.text(),
                         params![stored, RequestStatus::Cancelled, ms_from_secs(now)],

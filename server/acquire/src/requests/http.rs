@@ -61,8 +61,13 @@ pub(crate) fn decided_reply(outcome: Decided) -> ActionResponse {
             format!("Request is not awaiting approval (status: {status})")
         }
         Decided::Approved { title } => format!("Approved: {title}"),
+        Decided::ApprovedScheduled {
+            title,
+            scheduled_for,
+        } => format!("Approved: {title} (scheduled for {scheduled_for})"),
         Decided::ApprovedNotStarted { title } => format!("Approved but failed to start: {title}"),
         Decided::ApprovedStale => "Approved request became stale".to_owned(),
+        Decided::DispatchedNow { title } => format!("Searching now: {title}"),
         Decided::Rejected { title } => format!("Rejected: {title}"),
         Decided::CancelledRequest { title } => format!("Cancelled request for {title}"),
         Decided::CancelledDownload { title } => format!("Cancelled download of {title}"),

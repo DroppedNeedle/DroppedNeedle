@@ -106,9 +106,13 @@ pub fn can_request_transition(from: RequestStatus, to: RequestStatus) -> bool {
         // A queued row with no task waits for quota room, then starts.
         S::Queued => settles || matches!(to, S::Pending | S::Downloading | S::Cancelling),
         S::Downloading => settles || to == S::Cancelling,
-        // An admin decides; the owner may withdraw; an album the library
-        // already holds leaves nothing to approve.
-        S::AwaitingApproval => matches!(to, S::Pending | S::Rejected | S::Cancelled | S::Imported),
+        // An admin decides (scheduled requests move to queued until release
+        // day); the owner may withdraw; an album the library already holds
+        // leaves nothing to approve.
+        S::AwaitingApproval => matches!(
+            to,
+            S::Pending | S::Queued | S::Rejected | S::Cancelled | S::Imported
+        ),
         // A cancel lands, or a failed one puts the row back. A download
         // that completes before the cancel reaches it imports the row.
         S::Cancelling => matches!(
@@ -304,6 +308,8 @@ pub struct RequestRecord {
     pub reviewed_by_name: Option<String>,
     /// Reviewer epoch seconds.
     pub reviewed_at: Option<u64>,
+    /// Release-day hold date (`YYYY-MM-DD`, UTC), when waiting for release day.
+    pub scheduled_for: Option<String>,
 }
 
 impl RequestRecord {
@@ -313,12 +319,22 @@ impl RequestRecord {
             || self.requesters.iter().any(|r| r.user_id == user_id)
     }
 
-    /// Whether the row waits to start: queued with no download yet. It
-    /// waits for room in its owner's quota, or a busy database put it back
-    /// after its download could not be queued. Only such a row is queued
-    /// without a task.
+    /// Whether the row is held until a future release date: queued with no
+    /// task and a `scheduled_for` date set.
+    pub fn is_scheduled(&self) -> bool {
+        self.scheduled_for.is_some()
+            && self.status == RequestStatus::Queued
+            && self.task_id.is_none()
+    }
+
+    /// Whether the row waits to start: queued with no download yet and not
+    /// held for a future release date. It waits for room in its owner's
+    /// quota, or a busy database put it back after its download could not
+    /// be queued.
     pub fn waits_for_quota(&self) -> bool {
-        self.status == RequestStatus::Queued && self.task_id.is_none()
+        self.status == RequestStatus::Queued
+            && self.task_id.is_none()
+            && self.scheduled_for.is_none()
     }
 }
 
@@ -545,7 +561,7 @@ mod tests {
             for to in live_settles.into_iter().chain([Cancelling]) {
                 allowed.push((Downloading, to));
             }
-            for to in [Pending, Rejected, Cancelled, Imported] {
+            for to in [Pending, Queued, Rejected, Cancelled, Imported] {
                 allowed.push((AwaitingApproval, to));
             }
             for to in [Cancelled, Pending, Queued, Downloading, Imported] {

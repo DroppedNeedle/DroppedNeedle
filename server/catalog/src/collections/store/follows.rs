@@ -80,12 +80,27 @@ pub(crate) fn utc_date(unix_secs: i64) -> String {
     )
 }
 
+/// Which date window of release sightings to read.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ReleaseScope {
+    /// Every release sighting for the caller's followed artists.
+    All,
+    /// Only releases dated in `from..=to` (`YYYY-MM-DD`), or, undated,
+    /// discovered at or after `discovered` (epoch seconds).
+    Recent {
+        from: String,
+        to: String,
+        discovered: f64,
+    },
+    /// Only releases dated strictly after `after` (`YYYY-MM-DD`, UTC), soonest first.
+    Upcoming { after: String },
+}
+
 /// Which release sightings to read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReleaseFilter {
-    /// Only releases dated in `from..=to` (`YYYY-MM-DD`), or, undated,
-    /// discovered at or after `discovered` (epoch seconds).
-    pub since: Option<(String, String, f64)>,
+    /// Date window to read.
+    pub scope: ReleaseScope,
     /// Keep albums the library already holds (the log view).
     pub owned_too: bool,
     /// Page size.
@@ -201,11 +216,23 @@ impl FollowStore {
         filter: &ReleaseFilter,
     ) -> Result<(Vec<ReleaseRow>, usize), StoreError> {
         let mut count_binds = vec![Value::Text(view.user_id().to_owned())];
-        if let Some((from, to, discovered)) = &filter.since {
-            count_binds.push(Value::Text(from.clone()));
-            count_binds.push(Value::Text(to.clone()));
-            count_binds.push(Value::Integer((*discovered * 1000.0).round() as i64));
-        }
+        let window = match &filter.scope {
+            ReleaseScope::All => sql::ReleaseWindowSql::All,
+            ReleaseScope::Recent {
+                from,
+                to,
+                discovered,
+            } => {
+                count_binds.push(Value::Text(from.clone()));
+                count_binds.push(Value::Text(to.clone()));
+                count_binds.push(Value::Integer((*discovered * 1000.0).round() as i64));
+                sql::ReleaseWindowSql::Recent
+            }
+            ReleaseScope::Upcoming { after } => {
+                count_binds.push(Value::Text(after.clone()));
+                sql::ReleaseWindowSql::Upcoming
+            }
+        };
         let mut page_binds = count_binds.clone();
         page_binds.push(Value::Integer(
             i64::try_from(filter.limit).unwrap_or(i64::MAX),
@@ -213,7 +240,7 @@ impl FollowStore {
         page_binds.push(Value::Integer(
             i64::try_from(filter.offset).unwrap_or(i64::MAX),
         ));
-        let (owned_too, since) = (filter.owned_too, filter.since.is_some());
+        let owned_too = filter.owned_too;
         let view = view.clone();
         let (rows, total) = self
             .db
@@ -224,7 +251,7 @@ impl FollowStore {
                 let total: i64 = kept_rows(
                     conn,
                     &seen,
-                    |rule| sql::release_count(owned_too, since, rule),
+                    |rule| sql::release_count(owned_too, window, rule),
                     &count_binds,
                     |row| row.get(0),
                 )?
@@ -237,7 +264,7 @@ impl FollowStore {
                 let mut rows = kept_rows(
                     conn,
                     &seen,
-                    |rule| sql::release_page(owned_too, since, rule),
+                    |rule| sql::release_page(owned_too, window, rule),
                     &page_binds,
                     release_from_row,
                 )?;

@@ -318,3 +318,78 @@ describe("an admin reviewing another user's download from Requests", () => {
 		await expect.element(page.getByText(/no release choices/)).not.toBeInTheDocument();
 	});
 });
+
+describe('a scheduled release-day request card', () => {
+	const UPCOMING = '6d0b7a1e-0000-4000-8000-000000000041';
+	const scheduledItem: RequestItem = {
+		musicbrainz_id: UPCOMING,
+		artist_name: 'FKA twigs',
+		album_title: 'Future LP',
+		requested_at: 1_700_000_000,
+		status: 'queued',
+		waiting_reason: 'scheduled_for_release',
+		scheduled_for: '2027-10-16',
+		request_kind: 'album',
+		origin: 'user',
+		user_id: 'user-1',
+		requester_count: 0
+	};
+
+	it('renders calm info pill, neutral border, Cancel request, and Search now anyway for owner', async () => {
+		const api = fakeApi({
+			'POST /api/v3/requests/active/{musicbrainz_id}/dispatch-now': {
+				success: true,
+				message: 'Searching now: Future LP'
+			}
+		});
+		await renderWithQuery(RequestCard, {
+			item: scheduledItem,
+			mode: 'active'
+		});
+
+		const statusPill = page.getByLabelText('Status: Scheduled');
+		await expect.element(statusPill).toBeVisible();
+		expect(statusPill.element().classList.contains('rq-pill--info')).toBe(true);
+		expect(statusPill.element().closest('.rq-row--warning')).toBeNull();
+		await expect
+			.element(page.getByText('Releases Oct 16, 2027 - searches on release day'))
+			.toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Cancel request' })).toBeVisible();
+
+		await page.getByRole('button', { name: 'Search now anyway' }).click();
+		await expect
+			.poll(() => api.calls('POST /api/v3/requests/active/{musicbrainz_id}/dispatch-now').length)
+			.toBe(1);
+		expect(
+			api.calls('POST /api/v3/requests/active/{musicbrainz_id}/dispatch-now')[0]?.params
+		).toEqual({ musicbrainz_id: UPCOMING });
+	});
+
+	it('hides Search now anyway for co-requesters and awaiting-approval scheduled requests', async () => {
+		fakeApi({});
+		const coRequesterView = await renderWithQuery(RequestCard, {
+			item: { ...scheduledItem, user_id: 'other-user' },
+			mode: 'active'
+		});
+		await expect.element(page.getByLabelText('Status: Scheduled')).toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: 'Search now anyway' }))
+			.not.toBeInTheDocument();
+		await expect.element(page.getByRole('button', { name: 'Cancel my request' })).toBeVisible();
+		coRequesterView.unmount();
+
+		await renderWithQuery(RequestCard, {
+			item: {
+				...scheduledItem,
+				status: 'awaiting_approval',
+				waiting_reason: undefined
+			},
+			mode: 'active'
+		});
+		await expect.element(page.getByLabelText('Status: Awaiting Approval')).toBeVisible();
+		await expect.element(page.getByText('Scheduled for Oct 16, 2027 once approved')).toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: 'Search now anyway' }))
+			.not.toBeInTheDocument();
+	});
+});

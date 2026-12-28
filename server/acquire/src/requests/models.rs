@@ -55,6 +55,14 @@ pub struct AlbumIntake {
     /// asker's own row; it never changes what the request does.
     #[serde(default)]
     pub made_from: Option<MadeFrom>,
+    /// Release date (`YYYY-MM-DD` or `YYYY-MM`) from the catalog page, when known.
+    /// A strictly future date holds the request until release day unless
+    /// `search_now` is set.
+    #[serde(default)]
+    pub release_date: Option<String>,
+    /// Skip release-day holding and search immediately.
+    #[serde(default)]
+    pub search_now: bool,
 }
 
 /// Who asks for a song. A person's own ask downloads ahead of everything
@@ -204,6 +212,9 @@ pub struct IntakeResponse {
     /// already held it (`yours`, or `waiting` for an admin); absent when
     /// the ask downloads.
     pub place: Option<LibraryPlace>,
+    /// Release date (`YYYY-MM-DD`, UTC) when the request is held until release day.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scheduled_for: Option<String>,
 }
 
 /// Exact-track intake response.
@@ -369,6 +380,9 @@ pub struct RequestItem {
     pub release_mbid: Option<String>,
     /// Co-requester count beyond the owner.
     pub requester_count: u32,
+    /// Release date (`YYYY-MM-DD`, UTC) when held until release day.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scheduled_for: Option<String>,
 }
 
 /// A live download's state as a request card shows it.
@@ -425,6 +439,8 @@ pub enum WaitingReason {
     /// Nothing holds it back now: a busy database kept its download from
     /// being queued, and the next pass of waiting requests starts it.
     WaitingToStart,
+    /// Held until the album's release date arrives (00:00 UTC).
+    ScheduledForRelease,
 }
 
 /// What made a request row.

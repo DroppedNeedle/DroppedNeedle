@@ -2,11 +2,18 @@
 	import type { AlbumBasicInfo, AlbumTracksInfo } from '$lib/features/album/queries/types';
 	import type { DownloadTask, HeldFile } from '$lib/features/downloads/queries/types';
 	import type { AlbumView } from '$lib/features/library/queries/types';
+	import type { RequestItem } from '$lib/features/requests/queries/types';
+	import { createDispatchScheduledRequestMutation } from '$lib/features/requests/queries/RequestMutations.svelte';
+	import {
+		formatScheduledShort,
+		isFutureReleaseDate
+	} from '$lib/features/following/state/releaseDate';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import AlbumDownloadStatus from '$lib/features/downloads/components/AlbumDownloadStatus.svelte';
 	import { formatTotalDuration, isValidMbid } from '$lib/utils/formatting';
 	import type { Snippet } from 'svelte';
 	import {
+		CalendarClock,
 		Check,
 		Clock,
 		Disc3,
@@ -19,6 +26,7 @@
 		Plus,
 		Radio,
 		RefreshCw,
+		Search,
 		Square,
 		Tags,
 		Trash2,
@@ -62,6 +70,8 @@
 		loadingTracks: boolean;
 		inLibrary: boolean;
 		isRequested: boolean;
+		/** Active request row for this album, when requested by the caller (or visible to admin). */
+		liveRequest?: RequestItem | null;
 		requesting: boolean;
 		refreshing: boolean;
 		headerDownloadTask: DownloadTask | null;
@@ -130,6 +140,7 @@
 		loadingTracks,
 		inLibrary,
 		isRequested,
+		liveRequest = null,
 		requesting,
 		refreshing,
 		headerDownloadTask,
@@ -188,6 +199,7 @@
 
 	const rescan = createRescanAlbumMutation();
 	const refreshCover = createRefreshAlbumCoverMutation();
+	const dispatchNow = createDispatchScheduledRequestMutation();
 	// With the edition's plan read, "In Library" counts the edition's tracks a
 	// file sits on: a file that sits on none reads "Unmatched files", never
 	// owned. Before the plan is there, held files are counted.
@@ -258,6 +270,15 @@
 	const showPlate = $derived(localCopies.length > 0 || editionSheet.open || !!requestPick);
 
 	const owned = $derived(inLibrary || libraryInLibrary);
+	const isUpcoming = $derived(!owned && isFutureReleaseDate(album.release_date));
+	const scheduledDate = $derived(liveRequest?.scheduled_for ?? null);
+	const canDispatchNow = $derived(
+		Boolean(
+			scheduledDate &&
+			liveRequest?.status === 'queued' &&
+			(authStore.isAdmin || liveRequest.user_id === authStore.user?.id)
+		)
+	);
 	// A copy of this name with no MusicBrainz match may be this album: point
 	// at it before anyone fetches another.
 	const unlinkedQuery = getUnlinkedCopiesQuery(() =>
@@ -507,18 +528,44 @@
 			/>
 		{:else if isRequested}
 			{#if !headerDownloadTask}
-				<StatusChip tone="warning" size="md" icon={Clock}>Requested</StatusChip>
+				{#if scheduledDate && liveRequest?.status === 'awaiting_approval'}
+					<StatusChip tone="warning" size="md" icon={Clock}>
+						<span class="min-w-0">
+							Awaiting approval<span aria-hidden="true">&nbsp;·&nbsp;</span>{formatScheduledShort(
+								scheduledDate
+							)}
+						</span>
+					</StatusChip>
+				{:else if scheduledDate}
+					<StatusChip tone="info" size="md" icon={CalendarClock}>
+						Scheduled for {formatScheduledShort(scheduledDate)}
+					</StatusChip>
+					{#if canDispatchNow}
+						<Button
+							variant="outline"
+							size="md"
+							icon={Search}
+							loading={dispatchNow.isPending}
+							disabled={dispatchNow.isPending}
+							onclick={() => dispatchNow.mutate(album.musicbrainz_id)}
+						>
+							Search now anyway
+						</Button>
+					{/if}
+				{:else}
+					<StatusChip tone="warning" size="md" icon={Clock}>Requested</StatusChip>
+				{/if}
 			{/if}
 		{:else}
 			<Button
 				variant={onplay || unlinkedCopies.length > 0 ? 'outline' : 'primary'}
 				size="md"
-				icon={Plus}
+				icon={isUpcoming ? CalendarClock : Plus}
 				loading={requesting}
 				class={onplay || unlinkedCopies.length > 0 ? undefined : 'max-sm:w-full'}
 				onclick={() => onrequest()}
 			>
-				{requesting ? 'Requesting...' : 'Add to Library'}
+				{requesting ? 'Requesting...' : isUpcoming ? 'Pre-request' : 'Add to Library'}
 			</Button>
 		{/if}
 		{#if !inLibrary}

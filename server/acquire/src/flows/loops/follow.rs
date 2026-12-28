@@ -9,7 +9,9 @@ use crate::flows::seams::{FlowEvent, ObservedRelease, TickSink};
 use crate::flows::stores::LibraryPresence;
 use crate::follows::cursors::{FeedRelease, FollowCursor, Follower, PendingRelease};
 use crate::follows::{Follows, PLACEHOLDER_ARTIST};
-use crate::requests::service::{FollowIntake, FollowRelease, RequestsService};
+use crate::requests::service::{
+    FollowIntake, FollowRelease, RequestsService, normalize_future_release_date,
+};
 use crate::search::MusicBrainzReleasePoll;
 use droppedneedle_catalog::metadata::mapping::{should_include_release, type_set};
 use droppedneedle_kernel::events::{AutoDownloadEnqueued, UserNotice};
@@ -123,6 +125,21 @@ pub async fn follow_tick(now: i64, deps: &FollowDeps) -> FollowSummary {
                 } else {
                     cursor.baselined = true;
                     summary.baselined += 1;
+                    // Baseline polls never auto-download existing inventory, but
+                    // seed strictly future releases into the feed so Upcoming
+                    // Radar shows already-announced albums immediately.
+                    for row in &releases {
+                        if types.includes(row)
+                            && normalize_future_release_date(
+                                row.first_release_date.as_deref(),
+                                &today,
+                            )
+                            .is_some()
+                            && !deps.library.contains(&row.rg_mbid).await
+                        {
+                            feed.push(feed_row(row));
+                        }
+                    }
                 }
                 cursor
                     .known
@@ -194,7 +211,7 @@ async fn observe_artist(
     now: i64,
 ) -> Observed {
     let mut fresh = Vec::new();
-    for row in fresh_releases(cursor, releases, types) {
+    for row in fresh_releases(cursor, releases, today, types) {
         if deps.library.contains(&row.rg_mbid).await {
             continue;
         }
@@ -227,8 +244,10 @@ async fn observe_artist(
                 cursor.pending.push(PendingRelease {
                     rg_mbid: row.rg_mbid.clone(),
                     title: row.title.clone(),
-                    // fresh_releases only passes complete dates.
-                    date: row.first_release_date.clone().unwrap_or_default(),
+                    // Normalize future YYYY-MM dates to YYYY-MM-01 so held-date
+                    // comparisons against `today` (YYYY-MM-DD) stay canonical.
+                    date: normalize_future_release_date(row.first_release_date.as_deref(), today)
+                        .unwrap_or_else(|| row.first_release_date.clone().unwrap_or_default()),
                 });
             }
         }
@@ -262,11 +281,13 @@ async fn observe_artist(
 }
 
 /// Page rows worth acting on: unknown to the artist's inventory, within
-/// the release-type preferences, with a complete `YYYY-MM-DD` date on or
-/// after the prior cursor. Malformed rows never emit.
+/// the release-type preferences, with either a complete `YYYY-MM-DD` date on
+/// or after the prior cursor, or a strictly future `YYYY-MM` / `YYYY-MM-DD`
+/// release date. Malformed and non-future partial dates never emit.
 fn fresh_releases<'a>(
     cursor: &FollowCursor,
     releases: &'a [ObservedRelease],
+    today: &str,
     types: &ReleaseTypes,
 ) -> Vec<&'a ObservedRelease> {
     releases
@@ -275,11 +296,12 @@ fn fresh_releases<'a>(
         .filter(|row| types.includes(row))
         .filter(|row| {
             row.first_release_date.as_deref().is_some_and(|date| {
-                is_complete_date(date)
+                (is_complete_date(date)
                     && cursor
                         .cursor_date
                         .as_deref()
-                        .is_none_or(|cursor| date >= cursor)
+                        .is_none_or(|cursor| date >= cursor))
+                    || normalize_future_release_date(Some(date), today).is_some()
             })
         })
         .collect()

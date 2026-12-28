@@ -57,6 +57,9 @@ use droppedneedle_kernel::{
         // The playlist export's format: a query parameter names it, but
         // the path macro does not collect it.
         droppedneedle_catalog::collections::models::ExportFormat,
+        // The followed-artist releases window: a query parameter names it,
+        // but the path macro does not collect it.
+        droppedneedle_catalog::collections::models::ReleaseWindow,
         // The album preview's mode: a query parameter names it, but the
         // path macro does not collect it.
         droppedneedle_catalog::discover::models::AlbumPreviewMode,

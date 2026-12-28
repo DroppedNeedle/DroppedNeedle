@@ -73,6 +73,7 @@ impl From<&RequestRecord> for RequestItem {
             track_release_group_mbid: record.track_release_group_mbid.clone(),
             release_mbid: record.release_mbid.clone(),
             requester_count: record.requesters.len() as u32,
+            scheduled_for: record.scheduled_for.clone(),
         }
     }
 }
@@ -508,7 +509,9 @@ impl RequestsService {
         reasons: &mut HashMap<String, Option<WaitingReason>>,
     ) -> RequestItem {
         let mut item = RequestItem::from(record);
-        if record.waits_for_quota() {
+        if record.is_scheduled() {
+            item.waiting_reason = Some(WaitingReason::ScheduledForRelease);
+        } else if record.waits_for_quota() {
             item.waiting_reason = self.waiting_reason(record, reasons).await;
         } else if record.status == RequestStatus::Pending
             && record.task_id.is_none()

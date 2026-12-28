@@ -9987,6 +9987,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/requests/active/{musicbrainz_id}/dispatch-now": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Search now for one scheduled album request.
+         *     `POST /api/v3/requests/active/{musicbrainz_id}/dispatch-now`.
+         *     Overrides release-day holding and dispatches immediately. Only the request
+         *     owner or an admin may override; non-members receive 404.
+         */
+        post: operations["dispatch_now_handler"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/requests/albums": {
         parameters: {
             query?: never;
@@ -14081,11 +14103,19 @@ export interface components {
             /** @description Release-group MBID. */
             musicbrainz_id: string;
             /**
+             * @description Release date (`YYYY-MM-DD` or `YYYY-MM`) from the catalog page, when known.
+             *     A strictly future date holds the request until release day unless
+             *     `search_now` is set.
+             */
+            release_date?: string | null;
+            /**
              * @description The edition (release MBID) the page showed. An album the library
              *     holds is always fetched in its chosen edition; this fills in for
              *     one it does not hold.
              */
             release_mbid?: string | null;
+            /** @description Skip release-day holding and search immediately. */
+            search_now?: boolean;
             /**
              * Format: int32
              * @description Release year.
@@ -22190,6 +22220,8 @@ export interface components {
              *     the ask downloads.
              */
             place?: null | components["schemas"]["LibraryPlace"];
+            /** @description Release date (`YYYY-MM-DD`, UTC) when the request is held until release day. */
+            scheduled_for?: string | null;
             /**
              * @description Row status after this call: `imported` or `awaiting_approval` when
              *     the server already held the album and it joined the caller's library
@@ -30847,6 +30879,11 @@ export interface components {
          * @enum {string}
          */
         ReleaseType: "album" | "ep" | "single" | "other";
+        /**
+         * @description Which release-date window the followed-artist release log reads.
+         * @enum {string}
+         */
+        ReleaseWindow: "recent" | "upcoming";
         /** @description One page of albums. */
         RemotesAlbumPage: {
             /** @description Page items. */
@@ -31377,6 +31414,8 @@ export interface components {
             reviewed_at?: number | null;
             /** @description Reviewer display name. */
             reviewed_by_name?: string | null;
+            /** @description Release date (`YYYY-MM-DD`, UTC) when held until release day. */
+            scheduled_for?: string | null;
             /**
              * Format: double
              * @description Total transfer bytes from the linked task, once known.
@@ -36812,7 +36851,7 @@ export interface components {
          * @description Why a live request waits. It starts by itself once the cause clears.
          * @enum {string}
          */
-        WaitingReason: "no_download_source" | "settings_unreadable" | "request_quota_full" | "storage_full" | "waiting_to_start";
+        WaitingReason: "no_download_source" | "settings_unreadable" | "request_quota_full" | "storage_full" | "waiting_to_start" | "scheduled_for_release";
         /** @description Wanted mutation outcome. */
         WantedActionResponse: {
             /** @description Watch state after this call. */
@@ -47011,12 +47050,14 @@ export interface operations {
     list_recent_releases_handler: {
         parameters: {
             query?: {
-                /** @description Window in days, 1-365 (default 30). */
+                /** @description Window in days, 1-365 (default 30; ignored when `window = upcoming`). */
                 days?: number;
                 /** @description Most rows returned, 1-500 (default 8). */
                 limit?: number;
                 /** @description Keep albums the library already holds (default true). */
                 include_owned?: boolean;
+                /** @description `recent` (default) or `upcoming`. */
+                window?: components["schemas"]["ReleaseWindow"];
             };
             header?: never;
             path?: never;
@@ -66139,6 +66180,64 @@ export interface operations {
             };
             /** @description No such request on the caller's list */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    dispatch_now_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Release-group MBID */
+                musicbrainz_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionResponse"];
+                };
+            };
+            /** @description Only the requester or an admin can search early, or storage is full */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description No such request on the caller's list */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The request needs approval first, is not scheduled, or is already in the library */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Request quota reached (QUOTA_EXCEEDED) */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

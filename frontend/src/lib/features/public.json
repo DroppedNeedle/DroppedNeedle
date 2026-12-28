@@ -84,8 +84,10 @@
 		"components/FollowControl.svelte",
 		"queries/AdminApprovalsMutations.svelte.ts",
 		"queries/AdminApprovalsQueries.svelte.ts",
+		"queries/FollowBadgeQueries.svelte.ts",
 		"queries/FollowQueries.svelte.ts",
-		"queries/FollowQueryKeyFactory.ts"
+		"queries/FollowQueryKeyFactory.ts",
+		"state/releaseDate.ts"
 	],
 	"genre": [
 		"components/GenreAlbumCard.svelte",

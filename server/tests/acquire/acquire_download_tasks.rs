@@ -2687,6 +2687,8 @@ async fn best_fit_intake_never_stamps_pin_while_edition_refill_and_settled_upgra
                 monitor_artist: false,
                 auto_download_artist: false,
                 made_from: None,
+                release_date: None,
+                search_now: false,
             },
         )
         .await
@@ -2729,6 +2731,8 @@ async fn best_fit_intake_never_stamps_pin_while_edition_refill_and_settled_upgra
                 monitor_artist: false,
                 auto_download_artist: false,
                 made_from: None,
+                release_date: None,
+                search_now: false,
             },
         )
         .await
@@ -2795,6 +2799,8 @@ async fn best_fit_intake_never_stamps_pin_while_edition_refill_and_settled_upgra
                 monitor_artist: false,
                 auto_download_artist: false,
                 made_from: None,
+                release_date: None,
+                search_now: false,
             },
         )
         .await

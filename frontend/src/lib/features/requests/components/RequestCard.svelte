@@ -9,7 +9,11 @@
 	import { createReimportDownloadMutation } from '$lib/features/downloads/queries/DownloadMutations.svelte';
 	import { getAlbumDownloadsQuery } from '$lib/features/downloads/queries/DownloadQueries.svelte';
 	import ManualSearch from '$lib/features/downloads/components/ManualSearch.svelte';
-	import { createFromAlbumMutation } from '$lib/features/requests/queries/RequestMutations.svelte';
+	import {
+		createDispatchScheduledRequestMutation,
+		createFromAlbumMutation
+	} from '$lib/features/requests/queries/RequestMutations.svelte';
+	import { formatScheduledLong } from '$lib/features/following/state/releaseDate';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
@@ -20,6 +24,7 @@
 		X,
 		RotateCcw,
 		Trash2,
+		CalendarClock,
 		Clock,
 		Download,
 		FileDown,
@@ -31,6 +36,7 @@
 		Ban,
 		Music,
 		Radar,
+		Search,
 		Upload,
 		Eye
 	} from 'lucide-svelte';
@@ -68,6 +74,7 @@
 
 	const reimport = createReimportDownloadMutation();
 	const fromAlbum = createFromAlbumMutation();
+	const dispatchNow = createDispatchScheduledRequestMutation();
 
 	// Someone who joined another person's request: their cancel takes only
 	// their own ask off it, and the download carries on for the others.
@@ -120,6 +127,23 @@
 		icon: typeof Clock;
 	};
 
+	const isScheduled = $derived(
+		mode === 'active' &&
+			item.waiting_reason === 'scheduled_for_release' &&
+			Boolean(item.scheduled_for)
+	);
+	const isAwaitingScheduledApproval = $derived(
+		mode === 'active' && item.status === 'awaiting_approval' && Boolean(item.scheduled_for)
+	);
+	const canDispatchNow = $derived(
+		isScheduled &&
+			item.status === 'queued' &&
+			(authStore.isAdmin || item.user_id === authStore.user?.id)
+	);
+	const scheduledDateText = $derived(
+		item.scheduled_for ? formatScheduledLong(item.scheduled_for) : ''
+	);
+
 	const waitingNote = $derived.by((): string | null => {
 		if (mode !== 'active') return null;
 		switch (item.waiting_reason) {
@@ -143,6 +167,9 @@
 	const status = $derived(mode === 'active' ? liveRequestStatus(item) : item.status);
 
 	const statusConfig = $derived.by((): StatusConfig => {
+		if (isScheduled) {
+			return { tone: 'info', label: 'Scheduled', icon: CalendarClock };
+		}
 		if (waiting) {
 			return { tone: 'warning', label: 'Waiting', icon: Clock };
 		}
@@ -253,6 +280,12 @@
 	function handleDeleted() {
 		showDeleteModal = false;
 		onremoved?.();
+	}
+
+	function handleDispatchNow(e: Event) {
+		e.stopPropagation();
+		if (rowBusy || dispatchNow.isPending) return;
+		dispatchNow.mutate(item.musicbrainz_id);
 	}
 
 	const isActive = $derived(mode === 'active');
@@ -398,6 +431,10 @@
 				{/if}
 			</div>
 		</div>
+	{:else if isScheduled}
+		<span class="rq-note">Releases {scheduledDateText} - searches on release day</span>
+	{:else if isAwaitingScheduledApproval}
+		<span class="rq-note">Scheduled for {scheduledDateText} once approved</span>
 	{:else if waitingNote}
 		<span class="rq-note">{waitingNote}</span>
 	{:else if isActive && isFailedState && item.error_message}
@@ -442,14 +479,26 @@
 					</Button>
 				</span>
 			{:else}
+				{#if canDispatchNow}
+					<Button
+						variant="outline"
+						size="display-sm"
+						icon={Search}
+						loading={dispatchNow.isPending}
+						disabled={rowBusy || dispatchNow.isPending}
+						onclick={handleDispatchNow}
+					>
+						Search now anyway
+					</Button>
+				{/if}
 				<Button
 					variant="outline"
 					size="display-sm"
 					icon={X}
-					disabled={rowBusy}
+					disabled={rowBusy || dispatchNow.isPending}
 					onclick={handleCancelClick}
 				>
-					{joined ? 'Cancel my request' : 'Cancel download'}
+					{joined ? 'Cancel my request' : item.task_id ? 'Cancel download' : 'Cancel request'}
 				</Button>
 			{/if}
 		{:else}
@@ -744,7 +793,7 @@
 			text-align: left;
 		}
 		.rq-actions :global(.btn) {
-			--size: 2.25rem;
+			--size: 2.75rem;
 			--fontsize: 0.9375rem;
 			--btn-p: 0.75rem;
 		}

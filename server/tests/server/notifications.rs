@@ -1395,6 +1395,7 @@ async fn journey_acquire_transactional_event_hooks() {
                     auto_download_artist: false,
                     reviewed_by_name: None,
                     reviewed_at: None,
+                    scheduled_for: None,
                 },
                 None,
             )],

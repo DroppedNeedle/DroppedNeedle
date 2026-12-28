@@ -889,17 +889,31 @@ pub struct NewReleaseItem {
     pub local_album_id: Option<String>,
 }
 
+/// Which release-date window the followed-artist release log reads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleaseWindow {
+    /// Releases already out within the `days` lookback (default).
+    #[default]
+    Recent,
+    /// Strictly future releases (`first_release_date > today`), soonest first.
+    Upcoming,
+}
+
 /// Release log window: `days` 1-365 (default 30), `limit` 1-500
-/// (default 8), `include_owned` (default true).
+/// (default 8), `include_owned` (default true), `window` (`recent` default
+/// or `upcoming`).
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct RecentReleasesQuery {
-    /// Window in days, 1-365 (default 30).
+    /// Window in days, 1-365 (default 30; ignored when `window = upcoming`).
     pub days: Option<u32>,
     /// Most rows returned, 1-500 (default 8).
     pub limit: Option<usize>,
     /// Keep albums the library already holds (default true).
     pub include_owned: Option<bool>,
+    /// `recent` (default) or `upcoming`.
+    pub window: Option<ReleaseWindow>,
 }
 
 /// New-release list answer.

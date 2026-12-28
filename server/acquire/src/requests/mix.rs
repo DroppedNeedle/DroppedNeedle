@@ -1009,6 +1009,8 @@ impl PersonalMixBuilder {
                 monitor_artist: false,
                 auto_download_artist: false,
                 made_from: Some(MadeFrom::WeeklyMix),
+                release_date: None,
+                search_now: false,
             };
             match service.request_album_granted(principal, &intake).await {
                 Ok(response) if response.task_id.is_some() => requested += 1,

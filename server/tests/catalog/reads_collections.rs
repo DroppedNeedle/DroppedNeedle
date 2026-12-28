@@ -3120,3 +3120,141 @@ async fn playlist_mosaic_covers_dedupe_repeated_albums_by_earliest_position() {
         "PLAYLIST_COVERS dedupes to 4 distinct tiles"
     );
 }
+
+#[tokio::test]
+async fn upcoming_releases_window_returns_future_soonest_first_and_keeps_recent_and_unseen_unchanged()
+ {
+    let rig = Rig::open().await;
+    let app = rig.app();
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let day = |offset_days: i64| -> String {
+        let d = time::OffsetDateTime::from_unix_timestamp(now_secs + offset_days * 86_400)
+            .unwrap()
+            .date();
+        format!("{:04}-{:02}-{:02}", d.year(), u8::from(d.month()), d.day())
+    };
+    let past_date = day(-5);
+    let near_future = day(10);
+    let far_future = day(45);
+    let owned_future = day(20);
+    let now_ms = now_secs * 1_000;
+
+    rig.seed_owned_album("rg-owned-future").await;
+    rig.runtime
+        .db()
+        .write(
+            droppedneedle_kernel::db::Lane::Foreground,
+            "seed upcoming feed",
+            move |tx| {
+                tx.execute(
+                    "INSERT INTO acquire_followed_artists (
+                       user_id, artist_mbid_lower, artist_mbid, artist_name,
+                       auto_download, followed_at, updated_at
+                     ) VALUES ('u-ada', 'art-1', 'art-1', 'Aurora', 0, ?1, ?1)",
+                    rusqlite::params![now_ms],
+                )?;
+                for (rg, title, date) in [
+                    ("rg-past", "Past Release", Some(past_date.as_str())),
+                    ("rg-undated", "Undated Release", None),
+                    ("rg-far", "Far Future", Some(far_future.as_str())),
+                    ("rg-near", "Near Future", Some(near_future.as_str())),
+                    (
+                        "rg-owned-future",
+                        "Owned Future",
+                        Some(owned_future.as_str()),
+                    ),
+                ] {
+                    tx.execute(
+                        "INSERT INTO acquire_new_release_feed (
+                           release_group_mbid_lower, release_group_mbid, artist_mbid_lower,
+                           artist_name, title, primary_type, first_release_date, discovered_at
+                         ) VALUES (?1, ?1, 'art-1', 'Aurora', ?2, 'Album', ?3, ?4)",
+                        rusqlite::params![rg, title, date, now_ms],
+                    )?;
+                }
+                Ok::<_, droppedneedle_kernel::db::DbError>(())
+            },
+        )
+        .await
+        .unwrap();
+
+    // window=upcoming returns strictly future rows ordered soonest-first (ASC).
+    let (status, upcoming_all) = call(
+        &app,
+        Method::GET,
+        "/api/v3/following/new-releases/recent?window=upcoming&limit=20",
+        Some(ADA),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{upcoming_all}");
+    let ids: Vec<&str> = upcoming_all["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["release_group_mbid"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        vec!["rg-near", "rg-owned-future", "rg-far"],
+        "upcoming must return strictly future rows soonest-first: {upcoming_all}"
+    );
+    assert_eq!(upcoming_all["total"], 3);
+
+    // include_owned=false hides owned future albums.
+    let (status, upcoming_unowned) = call(
+        &app,
+        Method::GET,
+        "/api/v3/following/new-releases/recent?window=upcoming&include_owned=false&limit=20",
+        Some(ADA),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{upcoming_unowned}");
+    let unowned_ids: Vec<&str> = upcoming_unowned["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["release_group_mbid"].as_str().unwrap())
+        .collect();
+    assert_eq!(unowned_ids, vec!["rg-near", "rg-far"]);
+    assert_eq!(upcoming_unowned["total"], 2);
+
+    // Default / window=recent excludes future rows; unseen-count excludes future rows too.
+    let (status, recent) = call(
+        &app,
+        Method::GET,
+        "/api/v3/following/new-releases/recent?days=30&limit=20",
+        Some(ADA),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{recent}");
+    let recent_ids: Vec<&str> = recent["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["release_group_mbid"].as_str().unwrap())
+        .collect();
+    assert!(recent_ids.contains(&"rg-past"));
+    assert!(recent_ids.contains(&"rg-undated"));
+    assert!(!recent_ids.contains(&"rg-near"));
+    assert!(!recent_ids.contains(&"rg-far"));
+
+    let (status, unseen) = call(
+        &app,
+        Method::GET,
+        "/api/v3/following/new-releases/unseen-count",
+        Some(ADA),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{unseen}");
+    assert_eq!(
+        unseen["count"], 2,
+        "only past + undated rows count as unseen, never future releases"
+    );
+}

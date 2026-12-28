@@ -2987,6 +2987,7 @@ async fn recovery_finishes_cancels_and_dispatches() {
         .claim_approval(
             RequestKind::Album,
             MBID_B,
+            droppedneedle_acquire::requests::ledger::RequestStatus::Pending,
             None,
             1_700_000_000,
             row.generation,
@@ -4890,4 +4891,290 @@ async fn single_request_approval_and_rejection_emit_approvals_and_requests_chang
         Some("requests.changed")
     );
     assert!(drain_events(&mut bob_sub).is_empty());
+}
+
+/// Future-dated album requests hold in `queued` with `scheduled_for` without
+/// consuming quota or firing downloads; plain users await approval and remain
+/// held until release day once approved; `start_waiting` never dispatches them
+/// early; `dispatch-now` enforces 404/403/409/200; and `scheduled_tick` parks
+/// when empty, sleeps until release day, and admits due rows on release day.
+#[tokio::test]
+async fn scheduled_requests_hold_until_release_day_approve_without_early_dispatch_and_override_safely()
+ {
+    use droppedneedle_acquire::flows::loops::{ScheduledDeps, scheduled_tick};
+    use droppedneedle_kernel::jobs::Next;
+    use droppedneedle_kernel::test_support::ManualClock;
+
+    let (state, _db, _downloads) = setup().await;
+    let service = Arc::new(RequestsService::new(&state));
+
+    // Clock pinned to 2026-12-27T12:00:00Z -> future dates are 2030-10-16 and 2030-11.
+    let before_release = time::Date::from_calendar_date(2026, time::Month::December, 27)
+        .unwrap()
+        .with_hms(12, 0, 0)
+        .unwrap()
+        .assume_utc()
+        .unix_timestamp();
+    let clock = Arc::new(ManualClock::at(before_release * 1_000));
+    let sched_deps = ScheduledDeps {
+        requests: Arc::clone(&service),
+        clock: Arc::clone(&clock) as Arc<dyn droppedneedle_kernel::clock::Clock>,
+    };
+
+    // 1) Empty schedule -> Next::Continue (0 idle ticks/day).
+    assert_eq!(scheduled_tick(&sched_deps).await.unwrap(), Next::Continue);
+
+    // 2) Trusted user pre-requests an exact future album (2030-10-16) and a
+    //    partial future month album (2030-11 -> 2030-11-01).
+    let (status, exact) = call(
+        &state,
+        Method::POST,
+        "/api/v3/requests/albums",
+        Some(TRUSTED),
+        Some(json!({
+            "musicbrainz_id": MBID_A,
+            "artist": "Future Artist",
+            "album": "Exact Future Album",
+            "release_date": "2030-10-16",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{exact}");
+    assert_eq!(exact["status"], "queued", "{exact}");
+    assert_eq!(exact["scheduled_for"], "2030-10-16", "{exact}");
+    assert!(exact.get("task_id").is_none(), "must not dispatch early");
+
+    let (status, partial) = call(
+        &state,
+        Method::POST,
+        "/api/v3/requests/albums",
+        Some(TRUSTED),
+        Some(json!({
+            "musicbrainz_id": MBID_B,
+            "artist": "Future Artist",
+            "album": "Month TBA Album",
+            "release_date": "2030-11",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{partial}");
+    assert_eq!(partial["status"], "queued", "{partial}");
+    assert_eq!(partial["scheduled_for"], "2030-11-01", "{partial}");
+    assert!(partial.get("task_id").is_none());
+
+    // Active view exposes `waiting_reason: "scheduled_for_release"` and `scheduled_for`.
+    let (status, active) = call(
+        &state,
+        Method::GET,
+        "/api/v3/requests/active",
+        Some(TRUSTED),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{active}");
+    let item_a = active["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["musicbrainz_id"] == MBID_A)
+        .expect("MBID_A active");
+    assert_eq!(item_a["waiting_reason"], "scheduled_for_release");
+    assert_eq!(item_a["scheduled_for"], "2030-10-16");
+
+    // 3) Duplicate attach by Bob keeps scheduled_for and never dispatches early.
+    let (status, dup) = call(
+        &state,
+        Method::POST,
+        "/api/v3/requests/albums",
+        Some(BOB),
+        Some(json!({
+            "musicbrainz_id": MBID_A,
+            "artist": "Future Artist",
+            "album": "Exact Future Album",
+            "release_date": "2030-10-16",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{dup}");
+    assert_eq!(dup["status"], "queued", "{dup}");
+    assert_eq!(dup["scheduled_for"], "2030-10-16", "{dup}");
+    assert!(dup.get("task_id").is_none());
+
+    // 4) Plain user Ada pre-requests MBID_C -> awaiting_approval with scheduled_for.
+    let (status, ada_req) = call(
+        &state,
+        Method::POST,
+        "/api/v3/requests/albums",
+        Some(ADA),
+        Some(json!({
+            "musicbrainz_id": MBID_C,
+            "artist": "Future Artist",
+            "album": "Approval Future Album",
+            "release_date": "2030-10-16",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{ada_req}");
+    assert_eq!(ada_req["status"], "awaiting_approval", "{ada_req}");
+    assert_eq!(ada_req["scheduled_for"], "2030-10-16", "{ada_req}");
+
+    // Dispatch-now while awaiting approval returns 409 CONFLICT.
+    let (status, _) = call(
+        &state,
+        Method::POST,
+        &format!("/api/v3/requests/active/{MBID_C}/dispatch-now"),
+        Some(ADA),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Admin approves MBID_C before release day -> moves to queued keeping scheduled_for (NO dispatch!).
+    let (status, approved) = call(
+        &state,
+        Method::POST,
+        &format!("/api/v3/requests/approvals/{MBID_C}/approve"),
+        Some(ADMIN),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{approved}");
+    assert!(
+        approved["message"]
+            .as_str()
+            .unwrap()
+            .contains("scheduled for 2030-10-16"),
+        "{approved}"
+    );
+    let row_c = state
+        .store
+        .get(RequestKind::Album, MBID_C)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        row_c.status,
+        droppedneedle_acquire::requests::ledger::RequestStatus::Queued
+    );
+    assert_eq!(row_c.scheduled_for.as_deref(), Some("2030-10-16"));
+    assert_eq!(row_c.task_id, None, "early approval must NOT dispatch");
+
+    // 5) follow_tick::start_waiting MUST NOT dispatch scheduled rows early!
+    let started_by_waiting = service.start_waiting(before_release as u64).await.unwrap();
+    assert!(started_by_waiting.is_empty());
+    assert_eq!(
+        state
+            .store
+            .get(RequestKind::Album, MBID_A)
+            .await
+            .unwrap()
+            .unwrap()
+            .task_id,
+        None
+    );
+
+    // 6) dispatch-now auth matrix:
+    //    - Non-member stranger Ada on MBID_A -> 404 NOT_FOUND
+    let (status, _) = call(
+        &state,
+        Method::POST,
+        &format!("/api/v3/requests/active/{MBID_A}/dispatch-now"),
+        Some(ADA),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    //    - Co-requester Bob on MBID_A -> 403 FORBIDDEN
+    let (status, _) = call(
+        &state,
+        Method::POST,
+        &format!("/api/v3/requests/active/{MBID_A}/dispatch-now"),
+        Some(BOB),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    //    - Owner Trusted on MBID_A -> 200 OK & dispatches immediately!
+    let (status, dispatched) = call(
+        &state,
+        Method::POST,
+        &format!("/api/v3/requests/active/{MBID_A}/dispatch-now"),
+        Some(TRUSTED),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{dispatched}");
+    let row_a = state
+        .store
+        .get(RequestKind::Album, MBID_A)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(row_a.task_id.is_some(), "dispatch-now must link a task");
+    assert_eq!(
+        row_a.scheduled_for, None,
+        "dispatch-now clears scheduled_for"
+    );
+    //    - Calling dispatch-now again on already-dispatched row -> 409 CONFLICT
+    let (status, _) = call(
+        &state,
+        Method::POST,
+        &format!("/api/v3/requests/active/{MBID_A}/dispatch-now"),
+        Some(TRUSTED),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // 7) scheduled_tick before release day returns Next::After(capped at 24h) and dispatches nothing.
+    match scheduled_tick(&sched_deps).await.unwrap() {
+        Next::After(delay) => assert_eq!(delay, std::time::Duration::from_secs(86_400)),
+        other => panic!("expected Next::After(24h), got {other:?}"),
+    }
+    assert_eq!(
+        state
+            .store
+            .get(RequestKind::Album, MBID_C)
+            .await
+            .unwrap()
+            .unwrap()
+            .task_id,
+        None
+    );
+
+    // 8) Advance clock to 2030-10-16T00:00:05Z -> MBID_C becomes due & dispatches;
+    //    MBID_B (2030-11-01) stays scheduled!
+    let release_day = time::Date::from_calendar_date(2030, time::Month::October, 16)
+        .unwrap()
+        .with_hms(0, 0, 5)
+        .unwrap()
+        .assume_utc()
+        .unix_timestamp();
+    clock.advance((release_day - before_release) * 1_000);
+    match scheduled_tick(&sched_deps).await.unwrap() {
+        Next::After(delay) => assert_eq!(delay, std::time::Duration::from_secs(86_400)),
+        other => panic!("expected Next::After(24h) for remaining 2030-11-01 row, got {other:?}"),
+    }
+    let row_c_due = state
+        .store
+        .get(RequestKind::Album, MBID_C)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        row_c_due.task_id.is_some(),
+        "MBID_C must dispatch on release day"
+    );
+    assert_eq!(row_c_due.scheduled_for, None);
+    let row_b_future = state
+        .store
+        .get(RequestKind::Album, MBID_B)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        row_b_future.task_id, None,
+        "MBID_B must stay held until 2030-11-01"
+    );
+    assert_eq!(row_b_future.scheduled_for.as_deref(), Some("2030-11-01"));
 }

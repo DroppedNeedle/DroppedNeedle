@@ -406,6 +406,7 @@
 			loadingTracks={albumState.loadingTracks}
 			inLibrary={albumState.inLibrary}
 			isRequested={albumState.isRequested}
+			liveRequest={albumState.liveRequest}
 			requesting={albumState.requesting}
 			refreshing={albumState.refreshing}
 			headerDownloadTask={albumState.headerDownloadTask}

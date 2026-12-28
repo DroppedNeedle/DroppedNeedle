@@ -1075,18 +1075,39 @@ pub(super) fn unseen_releases(rule: MineRule) -> String {
     ))
 }
 
-/// The rows a release list reads. The user binds first, then with `since`
-/// a `from..=to` date range (`YYYY-MM-DD`) and a discovery time: a release
-/// dated within the range or, undated, discovered at or after the time.
-/// An album in the person's library counts as held.
-fn release_from(owned_too: bool, since: bool, rule: MineRule) -> String {
-    let mut from = "FROM acquire_new_release_feed n JOIN acquire_followed_artists f \
-         ON f.artist_mbid_lower = n.artist_mbid_lower AND f.user_id = ? WHERE 1 = 1"
-        .to_owned();
+droppedneedle_kernel::sql_choice! {
+    /// Which release-date window the followed-artist release list reads.
+    pub(super) enum ReleaseWindowSql {
+        /// Every release sighting for the caller's followed artists.
+        All,
+        /// Releases dated in `from..=to`, or undated and discovered at or after `discovered`.
+        Recent,
+        /// Strictly future releases (`first_release_date > after`), soonest first.
+        Upcoming,
+    }
+}
+
+/// The rows a release list reads. The user binds first, then with `Recent`
+/// a `from..=to` date range (`YYYY-MM-DD`) and a discovery time, or with
+/// `Upcoming` today's UTC date (`YYYY-MM-DD`). An album in the person's
+/// library counts as held.
+fn release_from(owned_too: bool, window: ReleaseWindowSql, rule: MineRule) -> String {
+    let mut from = match window {
+        ReleaseWindowSql::Upcoming => "FROM acquire_new_release_feed n \
+             INDEXED BY idx_acquire_new_release_feed_date \
+             CROSS JOIN acquire_followed_artists f \
+             ON f.artist_mbid_lower = n.artist_mbid_lower AND f.user_id = ? \
+             WHERE n.first_release_date > ?"
+            .to_owned(),
+        ReleaseWindowSql::All | ReleaseWindowSql::Recent => "FROM acquire_new_release_feed n \
+             JOIN acquire_followed_artists f \
+             ON f.artist_mbid_lower = n.artist_mbid_lower AND f.user_id = ? WHERE 1 = 1"
+            .to_owned(),
+    };
     if !owned_too {
         from.push_str(&format!(" AND NOT EXISTS ({})", rule.held_by(OWNERS)));
     }
-    if since {
+    if window == ReleaseWindowSql::Recent {
         from.push_str(
             " AND ((n.first_release_date >= ? AND n.first_release_date <= ?) \
              OR (n.first_release_date IS NULL AND n.discovered_at >= ?))",
@@ -1096,20 +1117,26 @@ fn release_from(owned_too: bool, since: bool, rule: MineRule) -> String {
 }
 
 /// `RELEASE_COUNT`.
-pub(super) fn release_count(owned_too: bool, since: bool, rule: MineRule) -> String {
+pub(super) fn release_count(owned_too: bool, window: ReleaseWindowSql, rule: MineRule) -> String {
     rule.text(format!(
         "SELECT COUNT(*) {}",
-        release_from(owned_too, since, rule)
+        release_from(owned_too, window, rule)
     ))
 }
 
 /// `RELEASE_PAGE`: the binds of [`release_from`], then limit and offset.
-pub(super) fn release_page(owned_too: bool, since: bool, rule: MineRule) -> String {
+pub(super) fn release_page(owned_too: bool, window: ReleaseWindowSql, rule: MineRule) -> String {
+    let order = match window {
+        ReleaseWindowSql::Upcoming => "n.first_release_date ASC, n.discovered_at DESC",
+        ReleaseWindowSql::All | ReleaseWindowSql::Recent => {
+            "n.first_release_date DESC, n.discovered_at DESC"
+        }
+    };
     rule.text(format!(
         "SELECT n.release_group_mbid, n.title, n.artist_name, f.artist_mbid, n.primary_type, \
          n.first_release_date, EXISTS ({OWNERS}) \
-         {} ORDER BY n.first_release_date DESC, n.discovered_at DESC LIMIT ? OFFSET ?",
-        release_from(owned_too, since, rule)
+         {} ORDER BY {order} LIMIT ? OFFSET ?",
+        release_from(owned_too, window, rule)
     ))
 }
 

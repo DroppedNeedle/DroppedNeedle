@@ -70,6 +70,13 @@ pub enum Decided {
         /// The row's title.
         title: String,
     },
+    /// Approved and held until its future release date.
+    ApprovedScheduled {
+        /// The row's title.
+        title: String,
+        /// UTC release date (`YYYY-MM-DD`).
+        scheduled_for: String,
+    },
     /// Approved, but its download could not start; the row reads failed.
     ApprovedNotStarted {
         /// The row's title.
@@ -77,6 +84,11 @@ pub enum Decided {
     },
     /// Approved, but the row moved on before its download was linked.
     ApprovedStale,
+    /// Scheduled request overridden to search immediately.
+    DispatchedNow {
+        /// The row's title.
+        title: String,
+    },
     /// Rejected.
     Rejected {
         /// The row's title.
@@ -127,6 +139,8 @@ impl Decided {
         matches!(
             self,
             Self::Approved { .. }
+                | Self::ApprovedScheduled { .. }
+                | Self::DispatchedNow { .. }
                 | Self::Rejected { .. }
                 | Self::CancelledRequest { .. }
                 | Self::CancelledDownload { .. }
@@ -177,7 +191,7 @@ fn requester_decided(
 impl RequestsService {
     /// Tell every requester on `record` (its owner and any co-requesters) that
     /// one of their requests was decided.
-    fn notify_requesters_changed(&self, record: &RequestRecord) {
+    pub(super) fn notify_requesters_changed(&self, record: &RequestRecord) {
         let mut notified = HashSet::new();
         for user_id in record
             .user_id
@@ -276,11 +290,22 @@ impl RequestsService {
                 status: record.status.as_str().to_owned(),
             });
         }
+        let today = super::scheduled::today_utc(i64::try_from(now).unwrap_or(i64::MAX));
+        let hold_scheduled = record
+            .scheduled_for
+            .as_deref()
+            .is_some_and(|date| date > today.as_str());
+        let target = if hold_scheduled {
+            RequestStatus::Queued
+        } else {
+            RequestStatus::Pending
+        };
         let claimed = self
             .store
             .claim_approval(
                 kind,
                 &mbid,
+                target,
                 Some(admin.username_display().to_owned()),
                 now,
                 record.generation,
@@ -295,6 +320,19 @@ impl RequestsService {
                 .unwrap_or_else(|| "changed".to_owned());
             return Ok(Decided::NotWaiting { status });
         };
+        if let Some(scheduled_for) = claimed
+            .scheduled_for
+            .clone()
+            .filter(|_| claimed.is_scheduled())
+        {
+            self.wake_scheduled();
+            self.events.approvals_changed();
+            self.notify_requesters_changed(&claimed);
+            return Ok(Decided::ApprovedScheduled {
+                title: record_title(&record),
+                scheduled_for,
+            });
+        }
         // Shared approvals keep the immutable primary owner; only ownerless
         // legacy rows fall back to the acting admin.
         let owner = claimed
@@ -386,6 +424,7 @@ impl RequestsService {
             })
             .collect();
         let now = self.now_epoch();
+        let today = super::scheduled::today_utc(i64::try_from(now).unwrap_or(i64::MAX));
         let (approved, rejected) = self
             .store
             .decide_card(
@@ -393,6 +432,7 @@ impl RequestsService {
                 claims,
                 Some(admin.username_display().to_owned()),
                 now,
+                &today,
                 Some(crate::requests::sqlite::CardNotifyMeta {
                     batch_id: head.id.clone(),
                     name: head.name.clone(),
@@ -421,8 +461,16 @@ impl RequestsService {
             );
             self.events.approvals_changed();
         }
+        let mut woke_scheduled = false;
         for claimed in &approved {
-            self.start_card_item(admin, claimed, now).await;
+            if claimed.is_scheduled() {
+                woke_scheduled = true;
+            } else {
+                self.start_card_item(admin, claimed, now).await;
+            }
+        }
+        if woke_scheduled {
+            self.wake_scheduled();
         }
         Ok(CardDecisionResult {
             approved: approved_count,
@@ -548,9 +596,20 @@ impl RequestsService {
             {
                 self.events.approvals_changed();
             }
+            if record.scheduled_for.is_some()
+                && matches!(
+                    outcome,
+                    RequesterCancel::CancelledDirect | RequesterCancel::CancelledTask
+                )
+            {
+                self.wake_scheduled();
+            }
             return requester_decided(outcome, &record);
         }
-        if record.status == RequestStatus::AwaitingApproval {
+        if record.status == RequestStatus::AwaitingApproval
+            || (record.status == RequestStatus::Queued && record.task_id.is_none())
+        {
+            let was_approval = record.status == RequestStatus::AwaitingApproval;
             if !self
                 .store
                 .cancel(kind, &mbid, now, Some(record.generation))
@@ -563,7 +622,12 @@ impl RequestsService {
             self.store
                 .set_dispatch_authorized(kind, &mbid, false)
                 .await?;
-            self.events.approvals_changed();
+            if was_approval {
+                self.events.approvals_changed();
+            }
+            if record.scheduled_for.is_some() {
+                self.wake_scheduled();
+            }
             return Ok(Decided::CancelledRequest {
                 title: record_title(&record),
             });
@@ -678,7 +742,7 @@ impl RequestsService {
 
     /// Refuse a caller who is neither an admin nor on the request with the
     /// unknown-id answer, so the refusal says nothing about the row.
-    async fn require_member(
+    pub(super) async fn require_member(
         &self,
         principal: &Principal,
         kind: RequestKind,
@@ -744,7 +808,11 @@ impl RequestsService {
     /// on the row (each under their own approval, never over a removal made
     /// since their ask), and the answer says nothing will be fetched. An
     /// album row settles as imported; a song row keeps its status.
-    async fn retry_door(&self, kind: RequestKind, mbid: &str) -> Result<(), RequestsError> {
+    pub(super) async fn retry_door(
+        &self,
+        kind: RequestKind,
+        mbid: &str,
+    ) -> Result<(), RequestsError> {
         let key = mbid.to_lowercase();
         let Some(held) = held_for(&self.library, kind, std::slice::from_ref(&key))
             .await?
