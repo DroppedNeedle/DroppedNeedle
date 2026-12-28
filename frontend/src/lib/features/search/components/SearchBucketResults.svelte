@@ -6,7 +6,9 @@
 	import SearchArtistCard from './SearchArtistCard.svelte';
 	import SearchEmpty from './SearchEmpty.svelte';
 	import SearchHeader from './SearchHeader.svelte';
+	import SearchLanding from './SearchLanding.svelte';
 	import SearchNotice from './SearchNotice.svelte';
+	import { recentSearches } from '../state/recentSearches.svelte';
 	import SearchShelf from './SearchShelf.svelte';
 	import SearchSongList from './SearchSongList.svelte';
 	import SearchTopResults from './SearchTopResults.svelte';
@@ -157,6 +159,13 @@
 	}
 
 	$effect(() => {
+		if (normalizedQuery.length >= 2) {
+			const queryToSave = normalizedQuery;
+			untrack(() => recentSearches.record(queryToSave));
+		}
+	});
+
+	$effect(() => {
 		void normalizedQuery;
 		void bucket;
 		offset = 0;
@@ -226,7 +235,7 @@
 		</div>
 	{/if}
 	{#if !normalizedQuery}
-		<p class="mt-12 text-center text-lg text-muted">Enter a search query to get started.</p>
+		<SearchLanding {bucket} />
 	{:else if bucket === 'tracks'}
 		<QueryBoundary query={firstPage} what="songs">
 			{#snippet loading()}

@@ -5,7 +5,9 @@
 	import SearchArtistCard from '$lib/features/search/components/SearchArtistCard.svelte';
 	import SearchEmpty from '$lib/features/search/components/SearchEmpty.svelte';
 	import SearchHeader from '$lib/features/search/components/SearchHeader.svelte';
+	import SearchLanding from '$lib/features/search/components/SearchLanding.svelte';
 	import SearchNotice from '$lib/features/search/components/SearchNotice.svelte';
+	import { recentSearches } from '$lib/features/search/state/recentSearches.svelte';
 	import SearchShelf from '$lib/features/search/components/SearchShelf.svelte';
 	import SearchSongList from '$lib/features/search/components/SearchSongList.svelte';
 	import SearchTopResults from '$lib/features/search/components/SearchTopResults.svelte';
@@ -149,6 +151,13 @@
 	$effect(() => {
 		void normalizedQuery;
 		songRetries = 0;
+	});
+
+	$effect(() => {
+		if (hasSearched) {
+			const queryToSave = normalizedQuery;
+			untrack(() => recentSearches.record(queryToSave));
+		}
 	});
 
 	$effect(() => {
@@ -315,6 +324,6 @@
 			{/if}
 		</div>
 	{:else}
-		<p class="mt-12 text-center text-lg text-muted">Enter a search query to get started.</p>
+		<SearchLanding />
 	{/if}
 </div>

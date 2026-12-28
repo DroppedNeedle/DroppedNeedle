@@ -7,8 +7,32 @@ import { queryClient } from '$lib/queries/QueryClient';
 import { LibraryQueryKeyFactory } from '$lib/features/library/queries/LibraryQueryKeyFactory';
 import type { LibraryContribution } from '$lib/features/library/queries/types';
 
-const h = vi.hoisted(() => ({ goto: vi.fn() }));
-vi.mock('$app/navigation', () => ({ goto: (...args: unknown[]) => h.goto(...args) }));
+const h = vi.hoisted(() => ({
+	goto: vi.fn(),
+	beforeNavigateCallbacks: [] as Array<
+		(nav: {
+			cancel: () => void;
+			willUnload: boolean;
+			to: { url: URL } | null;
+			type: string;
+			delta: number;
+		}) => void
+	>
+}));
+vi.mock('$app/navigation', () => ({
+	goto: (...args: unknown[]) => h.goto(...args),
+	beforeNavigate: (
+		cb: (nav: {
+			cancel: () => void;
+			willUnload: boolean;
+			to: { url: URL } | null;
+			type: string;
+			delta: number;
+		}) => void
+	) => {
+		h.beforeNavigateCallbacks.push(cb);
+	}
+}));
 
 import ContributionPage from './+page.svelte';
 
@@ -106,6 +130,7 @@ function makeContribution(overrides: Partial<LibraryContribution> = {}): Library
 
 beforeEach(() => {
 	h.goto.mockReset();
+	h.beforeNavigateCallbacks.length = 0;
 	queryClient.clear();
 	signInAs('trusted', { id: 'curator-1' });
 });
@@ -115,9 +140,11 @@ describe('library contribution page', () => {
 		const contribution = makeContribution();
 		fakeApi({ 'GET /api/v3/library/contributions/{id}': contribution });
 
-		await renderWithQuery(ContributionPage, {
-			data: { contributionId: contribution.id, user: null }
-		});
+		await renderWithQuery(
+			ContributionPage,
+			{ data: { contributionId: contribution.id, user: null } },
+			{ client: queryClient }
+		);
 
 		await expect.element(page.getByRole('heading', { name: 'Basement Pressing' })).toBeVisible();
 		await expect.element(page.getByRole('heading', { name: 'Local metadata' })).toBeVisible();
@@ -136,9 +163,11 @@ describe('library contribution page', () => {
 			})
 		});
 
-		await renderWithQuery(ContributionPage, {
-			data: { contributionId: contribution.id, user: null }
-		});
+		await renderWithQuery(
+			ContributionPage,
+			{ data: { contributionId: contribution.id, user: null } },
+			{ client: queryClient }
+		);
 
 		const title = page.getByRole('textbox', { name: 'Release title' });
 		await title.fill('Corrected pressing');
@@ -161,9 +190,11 @@ describe('library contribution page', () => {
 		const contribution = makeContribution();
 		fakeApi({ 'GET /api/v3/library/contributions/{id}': contribution });
 
-		await renderWithQuery(ContributionPage, {
-			data: { contributionId: contribution.id, user: null }
-		});
+		await renderWithQuery(
+			ContributionPage,
+			{ data: { contributionId: contribution.id, user: null } },
+			{ client: queryClient }
+		);
 
 		await page.getByRole('textbox', { name: 'Release title' }).fill('Unsaved title');
 
@@ -295,5 +326,235 @@ describe('library contribution page', () => {
 		await expect
 			.element(page.getByRole('link', { name: /Data provided by Discogs/i }))
 			.not.toBeInTheDocument();
+	});
+
+	it('derives honest stepper statuses from contribution.state', async () => {
+		const ready = makeContribution({
+			id: 'contribution-ready',
+			state: 'ready',
+			duplicate_result: {
+				schema_version: 1,
+				checked_at: 1_700_000_000,
+				input_revision: 'input-1',
+				different_edition_confirmed: false,
+				candidates: []
+			}
+		});
+		fakeApi({ 'GET /api/v3/library/contributions/{id}': ready });
+
+		const first = await renderWithQuery(
+			ContributionPage,
+			{ data: { contributionId: ready.id, user: null } },
+			{ client: queryClient }
+		);
+		const progress = page.getByRole('complementary', { name: 'Contribution progress' });
+		await expect.element(progress).toBeVisible();
+		const steps = progress.getByRole('listitem').all();
+		await expect.element(steps[0]).toHaveAttribute('data-step-status', 'completed');
+		await expect.element(steps[1]).toHaveAttribute('data-step-status', 'completed');
+		await expect.element(steps[2]).toHaveAttribute('data-step-status', 'completed');
+		await expect.element(steps[3]).toHaveAttribute('data-step-status', 'current');
+		await expect.element(steps[3]).toHaveAttribute('aria-current', 'step');
+		await expect.element(steps[4]).toHaveAttribute('data-step-status', 'upcoming');
+		await first.unmount();
+
+		const linked = makeContribution({
+			id: 'contribution-stepper-linked',
+			state: 'linked',
+			result_release_mbid: 'rel-1',
+			next_actions: []
+		});
+		fakeApi({ 'GET /api/v3/library/contributions/{id}': linked });
+		await renderWithQuery(
+			ContributionPage,
+			{ data: { contributionId: linked.id, user: null } },
+			{ client: queryClient }
+		);
+		const linkedProgress = page.getByRole('complementary', { name: 'Contribution progress' });
+		await expect.element(linkedProgress).toBeVisible();
+		const linkedSteps = linkedProgress.getByRole('listitem').all();
+		for (const step of linkedSteps) {
+			await expect.element(step).toHaveAttribute('data-step-status', 'completed');
+		}
+	});
+
+	it('requires a matching input_revision for duplicate check progress and highlights Duplicates on exact matches', async () => {
+		const staleCheck = makeContribution({
+			id: 'contribution-stale-dup',
+			state: 'draft',
+			input_revision: 'input-2',
+			duplicate_result: {
+				schema_version: 1,
+				checked_at: 1_700_000_000,
+				input_revision: 'input-1',
+				different_edition_confirmed: false,
+				candidates: []
+			}
+		});
+		fakeApi({ 'GET /api/v3/library/contributions/{id}': staleCheck });
+
+		const first = await renderWithQuery(
+			ContributionPage,
+			{ data: { contributionId: staleCheck.id, user: null } },
+			{ client: queryClient }
+		);
+		const staleProgress = page.getByRole('complementary', { name: 'Contribution progress' });
+		await expect.element(staleProgress).toBeVisible();
+		const staleSteps = staleProgress.getByRole('listitem').all();
+		await expect.element(staleSteps[0]).toHaveAttribute('data-step-status', 'current');
+		await expect.element(staleSteps[1]).toHaveAttribute('data-step-status', 'upcoming');
+		await expect.element(staleSteps[2]).toHaveAttribute('data-step-status', 'upcoming');
+		await expect.element(staleSteps[3]).toHaveAttribute('data-step-status', 'upcoming');
+		await first.unmount();
+
+		const exactDuplicate = makeContribution({
+			id: 'contribution-exact-dup',
+			state: 'draft',
+			input_revision: 'input-1',
+			duplicate_result: {
+				schema_version: 1,
+				checked_at: 1_700_000_000,
+				input_revision: 'input-1',
+				different_edition_confirmed: false,
+				candidates: [
+					{
+						release_mbid: 'rel-exact-1',
+						release_group_mbid: 'rg-1',
+						title: 'Basement Pressing',
+						artist_name: 'Signal Path',
+						evidence_kind: 'barcode',
+						exact: true,
+						differences: []
+					}
+				]
+			}
+		});
+		fakeApi({ 'GET /api/v3/library/contributions/{id}': exactDuplicate });
+
+		await renderWithQuery(
+			ContributionPage,
+			{ data: { contributionId: exactDuplicate.id, user: null } },
+			{ client: queryClient }
+		);
+		const exactProgress = page.getByRole('complementary', { name: 'Contribution progress' });
+		await expect.element(exactProgress).toBeVisible();
+		const exactSteps = exactProgress.getByRole('listitem').all();
+		await expect.element(exactSteps[0]).toHaveAttribute('data-step-status', 'completed');
+		await expect.element(exactSteps[1]).toHaveAttribute('data-step-status', 'completed');
+		await expect.element(exactSteps[2]).toHaveAttribute('data-step-status', 'current');
+		await expect.element(exactSteps[2]).toHaveAttribute('aria-current', 'step');
+		await expect.element(exactSteps[3]).toHaveAttribute('data-step-status', 'upcoming');
+	});
+
+	it('adopts server-normalized draft fields on save so dirty state clears and navigation proceeds without an unsaved prompt', async () => {
+		let current = makeContribution({ id: 'contribution-normalized-save' });
+		fakeApi({
+			'GET /api/v3/library/contributions/{id}': () => current,
+			'PUT /api/v3/library/contributions/{id}/draft': ({ body }) => {
+				const submitted = (body as { draft: LibraryContribution['draft'] }).draft;
+				current = {
+					...current,
+					row_revision: current.row_revision + 1,
+					draft: {
+						...submitted,
+						title: {
+							...submitted.title,
+							value: submitted.title.value?.trim() ?? null
+						}
+					}
+				};
+				return current;
+			}
+		});
+
+		await renderWithQuery(
+			ContributionPage,
+			{ data: { contributionId: current.id, user: null } },
+			{ client: queryClient }
+		);
+
+		const titleInput = page.getByRole('textbox', { name: 'Release title' });
+		await titleInput.fill('  Trimmed pressing  ');
+		await expect
+			.element(page.getByText('Save this draft before checking provider data'))
+			.toBeVisible();
+
+		await page.getByRole('button', { name: 'Save draft' }).click();
+
+		await expect.element(titleInput).toHaveValue('Trimmed pressing');
+		await expect
+			.element(page.getByText('Save this draft before checking provider data'))
+			.not.toBeInTheDocument();
+
+		const cancelAfterNormalizedSave = vi.fn();
+		const targetUrl = new URL('https://example.test/album/album-1');
+		for (const cb of h.beforeNavigateCallbacks) {
+			cb({
+				cancel: cancelAfterNormalizedSave,
+				willUnload: false,
+				to: { url: targetUrl },
+				type: 'link',
+				delta: 0
+			});
+		}
+		expect(cancelAfterNormalizedSave).not.toHaveBeenCalled();
+	});
+
+	it('guards navigation via UnsavedChangesGuard when draft edits are unsaved and allows leaving after save', async () => {
+		const contribution = makeContribution({ id: 'contribution-guard' });
+		fakeApi({
+			'GET /api/v3/library/contributions/{id}': contribution,
+			'PUT /api/v3/library/contributions/{id}/draft': ({ body }) => ({
+				...contribution,
+				row_revision: 2,
+				draft: (body as { draft: LibraryContribution['draft'] }).draft
+			})
+		});
+
+		await renderWithQuery(
+			ContributionPage,
+			{ data: { contributionId: contribution.id, user: null } },
+			{ client: queryClient }
+		);
+
+		await expect
+			.element(page.getByRole('link', { name: 'Back to album' }))
+			.toHaveAttribute('href', '/album/album-1');
+
+		await page.getByRole('textbox', { name: 'Release title' }).fill('Edited pressing');
+
+		const cancelDirty = vi.fn();
+		const targetUrl = new URL('https://example.test/album/album-1');
+		for (const cb of h.beforeNavigateCallbacks) {
+			cb({
+				cancel: cancelDirty,
+				willUnload: false,
+				to: { url: targetUrl },
+				type: 'link',
+				delta: 0
+			});
+		}
+		expect(cancelDirty).toHaveBeenCalledTimes(1);
+		await expect
+			.element(page.getByRole('heading', { name: 'Discard unsaved changes?' }))
+			.toBeVisible();
+		await page.getByRole('button', { name: 'Keep editing' }).click();
+
+		await page.getByRole('button', { name: 'Save draft' }).click();
+		await expect
+			.element(page.getByText('Save this draft before checking provider data'))
+			.not.toBeInTheDocument();
+
+		const cancelClean = vi.fn();
+		for (const cb of h.beforeNavigateCallbacks) {
+			cb({
+				cancel: cancelClean,
+				willUnload: false,
+				to: { url: targetUrl },
+				type: 'link',
+				delta: 0
+			});
+		}
+		expect(cancelClean).not.toHaveBeenCalled();
 	});
 });

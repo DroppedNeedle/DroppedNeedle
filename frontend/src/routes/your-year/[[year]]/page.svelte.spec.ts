@@ -305,4 +305,51 @@ describe('a year in review', () => {
 		await expect.element(page.getByText('Hours', { exact: true })).not.toBeInTheDocument();
 		await expect.element(page.getByText('Library hours', { exact: true })).not.toBeInTheDocument();
 	});
+
+	it('plays top songs at the clicked playable queue index and wraps New to you artists with full-row links', async () => {
+		const play = vi.spyOn(playerStore, 'playQueue').mockImplementation(() => {});
+		serve({
+			...fullYear(),
+			new_artists: {
+				count: 19,
+				artists: [
+					artists[3],
+					{
+						id: null,
+						mbid: null,
+						name: 'Unlinked Artist',
+						plays: 12,
+						listened_ms: 0,
+						art_missing: true
+					}
+				],
+				first: { artist: artists[3], date: '2025-02-03' }
+			}
+		});
+		await open('2025');
+
+		const topSongs = page.getByRole('region', { name: 'Top songs' });
+		// Song 7 is index 6 in shown, and index 5 in the playable queue (skipping missing Song 6).
+		await topSongs.getByRole('button', { name: 'Play Song 7 by Artist 7' }).click();
+		expect(play).toHaveBeenCalledTimes(1);
+		expect(play.mock.calls[0]?.[0].map((item) => item.trackSourceId)).toEqual(
+			[1, 2, 3, 4, 5, 7, 8].map((n) => `track-${n}`)
+		);
+		expect(play.mock.calls[0]?.[1]).toBe(5);
+
+		// Missing and Not in library rows are not interactive buttons.
+		await expect.element(topSongs.getByRole('button', { name: /Song 6/ })).not.toBeInTheDocument();
+		await expect.element(topSongs.getByRole('button', { name: /Song 9/ })).not.toBeInTheDocument();
+
+		// New to you wraps linked artists in full-row links and leaves unlinked artists static.
+		const newToYou = page.getByRole('region', { name: 'New to you' });
+		const linkedRow = newToYou.getByRole('link', { name: /Artist 4/ });
+		await expect.element(linkedRow).toBeVisible();
+		await expect.element(linkedRow).toHaveAttribute('href', '/artist/artist-4');
+		await expect.element(newToYou.getByText('Unlinked Artist')).toBeVisible();
+		await expect
+			.element(newToYou.getByRole('link', { name: /Unlinked Artist/ }))
+			.not.toBeInTheDocument();
+		vi.restoreAllMocks();
+	});
 });

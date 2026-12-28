@@ -17,6 +17,8 @@ vi.mock('$lib/media/lazyImage', async (importOriginal) => ({
 }));
 
 import SearchPage from './+page.svelte';
+import { goto } from '$app/navigation';
+import { recentSearches } from '$lib/features/search/state/recentSearches.svelte';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toAuthUser } from '$lib/features/auth/queries/types';
 
@@ -37,6 +39,7 @@ const empty: SearchResponse = {
 
 beforeEach(() => {
 	localStorage.clear();
+	vi.mocked(goto).mockReset();
 	authStore.setUser(
 		toAuthUser({
 			id: 'user-1',
@@ -48,6 +51,7 @@ beforeEach(() => {
 			username_display: 'Someone'
 		})
 	);
+	recentSearches.clear();
 });
 
 afterEach(() => {
@@ -154,5 +158,67 @@ describe('search page song links', () => {
 		});
 
 		await expect.element(page.getByText('No song matches this link')).toBeInTheDocument();
+	});
+});
+
+describe('search empty landing', () => {
+	it('shows catalogue index and real destination links without fake recent searches, and focuses input on /', async () => {
+		await page.viewport(390, 844);
+		await renderWithQuery(SearchPage, { data: { query: '' } });
+
+		await expect.element(page.getByRole('heading', { name: 'What you can search' })).toBeVisible();
+		await expect.element(page.getByRole('heading', { name: 'Quick ways in' })).toBeVisible();
+		await expect
+			.element(page.getByRole('region', { name: 'Recent searches' }))
+			.not.toBeInTheDocument();
+
+		await expect
+			.element(page.getByRole('link', { name: /Library/ }))
+			.toHaveAttribute('href', '/library');
+		await expect
+			.element(page.getByRole('link', { name: /Discover/ }))
+			.toHaveAttribute('href', '/discover');
+		await expect
+			.element(page.getByRole('link', { name: /Following/ }))
+			.toHaveAttribute('href', '/following');
+		await expect
+			.element(page.getByRole('link', { name: /Playlists/ }))
+			.toHaveAttribute('href', '/playlists');
+
+		const searchInput = page.getByRole('searchbox', {
+			name: 'Search artists, albums, songs, MBID, or link'
+		});
+		await expect.element(searchInput).not.toHaveFocus();
+		window.dispatchEvent(
+			new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true })
+		);
+		await expect.element(searchInput).toHaveFocus();
+
+		expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
+	});
+
+	it('records submitted searches per user, runs them on click, and clears recent history', async () => {
+		await renderWithQuery(SearchPage, { data: { query: '' } });
+
+		const searchInput = page.getByRole('searchbox', {
+			name: 'Search artists, albums, songs, MBID, or link'
+		});
+		await searchInput.fill('Broadcast');
+		await page.getByRole('button', { name: 'Search', exact: true }).click();
+
+		expect(vi.mocked(goto)).toHaveBeenCalledWith('/search?q=Broadcast');
+
+		const recentRegion = page.getByRole('region', { name: 'Recent searches' });
+		await expect.element(recentRegion).toBeVisible();
+		await expect
+			.element(recentRegion.getByRole('button', { name: 'Broadcast', exact: true }))
+			.toBeVisible();
+
+		vi.mocked(goto).mockReset();
+		await recentRegion.getByRole('button', { name: 'Broadcast', exact: true }).click();
+		expect(vi.mocked(goto)).toHaveBeenCalledWith('/search?q=Broadcast');
+
+		await recentRegion.getByRole('button', { name: 'Clear recent' }).click();
+		await expect.element(recentRegion).not.toBeInTheDocument();
 	});
 });

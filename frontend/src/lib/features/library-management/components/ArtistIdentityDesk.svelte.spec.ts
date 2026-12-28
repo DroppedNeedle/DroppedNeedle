@@ -317,4 +317,51 @@ describe('ArtistIdentityDesk', () => {
 			.element(page.getByRole('button', { name: 'Undo this join' }))
 			.not.toBeInTheDocument();
 	});
+
+	it('renders the working header, kit StatRow, and reactive debounced filters with Clear filters', async () => {
+		const api = serve();
+		await renderWithQuery(ArtistIdentityDesk, {});
+
+		await expect
+			.element(page.getByRole('heading', { level: 1, name: 'Artist identity' }))
+			.toBeVisible();
+		await expect
+			.element(page.getByRole('link', { name: 'Back to Activity' }))
+			.toHaveAttribute('href', '/library/management?tab=activity');
+		await expect
+			.element(page.getByRole('button', { name: 'Apply filters' }))
+			.not.toBeInTheDocument();
+		await expect.element(page.getByText('49', { exact: true })).toBeVisible();
+
+		// SelectField filters immediately without a submit button.
+		const stateSelect = page.getByRole('combobox', { name: 'Evidence state' });
+		await stateSelect.selectOptions('provider_conflict');
+		await expect
+			.poll(() =>
+				api
+					.calls('GET /api/v3/library/artists/duplicate-groups')
+					.some((call) => call.query.get('state') === 'provider_conflict')
+			)
+			.toBe(true);
+		expect(testGoto).toHaveBeenCalledWith(
+			'/library/management/artists?state=provider_conflict',
+			expect.objectContaining({ replaceState: true })
+		);
+
+		// Search input debounces and updates query + URL.
+		const searchBox = page.getByRole('searchbox', { name: 'Search artist groups' });
+		await searchBox.fill('KIRA');
+		await expect
+			.poll(() =>
+				api
+					.calls('GET /api/v3/library/artists/duplicate-groups')
+					.some((call) => call.query.get('search') === 'KIRA')
+			)
+			.toBe(true);
+
+		// Clear filters resets both state and search.
+		await page.getByRole('button', { name: 'Clear filters' }).click();
+		await expect.element(searchBox).toHaveValue('');
+		await expect.element(stateSelect).toHaveValue('');
+	});
 });

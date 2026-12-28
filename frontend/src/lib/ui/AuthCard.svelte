@@ -8,7 +8,9 @@
 	icon at the top of the card, announced as an alert. `tabs` holds folder
 	tabs along the card's top edge: buttons with the `dn-auth-tab` class, the
 	open one marked `aria-pressed="true"`, which prints acid. The card's torn
-	edge runs across every tab. `actions` is the row of buttons at the foot.
+	edge runs across every tab, and on phones (< 640px) each tab stacks its icon
+	above a visible compact label so every sign-in method stays identifiable.
+	`actions` is the row of buttons at the foot.
 -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
@@ -293,20 +295,39 @@
 			flex: 1 1 auto;
 		}
 		.dn-auth-card__tabs {
+			gap: 0.25rem;
 			padding-inline: 0.5rem;
 		}
-		/* icon-only on a phone; the label stays as the tab's name */
+		.dn-auth-card__tabs :global(.dn-auth-tab) {
+			flex: 1 1 auto;
+			min-width: 2.75rem;
+			flex-direction: column;
+			gap: 0.25rem;
+			height: auto;
+			min-height: 3.875rem;
+			padding: 0.4375rem 0.25rem 1rem;
+		}
+		.dn-auth-card__tabs :global(.dn-auth-tab[aria-pressed='true']) {
+			height: auto;
+			min-height: 4.375rem;
+			margin-top: -0.5rem;
+		}
 		.dn-auth-card__tabs :global(.dn-auth-tab__label) {
-			position: absolute;
-			width: 1px;
-			height: 1px;
+			display: block;
+			max-width: 100%;
 			overflow: hidden;
-			clip-path: inset(50%);
+			text-overflow: ellipsis;
 			white-space: nowrap;
+			font-family: var(--font-sans);
+			font-size: 0.75rem;
+			font-weight: 700;
+			letter-spacing: 0.03em;
+			line-height: 1.1;
+			text-transform: uppercase;
 		}
 		.dn-auth-card__tabs :global(.dn-auth-tab svg) {
-			width: 1.375rem;
-			height: 1.375rem;
+			width: 1.125rem;
+			height: 1.125rem;
 		}
 	}
 </style>

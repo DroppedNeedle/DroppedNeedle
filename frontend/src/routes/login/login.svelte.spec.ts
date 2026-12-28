@@ -140,3 +140,38 @@ describe('login jellyfin tab', () => {
 		expect(authStore.user?.username).toBe('guest');
 	});
 });
+
+describe('login phone tabs at 320px and 390px', () => {
+	it('keeps all four auth method tab labels visibly rendered and unclipped with >= 44px touch targets and zero overflow', async () => {
+		serveLogin({
+			'GET /api/v3/auth/providers': {
+				local: true,
+				plex: true,
+				jellyfin: true,
+				oidc: true,
+				oidc_auto_redirect: false,
+				min_password_length: 8
+			}
+		});
+		await renderWithQuery(Login, {});
+
+		for (const width of [390, 360, 320]) {
+			await page.viewport(width, 844);
+			for (const name of ['Username', 'Plex', 'Jellyfin', 'SSO']) {
+				const tab = page.getByRole('button', { name, exact: true });
+				await expect.element(tab).toBeVisible();
+				const rect = tab.element().getBoundingClientRect();
+				expect(rect.height).toBeGreaterThanOrEqual(44);
+				expect(rect.width).toBeGreaterThanOrEqual(44);
+				const label = tab.getByText(name, { exact: true });
+				await expect.element(label).toBeVisible();
+				const labelEl = label.element();
+				const labelRect = labelEl.getBoundingClientRect();
+				expect(labelRect.width).toBeGreaterThan(10);
+				expect(labelRect.height).toBeGreaterThan(8);
+				expect(labelEl.scrollWidth).toBeLessThanOrEqual(labelEl.clientWidth + 1);
+			}
+			expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+		}
+	});
+});
