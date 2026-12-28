@@ -283,7 +283,7 @@ impl HeldService {
                 Err(HeldError::Refused(message) | HeldError::Invalid(message)) => {
                     tracing::info!(entry_id, message, "held files still held after a retry");
                 }
-                Err(HeldError::Unavailable(cause)) => {
+                Err(HeldError::Unavailable(cause) | HeldError::ProviderUnavailable(cause)) => {
                     tracing::warn!(entry_id, %cause, "held retry failed");
                 }
             }
@@ -548,8 +548,17 @@ impl HeldService {
 }
 
 /// What a match decided for one held file: resolved, or held again with
-/// its reason, detail and new pairing.
-pub(super) type Decided = (i64, Option<FileState>, Option<(Reason, String, Pairing)>);
+/// its reason, detail, new pairing, and optional AcoustID heard evidence.
+pub(super) type Decided = (
+    i64,
+    Option<FileState>,
+    Option<(
+        Reason,
+        String,
+        Pairing,
+        Option<droppedneedle_providers::acoustid::AcoustIdEvidence>,
+    )>,
+);
 
 /// The staging folder name an entry's imports are written under, which is
 /// how a restart finds what an action placed.

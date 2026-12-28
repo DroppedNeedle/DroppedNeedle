@@ -733,7 +733,7 @@ impl DropImports {
         let mut first_held: Option<Reason> = None;
         for (file, outcome) in placed.outcomes.iter().enumerate() {
             let path = landing.audio[file].path.clone();
-            let (outcome, track) = match outcome {
+            let (outcome, track, evidence) = match outcome {
                 intake::Outcome::Imported {
                     track: Some(track),
                     upgraded,
@@ -742,12 +742,12 @@ impl DropImports {
                     done.upgraded += usize::from(*upgraded);
                     imported_tracks.insert(*track);
                     consumed.push(path.clone());
-                    (FileFate::Imported, Some(*track))
+                    (FileFate::Imported, Some(*track), None)
                 }
                 intake::Outcome::Imported { track: None, .. } => {
                     done.bonus += 1;
                     consumed.push(path.clone());
-                    (FileFate::Imported, None)
+                    (FileFate::Imported, None, None)
                 }
                 // The import folder's file is a person's own copy: one no
                 // better than the library's waits for them, never removed.
@@ -756,17 +756,19 @@ impl DropImports {
                     (
                         FileFate::Held(Reason::NoBetterThanYours, String::new()),
                         Some(*track),
+                        None,
                     )
                 }
                 intake::Outcome::AlreadyOwned { track } => {
                     done.owned += 1;
                     consumed.push(path.clone());
-                    (FileFate::Owned, Some(*track))
+                    (FileFate::Owned, Some(*track), None)
                 }
                 intake::Outcome::Held {
                     reason,
                     detail,
                     track,
+                    evidence,
                 } => {
                     match reason {
                         Reason::TargetOccupied => done.occupied += 1,
@@ -780,12 +782,18 @@ impl DropImports {
                         _ => {}
                     }
                     first_held.get_or_insert(*reason);
-                    (FileFate::Held(*reason, detail.clone()), *track)
+                    (
+                        FileFate::Held(*reason, detail.clone()),
+                        *track,
+                        evidence.clone(),
+                    )
                 }
                 // Not paired with any track: it waits, unpaired.
-                intake::Outcome::Untouched => {
-                    (FileFate::Held(Reason::NoAlbumMatch, String::new()), None)
-                }
+                intake::Outcome::Untouched => (
+                    FileFate::Held(Reason::NoAlbumMatch, String::new()),
+                    None,
+                    None,
+                ),
             };
             let pairing = match outcome {
                 FileFate::Held(..) => pairing_of(file, track),
@@ -796,6 +804,7 @@ impl DropImports {
                 pairing,
                 audio: HeldAudio::from_landed(&landing.audio[file]),
                 outcome,
+                evidence,
             });
         }
         fates.extend(

@@ -18,7 +18,8 @@ use crate::downloads::plan::PlannedAlbum;
 use crate::usenet::policy::QualityTier;
 use droppedneedle_kernel::db::{Db, DbError};
 use droppedneedle_library::identify::sources::{
-    HeardFiles, Prioritised, ReleaseHit, ReleaseSource, SourceError, group_editions,
+    HeardFiles, HeardFilesDetailed, Prioritised, ReleaseHit, ReleaseSource, SourceError,
+    group_editions,
 };
 use droppedneedle_library::import::{DownloadImport, ImportError, ImportSource, Imports};
 use droppedneedle_library::management::service::Management;
@@ -505,6 +506,19 @@ impl LandingLibrary for LibraryLanding {
             self.library
                 .fingerprints
                 .identify_files(&files, priority)
+                .await
+        })
+    }
+
+    fn fingerprints_detailed(
+        &self,
+        files: Vec<(String, PathBuf)>,
+        priority: RequestPriority,
+    ) -> BoxFuture<'_, HeardFilesDetailed> {
+        Box::pin(async move {
+            self.library
+                .fingerprints
+                .identify_files_detailed(&files, priority)
                 .await
         })
     }

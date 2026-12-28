@@ -646,6 +646,24 @@ impl JobQueue {
             .await
     }
 
+    /// One row by kind and id, returning both status and raw payload JSON.
+    pub async fn get_of_kind(
+        &self,
+        kind: JobKind,
+        id: i64,
+    ) -> Result<Option<(JobStatus, String)>, DbError> {
+        self.db
+            .read("jobs-get-of-kind", move |conn| {
+                Ok(conn
+                    .prepare_cached(sql::STATUS_AND_PAYLOAD_BY_ID_KIND.text())?
+                    .query_row(named_params! { ":id": id, ":kind": kind.name() }, |row| {
+                        Ok((status_row(row)?, row.get(7)?))
+                    })
+                    .optional()?)
+            })
+            .await
+    }
+
     /// The newest row of a key.
     pub async fn latest(&self, kind: JobKind, key: &str) -> Result<Option<JobStatus>, DbError> {
         let key = key.to_owned();

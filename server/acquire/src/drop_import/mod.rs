@@ -173,6 +173,7 @@ pub(super) struct Fate {
     pub(super) pairing: Option<HeldPairing>,
     pub(super) audio: HeldAudio,
     pub(super) outcome: FileFate,
+    pub(super) evidence: Option<droppedneedle_providers::acoustid::AcoustIdEvidence>,
 }
 
 #[derive(Debug, Clone)]
@@ -192,6 +193,7 @@ impl Fate {
             pairing: None,
             audio: HeldAudio::default(),
             outcome: FileFate::Held(reason, detail.to_owned()),
+            evidence: None,
         }
     }
 
@@ -201,6 +203,7 @@ impl Fate {
             pairing: None,
             audio: HeldAudio::from_landed(file),
             outcome: FileFate::Held(reason, detail.to_owned()),
+            evidence: None,
         }
     }
 }

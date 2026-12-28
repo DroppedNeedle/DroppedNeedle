@@ -13023,7 +13023,7 @@
         "tags": [
           "held"
         ],
-        "summary": "Import or discard many entries (at most 25 a call). Import takes only\nthe files offering Import, Retry or \"Use this file\".\n`POST /api/v3/held/bulk`.",
+        "summary": "Import or discard many entries (at most 25 a call). Import takes only\nthe files offering Import, Retry or \"Use this file\". Batches of 6 to 25\nimports queue onto the durable job queue and return `202 Accepted`.\n`POST /api/v3/held/bulk`.",
         "operationId": "bulk_handler",
         "requestBody": {
           "content": {
@@ -13037,11 +13037,61 @@
         },
         "responses": {
           "200": {
-            "description": "",
+            "description": "Handled synchronously",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HeldBulkResponse"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Queued for background bulk import",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HeldBulkResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/held/bulk/{job_id}": {
+      "get": {
+        "tags": [
+          "held"
+        ],
+        "summary": "Live status and per-entry outcomes for a queued held bulk job.\n`GET /api/v3/held/bulk/{job_id}`.",
+        "operationId": "bulk_job_status_handler",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "description": "Held bulk job id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HeldBulkJobStatusResponse"
                 }
               }
             }
@@ -13134,6 +13184,45 @@
           {
             "session": [
               "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/held/resolve-mbid": {
+      "get": {
+        "tags": [
+          "held"
+        ],
+        "summary": "Resolve a MusicBrainz release/release-group URL or raw UUID for instant\ncurator Match picking. `GET /api/v3/held/resolve-mbid`.",
+        "operationId": "resolve_mbid_handler",
+        "parameters": [
+          {
+            "name": "input",
+            "in": "query",
+            "description": "A MusicBrainz release/release-group URL or raw UUID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HeldMatchResolveResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "curator"
             ]
           }
         ]
@@ -70416,6 +70505,60 @@
           }
         }
       },
+      "HeldBulkJobState": {
+        "type": "string",
+        "description": "Lifecycle state of an asynchronous bulk held job.",
+        "enum": [
+          "queued",
+          "running",
+          "done",
+          "failed"
+        ]
+      },
+      "HeldBulkJobStatusResponse": {
+        "type": "object",
+        "description": "Live status and per-entry outcomes for an asynchronous bulk held job.",
+        "required": [
+          "job_id",
+          "action",
+          "state",
+          "processed",
+          "total",
+          "results"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/HeldBulkAction"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Fixed user-safe sentence when `state == failed`."
+          },
+          "processed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HeldBulkItem"
+            }
+          },
+          "state": {
+            "$ref": "#/components/schemas/HeldBulkJobState"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
       "HeldBulkRequest": {
         "type": "object",
         "description": "Bulk import or discard: these entries, at most 25.",
@@ -70438,11 +70581,26 @@
       },
       "HeldBulkResponse": {
         "type": "object",
-        "description": "A bulk action's results, in the order asked.",
+        "description": "A bulk action's results, in the order asked, or queued job details when\nhandled asynchronously on the job queue.",
         "required": [
           "results"
         ],
         "properties": {
+          "job_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Durable job id when queued asynchronously (`202 Accepted`)."
+          },
+          "queued": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Number of entries queued when handled asynchronously (`202 Accepted`).",
+            "minimum": 0
+          },
           "results": {
             "type": "array",
             "items": {
@@ -70487,6 +70645,7 @@
           "origin",
           "state",
           "created_at",
+          "is_loose_unit",
           "files"
         ],
         "properties": {
@@ -70540,6 +70699,10 @@
             "type": "integer",
             "format": "int64"
           },
+          "is_loose_unit": {
+            "type": "boolean",
+            "description": "True when this entry came from a drop upload's loose-tracks unit."
+          },
           "next_retry_at": {
             "type": [
               "integer",
@@ -70588,6 +70751,7 @@
         "required": [
           "id",
           "original_name",
+          "display_name",
           "source",
           "reason",
           "reason_text",
@@ -70630,6 +70794,10 @@
               "null"
             ],
             "format": "int64"
+          },
+          "display_name": {
+            "type": "string",
+            "description": "Clean name for display (strips top-level upload staging prefixes only)."
           },
           "duration_seconds": {
             "type": [
@@ -70787,6 +70955,84 @@
           },
           "release_group_mbid": {
             "type": "string"
+          }
+        }
+      },
+      "HeldMatchResolveResponse": {
+        "type": "object",
+        "description": "Resolved MusicBrainz release or release-group target for instant Match picking.",
+        "required": [
+          "release_group_mbid",
+          "title",
+          "track_counts",
+          "formats",
+          "in_library"
+        ],
+        "properties": {
+          "album_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "artist": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "disambiguation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "formats": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Unique media formats reported across editions."
+          },
+          "in_library": {
+            "type": "boolean"
+          },
+          "matched_release_track_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Exact audio track count when resolved from a specific MusicBrainz release.",
+            "minimum": 0
+          },
+          "release_group_mbid": {
+            "type": "string"
+          },
+          "release_mbid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "track_counts": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "Distinct audio track counts across editions of this release group (sorted ascending)."
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
           }
         }
       },
@@ -82636,6 +82882,7 @@
                 "origin",
                 "state",
                 "created_at",
+                "is_loose_unit",
                 "files"
               ],
               "properties": {
@@ -82688,6 +82935,10 @@
                 "id": {
                   "type": "integer",
                   "format": "int64"
+                },
+                "is_loose_unit": {
+                  "type": "boolean",
+                  "description": "True when this entry came from a drop upload's loose-tracks unit."
                 },
                 "next_retry_at": {
                   "type": [

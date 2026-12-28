@@ -235,6 +235,7 @@ struct Held<'a> {
     track: Option<usize>,
     code: Reason,
     detail: String,
+    evidence: Option<droppedneedle_providers::acoustid::AcoustIdEvidence>,
 }
 
 impl LandingService {
@@ -771,6 +772,7 @@ impl LandingService {
                     .map(|pair| pair.track),
                 code: *code,
                 detail: detail.clone(),
+                evidence: None,
             })
             .collect();
         let attempted = held.len();

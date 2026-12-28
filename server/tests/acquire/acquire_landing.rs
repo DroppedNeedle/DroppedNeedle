@@ -15833,3 +15833,423 @@ async fn held_list_paginates_by_cursor_with_total_and_rejects_bad_cursor() {
         held_call(&acquire, "GET", "/api/v3/held?cursor=!!!bad!!!", None, ada).await;
     assert_eq!(bad_status, StatusCode::BAD_REQUEST, "{bad_body}");
 }
+
+struct HearsDetailed {
+    recording_id: &'static str,
+    title: Option<&'static str>,
+    artist: Option<&'static str>,
+    score: f64,
+}
+
+impl FingerprintSource for HearsDetailed {
+    fn identify<'a>(
+        &'a self,
+        _tracks: &'a [droppedneedle_library::identify::models::LocalTrackFacts],
+        _priority: droppedneedle_providers::RequestPriority,
+    ) -> BoxFuture<
+        'a,
+        Result<
+            droppedneedle_library::identify::sources::AudioMatches,
+            droppedneedle_library::identify::sources::AcoustIdUnavailable,
+        >,
+    > {
+        Box::pin(async { Ok(Default::default()) })
+    }
+
+    fn identify_files<'a>(
+        &'a self,
+        files: &'a [(String, PathBuf)],
+        _priority: droppedneedle_providers::RequestPriority,
+    ) -> BoxFuture<'a, droppedneedle_library::identify::sources::HeardFiles> {
+        let recording = self.recording_id.to_owned();
+        Box::pin(async move {
+            Ok(files
+                .iter()
+                .map(|(id, _)| (id.clone(), vec![recording.clone()]))
+                .collect())
+        })
+    }
+
+    fn identify_files_detailed<'a>(
+        &'a self,
+        files: &'a [(String, PathBuf)],
+        _priority: droppedneedle_providers::RequestPriority,
+    ) -> BoxFuture<'a, droppedneedle_library::identify::sources::HeardFilesDetailed> {
+        let recording = self.recording_id.to_owned();
+        let evidence = droppedneedle_providers::acoustid::AcoustIdEvidence {
+            recording_id: recording.clone(),
+            title: self.title.map(str::to_owned),
+            artist: self.artist.map(str::to_owned),
+            score: self.score,
+        };
+        Box::pin(async move {
+            Ok(files
+                .iter()
+                .map(|(id, _)| {
+                    (
+                        id.clone(),
+                        droppedneedle_library::identify::sources::HeardAudio {
+                            recording_ids: vec![recording.clone()],
+                            top_evidence: Some(evidence.clone()),
+                        },
+                    )
+                })
+                .collect())
+        })
+    }
+}
+
+#[tokio::test]
+async fn acoustid_heard_evidence_recorded_on_fingerprint_mismatch_without_tag_fallback() {
+    // 1. Rich AcoustID evidence writes AcoustID's heard title/artist/score (never file tags).
+    let (acquire, _music, _platform) = land_heard(
+        new_task("t-heard-rich", GOOD_GROUP),
+        &[],
+        |downloads| {
+            let folder = downloads.join("dummy");
+            vec![land_file(
+                &folder,
+                "01 - Mysterons.flac",
+                "flac_full_01.flac",
+                "Mysterons",
+                1,
+            )]
+        },
+        |lengths| {
+            let lengths = [lengths[0].map(|ms| ms + 6_000)];
+            Arc::new(Releases(vec![release(
+                GOOD_RELEASE,
+                GOOD_GROUP,
+                &["Mysterons"],
+                &lengths,
+            )]))
+        },
+        Some(Arc::new(HearsDetailed {
+            recording_id: "fe000616-c72c-43d4-8cba-a4083e99636b",
+            title: Some("Voodoo Child (Slight Return)"),
+            artist: Some("Jimi Hendrix"),
+            score: 0.94,
+        })),
+    )
+    .await;
+    let ada = &test_principal("u-ada", Role::User, "sess-ada", SessionKind::Standard);
+    let (status, body) = held_call(&acquire, "GET", "/api/v3/held", None, ada).await;
+    assert_eq!(status, 200, "{body}");
+    let file = &body["items"][0]["files"][0];
+    assert_eq!(file["reason"], "fingerprint_mismatch", "{body}");
+    assert_eq!(
+        file["evidence_title"], "Voodoo Child (Slight Return)",
+        "{body}"
+    );
+    assert_eq!(file["evidence_artist"], "Jimi Hendrix", "{body}");
+    assert!(
+        (file["evidence_score"].as_f64().unwrap_or(0.0) - 0.94).abs() < 1e-6,
+        "{body}"
+    );
+
+    // 2. When AcoustID has no evidence summary, fingerprint_mismatch leaves evidence_* null
+    //    rather than leaking file tags pretending to be AcoustID output.
+    let (acquire_plain, _music2, _platform2) = land_heard(
+        new_task("t-heard-plain", GOOD_GROUP),
+        &[],
+        |downloads| {
+            let folder = downloads.join("dummy");
+            vec![land_file(
+                &folder,
+                "01 - Mysterons.flac",
+                "flac_full_01.flac",
+                "Mysterons",
+                1,
+            )]
+        },
+        |lengths| {
+            let lengths = [lengths[0].map(|ms| ms + 6_000)];
+            Arc::new(Releases(vec![release(
+                GOOD_RELEASE,
+                GOOD_GROUP,
+                &["Mysterons"],
+                &lengths,
+            )]))
+        },
+        Some(Arc::new(HearsEverywhere(
+            "fe000616-c72c-43d4-8cba-a4083e99636b",
+        ))),
+    )
+    .await;
+    let (status, body) = held_call(&acquire_plain, "GET", "/api/v3/held", None, ada).await;
+    assert_eq!(status, 200, "{body}");
+    let file = &body["items"][0]["files"][0];
+    assert_eq!(file["reason"], "fingerprint_mismatch", "{body}");
+    assert!(
+        file["evidence_title"].is_null(),
+        "must not fall back to tags: {body}"
+    );
+    assert!(
+        file["evidence_artist"].is_null(),
+        "must not fall back to tags: {body}"
+    );
+    assert!(file["evidence_score"].is_null(), "{body}");
+}
+
+#[tokio::test]
+async fn held_list_exposes_drop_only_display_name_and_is_loose_unit() {
+    let rig = LandingRig::new().await;
+    let acquire = rig.acquire_over(Arc::new(Releases(vec![])));
+    let ada = &test_principal("u-ada", Role::User, "sess-ada", SessionKind::Standard);
+
+    acquire
+        .db
+        .write("test.seed_display_and_loose", |tx| {
+            tx.execute(
+                "INSERT INTO drop_import_jobs (id, user_id, user_name, status, created_at, upload_name, staging_dir, source) \
+                 VALUES ('job-loose', 'u-ada', 'ada', 'completed', 1.0, 'loose.zip', '/tmp/job-loose', 'upload')",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO drop_import_items (id, job_id, folder_name, status, files_total, staging_paths, updated_at) \
+                 VALUES (101, 'job-loose', ?1, 'needs_review', 1, '[]', 1.0)",
+                rusqlite::params![droppedneedle_acquire::drop_import::extract::LOOSE_UNIT_NAME],
+            )?;
+            tx.execute(
+                "INSERT INTO acquire_held_entries (id, user_id, origin, group_key, drop_item_id, state, created_at, expires_at) \
+                 VALUES (10, 'u-ada', 'upload', 'upload:101', 101, 'held', 2000, 999999)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO acquire_held_files (entry_id, root, path, original_name, source, reason, state, created_at) \
+                 VALUES (10, 'drop', 'job-loose/000_01 - Lantern Light.flac', '000_01 - Lantern Light.flac', 'upload', 'no_album_match', 'held', 2000)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO acquire_held_entries (id, user_id, origin, group_key, state, created_at, expires_at) \
+                 VALUES (11, 'u-ada', 'download', 'task:t-dl', 'held', 1000, 999999)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO acquire_held_files (entry_id, root, path, original_name, source, reason, state, created_at) \
+                 VALUES (11, 'held', 't-dl/001_Intro.flac', '001_Intro.flac', 'soulseek', 'tag_mismatch', 'held', 1000)",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("seed held entries");
+
+    let (status, body) = held_call(&acquire, "GET", "/api/v3/held", None, ada).await;
+    assert_eq!(status, 200, "{body}");
+    let items = body["items"].as_array().expect("items array");
+    assert_eq!(items.len(), 2, "{body}");
+    assert_eq!(items[0]["id"], 10);
+    assert_eq!(items[0]["is_loose_unit"], true, "{body}");
+    assert_eq!(
+        items[0]["files"][0]["original_name"],
+        "000_01 - Lantern Light.flac"
+    );
+    assert_eq!(
+        items[0]["files"][0]["display_name"],
+        "01 - Lantern Light.flac"
+    );
+
+    assert_eq!(items[1]["id"], 11);
+    assert_eq!(items[1]["is_loose_unit"], false, "{body}");
+    assert_eq!(items[1]["files"][0]["original_name"], "001_Intro.flac");
+    assert_eq!(items[1]["files"][0]["display_name"], "001_Intro.flac");
+}
+
+#[tokio::test]
+async fn bulk_import_queues_durable_job_over_5_with_isolation_and_progress() {
+    use droppedneedle_kernel::jobs::queue::{Handlers, JobQueue, start_runners};
+
+    let release = release(GOOD_RELEASE, GOOD_GROUP, &["Mysterons"], &[None]);
+    let track = release.tracks[0].clone();
+    let (rig, acquire, _fixed) = LandingRig::with_releases(vec![release]).await;
+    let queue = JobQueue::new(rig.platform.db.clone(), rig.platform.clock.clone());
+    start_runners(
+        &queue,
+        &rig.platform.supervisor,
+        Handlers::default().with(
+            droppedneedle_acquire::held::bulk_job::SPEC,
+            acquire.held_bulk_jobs.clone(),
+        ),
+    )
+    .expect("held bulk runner starts");
+
+    // Seed 6 entries for Ada: 5 importable (entry 1..=5) + 1 un-importable (entry 6, album_version_only).
+    let held_dir = acquire.held.folders().held.clone();
+    for idx in 1..=6_i64 {
+        land_file(
+            &held_dir,
+            &format!("bulk-{idx}.flac"),
+            "flac_full_01.flac",
+            "Mysterons",
+            1,
+        );
+    }
+    let (rt_id, rec_id) = (track.id.clone(), track.recording_id.clone());
+    acquire
+        .db
+        .write("test.seed_bulk_6", move |tx| {
+            for idx in 1..=6_i64 {
+                tx.execute(
+                    "INSERT INTO acquire_held_entries (id, user_id, origin, group_key, release_group_mbid, state, created_at, expires_at) \
+                     VALUES (?1, 'u-ada', 'download', ?2, ?3, 'held', ?1, 9999999999999)",
+                    rusqlite::params![idx, format!("task:bulk-{idx}"), GOOD_GROUP],
+                )?;
+                let reason = if idx == 6 {
+                    "album_version_only"
+                } else {
+                    "fingerprint_mismatch"
+                };
+                tx.execute(
+                    "INSERT INTO acquire_held_files (entry_id, root, path, original_name, release_mbid, release_track_mbid, recording_mbid, track_number, disc_number, reason, source, state, created_at) \
+                     VALUES (?1, 'held', ?2, ?2, ?3, ?4, ?5, 1, 1, ?6, 'soulseek', 'held', ?1)",
+                    rusqlite::params![
+                        idx,
+                        format!("bulk-{idx}.flac"),
+                        GOOD_RELEASE,
+                        rt_id,
+                        rec_id,
+                        reason
+                    ],
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .expect("seed 6 held entries");
+
+    let ada = &test_principal("u-ada", Role::User, "sess-ada", SessionKind::Standard);
+    let bob = &test_principal("u-bob", Role::User, "sess-bob", SessionKind::Standard);
+    let admin = &test_principal("u-admin", Role::Admin, "sess-admin", SessionKind::Standard);
+
+    // Foreign user cannot enqueue a bulk job over Ada's 6 entries (404).
+    let (status, body) = held_call(
+        &acquire,
+        "POST",
+        "/api/v3/held/bulk",
+        Some(serde_json::json!({ "entry_ids": [1, 2, 3, 4, 5, 6], "action": "import" })),
+        bob,
+    )
+    .await;
+    assert_eq!(status, 404, "foreign enqueue must 404: {body}");
+
+    // Ada queues 6 entries -> 202 Accepted with job_id and queued = 6.
+    let (status, body) = held_call(
+        &acquire,
+        "POST",
+        "/api/v3/held/bulk",
+        Some(serde_json::json!({ "entry_ids": [1, 2, 3, 4, 5, 6], "action": "import" })),
+        ada,
+    )
+    .await;
+    assert_eq!(status, 202, "6 entries must return 202: {body}");
+    assert_eq!(body["queued"], 6, "{body}");
+    assert_eq!(body["results"], serde_json::json!([]), "{body}");
+    let job_id = body["job_id"].as_str().expect("job_id present").to_owned();
+
+    // Foreign user gets 404 on GET /api/v3/held/bulk/{job_id}.
+    let status_url = format!("/api/v3/held/bulk/{job_id}");
+    let (status, body) = held_call(&acquire, "GET", &status_url, None, bob).await;
+    assert_eq!(status, 404, "foreign status read must 404: {body}");
+
+    // Wait for durable job runner to complete all 6 entries.
+    let mut final_body = serde_json::Value::Null;
+    for _ in 0..100 {
+        let (status, body) = held_call(&acquire, "GET", &status_url, None, ada).await;
+        assert_eq!(status, 200, "{body}");
+        if body["state"] == "done" {
+            final_body = body;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(final_body["state"], "done", "{final_body}");
+    assert_eq!(final_body["processed"], 6, "{final_body}");
+    assert_eq!(final_body["total"], 6, "{final_body}");
+    let results = final_body["results"].as_array().expect("results");
+    assert_eq!(results.len(), 6, "{final_body}");
+    assert_eq!(results[5]["entry_id"], 6);
+    assert_eq!(results[5]["status"], "failed");
+    assert!(
+        results[5]["message"]
+            .as_str()
+            .is_some_and(|msg| msg.contains("Nothing here can be imported in bulk")),
+        "{final_body}"
+    );
+
+    // Admin can also inspect the job status.
+    let (status, _) = held_call(&acquire, "GET", &status_url, None, admin).await;
+    assert_eq!(status, 200);
+
+    rig.platform
+        .supervisor
+        .shutdown(std::time::Duration::from_secs(5))
+        .await;
+}
+
+#[tokio::test]
+async fn resolve_mbid_resolves_release_and_bare_uuid_and_enforces_curator_and_validation() {
+    let mut rel = release(
+        GOOD_RELEASE,
+        GOOD_GROUP,
+        &["Mysterons", "Sour Times"],
+        &[None, None],
+    );
+    rel.date = Some("1994-08-22".to_owned());
+    rel.primary_type = Some("Album".to_owned());
+    let (_rig, acquire, _fixed) = LandingRig::with_releases(vec![rel]).await;
+
+    let user = &test_principal("u-ada", Role::User, "sess-ada", SessionKind::Standard);
+    let curator = &test_principal("u-tia", Role::Trusted, "sess-tia", SessionKind::Standard);
+
+    // Plain user is forbidden (403).
+    let (status, body) = held_call(
+        &acquire,
+        "GET",
+        &format!("/api/v3/held/resolve-mbid?input={GOOD_RELEASE}"),
+        None,
+        user,
+    )
+    .await;
+    assert_eq!(status, 403, "{body}");
+
+    // Non-MBID / non-MB host / artist URL rejected with 400.
+    for (label, encoded) in [
+        ("non-mbid", "not-an-mbid".to_owned()),
+        (
+            "non-mb-host",
+            format!("https%3A%2F%2Fevil.example%2Frelease%2F{GOOD_RELEASE}"),
+        ),
+        (
+            "artist-url",
+            format!("https%3A%2F%2Fmusicbrainz.org%2Fartist%2F{GOOD_RELEASE}"),
+        ),
+    ] {
+        let (status, body) = held_call(
+            &acquire,
+            "GET",
+            &format!("/api/v3/held/resolve-mbid?input={encoded}"),
+            None,
+            curator,
+        )
+        .await;
+        assert_eq!(status, 400, "bad input {label}: {body}");
+    }
+
+    // MusicBrainz release URL resolves cleanly to canonical release_group_mbid + track count.
+    let rel_url = format!("https%3A%2F%2Fmusicbrainz.org%2Frelease%2F{GOOD_RELEASE}");
+    let (status, body) = held_call(
+        &acquire,
+        "GET",
+        &format!("/api/v3/held/resolve-mbid?input={rel_url}"),
+        None,
+        curator,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["release_group_mbid"], GOOD_GROUP, "{body}");
+    assert_eq!(body["release_mbid"], GOOD_RELEASE, "{body}");
+    assert_eq!(body["matched_release_track_count"], 2, "{body}");
+    assert_eq!(body["track_counts"], serde_json::json!([2]), "{body}");
+    assert_eq!(body["year"], 1994, "{body}");
+}

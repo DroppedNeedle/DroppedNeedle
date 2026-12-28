@@ -20,9 +20,15 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use droppedneedle_catalog::local::view::LibraryView;
+use droppedneedle_catalog::metadata::{Catalog, error::CatalogError};
 use droppedneedle_kernel::db::{DbError, Lane};
+use droppedneedle_kernel::jobs::queue::JobQueue;
+use droppedneedle_providers::RequestPriority;
+use droppedneedle_providers::musicbrainz::is_valid_mbid;
 
 use super::HeldFolders;
+use super::bulk_job::HeldBulkTracker;
 use super::store::{Entry, EntryOrigin, HeldFile, HeldRows};
 use crate::db::AcquireDb;
 use crate::downloads::journal::Journal;
@@ -59,6 +65,10 @@ pub const BULK_RECHECK_LIMIT: usize = 25;
 /// Entries one bulk import or discard takes at most.
 pub const BULK_ACTION_LIMIT: usize = 25;
 
+/// Bulk imports up to this count stay synchronous (`200 OK`); larger batches
+/// enqueue on [`JobQueue`] and return `202 Accepted`.
+pub const BULK_SYNC_IMPORT_LIMIT: usize = 5;
+
 /// Why an action on the held list did not happen. The sentences are shown
 /// as they are.
 #[derive(Debug, thiserror::Error)]
@@ -83,6 +93,9 @@ pub enum HeldError {
     /// The store or the library could not be read or written.
     #[error("held list unavailable: {0}")]
     Unavailable(String),
+    /// An outside metadata provider (MusicBrainz) could not answer.
+    #[error("metadata provider unavailable: {0}")]
+    ProviderUnavailable(String),
 }
 
 impl HeldError {
@@ -96,7 +109,7 @@ impl HeldError {
         unavailable_message: &'static str,
     ) -> String {
         match self {
-            Self::Unavailable(cause) => {
+            Self::Unavailable(cause) | Self::ProviderUnavailable(cause) => {
                 tracing::warn!(entry_id, %cause, "{context}");
                 unavailable_message.to_owned()
             }
@@ -239,6 +252,73 @@ impl Drop for HeldActionGuard {
     }
 }
 
+/// Resolved MusicBrainz match target for curator MBID/URL paste.
+#[derive(Debug, Clone)]
+pub struct ResolvedMatchTarget {
+    pub release_group_mbid: String,
+    pub release_mbid: Option<String>,
+    pub title: String,
+    pub artist: Option<String>,
+    pub year: Option<i32>,
+    pub album_type: Option<String>,
+    pub disambiguation: Option<String>,
+    pub track_counts: Vec<u32>,
+    pub matched_release_track_count: Option<u32>,
+    pub formats: Vec<String>,
+    pub in_library: bool,
+}
+
+/// Hint extracted from a pasted MusicBrainz URL or bare UUID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MbidHint {
+    Release,
+    ReleaseGroup,
+    Unknown,
+}
+
+/// Strict parser accepting only `musicbrainz.org/(release|release-group)/<uuid>`
+/// (including `www.` and `beta.`, `http`/`https`) or a bare MusicBrainz UUID.
+/// Never dials user-provided hosts.
+#[must_use]
+pub fn parse_mbid_input(raw: &str) -> Option<(MbidHint, String)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if is_valid_mbid(trimmed) {
+        return Some((MbidHint::Unknown, trimmed.to_ascii_lowercase()));
+    }
+    let after_scheme = if trimmed.len() > 8 && trimmed[..8].eq_ignore_ascii_case("https://") {
+        &trimmed[8..]
+    } else if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("http://") {
+        &trimmed[7..]
+    } else {
+        return None;
+    };
+    let (authority, path_rest) = after_scheme.split_once('/')?;
+    if !(authority.eq_ignore_ascii_case("musicbrainz.org")
+        || authority.eq_ignore_ascii_case("www.musicbrainz.org")
+        || authority.eq_ignore_ascii_case("beta.musicbrainz.org"))
+    {
+        return None;
+    }
+    let path = path_rest.split(['?', '#']).next().unwrap_or_default();
+    let mut segments = path.split('/').filter(|part| !part.is_empty());
+    let kind = segments.next()?;
+    let id = segments.next()?;
+    if !is_valid_mbid(id) {
+        return None;
+    }
+    let hint = if kind.eq_ignore_ascii_case("release") {
+        MbidHint::Release
+    } else if kind.eq_ignore_ascii_case("release-group") {
+        MbidHint::ReleaseGroup
+    } else {
+        return None;
+    };
+    Some((hint, id.to_ascii_lowercase()))
+}
+
 /// The held list's actions and its prune.
 pub struct HeldService {
     pub(super) db: AcquireDb,
@@ -248,6 +328,9 @@ pub struct HeldService {
     pub(super) folders: HeldFolders,
     /// The import folder, which its entries' files are read beneath.
     pub(super) site: Arc<ImportSite>,
+    pub(super) catalog: Catalog,
+    pub(super) queue: JobQueue,
+    pub(super) bulk_tracker: HeldBulkTracker,
     /// Entries a restart found claimed: the action on them stopped part
     /// way, and the prune finishes them once the library's writes settle.
     pub(super) cut_off: Mutex<Vec<i64>>,
@@ -258,12 +341,15 @@ pub struct HeldService {
 }
 
 impl HeldService {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         journal: Arc<Journal>,
         worker: Arc<DownloadWorker>,
         drops: Arc<DropImports>,
         folders: HeldFolders,
         site: Arc<ImportSite>,
+        catalog: Catalog,
+        queue: JobQueue,
     ) -> Self {
         Self {
             db: journal.db().clone(),
@@ -272,10 +358,18 @@ impl HeldService {
             drops,
             folders,
             site,
+            catalog,
+            queue,
+            bulk_tracker: HeldBulkTracker::default(),
             cut_off: Mutex::new(Vec::new()),
             actions: Mutex::new(HeldActions::default()),
             actions_done: tokio::sync::Notify::new(),
         }
+    }
+
+    /// Bounded live progress tracker shared with [`super::bulk_job::HeldBulkJobs`].
+    pub(crate) fn bulk_tracker(&self) -> &HeldBulkTracker {
+        &self.bulk_tracker
     }
 
     /// Claim an active-action slot for a detached HTTP held action; refuses
@@ -648,6 +742,187 @@ impl HeldService {
         self.release(entry_id).await;
         result
     }
+
+    /// Resolve a curator's pasted MusicBrainz release URL, release-group URL,
+    /// or bare UUID into canonical release-group metadata and edition fit hints.
+    pub async fn resolve_match_target(
+        &self,
+        view: &LibraryView,
+        raw_input: &str,
+    ) -> Result<ResolvedMatchTarget, HeldError> {
+        let Some((hint, mbid)) = parse_mbid_input(raw_input) else {
+            return Err(HeldError::Invalid(
+                "Paste a MusicBrainz release or release-group URL, or a valid MBID.".to_owned(),
+            ));
+        };
+        match hint {
+            MbidHint::Release => self.resolve_release_mbid(view, &mbid).await,
+            MbidHint::ReleaseGroup => self.resolve_release_group_mbid(view, &mbid).await,
+            MbidHint::Unknown => match self.resolve_release_group_mbid(view, &mbid).await {
+                Ok(target) => Ok(target),
+                Err(HeldError::NotFound(_)) => self.resolve_release_mbid(view, &mbid).await,
+                Err(error) => Err(error),
+            },
+        }
+    }
+
+    async fn resolve_release_group_mbid(
+        &self,
+        view: &LibraryView,
+        mbid: &str,
+    ) -> Result<ResolvedMatchTarget, HeldError> {
+        let basic = self
+            .catalog
+            .album_basic(view, mbid)
+            .await
+            .map_err(map_catalog_error)?;
+        let (track_counts, formats) = match self.catalog.album_editions(&basic.musicbrainz_id).await
+        {
+            Ok(editions) => collect_edition_hints(&editions.items, None),
+            Err(error) => {
+                tracing::info!(
+                    mbid = %basic.musicbrainz_id,
+                    %error,
+                    "held resolve-mbid editions lookup unavailable; returning basic group details"
+                );
+                (Vec::new(), Vec::new())
+            }
+        };
+        Ok(ResolvedMatchTarget {
+            release_group_mbid: basic.musicbrainz_id,
+            release_mbid: None,
+            title: basic.title,
+            artist: non_empty_str(&basic.artist_name),
+            year: basic.year,
+            album_type: basic.album_type,
+            disambiguation: basic.disambiguation,
+            track_counts,
+            matched_release_track_count: None,
+            formats,
+            in_library: basic.in_library,
+        })
+    }
+
+    async fn resolve_release_mbid(
+        &self,
+        view: &LibraryView,
+        mbid: &str,
+    ) -> Result<ResolvedMatchTarget, HeldError> {
+        let release = self
+            .library()
+            .release(mbid, RequestPriority::UserInitiated)
+            .await
+            .map_err(|error| HeldError::ProviderUnavailable(error.0))?
+            .ok_or(HeldError::NotFound(
+                "No MusicBrainz release matched that ID.",
+            ))?;
+        let release_group_mbid = release.release_group_id.trim().to_ascii_lowercase();
+        if !is_valid_mbid(&release_group_mbid) {
+            return Err(HeldError::NotFound(
+                "No MusicBrainz release group matched that release.",
+            ));
+        }
+        let matched_count = u32::try_from(release.audio_tracks().count()).unwrap_or(u32::MAX);
+        let matched_release_track_count = (matched_count > 0).then_some(matched_count);
+        let release_year = release
+            .original_date
+            .as_deref()
+            .or(release.date.as_deref())
+            .and_then(|date| date.get(..4))
+            .and_then(|year| year.parse::<i32>().ok());
+        let mut formats = Vec::new();
+        for medium in &release.media {
+            if let Some(format) = medium.format.as_deref().and_then(non_empty_str)
+                && !formats.contains(&format)
+            {
+                formats.push(format);
+            }
+        }
+        let mut target = ResolvedMatchTarget {
+            release_group_mbid: release_group_mbid.clone(),
+            release_mbid: Some(release.id.to_ascii_lowercase()),
+            title: release.title.clone(),
+            artist: non_empty_str(&release.artist_text()),
+            year: release_year,
+            album_type: release.primary_type.clone(),
+            disambiguation: release.disambiguation.clone(),
+            track_counts: matched_release_track_count.into_iter().collect(),
+            matched_release_track_count,
+            formats,
+            in_library: false,
+        };
+        if let Ok(basic) = self.catalog.album_basic(view, &release_group_mbid).await {
+            if target.artist.is_none() {
+                target.artist = non_empty_str(&basic.artist_name);
+            }
+            if target.year.is_none() {
+                target.year = basic.year;
+            }
+            if target.album_type.is_none() {
+                target.album_type = basic.album_type;
+            }
+            if target.disambiguation.is_none() {
+                target.disambiguation = basic.disambiguation;
+            }
+            target.in_library = basic.in_library;
+        }
+        if let Ok(editions) = self.catalog.album_editions(&release_group_mbid).await {
+            let (track_counts, edition_formats) =
+                collect_edition_hints(&editions.items, matched_release_track_count);
+            if !track_counts.is_empty() {
+                target.track_counts = track_counts;
+            }
+            for format in edition_formats {
+                if !target.formats.contains(&format) {
+                    target.formats.push(format);
+                }
+            }
+        }
+        Ok(target)
+    }
+}
+
+fn non_empty_str(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn map_catalog_error(error: CatalogError) -> HeldError {
+    match error {
+        CatalogError::NotFound | CatalogError::Missing(_) => {
+            HeldError::NotFound("No MusicBrainz album matched that ID.")
+        }
+        CatalogError::Invalid(message) => HeldError::Invalid(message),
+        CatalogError::Unavailable(provider) => HeldError::ProviderUnavailable(provider.to_string()),
+        CatalogError::Internal(cause) => HeldError::Unavailable(cause),
+    }
+}
+
+fn collect_edition_hints(
+    items: &[droppedneedle_catalog::metadata::models::AlbumEditionItem],
+    extra_count: Option<u32>,
+) -> (Vec<u32>, Vec<String>) {
+    let mut track_counts: Vec<u32> = items
+        .iter()
+        .map(|item| item.track_count)
+        .filter(|&count| count > 0)
+        .collect();
+    if let Some(count) = extra_count.filter(|&count| count > 0) {
+        track_counts.push(count);
+    }
+    track_counts.sort_unstable();
+    track_counts.dedup();
+    let mut formats = Vec::new();
+    for item in items {
+        for raw in &item.media_formats {
+            if let Some(format) = non_empty_str(raw)
+                && !formats.contains(&format)
+            {
+                formats.push(format);
+            }
+        }
+    }
+    (track_counts, formats)
 }
 
 #[cfg(test)]
@@ -699,5 +974,39 @@ mod tests {
         let msg = busy.public_message(7, "test context", "The re-check failed.");
         assert_eq!(msg, "The server was busy. Try this entry again.");
         assert!(!msg.contains("held.claim"));
+    }
+
+    #[test]
+    fn parse_mbid_input_accepts_only_musicbrainz_release_or_group_or_bare_uuid() {
+        let id = "11111111-2222-3333-4444-555555555555";
+        assert_eq!(
+            parse_mbid_input(id),
+            Some((MbidHint::Unknown, id.to_owned()))
+        );
+        assert_eq!(
+            parse_mbid_input(&format!("https://musicbrainz.org/release/{id}")),
+            Some((MbidHint::Release, id.to_owned()))
+        );
+        assert_eq!(
+            parse_mbid_input(&format!(
+                "http://beta.musicbrainz.org/release-group/{id}/details?foo=1"
+            )),
+            Some((MbidHint::ReleaseGroup, id.to_owned()))
+        );
+        assert_eq!(
+            parse_mbid_input(&format!("https://musicbrainz.org/artist/{id}")),
+            None
+        );
+        assert_eq!(
+            parse_mbid_input(&format!("https://evil.example/release/{id}")),
+            None
+        );
+        assert_eq!(
+            parse_mbid_input(&format!(
+                "https://musicbrainz.org@evil.example/release/{id}"
+            )),
+            None
+        );
+        assert_eq!(parse_mbid_input("not-an-mbid"), None);
     }
 }

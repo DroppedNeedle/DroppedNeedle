@@ -19,6 +19,7 @@ use crate::downloads::store::TaskRow;
 use crate::held::store::{EntryOrigin, NewEntry};
 use crate::intake;
 use crate::reason::Reason;
+use droppedneedle_library::identify::sources::HeardAudio;
 
 impl LandingService {
     /// Carry out an import plan through the one intake: place the files,
@@ -32,7 +33,7 @@ impl LandingService {
         target: &Target,
         landing: &Landing,
         matched: &MatchSummary,
-        heard: Option<HashMap<String, Vec<String>>>,
+        heard: Option<HashMap<String, HeardAudio>>,
         mut decision: Decision,
         plan: FilePlan,
         library: &Arc<dyn LandingLibrary>,
@@ -178,11 +179,13 @@ impl LandingService {
                     track,
                     reason,
                     detail,
+                    evidence,
                 } => Some(Held {
                     file: &landing.audio[*file],
                     track: *track,
                     code: *reason,
                     detail: detail.clone(),
+                    evidence: evidence.clone(),
                 }),
                 _ => None,
             })
@@ -388,6 +391,7 @@ impl LandingService {
                     &root,
                     item.code,
                     &item.detail,
+                    item.evidence.as_ref(),
                 )
             })
             .collect();

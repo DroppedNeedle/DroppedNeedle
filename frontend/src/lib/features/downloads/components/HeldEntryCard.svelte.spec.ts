@@ -13,6 +13,7 @@ function file(id: number): HeldFile {
 	return {
 		id,
 		original_name: `Odds/0${id} Glory Box.flac`,
+		display_name: `Odds/0${id} Glory Box.flac`,
 		release_mbid: null,
 		release_track_mbid: null,
 		recording_mbid: null,
@@ -48,6 +49,7 @@ const leftover: HeldEntry = {
 	album_title: null,
 	created_at: 1,
 	expires_at: null,
+	is_loose_unit: false,
 	files: [file(1), file(2)]
 };
 
@@ -112,6 +114,7 @@ describe('held file evidence copy', () => {
 			album_title: 'Electric Ladyland',
 			created_at: 1,
 			expires_at: null,
+			is_loose_unit: false,
 			files: [
 				{
 					...file(6),
@@ -232,6 +235,7 @@ describe('held file audio format and quality specs', () => {
 			album_title: 'Electric Ladyland',
 			created_at: 1,
 			expires_at: null,
+			is_loose_unit: false,
 			files
 		};
 	}
@@ -350,5 +354,161 @@ describe('held file audio format and quality specs', () => {
 		await expect.element(matchBtn).toHaveClass(/dn-btn-outline/);
 		await expect.element(matchBtn).not.toHaveClass(/dn-btn-action/);
 		await expect.element(discardBtn).not.toHaveClass(/dn-btn-action/);
+	});
+
+	it('uses server display_name and is_loose_unit instead of hardcoded loose unit or staging prefixes', async () => {
+		const looseEntry: HeldEntry = {
+			...leftover,
+			id: 31,
+			origin: 'upload',
+			is_loose_unit: true,
+			files: [
+				{
+					...file(1),
+					original_name: '000_01 - Lantern Light.flac',
+					display_name: '01 - Lantern Light.flac',
+					source: 'upload'
+				}
+			]
+		};
+		await renderWithQuery(HeldEntryCard, { entry: looseEntry, name: 'Loose tracks' });
+
+		await expect.element(page.getByRole('heading', { name: '01 - Lantern Light' })).toBeVisible();
+		await expect.element(page.getByText('Loose tracks')).not.toBeInTheDocument();
+		await expect.element(page.getByText('000_01 - Lantern Light.flac')).not.toBeInTheDocument();
+	});
+
+	it('renders scored AcoustID mismatch copy even when title and artist are absent', async () => {
+		await renderWithQuery(HeldEntryCard, {
+			entry: entryWithFiles([
+				{
+					...file(1),
+					track_title: 'All Along the Watchtower',
+					reason: 'fingerprint_mismatch',
+					reason_text:
+						'The audio sounds like a different recording than the track it is named after.',
+					evidence_title: null,
+					evidence_artist: null,
+					evidence_score: 0.94
+				}
+			])
+		});
+
+		await expect
+			.element(page.getByText('AcoustID heard a different recording (94%).', { exact: false }))
+			.toBeVisible();
+	});
+
+	it('expands the inline PaperPanel Track-Match Receipt with drift and AcoustID heard evidence', async () => {
+		await renderWithQuery(HeldEntryCard, {
+			entry: entryWithFiles([
+				{
+					...file(1),
+					original_name: '01 - Voodoo Child.flac',
+					display_name: '01 - Voodoo Child.flac',
+					track_number: 3,
+					track_title: 'Crosstown Traffic',
+					duration_seconds: 252,
+					expected_duration_seconds: 145,
+					reason: 'fingerprint_mismatch',
+					reason_text:
+						'The audio sounds like a different recording than the track it is named after.',
+					evidence_title: 'Voodoo Child (Slight Return)',
+					evidence_artist: 'Jimi Hendrix',
+					evidence_score: 0.94,
+					source: 'soulseek',
+					actions: ['import', 'recheck']
+				},
+				{
+					...file(2),
+					original_name: '02 - Burning of the Midnight Lamp.flac',
+					display_name: '02 - Burning of the Midnight Lamp.flac',
+					track_number: 4,
+					track_title: 'Burning of the Midnight Lamp',
+					duration_seconds: 220,
+					expected_duration_seconds: 221,
+					reason: 'no_better_than_yours',
+					reason_text: 'Your copy is as good or better.',
+					source: 'soulseek',
+					actions: ['use_this_file']
+				}
+			])
+		});
+
+		const toggle = page.getByRole('button', { name: /Inspect match \(2 files\)/ });
+		await expect.element(toggle).toHaveAttribute('aria-expanded', 'false');
+		await toggle.click();
+		await expect
+			.element(page.getByRole('button', { name: /Hide track receipt/ }))
+			.toHaveAttribute('aria-expanded', 'true');
+
+		await expect.element(page.getByText('Track-match receipt')).toBeVisible();
+		await expect.element(page.getByText('01 - Voodoo Child.flac')).toBeVisible();
+		await expect.element(page.getByText('3. Crosstown Traffic')).toBeVisible();
+		await expect.element(page.getByText('+1m 47s drift')).toBeVisible();
+		await expect
+			.element(
+				page.getByText('AcoustID heard "Voodoo Child (Slight Return)" by Jimi Hendrix (94%)')
+			)
+			.toBeVisible();
+
+		// Multi-file card header owns the single filled primary CTA; embedded receipt rows stay outline/ghost.
+		const primaryButtons = document.querySelectorAll('.dn-btn-action');
+		expect(primaryButtons.length).toBe(1);
+		expect(primaryButtons[0]?.textContent?.trim()).toBe('Import 1');
+	});
+
+	it('expands single-file Track diff without duplicating HeldFileRow or primary CTA', async () => {
+		await renderWithQuery(HeldEntryCard, {
+			entry: entryWithFiles([
+				{
+					...file(1),
+					original_name: '01 - Voodoo Child.flac',
+					display_name: '01 - Voodoo Child.flac',
+					track_number: 3,
+					track_title: 'Crosstown Traffic',
+					duration_seconds: 252,
+					expected_duration_seconds: 145,
+					reason: 'fingerprint_mismatch',
+					reason_text:
+						'The audio sounds like a different recording than the track it is named after.',
+					evidence_title: 'Voodoo Child (Slight Return)',
+					evidence_artist: 'Jimi Hendrix',
+					evidence_score: 0.94,
+					source: 'soulseek',
+					actions: ['import']
+				}
+			])
+		});
+
+		const diffToggle = page.getByRole('button', { name: 'Track diff' });
+		await expect.element(diffToggle).toHaveAttribute('aria-expanded', 'false');
+		await diffToggle.click();
+		await expect
+			.element(page.getByRole('button', { name: 'Hide diff' }))
+			.toHaveAttribute('aria-expanded', 'true');
+
+		await expect.element(page.getByText('Track-match receipt')).toBeVisible();
+		await expect.element(page.getByText('+1m 47s drift')).toBeVisible();
+
+		// Single-file card renders only 1 Import CTA and 1 Listen control (no duplicate HeldFileRow).
+		expect(document.querySelectorAll('.dn-btn-action').length).toBe(1);
+		await expect.element(page.getByRole('button', { name: 'Import', exact: true })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Listen', exact: true })).toBeVisible();
+	});
+
+	it('enforces single primary CTA on single-file cards when Check this album applies', async () => {
+		await renderWithQuery(HeldEntryCard, {
+			entry: {
+				...entryWithFiles([{ ...file(1), reason: 'album_needs_check', actions: ['import'] }]),
+				check_album_id: 'local-album-1'
+			}
+		});
+
+		const checkLink = page.getByRole('link', { name: 'Check this album' });
+		const importBtn = page.getByRole('button', { name: 'Import', exact: true });
+		await expect.element(checkLink).toHaveClass(/dn-btn-action/);
+		await expect.element(importBtn).toHaveClass(/dn-btn-outline/);
+		await expect.element(importBtn).not.toHaveClass(/dn-btn-action/);
 	});
 });

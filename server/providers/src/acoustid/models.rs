@@ -92,10 +92,22 @@ impl BatchResult {
     }
 }
 
+/// An artist credited on an AcoustID recording entry.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct BatchArtist {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+}
+
 /// A MusicBrainz recording linked to an AcoustID track.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct BatchRecording {
     pub id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub artists: Option<Vec<BatchArtist>>,
     #[serde(default)]
     pub releases: Option<Vec<BatchRelease>>,
 }

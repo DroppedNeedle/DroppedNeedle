@@ -19,6 +19,7 @@ function file(id: number, over: Partial<HeldFile> = {}): HeldFile {
 	return {
 		id,
 		original_name: `Drift/${id}.flac`,
+		display_name: `Drift/${id}.flac`,
 		release_mbid: null,
 		release_track_mbid: null,
 		recording_mbid: null,
@@ -48,6 +49,7 @@ const download: HeldEntry = {
 	id: 1,
 	origin: 'download',
 	state: 'held',
+	is_loose_unit: false,
 	release_group_mbid: null,
 	recording_mbid: null,
 	drop_item_id: null,
@@ -62,6 +64,7 @@ const upload: HeldEntry = {
 	id: 2,
 	origin: 'upload',
 	state: 'held',
+	is_loose_unit: false,
 	release_group_mbid: null,
 	recording_mbid: null,
 	drop_item_id: 7,

@@ -3,6 +3,8 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+use droppedneedle_kernel::db::Lane;
+use droppedneedle_kernel::jobs::queue::JobError;
 use droppedneedle_providers::RequestPriority;
 
 use super::tend::{
@@ -14,6 +16,10 @@ use super::{
     Rechecked,
 };
 use crate::downloads::queue_rows::Viewer;
+use crate::held::bulk_job::{
+    BULK_FAILED_MESSAGE, BulkJobState, BulkJobStatus, HELD_BULK_KIND, HeldBulkJobPayload,
+    StoredBulkAction,
+};
 use crate::held::store::{Entry, FileState, HeldFile, HeldRoot};
 use crate::import_folder::site::Unusable;
 use crate::landing::{confine, specs};
@@ -36,6 +42,20 @@ enum Removal {
     Changed,
     /// It could not be removed now: it stays, listed.
     Kept,
+}
+
+/// Validate and deduplicate bulk entry IDs preserving caller order.
+pub(crate) fn validate_bulk_ids(entry_ids: Vec<i64>) -> Result<Vec<i64>, HeldError> {
+    if entry_ids.is_empty() || entry_ids.len() > BULK_ACTION_LIMIT {
+        return Err(HeldError::Invalid(format!(
+            "Pick between 1 and {BULK_ACTION_LIMIT} entries."
+        )));
+    }
+    let mut seen = HashSet::new();
+    Ok(entry_ids
+        .into_iter()
+        .filter(|id| seen.insert(*id))
+        .collect())
 }
 
 impl HeldService {
@@ -123,28 +143,147 @@ impl HeldService {
         action: BulkAction,
         actor: &str,
     ) -> Result<Vec<(i64, Result<Acted, String>)>, HeldError> {
-        if entry_ids.is_empty() || entry_ids.len() > BULK_ACTION_LIMIT {
-            return Err(HeldError::Invalid(format!(
-                "Pick between 1 and {BULK_ACTION_LIMIT} entries."
-            )));
-        }
-        let mut seen = HashSet::new();
-        let mut results = Vec::new();
-        for entry_id in entry_ids.into_iter().filter(|id| seen.insert(*id)) {
-            let done = match action {
-                BulkAction::Import => self.import_in_bulk(viewer, entry_id, actor).await,
-                BulkAction::Discard => self.discard(viewer, entry_id, None).await,
-            };
-            let done = done.map_err(|error| {
-                error.public_message(
-                    entry_id,
-                    "held bulk action failed",
-                    "This entry could not be handled.",
-                )
-            });
+        let deduped = validate_bulk_ids(entry_ids)?;
+        let mut results = Vec::with_capacity(deduped.len());
+        for entry_id in deduped {
+            let done = self.run_bulk_entry(viewer, entry_id, action, actor).await;
             results.push((entry_id, done));
         }
         Ok(results)
+    }
+
+    /// Run one entry of a bulk import or discard, scrubbing any failure into a
+    /// safe user-facing sentence. Shared by sync `bulk()` and async `HeldBulkJobs`.
+    pub(crate) async fn run_bulk_entry(
+        &self,
+        viewer: &Viewer,
+        entry_id: i64,
+        action: BulkAction,
+        actor: &str,
+    ) -> Result<Acted, String> {
+        let done = match action {
+            BulkAction::Import => self.import_in_bulk(viewer, entry_id, actor).await,
+            BulkAction::Discard => self.discard(viewer, entry_id, None).await,
+        };
+        done.map_err(|error| {
+            error.public_message(
+                entry_id,
+                "held bulk action failed",
+                "This entry could not be handled.",
+            )
+        })
+    }
+
+    /// Validate ownership and enqueue a background bulk job onto `JobQueue`.
+    /// Refuses with `NotFound` when none of the requested entries is open and
+    /// visible to `viewer`, preventing foreign users from queueing jobs over
+    /// another user's entry IDs.
+    pub async fn enqueue_bulk(
+        &self,
+        viewer: &Viewer,
+        entry_ids: Vec<i64>,
+        action: BulkAction,
+    ) -> Result<(i64, usize), HeldError> {
+        let deduped = validate_bulk_ids(entry_ids)?;
+        let viewer_check = viewer.clone();
+        let ids_check = deduped.clone();
+        let any_visible = self
+            .read("held.bulk_visible", move |rows| {
+                for entry_id in &ids_check {
+                    if let Some(entry) = rows.entry(*entry_id)?
+                        && entry.state.is_open()
+                        && touches(&viewer_check, entry.user_id.as_deref())
+                    {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            })
+            .await?;
+        if !any_visible {
+            return Err(HeldError::NotFound(GONE));
+        }
+        let queued_count = deduped.len();
+        let payload = HeldBulkJobPayload {
+            owner_user_id: viewer.user_id.clone(),
+            owner_is_admin: viewer.admin,
+            action: StoredBulkAction::from(action),
+            entry_ids: deduped,
+        };
+        let key = format!(
+            "held_bulk:{}:{}",
+            viewer.user_id,
+            uuid::Uuid::new_v4().simple()
+        );
+        let queue = self.queue.clone();
+        let job_id = self
+            .db
+            .db()
+            .write(Lane::Foreground, "held.bulk_enqueue", move |tx| {
+                let enqueued = queue.enqueue(tx, HELD_BULK_KIND, &key, &payload).map_err(
+                    |error| match error {
+                        JobError::Db(db_err) => HeldError::from(db_err),
+                        other => HeldError::Unavailable(other.to_string()),
+                    },
+                )?;
+                Ok::<_, HeldError>(enqueued.id)
+            })
+            .await?;
+        self.bulk_tracker
+            .seed(job_id, viewer.user_id.clone(), queued_count);
+        self.queue.wake();
+        Ok((job_id, queued_count))
+    }
+
+    /// Read durable status + live progress for one `held.bulk` job.
+    /// Enforces `kind == HELD_BULK_KIND` and `admin || owner_user_id == viewer.user_id`,
+    /// returning `NotFound` on any mismatch to avoid leaking existence.
+    pub async fn bulk_job_status(
+        &self,
+        viewer: &Viewer,
+        job_id: i64,
+    ) -> Result<BulkJobStatus, HeldError> {
+        let Some((status, payload_json)) = self.queue.get_of_kind(HELD_BULK_KIND, job_id).await?
+        else {
+            return Err(HeldError::NotFound(GONE));
+        };
+        let payload: HeldBulkJobPayload = serde_json::from_str(&payload_json).map_err(|error| {
+            tracing::warn!(job_id, %error, "held bulk job payload unreadable");
+            HeldError::NotFound(GONE)
+        })?;
+        if !viewer.admin && payload.owner_user_id != viewer.user_id {
+            return Err(HeldError::NotFound(GONE));
+        }
+        let state = BulkJobState::from(status.state);
+        let (total, processed, results) = match self.bulk_tracker.get(job_id) {
+            Some(snapshot) => {
+                let processed = if state == BulkJobState::Done {
+                    snapshot.total
+                } else {
+                    snapshot.processed
+                };
+                (snapshot.total, processed, snapshot.results)
+            }
+            None => {
+                let total = payload.entry_ids.len();
+                let processed = if state == BulkJobState::Done {
+                    total
+                } else {
+                    0
+                };
+                (total, processed, Vec::new())
+            }
+        };
+        let message = (state == BulkJobState::Failed).then(|| BULK_FAILED_MESSAGE.to_owned());
+        Ok(BulkJobStatus {
+            job_id,
+            action: payload.action.into(),
+            state,
+            processed,
+            total,
+            results,
+            message,
+        })
     }
 
     /// One entry of a bulk import: the files [`imports_in_bulk`] allows.
@@ -226,7 +365,7 @@ impl HeldService {
                     .filter(|_| read.header.duration_measured)
             });
             let heard = library
-                .fingerprints(vec![(String::new(), path)], RequestPriority::UserInitiated)
+                .fingerprints_detailed(vec![(String::new(), path)], RequestPriority::UserInitiated)
                 .await;
             // An outage says nothing about the file: it stays held as it is.
             let heard = match heard {
@@ -236,15 +375,34 @@ impl HeldService {
                     continue;
                 }
             };
-            let heard = heard.get("").map(Vec::as_slice).unwrap_or(&[]);
+            let audio = heard.get("");
+            let recordings = audio.map_or(&[][..], |heard| heard.recording_ids.as_slice());
             // No AcoustID answer is no confirmation: the file stays held.
-            let confirmed = !heard.is_empty()
+            let confirmed = !recordings.is_empty()
                 && !specs::fingerprint_disagrees(
-                    heard,
+                    recordings,
                     file.pairing.recording_mbid.as_deref().unwrap_or(""),
                     measured,
                     file.pairing.expected_duration_seconds,
                 );
+            if !confirmed && let Some(evidence) = audio.and_then(|heard| heard.top_evidence.clone())
+            {
+                let file_id = file.id;
+                if let Err(error) = self
+                    .write("held.recheck_evidence", move |rows, _| {
+                        rows.set_evidence(
+                            file_id,
+                            evidence.title.as_deref(),
+                            evidence.artist.as_deref(),
+                            Some(evidence.score),
+                        )?;
+                        Ok(())
+                    })
+                    .await
+                {
+                    tracing::warn!(file_id, %error, "re-check AcoustID evidence not updated");
+                }
+            }
             out.push((
                 file,
                 Ok(if confirmed {

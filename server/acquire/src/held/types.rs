@@ -224,6 +224,19 @@ impl HeldFile {
                 .as_deref()
                 .is_some_and(|id| !id.is_empty())
     }
+
+    /// Clean filename for display: strips the `{index:03}_` upload staging prefix
+    /// added only to top-level staged drop uploads (`HeldRoot::Drop` without `/`).
+    #[must_use]
+    pub fn display_name(&self) -> String {
+        if self.root == HeldRoot::Drop && !self.original_name.contains('/') {
+            let bytes = self.original_name.as_bytes();
+            if bytes.len() > 4 && bytes[..3].iter().all(u8::is_ascii_digit) && bytes[3] == b'_' {
+                return self.original_name[4..].to_owned();
+            }
+        }
+        self.original_name.clone()
+    }
 }
 
 /// One entry and its held files.
@@ -248,6 +261,8 @@ pub struct Entry {
     pub retry_at: Option<i64>,
     /// True when at least one sibling file in this entry is already resolved.
     pub has_resolved_files: bool,
+    /// True when this entry came from a drop upload's loose-tracks unit.
+    pub is_loose_unit: bool,
     pub files: Vec<HeldFile>,
 }
 
@@ -268,6 +283,7 @@ impl Entry {
             expires_at: row.get(11)?,
             retry_at: row.get(12)?,
             has_resolved_files: row.get(13)?,
+            is_loose_unit: row.get(14)?,
             files: Vec::new(),
         })
     }
@@ -356,5 +372,76 @@ impl NewFile {
     /// A file at `path` below the import folder, named by that path.
     pub fn import_folder(path: &str, reason: Reason) -> Self {
         Self::new(HeldRoot::Import, path, reason, "import_folder")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file_named(root: HeldRoot, original_name: &str) -> HeldFile {
+        HeldFile {
+            id: 1,
+            entry_id: 1,
+            root,
+            path: original_name.to_owned(),
+            original_name: original_name.to_owned(),
+            pairing: Pairing::default(),
+            file_format: Some("flac".to_owned()),
+            duration_seconds: None,
+            sample_rate: None,
+            bit_depth: None,
+            bit_rate: None,
+            evidence_title: None,
+            evidence_artist: None,
+            evidence_score: None,
+            source: "upload".to_owned(),
+            source_task_id: None,
+            reason: Reason::NoAlbumMatch,
+            reason_detail: None,
+            file_size: None,
+            file_modified_at: None,
+            created_at: 1,
+        }
+    }
+
+    #[test]
+    fn display_name_strips_staging_prefix_only_on_top_level_drop_uploads() {
+        assert_eq!(
+            file_named(HeldRoot::Drop, "000_01 - Lantern Light.flac").display_name(),
+            "01 - Lantern Light.flac"
+        );
+        // Nested drop zip folder: untouched.
+        assert_eq!(
+            file_named(HeldRoot::Drop, "Album/001_Intro.flac").display_name(),
+            "Album/001_Intro.flac"
+        );
+        // Download and import-folder files legitimately named 001_Intro.flac: untouched.
+        assert_eq!(
+            file_named(HeldRoot::Held, "001_Intro.flac").display_name(),
+            "001_Intro.flac"
+        );
+        assert_eq!(
+            file_named(HeldRoot::Import, "001_Intro.flac").display_name(),
+            "001_Intro.flac"
+        );
+        // Non-digit prefix or short name: untouched.
+        assert_eq!(
+            file_named(HeldRoot::Drop, "01_Intro.flac").display_name(),
+            "01_Intro.flac"
+        );
+        assert_eq!(file_named(HeldRoot::Drop, "000_").display_name(), "000_");
+    }
+
+    #[test]
+    fn entry_row_sql_matches_loose_unit_name_constant() {
+        let expected = format!(
+            "i.folder_name = '{}'",
+            crate::drop_import::extract::LOOSE_UNIT_NAME
+        );
+        assert!(
+            super::super::sql::ENTRY_ROW.contains(&expected),
+            "ENTRY_ROW SQL must stay aligned with LOOSE_UNIT_NAME"
+        );
     }
 }

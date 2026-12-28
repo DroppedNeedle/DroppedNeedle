@@ -3900,10 +3900,31 @@ export interface paths {
         put?: never;
         /**
          * Import or discard many entries (at most 25 a call). Import takes only
-         *     the files offering Import, Retry or "Use this file".
+         *     the files offering Import, Retry or "Use this file". Batches of 6 to 25
+         *     imports queue onto the durable job queue and return `202 Accepted`.
          *     `POST /api/v3/held/bulk`.
          */
         post: operations["bulk_handler"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/held/bulk/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Live status and per-entry outcomes for a queued held bulk job.
+         *     `GET /api/v3/held/bulk/{job_id}`.
+         */
+        get: operations["bulk_job_status_handler"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3944,6 +3965,26 @@ export interface paths {
          *     `POST /api/v3/held/recheck`.
          */
         post: operations["recheck_all_handler"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/held/resolve-mbid": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Resolve a MusicBrainz release/release-group URL or raw UUID for instant
+         *     curator Match picking. `GET /api/v3/held/resolve-mbid`.
+         */
+        get: operations["resolve_mbid_handler"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -21778,13 +21819,36 @@ export interface components {
             message?: string | null;
             status: components["schemas"]["HeldBulkStatus"];
         };
+        /**
+         * @description Lifecycle state of an asynchronous bulk held job.
+         * @enum {string}
+         */
+        HeldBulkJobState: "queued" | "running" | "done" | "failed";
+        /** @description Live status and per-entry outcomes for an asynchronous bulk held job. */
+        HeldBulkJobStatusResponse: {
+            action: components["schemas"]["HeldBulkAction"];
+            job_id: string;
+            /** @description Fixed user-safe sentence when `state == failed`. */
+            message?: string | null;
+            processed: number;
+            results: components["schemas"]["HeldBulkItem"][];
+            state: components["schemas"]["HeldBulkJobState"];
+            total: number;
+        };
         /** @description Bulk import or discard: these entries, at most 25. */
         HeldBulkRequest: {
             action: components["schemas"]["HeldBulkAction"];
             entry_ids: number[];
         };
-        /** @description A bulk action's results, in the order asked. */
+        /**
+         * @description A bulk action's results, in the order asked, or queued job details when
+         *     handled asynchronously on the job queue.
+         */
         HeldBulkResponse: {
+            /** @description Durable job id when queued asynchronously (`202 Accepted`). */
+            job_id?: string | null;
+            /** @description Number of entries queued when handled asynchronously (`202 Accepted`). */
+            queued?: number | null;
             results: components["schemas"]["HeldBulkItem"][];
         };
         /**
@@ -21830,6 +21894,8 @@ export interface components {
             files: components["schemas"]["HeldFileResponse"][];
             /** Format: int64 */
             id: number;
+            /** @description True when this entry came from a drop upload's loose-tracks unit. */
+            is_loose_unit: boolean;
             /**
              * Format: int64
              * @description When DroppedNeedle next retries the files offering Retry by itself,
@@ -21870,6 +21936,8 @@ export interface components {
             created_at: number;
             /** Format: int64 */
             disc_number?: number | null;
+            /** @description Clean name for display (strips top-level upload staging prefixes only). */
+            display_name: string;
             /** Format: double */
             duration_seconds?: number | null;
             evidence_artist?: string | null;
@@ -21922,6 +21990,27 @@ export interface components {
         HeldMatchRequest: {
             file_ids?: number[] | null;
             release_group_mbid: string;
+        };
+        /** @description Resolved MusicBrainz release or release-group target for instant Match picking. */
+        HeldMatchResolveResponse: {
+            album_type?: string | null;
+            artist?: string | null;
+            disambiguation?: string | null;
+            /** @description Unique media formats reported across editions. */
+            formats: string[];
+            in_library: boolean;
+            /**
+             * Format: int32
+             * @description Exact audio track count when resolved from a specific MusicBrainz release.
+             */
+            matched_release_track_count?: number | null;
+            release_group_mbid: string;
+            release_mbid?: string | null;
+            title: string;
+            /** @description Distinct audio track counts across editions of this release group (sorted ascending). */
+            track_counts: number[];
+            /** Format: int32 */
+            year?: number | null;
         };
         /** @description Bulk re-check: these entries, in order, or every entry. */
         HeldRecheckAllRequest: {
@@ -27382,6 +27471,8 @@ export interface components {
                 files: components["schemas"]["HeldFileResponse"][];
                 /** Format: int64 */
                 id: number;
+                /** @description True when this entry came from a drop upload's loose-tracks unit. */
+                is_loose_unit: boolean;
                 /**
                  * Format: int64
                  * @description When DroppedNeedle next retries the files offering Retry by itself,
@@ -47381,12 +47472,44 @@ export interface operations {
             };
         };
         responses: {
+            /** @description Handled synchronously */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["HeldBulkResponse"];
+                };
+            };
+            /** @description Queued for background bulk import */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HeldBulkResponse"];
+                };
+            };
+        };
+    };
+    bulk_job_status_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Held bulk job id */
+                job_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HeldBulkJobStatusResponse"];
                 };
             };
         };
@@ -47449,6 +47572,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HeldRecheckAllResponse"];
+                };
+            };
+        };
+    };
+    resolve_mbid_handler: {
+        parameters: {
+            query: {
+                /** @description A MusicBrainz release/release-group URL or raw UUID. */
+                input: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HeldMatchResolveResponse"];
                 };
             };
         };

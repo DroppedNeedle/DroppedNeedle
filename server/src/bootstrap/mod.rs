@@ -861,6 +861,10 @@ fn build_job_handlers(
             acquire.playlist_request_tracks_jobs.clone(),
         )
         .with(
+            droppedneedle_acquire::held::bulk_job::SPEC,
+            acquire.held_bulk_jobs.clone(),
+        )
+        .with(
             droppedneedle_catalog::collections::rotation::job::SPEC,
             droppedneedle_catalog::collections::rotation::job::RefreshJobs::new(
                 catalog_setup.collections.clone(),

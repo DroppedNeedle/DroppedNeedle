@@ -2079,6 +2079,8 @@ fn acoustid_result(
                 .iter()
                 .map(|recording| BatchRecording {
                     id: (*recording).to_owned(),
+                    title: None,
+                    artists: None,
                     releases: None,
                 })
                 .collect(),

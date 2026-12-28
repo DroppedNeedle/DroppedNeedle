@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$lib/api/client';
 import { SessionExpiredError } from '$lib/api/errors';
 import { toAuthUser } from '$lib/features/auth/queries/types';
+import { serverEvents } from '$lib/queries/events/dispatcher';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toastStore } from '$lib/stores/toast';
 import { apiError, fakeApi } from '$lib/test/api';
@@ -17,6 +18,7 @@ function file(id: number, reason: 'no_better_than_yours' | 'no_album_match'): He
 	return {
 		id,
 		original_name: `Album ${id}/01 Song.flac`,
+		display_name: `Album ${id}/01 Song.flac`,
 		release_mbid: null,
 		release_track_mbid: null,
 		recording_mbid: null,
@@ -53,12 +55,14 @@ function entry(id: number, reason: 'no_better_than_yours' | 'no_album_match'): H
 		album_title: `Album ${id}`,
 		created_at: 1,
 		expires_at: null,
+		is_loose_unit: false,
 		files: [file(id, reason)]
 	};
 }
 
 beforeEach(() => {
 	localStorage.clear();
+	sessionStorage.clear();
 	authStore.setUser(
 		toAuthUser({
 			id: 'admin-1',
@@ -83,7 +87,7 @@ const many = (n: number, reason: 'no_better_than_yours' | 'no_album_match') =>
 	Array.from({ length: n }, (_, i) => entry(i + 1, reason));
 
 describe('the held list in bulk', () => {
-	it('imports five entries a call on a paper warning, skips what it cannot take and lists what failed', async () => {
+	it('imports up to 5 entries synchronously on a paper warning, skips what it cannot take and lists what failed', async () => {
 		const api = fakeApi({
 			'POST /api/v3/held/bulk': (request) => ({
 				results: (request.body as { entry_ids: number[] }).entry_ids.map((id) =>
@@ -99,13 +103,13 @@ describe('the held list in bulk', () => {
 			})
 		});
 		await renderWithQuery(HeldSection, {
-			entries: [...many(6, 'no_better_than_yours'), entry(7, 'no_album_match')]
+			entries: [...many(4, 'no_better_than_yours'), entry(5, 'no_album_match')]
 		});
 
-		const selectAll = page.getByRole('button', { name: 'Select all shown (7)' });
+		const selectAll = page.getByRole('button', { name: 'Select all shown (5)' });
 		await selectAll.click();
 		await expect.element(selectAll).toBeDisabled();
-		await expect.element(page.getByText('7 selected')).toBeVisible();
+		await expect.element(page.getByText('5 selected')).toBeVisible();
 		expect(
 			page
 				.getByRole('checkbox', { name: 'Select Album 1', exact: true })
@@ -115,27 +119,27 @@ describe('the held list in bulk', () => {
 		).toBe(true);
 		await page.getByRole('button', { name: 'Import', exact: true }).click();
 
-		const dialog = page.getByRole('dialog', { name: 'Import 6 files?' });
+		const dialog = page.getByRole('dialog', { name: 'Import 4 files?' });
 		await expect
 			.element(
 				dialog.getByText(
-					'6 files go into your library. All 6 replace your copies, which go to the recycle bin.'
+					'4 files go into your library. All 4 replace your copies, which go to the recycle bin.'
 				)
 			)
 			.toBeVisible();
 		await expect
-			.element(dialog.getByText('Artist - Album 7 has nothing to import and stays held.'))
+			.element(dialog.getByText('Artist - Album 5 has nothing to import and stays held.'))
 			.toBeVisible();
 		const confirm = dialog.getByRole('button', { name: 'Import', exact: true });
 		expect(confirm.element().classList.contains('btn-warning')).toBe(true);
 		expect(confirm.element().closest('[data-theme]')?.classList.contains('bg-paper')).toBe(true);
 		await confirm.click();
 
-		await expect.poll(() => api.calls('POST /api/v3/held/bulk').length).toBe(2);
-		expect(api.calls('POST /api/v3/held/bulk').map((call) => call.body)).toEqual([
-			{ entry_ids: [1, 2, 3, 4, 5], action: 'import' },
-			{ entry_ids: [6], action: 'import' }
-		]);
+		await expect.poll(() => api.calls('POST /api/v3/held/bulk').length).toBe(1);
+		expect(api.calls('POST /api/v3/held/bulk')[0].body).toEqual({
+			entry_ids: [1, 2, 3, 4],
+			action: 'import'
+		});
 		await expect.element(page.getByText("Couldn't handle 1 entry")).toBeVisible();
 		await expect.element(page.getByText('This entry is already being handled.')).toBeVisible();
 		// The failed entry stays ticked for one-press retry; succeeded and skipped ones clear.
@@ -147,11 +151,119 @@ describe('the held list in bulk', () => {
 			.element(page.getByRole('checkbox', { name: 'Select Album 1', exact: true }))
 			.not.toBeChecked();
 		await expect
-			.element(page.getByRole('checkbox', { name: 'Select Album 7', exact: true }))
+			.element(page.getByRole('checkbox', { name: 'Select Album 5', exact: true }))
 			.not.toBeChecked();
 
 		await page.getByRole('button', { name: 'Dismiss' }).click();
 		await expect.element(page.getByText("Couldn't handle 1 entry")).not.toBeInTheDocument();
+	});
+
+	it('queues 6+ imports asynchronously via 202, updates progress via SSE, and re-selects failed entries', async () => {
+		let jobState: 'running' | 'done' = 'running';
+		let downloadsChangedHandler: (() => void) | null = null;
+		const onSpy = vi.spyOn(serverEvents, 'on').mockImplementation((event, handler) => {
+			if (event === 'downloads.changed') {
+				downloadsChangedHandler = handler as () => void;
+			}
+			return () => {
+				if (event === 'downloads.changed') downloadsChangedHandler = null;
+			};
+		});
+		try {
+			const api = fakeApi({
+				'POST /api/v3/held/bulk': {
+					results: [],
+					job_id: '42',
+					queued: 6
+				},
+				'GET /api/v3/held/bulk/{job_id}': () =>
+					jobState === 'running'
+						? {
+								job_id: '42',
+								action: 'import' as const,
+								state: 'running' as const,
+								processed: 4,
+								total: 6,
+								results: [],
+								message: null
+							}
+						: {
+								job_id: '42',
+								action: 'import' as const,
+								state: 'done' as const,
+								processed: 6,
+								total: 6,
+								results: [1, 2, 3, 4, 5, 6].map((id) =>
+									id === 2
+										? {
+												entry_id: id,
+												status: 'failed' as const,
+												done: null,
+												message: 'This entry is already being handled.'
+											}
+										: done(id)
+								),
+								message: null
+							}
+			});
+
+			await renderWithQuery(HeldSection, {
+				entries: [...many(6, 'no_better_than_yours'), entry(7, 'no_album_match')]
+			});
+
+			await page.getByRole('button', { name: 'Select all shown (7)' }).click();
+			await page.getByRole('button', { name: 'Import', exact: true }).click();
+			await page.getByRole('dialog').getByRole('button', { name: 'Import', exact: true }).click();
+
+			await expect.poll(() => api.calls('POST /api/v3/held/bulk').length).toBe(1);
+			expect(api.calls('POST /api/v3/held/bulk')[0].body).toEqual({
+				entry_ids: [1, 2, 3, 4, 5, 6],
+				action: 'import'
+			});
+			await expect.element(page.getByText('Importing... 4 of 6')).toBeVisible();
+			expect(sessionStorage.getItem('dn:held-bulk:admin-1')).toContain('"jobId":"42"');
+
+			// Server emits downloads.changed SSE -> query refetches and settles.
+			jobState = 'done';
+			expect(downloadsChangedHandler).not.toBeNull();
+			downloadsChangedHandler!();
+
+			await expect.element(page.getByText("Couldn't handle 1 entry")).toBeVisible();
+			await expect.element(page.getByText('This entry is already being handled.')).toBeVisible();
+			await expect.element(page.getByText('1 selected')).toBeVisible();
+			await expect
+				.element(page.getByRole('checkbox', { name: 'Select Album 2', exact: true }))
+				.toBeChecked();
+			expect(sessionStorage.getItem('dn:held-bulk:admin-1')).toBeNull();
+		} finally {
+			onSpy.mockRestore();
+		}
+	});
+
+	it('restores an in-flight async bulk job from sessionStorage on mount', async () => {
+		sessionStorage.setItem(
+			'dn:held-bulk:admin-1',
+			JSON.stringify({
+				jobId: '99',
+				action: 'import',
+				total: 8,
+				names: { 1: 'Artist - Album 1' }
+			})
+		);
+		fakeApi({
+			'GET /api/v3/held/bulk/{job_id}': {
+				job_id: '99',
+				action: 'import' as const,
+				state: 'running' as const,
+				processed: 3,
+				total: 8,
+				results: [],
+				message: null
+			}
+		});
+		await renderWithQuery(HeldSection, { entries: many(2, 'no_better_than_yours') });
+
+		await expect.element(page.getByText('Importing... 3 of 8')).toBeVisible();
 	});
 
 	it('discards 25 entries a call on a paper danger confirm and keeps what was done when a call fails', async () => {

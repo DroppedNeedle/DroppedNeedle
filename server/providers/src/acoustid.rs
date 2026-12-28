@@ -19,7 +19,9 @@ use crate::executor::{Answer, Backoff, Executor, Request, Spec, Url, standard_cl
 mod models;
 
 use models::Envelope;
-pub use models::{BatchAnswer, BatchEntry, BatchIndex, BatchRecording, BatchRelease, BatchResult};
+pub use models::{
+    BatchAnswer, BatchArtist, BatchEntry, BatchIndex, BatchRecording, BatchRelease, BatchResult,
+};
 
 /// Default AcoustID host. Tests point the client at a scripted fake instead.
 pub const DEFAULT_BASE_URL: &str = "https://api.acoustid.org";
@@ -264,9 +266,18 @@ fn note_shape() {
 pub const MAX_BATCH: usize = 20;
 /// Batch results keep every recording scoring above this (Lidarr).
 pub const BATCH_MIN_SCORE: f64 = 0.5;
-/// Batch lookups ask for recording and release ids only: small answers,
-/// and the release ids nominate candidates when the tags found none.
-pub const BATCH_META: &str = "recordingids releaseids";
+/// Batch lookups ask for recordings (id, title, artists) and release ids:
+/// compact answers carrying both candidate ids and heard-track triage evidence.
+pub const BATCH_META: &str = "recordings releaseids";
+
+/// Best AcoustID match summary carried for human triage on fingerprint holds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AcoustIdEvidence {
+    pub recording_id: String,
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub score: f64,
+}
 
 /// One fingerprint to look up.
 #[derive(Debug, Clone, Copy)]
@@ -282,6 +293,8 @@ pub struct BatchMatch {
     pub recording_ids: Vec<String>,
     /// Release MBIDs those recordings appear on, lowercase, deduplicated.
     pub release_ids: Vec<String>,
+    /// Highest-scoring match summary above [`BATCH_MIN_SCORE`], for held-file triage.
+    pub top_evidence: Option<AcoustIdEvidence>,
 }
 
 /// One batch request's outcome.
@@ -339,18 +352,58 @@ impl BatchOutcome {
 /// Every recording and release of the results above [`BATCH_MIN_SCORE`].
 fn fold_batch(results: &[BatchResult]) -> BatchMatch {
     let mut matched = BatchMatch::default();
+    let mut best_score: Option<f64> = None;
     for result in results
         .iter()
         .filter(|result| result.score() > BATCH_MIN_SCORE)
     {
+        let score = result.score();
         for recording in result.recordings() {
             push_id(&mut matched.recording_ids, &recording.id);
             for release in recording.releases.as_deref().unwrap_or_default() {
                 push_id(&mut matched.release_ids, &release.id);
             }
         }
+        if best_score.is_none_or(|best| score > best)
+            && let Some(evidence) = pick_evidence(result.recordings(), score)
+        {
+            best_score = Some(score);
+            matched.top_evidence = Some(evidence);
+        }
     }
     matched
+}
+
+fn pick_evidence(recordings: &[BatchRecording], score: f64) -> Option<AcoustIdEvidence> {
+    let clean = |value: &str| {
+        let trimmed = value.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    };
+    let chosen = recordings
+        .iter()
+        .find(|recording| {
+            !recording.id.trim().is_empty() && recording.title.as_deref().and_then(clean).is_some()
+        })
+        .or_else(|| {
+            recordings
+                .iter()
+                .find(|recording| !recording.id.trim().is_empty())
+        })?;
+    let recording_id = chosen.id.trim().to_ascii_lowercase();
+    let title = chosen.title.as_deref().and_then(clean);
+    let artist = chosen.artists.as_deref().and_then(|artists| {
+        let names: Vec<String> = artists
+            .iter()
+            .filter_map(|artist| clean(&artist.name))
+            .collect();
+        (!names.is_empty()).then(|| names.join(", "))
+    });
+    Some(AcoustIdEvidence {
+        recording_id,
+        title,
+        artist,
+        score,
+    })
 }
 
 fn push_id(ids: &mut Vec<String>, id: &str) {

@@ -30,6 +30,7 @@
 //! add a second copy, and replace an existing copy only to finish an
 //! `UpgradeBlocked` upgrade.
 
+pub mod bulk_job;
 pub mod http;
 pub mod service;
 pub mod sql;

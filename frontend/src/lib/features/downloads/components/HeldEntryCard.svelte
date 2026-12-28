@@ -3,7 +3,6 @@
 	import { readonlyMap } from '$lib/utils/collections';
 
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
-	import DropImportMatchModal from '$lib/features/downloads/components/DropImportMatchModal.svelte';
 	import {
 		createDiscardHeldMutation,
 		createImportHeldMutation,
@@ -11,7 +10,8 @@
 	} from '$lib/features/downloads/queries/HeldQueries.svelte';
 	import { createRetryDownloadMutation } from '$lib/features/downloads/queries/DownloadMutations.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
-	import type { HeldEntry } from '$lib/features/downloads/queries/types';
+	import { safeErrorMessage, toastStore } from '$lib/stores/toast';
+	import type { HeldEntry, HeldFile } from '$lib/features/downloads/queries/types';
 	import type { components } from '$lib/api/v3/openapi';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
@@ -21,19 +21,18 @@
 	import { withBasePath } from '$lib/utils/basePath';
 
 	import HeldFileRow from './HeldFileRow.svelte';
+	import HeldTrackMatchReceipt from './HeldTrackMatchReceipt.svelte';
 	import { summarizeHeldFilesAudio } from './heldAudio';
 	import { keptUntil, nextTry } from './heldExpiry';
 
 	type HeldFileAction = components['schemas']['HeldFileAction'];
+	type MatchModalComponent = typeof import('./DropImportMatchModal.svelte').default;
 
 	const ORIGINS: Record<HeldEntry['origin'], string> = {
 		download: 'Download',
 		upload: 'Upload',
 		import_folder: 'Import folder'
 	};
-	// The unit the server names files dropped without a folder (`extract::LOOSE_UNIT_NAME`).
-	// It names no album.
-	const LOOSE_UNIT = 'Loose tracks';
 
 	interface Props {
 		entry: HeldEntry;
@@ -84,21 +83,32 @@
 
 	// The first file's path: `Album/01.flac`, or a bare name for a loose file.
 	const firstPath = $derived(files[0]?.original_name ?? '');
+	const firstDisplay = $derived(files[0]?.display_name || firstPath);
 	// An upload's files keep the folder they came in; its first part names it.
 	const folder = $derived(firstPath.includes('/') ? firstPath.split('/')[0] : null);
-	const fileName = $derived(
-		(firstPath.split('/').pop() ?? '')
-			// An upload is staged as `000_name`; the number is ours, not the file's.
-			.replace(/^\d{3}_/, '')
-			.replace(/\.[^.]*$/, '')
-			.trim()
-	);
+	const fileName = $derived((firstDisplay.split('/').pop() ?? '').replace(/\.[^.]*$/, '').trim());
 	// What the card and its Match search start from: the album the entry names,
-	// else the folder (never the loose unit), else the first file's name.
+	// else the upload folder (when not the loose-tracks unit), else the file's clean name.
 	const guess = $derived(
-		entry.album_title || (name && name !== LOOSE_UNIT ? name : folder) || fileName || ''
+		entry.album_title || (!entry.is_loose_unit && name ? name : folder) || fileName || ''
 	);
 	const title = $derived(guess || 'Held files');
+
+	function fileHasDiffEvidence(file: HeldFile): boolean {
+		if (
+			file.reason === 'fingerprint_mismatch' ||
+			file.reason === 'fingerprint_unconfirmed' ||
+			file.reason === 'tag_mismatch'
+		) {
+			return true;
+		}
+		if (file.duration_seconds != null && file.expected_duration_seconds != null) {
+			return Math.abs(Math.round(file.duration_seconds - file.expected_duration_seconds)) > 3;
+		}
+		return false;
+	}
+	const mismatchCount = $derived(files.filter(fileHasDiffEvidence).length);
+	const singleHasDiff = $derived(single && files[0] ? fileHasDiffEvidence(files[0]) : false);
 	const audioSummary = $derived(single ? null : summarizeHeldFilesAudio(files));
 	const subtitle = $derived(
 		[
@@ -187,6 +197,28 @@
 	let filesOpen = $state(false);
 	let discardOpen = $state(false);
 	let matching = $state(false);
+	let MatchModal = $state.raw<MatchModalComponent | null>(null);
+	let matchLoading = $state(false);
+	let matchLoadError = $state<string | null>(null);
+
+	async function openMatchModal() {
+		matching = true;
+		if (MatchModal) {
+			matchLoadError = null;
+			return;
+		}
+		matchLoading = true;
+		matchLoadError = null;
+		try {
+			const mod = await import('./DropImportMatchModal.svelte');
+			MatchModal = mod.default;
+		} catch (err) {
+			matchLoadError = safeErrorMessage(err, 'Could not load the album picker.');
+			toastStore.fromError(err, 'Could not load the album picker.');
+		} finally {
+			matchLoading = false;
+		}
+	}
 </script>
 
 {#snippet retryDownloadButton(size: 'xs' | 'sm')}
@@ -266,14 +298,9 @@
 			{/if}
 			{#if single && files[0]}
 				<div class="mt-3 border-t border-line pt-3">
-					<HeldFileRow {entry} file={files[0]}>
+					<HeldFileRow {entry} file={files[0]} suppressPrimary={Boolean(checkHref)}>
 						{#if checkHref}
-							<Button
-								variant={singleFileHasPrimary ? 'outline' : 'primary'}
-								size="xs"
-								icon={Disc3}
-								href={checkHref}
-							>
+							<Button variant="primary" size="xs" icon={Disc3} href={checkHref}>
 								Check this album
 							</Button>
 						{/if}
@@ -282,16 +309,30 @@
 						{/if}
 						{#if canMatch}
 							<Button
-								variant="ghost"
+								variant={!checkHref && !singleFileHasPrimary ? 'primary' : 'ghost'}
 								size="xs"
 								icon={Search}
-								onclick={() => (matching = true)}
+								loading={matchLoading}
+								onclick={openMatchModal}
 								disabled={busy}
 							>
 								Match…
 							</Button>
 						{/if}
+						{#if singleHasDiff}
+							<Button
+								variant="ghost"
+								size="xs"
+								onclick={() => (filesOpen = !filesOpen)}
+								aria-expanded={filesOpen}
+							>
+								{filesOpen ? 'Hide diff' : 'Track diff'}
+							</Button>
+						{/if}
 					</HeldFileRow>
+					{#if singleHasDiff && filesOpen}
+						<HeldTrackMatchReceipt {entry} files={[files[0]]} showRowControls={false} />
+					{/if}
 				</div>
 			{:else}
 				<ul class="mt-2 space-y-0.5 text-sm text-base-content">
@@ -345,7 +386,8 @@
 							variant={primaryAction === 'match' ? 'primary' : 'outline'}
 							size="sm"
 							icon={Search}
-							onclick={() => (matching = true)}
+							loading={matchLoading}
+							onclick={openMatchModal}
 							disabled={busy}
 						>
 							Match…
@@ -377,27 +419,52 @@
 				<div class="mt-3 border-t border-line pt-3">
 					<button
 						type="button"
-						class="flex w-full items-center justify-between gap-3 text-left text-xs font-semibold text-muted hover:text-base-content"
+						class="flex min-h-11 w-full items-center justify-between gap-3 py-2 text-left text-xs font-semibold text-muted hover:text-base-content sm:min-h-8 sm:py-1"
 						onclick={() => (filesOpen = !filesOpen)}
 						aria-expanded={filesOpen}
 					>
-						<span>{filesOpen ? 'Hide files' : `Show ${files.length} files`}</span>
+						<span class="flex flex-wrap items-center gap-2">
+							<span>
+								{filesOpen ? 'Hide track receipt' : `Inspect match (${files.length} files)`}
+							</span>
+							{#if mismatchCount > 0}
+								<span class="font-mono text-xs text-warning tabular-nums">
+									{mismatchCount}
+									{mismatchCount === 1 ? 'mismatch' : 'mismatches'}
+								</span>
+							{/if}
+						</span>
 						<ChevronDown
-							class="size-4 transition-transform motion-reduce:transition-none {filesOpen
+							class="size-4 shrink-0 transition-transform motion-reduce:transition-none {filesOpen
 								? 'rotate-180'
 								: ''}"
 							aria-hidden="true"
 						/>
 					</button>
 					{#if filesOpen}
-						<ul class="mt-3 divide-y divide-line">
-							{#each files as file (file.id)}
-								<li class="py-3 first:pt-0 last:pb-0">
-									<HeldFileRow {entry} {file} />
-								</li>
-							{/each}
-						</ul>
+						<HeldTrackMatchReceipt {entry} {files} suppressRowPrimary={primaryAction !== null} />
 					{/if}
+				</div>
+			{/if}
+			{#if matching && matchLoadError}
+				<div
+					class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-field border border-error p-2.5 text-xs text-error"
+					role="alert"
+				>
+					<span>{matchLoadError}</span>
+					<div class="flex items-center gap-1.5">
+						<Button variant="outline" size="xs" onclick={openMatchModal}>Retry</Button>
+						<Button
+							variant="ghost"
+							size="xs"
+							onclick={() => {
+								matching = false;
+								matchLoadError = null;
+							}}
+						>
+							Dismiss
+						</Button>
+					</div>
 				</div>
 			{/if}
 		</div>
@@ -414,7 +481,7 @@
 		variant="bordered"
 		padding="md"
 		selected={selected === true}
-		class="border-warning/60! sm:p-5"
+		class="border-warning sm:p-5"
 	>
 		{@render cardBody()}
 	</Card>
@@ -433,11 +500,12 @@
 	onconfirm={() => discardMut.mutateAsync(forFiles(files.map((file) => file.id)))}
 />
 
-{#if matching}
-	<DropImportMatchModal
+{#if matching && MatchModal}
+	<MatchModal
 		entryId={entry.id}
 		name={title}
 		search={guess}
+		artist={entry.artist_name}
 		fileCount={files.length}
 		releaseGroupMbid={entry.release_group_mbid}
 		onclose={() => (matching = false)}

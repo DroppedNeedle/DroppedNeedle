@@ -34,6 +34,7 @@ function file(id: number): HeldFile {
 	return {
 		id,
 		original_name: `Tidewater/${id}.flac`,
+		display_name: `Tidewater/${id}.flac`,
 		release_mbid: null,
 		release_track_mbid: null,
 		recording_mbid: null,
@@ -62,6 +63,7 @@ const held: HeldEntry = {
 	id: 1,
 	origin: 'upload',
 	state: 'held',
+	is_loose_unit: false,
 	release_group_mbid: null,
 	recording_mbid: null,
 	drop_item_id: 7,

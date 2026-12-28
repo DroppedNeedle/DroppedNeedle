@@ -22,6 +22,7 @@ use crate::landing::probe::LandedFile;
 use crate::landing::specs::Check;
 use crate::reason::Reason;
 use droppedneedle_library::matching::Release;
+use droppedneedle_providers::acoustid::AcoustIdEvidence;
 
 /// Who decided the files go in, which decides the checks `place` runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,6 +181,7 @@ pub enum Outcome {
         track: Option<usize>,
         reason: Reason,
         detail: String,
+        evidence: Option<AcoustIdEvidence>,
     },
 }
 

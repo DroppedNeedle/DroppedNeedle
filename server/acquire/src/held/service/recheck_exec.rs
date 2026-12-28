@@ -232,11 +232,21 @@ impl HeldService {
             }
         };
         let mut imported: Vec<i64> = Vec::new();
-        let mut reheld: Vec<(i64, Reason, String)> = Vec::new();
+        let mut reheld: Vec<(
+            i64,
+            Reason,
+            String,
+            Option<droppedneedle_providers::acoustid::AcoustIdEvidence>,
+        )> = Vec::new();
         for (file, outcome) in files.iter().zip(&placement.outcomes) {
             match outcome {
                 Outcome::Imported { .. } => imported.push(file.id),
-                Outcome::Held { reason, detail, .. } => {
+                Outcome::Held {
+                    reason,
+                    detail,
+                    evidence,
+                    ..
+                } => {
                     // A file the person chose to replace yours stays chosen
                     // when your copy could not be taken away: once it can,
                     // the same button tries again.
@@ -254,7 +264,7 @@ impl HeldService {
                         detail,
                         "held file stays held"
                     );
-                    reheld.push((file.id, reason, detail));
+                    reheld.push((file.id, reason, detail, evidence.clone()));
                     acted.held.push(reason);
                 }
                 // A person's import is never dropped as owned; the file
@@ -293,8 +303,8 @@ impl HeldService {
                     }
                 }
                 rows.resolve(entry_id, &done, FileState::Imported, now)?;
-                for (id, reason, detail) in &reheld {
-                    rows.rehold(*id, *reason, Some(detail))?;
+                for (id, reason, detail, evidence) in &reheld {
+                    rows.rehold_with_evidence(*id, *reason, Some(detail), evidence.as_ref())?;
                 }
                 Ok(rows.first_held_reason(entry_id)?.is_none())
             })
@@ -599,6 +609,7 @@ impl HeldService {
                         reason,
                         detail,
                         track,
+                        evidence,
                     } => {
                         acted.held.push(*reason);
                         let pairing = track
@@ -615,7 +626,11 @@ impl HeldService {
                                     .map(|ms| ms as f64 / 1000.0),
                             })
                             .unwrap_or_else(|| file.pairing.clone());
-                        decided.push((file.id, None, Some((*reason, detail.clone(), pairing))));
+                        decided.push((
+                            file.id,
+                            None,
+                            Some((*reason, detail.clone(), pairing, evidence.clone())),
+                        ));
                     }
                     Outcome::Untouched => acted.held.push(file.reason),
                 }
@@ -629,8 +644,8 @@ impl HeldService {
                     if let Some(state) = state {
                         rows.resolve(entry_id, &[*id], *state, now)?;
                     }
-                    if let Some((reason, detail, pairing)) = held {
-                        rows.rehold(*id, *reason, Some(detail))?;
+                    if let Some((reason, detail, pairing, evidence)) = held {
+                        rows.rehold_with_evidence(*id, *reason, Some(detail), evidence.as_ref())?;
                         rows.pair(*id, pairing)?;
                     }
                 }

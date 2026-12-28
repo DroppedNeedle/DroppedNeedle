@@ -11,7 +11,9 @@ use std::path::PathBuf;
 use futures_util::future::BoxFuture;
 
 use droppedneedle_kernel::db::DbError;
-use droppedneedle_library::identify::sources::{HeardFiles, ReleaseHit, SourceError};
+use droppedneedle_library::identify::sources::{
+    HeardAudio, HeardFiles, HeardFilesDetailed, ReleaseHit, SourceError,
+};
 use droppedneedle_library::matching::Release;
 use droppedneedle_providers::RequestPriority;
 
@@ -293,6 +295,31 @@ pub trait LandingLibrary: Send + Sync {
         files: Vec<(String, PathBuf)>,
         priority: RequestPriority,
     ) -> BoxFuture<'_, HeardFiles>;
+
+    /// Like [`Self::fingerprints`], also carrying the top match's title,
+    /// artist, and score from the same AcoustID response for held-file triage.
+    fn fingerprints_detailed(
+        &self,
+        files: Vec<(String, PathBuf)>,
+        priority: RequestPriority,
+    ) -> BoxFuture<'_, HeardFilesDetailed> {
+        Box::pin(async move {
+            Ok(self
+                .fingerprints(files, priority)
+                .await?
+                .into_iter()
+                .map(|(id, recording_ids)| {
+                    (
+                        id,
+                        HeardAudio {
+                            recording_ids,
+                            top_evidence: None,
+                        },
+                    )
+                })
+                .collect())
+        })
+    }
 
     /// Releases of one release group, best known first, for matching
     /// files a person assigned to that album by hand. Empty when the

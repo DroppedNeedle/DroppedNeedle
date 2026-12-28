@@ -209,6 +209,75 @@ async fn acoustid_requests_and_recorded_answers_map_to_recordings() {
         "recorded batch"
     );
     assert_eq!(found[&0].release_ids.len(), 43, "recorded batch");
+    assert_eq!(
+        found[&0].top_evidence.as_ref().map(|e| (
+            e.recording_id.as_str(),
+            e.title.as_deref(),
+            e.artist.as_deref()
+        )),
+        Some(("fe000616-c72c-43d4-8cba-a4083e99636b", None, None)),
+        "recorded batch without titles still carries recording_id and score"
+    );
+
+    // Rich recordings metadata (title + artists + score) populates top_evidence
+    // from the highest-scoring result above BATCH_MIN_SCORE in one lookup call.
+    let rich_body = serde_json::json!({
+        "status": "ok",
+        "fingerprints": [{
+            "index": 0,
+            "results": [
+                {
+                    "id": "low-result",
+                    "score": 0.62,
+                    "recordings": [{
+                        "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                        "title": "Wrong Lower Match",
+                        "artists": [{ "name": "Other Artist" }]
+                    }]
+                },
+                {
+                    "id": "top-result",
+                    "score": 0.94,
+                    "recordings": [
+                        { "id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb" },
+                        {
+                            "id": "cccccccc-cccc-cccc-cccc-cccccccccccc",
+                            "title": "Voodoo Child (Slight Return)",
+                            "artists": [
+                                { "name": "Jimi Hendrix" },
+                                { "name": "The Jimi Hendrix Experience" }
+                            ],
+                            "releases": [{ "id": "dddddddd-dddd-dddd-dddd-dddddddddddd" }]
+                        }
+                    ]
+                }
+            ]
+        }]
+    })
+    .to_string()
+    .into_bytes();
+    let (rich_wire, rich_providers) = acoustid_providers([bytes_answer(200, rich_body)]);
+    let rich = rich_providers
+        .acoustid
+        .lookup_batch("key", "", &one_query("print"), PRIORITY)
+        .await
+        .expect("rich batch: answered");
+    assert_eq!(
+        form_value(&rich_wire.sent()[0], "meta").as_deref(),
+        Some("recordings releaseids"),
+        "batch request must ask for recordings releaseids"
+    );
+    let top = rich[&0]
+        .top_evidence
+        .as_ref()
+        .expect("rich batch carries top_evidence");
+    assert_eq!(top.recording_id, "cccccccc-cccc-cccc-cccc-cccccccccccc");
+    assert_eq!(top.title.as_deref(), Some("Voodoo Child (Slight Return)"));
+    assert_eq!(
+        top.artist.as_deref(),
+        Some("Jimi Hendrix, The Jimi Hendrix Experience")
+    );
+    assert!((top.score - 0.94).abs() < 1e-6);
 }
 
 /// An AcoustID answer that could not be had is never "heard nothing". One

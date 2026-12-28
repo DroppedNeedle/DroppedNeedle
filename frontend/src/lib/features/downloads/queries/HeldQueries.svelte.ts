@@ -9,6 +9,7 @@ import { authStore } from '$lib/stores/authStore.svelte';
 import { safeErrorMessage, toastStore } from '$lib/stores/toast';
 import type { components } from '$lib/api/v3/openapi';
 
+import { STALE_DEFAULT } from '$lib/queries/staleTime';
 import { DownloadQueryKeyFactory } from './DownloadQueryKeyFactory';
 import type { HeldListFilters } from './heldFilters';
 import {
@@ -25,6 +26,8 @@ type HeldActionResult = components['schemas']['HeldActionResponse'];
 type HeldRecheckAllResult = components['schemas']['HeldRecheckAllResponse'];
 type HeldBulkItem = components['schemas']['HeldBulkItem'];
 type HeldBulkAction = components['schemas']['HeldBulkAction'];
+export type HeldBulkJobStatus = components['schemas']['HeldBulkJobStatusResponse'];
+export type HeldMatchResolve = components['schemas']['HeldMatchResolveResponse'];
 export type HeldPage = components['schemas']['Page_HeldEntryResponse'];
 
 // Held files waiting for a decision, one entry per download or upload. Three
@@ -117,7 +120,8 @@ export interface HeldMatchInput extends HeldFilesInput {
 
 function heldMutation<I extends HeldFilesInput>(
 	post: (input: I) => Promise<HeldActionResult>,
-	failure: string
+	failure: string,
+	options?: { silentError?: boolean }
 ) {
 	return createAppMutation(() => ({
 		mutationFn: post,
@@ -132,7 +136,9 @@ function heldMutation<I extends HeldFilesInput>(
 			return afterAction(result.imported > 0, [input.releaseGroupMbid, match]);
 		},
 		onError: (err: unknown, input: I) => {
-			toastStore.fromError(err, failure);
+			if (!options?.silentError) {
+				toastStore.fromError(err, failure);
+			}
 			void applyEffects(...afterAction(false, [input.releaseGroupMbid]));
 		}
 	}));
@@ -151,7 +157,7 @@ export const createImportHeldMutation = () =>
 		'Could not import the held files'
 	);
 
-/** Curators only: import the files as the album picked. */
+/** Curators only: import the files as the album picked. Modal renders errors inline. */
 export const createMatchHeldMutation = () =>
 	heldMutation(
 		(input: HeldMatchInput) =>
@@ -159,7 +165,8 @@ export const createMatchHeldMutation = () =>
 				release_group_mbid: input.matchMbid,
 				file_ids: input.fileIds ?? null
 			}),
-		'Match failed'
+		'Match failed',
+		{ silentError: true }
 	);
 
 export const createRecheckHeldMutation = () =>
@@ -222,7 +229,7 @@ export interface HeldBulkInput {
 	onProgress?: (done: number) => void;
 }
 
-/** What a run got through, and why it stopped early when it did. */
+/** What a run got through, and why it stopped early or queued asynchronously. */
 export interface HeldBulkRun {
 	results: HeldBulkItem[];
 	/**
@@ -231,24 +238,103 @@ export interface HeldBulkRun {
 	 */
 	stopped: string | null;
 	stoppedError?: unknown;
+	/** Durable job id returned on 202 Accepted for large bulk imports (> 5 entries). */
+	jobId: string | null;
+	/** Number of entries queued on the durable job, when queued asynchronously. */
+	queued: number | null;
+	/** Remaining entry IDs beyond the 25-entry batch limit, kept selected for the next batch. */
+	remainingIds: number[];
 }
 
-// Entries one call takes. An import places whole albums, so a call of 5 stays
-// well inside a proxy's time limit; a discard only deletes files.
-const BULK_CHUNK = { import: 5, discard: 25 } as const;
+// Server takes at most 25 entries per POST /api/v3/held/bulk call.
+// Imports <= 5 settle synchronously (200); 6..=25 queue durably (202);
+// discards chunk synchronously in groups of 25.
+export const HELD_BULK_LIMIT = 25;
 
-// Import or discard many entries, a chunk a call. One entry's failure never
-// stops the rest, and a failed call keeps what the calls before it did.
+const HeldQueryKeyFactory = {
+	bulkJob: (userId: string | undefined, jobId: string) =>
+		[...DownloadQueryKeyFactory.heldPrefix(userId), 'bulk-job', jobId] as const,
+	resolveMbid: (userId: string | undefined, input: string) =>
+		[...DownloadQueryKeyFactory.heldPrefix(userId), 'resolve-mbid', input.trim()] as const
+};
+
+/** Live status of a queued background bulk held job. Refetched via SSE, never polled. */
+export const getHeldBulkJobQuery = (getJobId: Getter<string | null>) =>
+	createQuery(() => {
+		const jobId = getJobId();
+		const numeric = jobId ? Number(jobId) : NaN;
+		return {
+			enabled: Boolean(authStore.user?.id && jobId && Number.isFinite(numeric)),
+			queryKey: HeldQueryKeyFactory.bulkJob(authStore.user?.id, jobId ?? ''),
+			retry: false,
+			queryFn: ({ signal }) =>
+				api.v3.GET(v3('/api/v3/held/bulk/{job_id}', { path: { job_id: numeric } }), { signal })
+		};
+	});
+
+/** Curator MBID / MusicBrainz URL instant match resolver. */
+export const getHeldResolveMbidQuery = (getInput: Getter<string | null>) =>
+	createQuery(() => {
+		const input = getInput()?.trim() ?? '';
+		return {
+			enabled: Boolean(authStore.user?.id && input),
+			staleTime: STALE_DEFAULT,
+			retry: false,
+			queryKey: HeldQueryKeyFactory.resolveMbid(authStore.user?.id, input),
+			queryFn: ({ signal }) =>
+				api.v3.GET(v3('/api/v3/held/resolve-mbid', { query: { input } }), { signal })
+		};
+	});
+
+// Import or discard many entries. Discard chunks at 25 synchronously; import
+// sends up to 25 in one call (<= 5 settles synchronously, 6..=25 queues on JobQueue).
 export const createBulkHeldMutation = () =>
 	createAppMutation(() => ({
 		mutationFn: async (input: HeldBulkInput): Promise<HeldBulkRun> => {
-			const size = BULK_CHUNK[input.action];
-			const results: HeldBulkItem[] = [];
-			for (let i = 0; i < input.entries.length; i += size) {
+			if (input.action === 'import') {
+				const batch = input.entries.slice(0, HELD_BULK_LIMIT);
+				const remainingIds = input.entries.slice(HELD_BULK_LIMIT).map((entry) => entry.id);
 				try {
 					const answer = await api.v3.POST(v3('/api/v3/held/bulk'), {
-						entry_ids: input.entries.slice(i, i + size).map((entry) => entry.id),
-						action: input.action
+						entry_ids: batch.map((entry) => entry.id),
+						action: 'import'
+					});
+					if (answer.job_id) {
+						return {
+							results: [],
+							stopped: null,
+							jobId: answer.job_id,
+							queued: answer.queued ?? batch.length,
+							remainingIds
+						};
+					}
+					input.onProgress?.(answer.results.length);
+					return {
+						results: answer.results,
+						stopped: null,
+						jobId: null,
+						queued: null,
+						remainingIds
+					};
+				} catch (err) {
+					if (err instanceof SessionExpiredError) throw err;
+					return {
+						results: [],
+						stopped: safeErrorMessage(err, 'Could not finish'),
+						stoppedError: err,
+						jobId: null,
+						queued: null,
+						remainingIds: []
+					};
+				}
+			}
+
+			const results: HeldBulkItem[] = [];
+			for (let i = 0; i < input.entries.length; i += HELD_BULK_LIMIT) {
+				try {
+					const answer = await api.v3.POST(v3('/api/v3/held/bulk'), {
+						entry_ids: input.entries.slice(i, i + HELD_BULK_LIMIT).map((entry) => entry.id),
+						action: 'discard'
 					});
 					results.push(...answer.results);
 				} catch (err) {
@@ -256,14 +342,18 @@ export const createBulkHeldMutation = () =>
 					return {
 						results,
 						stopped: safeErrorMessage(err, 'Could not finish'),
-						stoppedError: err
+						stoppedError: err,
+						jobId: null,
+						queued: null,
+						remainingIds: []
 					};
 				}
 				input.onProgress?.(results.length);
 			}
-			return { results, stopped: null };
+			return { results, stopped: null, jobId: null, queued: null, remainingIds: [] };
 		},
 		onSuccess: (run: HeldBulkRun, input: HeldBulkInput) => {
+			if (run.jobId) return;
 			const done = run.results.filter((r) => r.status === 'done').length;
 			const failed = run.results.length - done;
 			const verb = input.action === 'import' ? 'Imported' : 'Discarded';
@@ -279,6 +369,9 @@ export const createBulkHeldMutation = () =>
 			}
 		},
 		effects: (run: HeldBulkRun, input: HeldBulkInput) => {
+			if (run.jobId) {
+				return [downloadsChanged(authStore.user?.id)];
+			}
 			const failed = run.results.filter((r) => r.status === 'failed').map((r) => r.entry_id);
 			const imported = run.results.some((r) => (r.done?.imported ?? 0) > 0);
 			// A call that failed may still have finished on the server (a proxy

@@ -37,11 +37,20 @@
 		showTitle?: boolean;
 		/** True where no entry card above says how long the file is kept. */
 		showExpiry?: boolean;
+		/** Demote this row's primary CTA to outline when a parent card already holds the primary CTA. */
+		suppressPrimary?: boolean;
 		/** More actions, placed before Discard. */
 		children?: Snippet;
 	}
 
-	let { entry, file, showTitle = true, showExpiry = false, children }: Props = $props();
+	let {
+		entry,
+		file,
+		showTitle = true,
+		showExpiry = false,
+		suppressPrimary = false,
+		children
+	}: Props = $props();
 
 	const importMut = createImportHeldMutation();
 	const recheckMut = createRecheckHeldMutation();
@@ -68,10 +77,11 @@
 	const recording = $derived(file.recording_mbid ?? entry.recording_mbid ?? null);
 	const offers = $derived(new Set(file.actions));
 
+	const displayName = $derived(file.display_name || file.original_name);
 	const title = $derived(
 		file.track_title
 			? `${file.track_number ? `${file.track_number}. ` : ''}${file.track_title}`
-			: file.original_name
+			: displayName
 	);
 	const audioSpecs = $derived(
 		formatAudioSpecs({
@@ -95,15 +105,19 @@
 			const detail = file.reason_detail?.trim().replace(/\.+$/, '');
 			return detail || null;
 		}
-		if (!heard && !artist) return null;
-		const by = artist ? ` by ${artist}` : '';
-		if (file.reason === 'tag_mismatch') return `Its tags say “${heard ?? 'unknown'}”${by}`;
 		if (
 			(file.reason === 'fingerprint_mismatch' || file.reason === 'fingerprint_unconfirmed') &&
 			file.evidence_score != null
 		) {
-			return `AcoustID heard “${heard ?? 'a different recording'}”${by} (${Math.round(file.evidence_score * 100)}%)`;
+			const by = artist ? ` by ${artist}` : '';
+			const pct = Math.round(file.evidence_score * 100);
+			return heard
+				? `AcoustID heard “${heard}”${by} (${pct}%)`
+				: `AcoustID heard a different recording${by} (${pct}%)`;
 		}
+		if (!heard && !artist) return null;
+		const by = artist ? ` by ${artist}` : '';
+		if (file.reason === 'tag_mismatch') return `Its tags say “${heard ?? 'unknown'}”${by}`;
 		return `Tagged “${heard ?? 'unknown'}”${by}`;
 	});
 
@@ -276,7 +290,7 @@
 	<div class="flex flex-wrap items-center gap-1.5">
 		{#if offers.has('import')}
 			<Button
-				variant={primaryAction === 'import' ? 'primary' : 'outline'}
+				variant={!suppressPrimary && primaryAction === 'import' ? 'primary' : 'outline'}
 				size="xs"
 				icon={Check}
 				onclick={() => importMut.mutate(input, settleIfGone)}
@@ -287,7 +301,7 @@
 		{/if}
 		{#if offers.has('retry')}
 			<Button
-				variant={primaryAction === 'retry' ? 'primary' : 'outline'}
+				variant={!suppressPrimary && primaryAction === 'retry' ? 'primary' : 'outline'}
 				size="xs"
 				icon={RotateCcw}
 				onclick={() => importMut.mutate(input, settleIfGone)}
@@ -298,7 +312,7 @@
 		{/if}
 		{#if offers.has('use_this_version') || offers.has('use_this_file')}
 			<Button
-				variant={primaryAction === 'replace' ? 'primary' : 'outline'}
+				variant={!suppressPrimary && primaryAction === 'replace' ? 'primary' : 'outline'}
 				size="xs"
 				icon={Check}
 				onclick={() => (replaceOpen = true)}
@@ -309,7 +323,7 @@
 		{/if}
 		{#if offers.has('get_from_album') && recording}
 			<Button
-				variant={primaryAction === 'from_album' ? 'primary' : 'outline'}
+				variant={!suppressPrimary && primaryAction === 'from_album' ? 'primary' : 'outline'}
 				size="xs"
 				icon={Disc3}
 				onclick={() => fromAlbum.mutate(recording)}

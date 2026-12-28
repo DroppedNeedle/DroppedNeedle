@@ -32,7 +32,7 @@ use crate::flows::loops::{
 use crate::flows::seams::TickSink;
 pub use crate::folder_overlap::app_dirs;
 use crate::folder_overlap::{deemix_tree, download_trees, slskd_trees};
-use crate::held::{HeldFolders, HeldService};
+use crate::held::{HeldFolders, HeldService, bulk_job::HeldBulkJobs};
 use crate::import_folder::ImportFolders;
 use crate::import_folder::site::ImportSite;
 use crate::imports::{
@@ -272,6 +272,8 @@ pub struct AcquireSetup {
     pub drops: Arc<DropImports>,
     /// The held list: every file waiting for a person's decision.
     pub held: Arc<HeldService>,
+    /// Runs queued held bulk actions; registered on the jobs table.
+    pub held_bulk_jobs: Arc<HeldBulkJobs>,
     /// The import folder: music copied there goes in by itself.
     pub import_folder: Arc<ImportFolders>,
     /// Runs the Spotify import jobs; registered on the jobs table.
@@ -922,10 +924,10 @@ impl AcquireSetup {
         let playlist_requests = Arc::new(PlaylistRequests::new(
             core.requests.clone(),
             collections.playlists.clone(),
-            ports.catalog,
+            ports.catalog.clone(),
             resolver.clone(),
             spotify_imports.clone(),
-            queue,
+            queue.clone(),
             sync_store.clone(),
         ));
         let playlist_request_tracks_jobs = Arc::new(PlaylistRequestTracksJobs::new(
@@ -1010,7 +1012,10 @@ impl AcquireSetup {
             drops.clone(),
             stores.folders.clone(),
             site.clone(),
+            ports.catalog,
+            queue,
         ));
+        let held_bulk_jobs = Arc::new(HeldBulkJobs::new(held.clone(), events.clone()));
         let setup_folders = Arc::new(SetupFolders::new(
             site.clone(),
             landing.library().clone(),
@@ -1049,6 +1054,7 @@ impl AcquireSetup {
             search_jobs,
             drops,
             held,
+            held_bulk_jobs,
             import_folder,
             spotify_import_jobs,
             playlist_identify_jobs,

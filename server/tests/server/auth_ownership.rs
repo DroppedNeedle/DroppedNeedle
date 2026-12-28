@@ -26,6 +26,7 @@ use droppedneedle_acquire::downloads::{
     state::TaskStatus,
     store::{NewTask, TaskOutcome},
 };
+use droppedneedle_acquire::held::bulk_job::{HELD_BULK_KIND, HeldBulkJobPayload, StoredBulkAction};
 use droppedneedle_acquire::held::store::{
     EntryOrigin, GroupKey, HeldRoot, HeldRows, NewEntry, NewFile,
 };
@@ -112,6 +113,8 @@ enum Owned {
     /// A held entry of one of two trusted users, which only a curator may
     /// match to an album.
     HeldMatch,
+    /// A queued background held bulk import job: owner or admin.
+    HeldBulkJob,
     /// A share link, which only its owner deletes through `/me/shares`.
     Share,
     /// A playlist folder, which only its owner sees or changes.
@@ -778,6 +781,14 @@ const PATH_ID_ROWS: &[(Owned, &str, &str, u16, u16)] = &[
         404,
         ADMITTED,
     ),
+    // Queued held bulk job: owner or admin; another user sees 404.
+    (
+        Owned::HeldBulkJob,
+        "GET",
+        "/api/v3/held/bulk/{job_id}",
+        404,
+        ADMITTED,
+    ),
     // Search jobs: the owner, or an admin reviewing it for them.
     (
         Owned::SearchJob,
@@ -1042,6 +1053,13 @@ const EXACT_EXEMPTIONS: &[(&str, &str, &str)] = &[
         "/api/v3/library/albums/{id}/contributions",
         SHARED_ALBUM,
     ),
+    ("PUT", "/api/v3/library/albums/{id}/cover", SHARED_ALBUM),
+    (
+        "POST",
+        "/api/v3/library/albums/{id}/cover/upload",
+        SHARED_ALBUM,
+    ),
+    ("DELETE", "/api/v3/library/albums/{id}/cover", SHARED_ALBUM),
     (
         "POST",
         "/api/v3/library/contributions/{id}/cancel",
@@ -1816,6 +1834,29 @@ async fn seed(app: &TestApp, kind: Owned, owner: &Who, n: u32) -> Ids {
                 ids.insert("task_id", task_id);
             }
         }
+        Owned::HeldBulkJob => {
+            let payload = HeldBulkJobPayload {
+                owner_user_id: owner.id.clone(),
+                owner_is_admin: false,
+                action: StoredBulkAction::Import,
+                entry_ids: vec![1, 2, 3, 4, 5, 6],
+            };
+            let key = format!("held_bulk_ownership:{}:{n}", owner.id);
+            let queue = app.state().jobs.queue().clone();
+            let job_id = app
+                .state()
+                .acquire
+                .db
+                .write("test.seed_held_bulk_job", move |tx| {
+                    let enqueued = queue
+                        .enqueue_at(tx, HELD_BULK_KIND, &key, &payload, i64::MAX / 2)
+                        .expect("held bulk job enqueues");
+                    Ok(enqueued.id)
+                })
+                .await
+                .expect("held bulk job seeds");
+            ids.insert("job_id", job_id.to_string());
+        }
         Owned::SearchJob => {
             let job_id = format!("search-job-{n}");
             let jobs = JobStore::new(app.state().acquire.db.clone());
@@ -1973,6 +2014,7 @@ async fn look(app: &TestApp, kind: Owned, owner: &Who, ids: &Ids) -> Value {
                 read("/api/v3/downloads/tasks?page_size=100".to_owned()).await
             ),
         ]),
+        Owned::HeldBulkJob => read(fill("/api/v3/held/bulk/{job_id}", ids)).await,
         Owned::SearchJob => read(fill("/api/v3/downloads/search/{job_id}", ids)).await,
         Owned::TagWrite => {
             read(fill(
@@ -2107,6 +2149,7 @@ async fn another_users_resources_stay_out_of_reach() {
         Owned::Task,
         Owned::Held,
         Owned::HeldMatch,
+        Owned::HeldBulkJob,
         Owned::SearchJob,
         Owned::TagWrite,
         Owned::Share,

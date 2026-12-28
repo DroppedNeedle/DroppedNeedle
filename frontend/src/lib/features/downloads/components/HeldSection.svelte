@@ -1,12 +1,24 @@
 <script lang="ts">
+	import { browser } from '$app/environment';
 	import { Check, CircleAlert, RotateCcw, Trash2, X } from 'lucide-svelte';
 	import { SvelteSet } from 'svelte/reactivity';
 	import { readonlyMap } from '$lib/utils/collections';
 	import {
 		createBulkHeldMutation,
-		createRecheckAllHeldMutation
+		createRecheckAllHeldMutation,
+		getHeldBulkJobQuery,
+		HELD_BULK_LIMIT
 	} from '$lib/features/downloads/queries/HeldQueries.svelte';
 	import type { HeldEntry, HeldFile } from '$lib/features/downloads/queries/types';
+	import {
+		applyEffects,
+		downloadsChanged,
+		dropImportsChanged,
+		libraryChanged
+	} from '$lib/queries/effects';
+	import { serverEvents } from '$lib/queries/events/dispatcher';
+	import { authStore } from '$lib/stores/authStore.svelte';
+	import { toastStore } from '$lib/stores/toast';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
@@ -16,6 +28,60 @@
 
 	import HeldEntryCard from './HeldEntryCard.svelte';
 	import QueueSectionHead from './QueueSectionHead.svelte';
+
+	interface ActiveBulkJob {
+		jobId: string;
+		action: 'import' | 'discard';
+		total: number;
+		names: Record<number, string>;
+		remainingIds?: number[];
+	}
+
+	function storageKeyFor(userId: string | undefined): string | null {
+		return userId ? `dn:held-bulk:${userId}` : null;
+	}
+
+	function readStoredJob(userId: string | undefined): ActiveBulkJob | null {
+		if (!browser) return null;
+		const key = storageKeyFor(userId);
+		if (!key) return null;
+		try {
+			const raw = sessionStorage.getItem(key);
+			if (!raw) return null;
+			const parsed = JSON.parse(raw) as Partial<ActiveBulkJob>;
+			if (
+				typeof parsed.jobId === 'string' &&
+				(parsed.action === 'import' || parsed.action === 'discard') &&
+				typeof parsed.total === 'number'
+			) {
+				return {
+					jobId: parsed.jobId,
+					action: parsed.action,
+					total: parsed.total,
+					names: parsed.names && typeof parsed.names === 'object' ? parsed.names : {},
+					remainingIds: Array.isArray(parsed.remainingIds) ? parsed.remainingIds : []
+				};
+			}
+		} catch {
+			// sessionStorage may be blocked or corrupt; ignore safely
+		}
+		return null;
+	}
+
+	function writeStoredJob(userId: string | undefined, job: ActiveBulkJob | null): void {
+		if (!browser) return;
+		const key = storageKeyFor(userId);
+		if (!key) return;
+		try {
+			if (job) {
+				sessionStorage.setItem(key, JSON.stringify(job));
+			} else {
+				sessionStorage.removeItem(key);
+			}
+		} catch {
+			// ignore storage quota / privacy mode errors
+		}
+	}
 
 	interface Props {
 		/** Files waiting for a decision, one entry per download or upload. */
@@ -83,13 +149,118 @@
 
 	const bulk = createBulkHeldMutation();
 	let run = $state<{ action: 'import' | 'discard'; done: number; total: number } | null>(null);
+	let activeJob = $state<ActiveBulkJob | null>(null);
+	let settledJobId = $state<string | null>(null);
+	let loadedUserId = $state<string | undefined>(undefined);
+	let queuedNote = $state<string | null>(null);
 	let confirming = $state<'import' | 'discard' | null>(null);
 	let failures = $state<{ name: string; error: string }[]>([]);
 	let stopped = $state<{ error: string; unsure: number } | null>(null);
 	const nameOf = (entry: HeldEntry | undefined) =>
 		[entry?.artist_name, entry?.album_title].filter(Boolean).join(' - ') ||
+		entry?.files[0]?.display_name ||
 		entry?.files[0]?.original_name ||
 		'Held files';
+
+	// Restore any in-flight durable bulk job for the signed-in user across reload,
+	// and clear immediately on sign-out or account switch.
+	$effect(() => {
+		const uid = authStore.user?.id;
+		if (uid === loadedUserId) return;
+		loadedUserId = uid;
+		settledJobId = null;
+		activeJob = uid ? readStoredJob(uid) : null;
+	});
+
+	const bulkJobQuery = getHeldBulkJobQuery(() => activeJob?.jobId ?? null);
+
+	// SSE-driven live progress strictly while a durable bulk job is active (zero polling timers).
+	$effect(() => {
+		if (!activeJob) return;
+		let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+		const unsub = serverEvents.on('downloads.changed', () => {
+			if (debounceTimer !== null) clearTimeout(debounceTimer);
+			debounceTimer = setTimeout(() => {
+				debounceTimer = null;
+				void bulkJobQuery.refetch();
+			}, 150);
+		});
+		return () => {
+			if (debounceTimer !== null) clearTimeout(debounceTimer);
+			unsub();
+		};
+	});
+
+	// Settle active durable bulk job when it finishes, fails, or disappears (404).
+	$effect(() => {
+		const job = activeJob;
+		if (!job) return;
+		if (bulkJobQuery.isError) {
+			activeJob = null;
+			writeStoredJob(authStore.user?.id, null);
+			return;
+		}
+		const data = bulkJobQuery.data;
+		if (!data || data.job_id !== job.jobId) return;
+		if (data.state !== 'done' && data.state !== 'failed') return;
+		if (settledJobId === job.jobId) return;
+		settledJobId = job.jobId;
+
+		const failedItems = data.results.filter((r) => r.status === 'failed');
+		const doneCount = data.results.filter((r) => r.status === 'done').length;
+		const remaining = job.remainingIds ?? [];
+		const retryIds = [...failedItems.map((r) => r.entry_id), ...remaining];
+		selected.clear();
+		for (const id of retryIds) selected.add(id);
+
+		failures = failedItems.map((r) => ({
+			name: job.names[r.entry_id] ?? 'Held files',
+			error: r.message ?? 'This entry could not be handled.'
+		}));
+		stopped =
+			data.state === 'failed'
+				? {
+						error:
+							data.message ??
+							'The bulk import stopped before finishing. Review any remaining held entries and try again.',
+						unsure: Math.max(0, data.total - data.processed)
+					}
+				: null;
+
+		const verb = job.action === 'import' ? 'Imported' : 'Discarded';
+		if (data.state === 'failed') {
+			toastStore.show({
+				message:
+					data.message ??
+					'The bulk import stopped before finishing. Review any remaining held entries and try again.',
+				type: 'error'
+			});
+		} else {
+			const countDone = data.results.length > 0 ? doneCount : data.processed;
+			const summary =
+				failedItems.length > 0
+					? `${verb} ${countDone}, ${failedItems.length} not handled`
+					: `${verb} ${countDone}`;
+			toastStore.show({ message: summary, type: failedItems.length > 0 ? 'info' : 'success' });
+		}
+
+		const uid = authStore.user?.id;
+		void applyEffects(downloadsChanged(uid), dropImportsChanged(uid), libraryChanged());
+		activeJob = null;
+		writeStoredJob(uid, null);
+	});
+
+	const working = $derived(run !== null || activeJob !== null);
+	const workingAction = $derived(activeJob?.action ?? run?.action ?? null);
+	const workingProgress = $derived.by(() => {
+		if (activeJob) {
+			return {
+				done: bulkJobQuery.data?.processed ?? 0,
+				total: bulkJobQuery.data?.total ?? activeJob.total
+			};
+		}
+		return run;
+	});
 
 	// The files bulk Import takes, as the server picks them: those offering
 	// Import, Retry or "Use this file". A lower-quality version, a single found
@@ -153,10 +324,18 @@
 			id: e.id,
 			release_group_mbid: e.release_group_mbid
 		}));
-		const names = new Map(targets.map((t) => [t.id, nameOf(entries.find((e) => e.id === t.id))]));
-		run = { action, done: 0, total: targets.length };
+		const namesRecord: Record<number, string> = {};
+		for (const target of targets) {
+			namesRecord[target.id] = nameOf(entries.find((e) => e.id === target.id));
+		}
+		run = {
+			action,
+			done: 0,
+			total: Math.min(targets.length, action === 'import' ? HELD_BULK_LIMIT : targets.length)
+		};
 		failures = [];
 		stopped = null;
+		queuedNote = null;
 		confirming = null;
 		bulk.mutate(
 			{
@@ -168,6 +347,25 @@
 			},
 			{
 				onSuccess: (result) => {
+					if (result.jobId) {
+						const queuedCount = result.queued ?? Math.min(targets.length, HELD_BULK_LIMIT);
+						const nextJob: ActiveBulkJob = {
+							jobId: result.jobId,
+							action,
+							total: queuedCount,
+							names: namesRecord,
+							remainingIds: result.remainingIds
+						};
+						settledJobId = null;
+						activeJob = nextJob;
+						writeStoredJob(authStore.user?.id, nextJob);
+						selected.clear();
+						for (const id of result.remainingIds) selected.add(id);
+						if (result.remainingIds.length > 0) {
+							queuedNote = `${queuedCount} of ${targets.length} queued; remaining entries stay selected for the next batch.`;
+						}
+						return;
+					}
 					const handled = new Set(result.results.map((r) => r.entry_id));
 					const retryIds = [
 						...result.results.filter((r) => r.status === 'failed').map((r) => r.entry_id),
@@ -178,7 +376,7 @@
 					failures = result.results
 						.filter((r) => r.status === 'failed')
 						.map((r) => ({
-							name: names.get(r.entry_id) ?? 'Held files',
+							name: namesRecord[r.entry_id] ?? 'Held files',
 							error: r.message ?? 'This entry could not be handled.'
 						}));
 					stopped = result.stopped
@@ -233,13 +431,13 @@
 		</div>
 	{/if}
 
-	{#if entries.length > 1 || run !== null}
+	{#if entries.length > 1 || working}
 		<SelectionBar
 			count={picked.length}
 			label="Selected held entries"
-			working={run !== null}
-			workingLabel={run?.action === 'import' ? 'Importing' : 'Discarding'}
-			progress={run}
+			{working}
+			workingLabel={workingAction === 'import' ? 'Importing' : 'Discarding'}
+			progress={workingProgress}
 			onclear={() => selected.clear()}
 		>
 			{#snippet actions()}
@@ -247,8 +445,8 @@
 					variant="warning"
 					size="sm"
 					icon={Check}
-					loading={run?.action === 'import'}
-					disabled={picked.length === 0 || run !== null}
+					loading={workingAction === 'import'}
+					disabled={picked.length === 0 || working}
 					onclick={() => (confirming = 'import')}
 				>
 					Import
@@ -257,14 +455,23 @@
 					variant="danger-outline"
 					size="sm"
 					icon={Trash2}
-					loading={run?.action === 'discard'}
-					disabled={picked.length === 0 || run !== null}
+					loading={workingAction === 'discard'}
+					disabled={picked.length === 0 || working}
 					onclick={() => (confirming = 'discard')}
 				>
 					Discard
 				</Button>
 			{/snippet}
 		</SelectionBar>
+	{/if}
+
+	{#if queuedNote}
+		<div class="mb-3 rounded-box border border-edge bg-base-200 p-3">
+			<div class="flex items-center justify-between gap-2 text-sm text-base-content" role="status">
+				<span>{queuedNote}</span>
+				<IconButton icon={X} label="Dismiss note" size="sm" onclick={() => (queuedNote = null)} />
+			</div>
+		</div>
 	{/if}
 
 	{#if failures.length > 0 || stopped}

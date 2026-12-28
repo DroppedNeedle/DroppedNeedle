@@ -13,7 +13,7 @@ use crate::scan::pool::BlockingPool;
 use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::secret_sections::TypedLibrary;
 use droppedneedle_providers::RequestPriority;
-use droppedneedle_providers::acoustid::{AcoustIdClient, BatchQuery};
+use droppedneedle_providers::acoustid::{AcoustIdClient, AcoustIdEvidence, BatchQuery};
 
 /// What AcoustID heard, per local track id.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -67,6 +67,18 @@ impl From<droppedneedle_providers::acoustid::Unanswered> for AcoustIdUnavailable
 /// What AcoustID heard in each file, by the caller's id.
 pub type HeardFiles = Result<HashMap<String, Vec<String>>, AcoustIdUnavailable>;
 
+/// What AcoustID heard in one file: all candidate recording MBIDs plus
+/// the highest-scoring match's title/artist/score for held-file triage.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HeardAudio {
+    pub recording_ids: Vec<String>,
+    pub top_evidence: Option<AcoustIdEvidence>,
+}
+
+/// Detailed AcoustID answers per file, carrying candidate recording IDs
+/// and top-match heard evidence from the same single batch lookup.
+pub type HeardFilesDetailed = Result<HashMap<String, HeardAudio>, AcoustIdUnavailable>;
+
 pub trait FingerprintSource: Send + Sync {
     /// Print and look up the given tracks. A track it could not print, or
     /// that AcoustID does not know, is simply absent. No key, or one
@@ -86,6 +98,31 @@ pub trait FingerprintSource: Send + Sync {
         _priority: RequestPriority,
     ) -> BoxFuture<'a, HeardFiles> {
         Box::pin(async { Ok(HashMap::new()) })
+    }
+
+    /// Like [`Self::identify_files`], also carrying the top match's title,
+    /// artist, and score from the same AcoustID response for held-file triage.
+    fn identify_files_detailed<'a>(
+        &'a self,
+        files: &'a [(String, PathBuf)],
+        priority: RequestPriority,
+    ) -> BoxFuture<'a, HeardFilesDetailed> {
+        Box::pin(async move {
+            Ok(self
+                .identify_files(files, priority)
+                .await?
+                .into_iter()
+                .map(|(id, recording_ids)| {
+                    (
+                        id,
+                        HeardAudio {
+                            recording_ids,
+                            top_evidence: None,
+                        },
+                    )
+                })
+                .collect())
+        })
     }
 
     /// Like [`Self::identify_files`], but the releases the heard
@@ -417,6 +454,29 @@ impl FingerprintSource for AcoustIdFingerprints {
         priority: RequestPriority,
     ) -> BoxFuture<'a, HeardFiles> {
         Box::pin(self.identify_paths(files, priority))
+    }
+
+    fn identify_files_detailed<'a>(
+        &'a self,
+        files: &'a [(String, PathBuf)],
+        priority: RequestPriority,
+    ) -> BoxFuture<'a, HeardFilesDetailed> {
+        Box::pin(async move {
+            Ok(self
+                .heard_in_paths(files, priority)
+                .await?
+                .into_iter()
+                .filter_map(|(id, heard)| {
+                    (!heard.recording_ids.is_empty()).then_some((
+                        id,
+                        HeardAudio {
+                            recording_ids: heard.recording_ids,
+                            top_evidence: heard.top_evidence,
+                        },
+                    ))
+                })
+                .collect())
+        })
     }
 
     fn identify_file_releases<'a>(

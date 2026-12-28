@@ -18,8 +18,9 @@ use crate::edition::EditionMode;
 use crate::held::store::{HeldRoot, NewFile, Pairing as HeldPairing};
 use crate::reason::Reason;
 use droppedneedle_library::identify::sources::AcoustIdUnavailable;
+use droppedneedle_library::identify::sources::HeardAudio;
 use droppedneedle_library::matching::score::{MERGE_LOOKUPS, TrackPair};
-use droppedneedle_providers::RequestPriority;
+use droppedneedle_providers::acoustid::AcoustIdEvidence;
 
 /// What the task asked for, from its row, details, and plan.
 pub fn target_for(task: &TaskRow, details: &TaskDetails, plan: &TaskPlan) -> Target {
@@ -202,9 +203,9 @@ pub(super) async fn own_album_recording_agrees(
     landing: &Landing,
     matched: &MatchSummary,
     plan: &FilePlan,
-    heard: Option<HashMap<String, Vec<String>>>,
+    heard: Option<HashMap<String, HeardAudio>>,
     library: &dyn LandingLibrary,
-) -> Result<Option<HashMap<String, Vec<String>>>, AcoustIdUnavailable> {
+) -> Result<Option<HashMap<String, HeardAudio>>, AcoustIdUnavailable> {
     let Some(found) = matched.best() else {
         return Ok(heard);
     };
@@ -231,17 +232,22 @@ pub(super) async fn own_album_recording_agrees(
                 .map(|(file, _)| (file.to_string(), landing.audio[*file].path.clone()))
                 .collect();
             library
-                .fingerprints(files, RequestPriority::BackgroundSync)
+                .fingerprints_detailed(
+                    files,
+                    droppedneedle_providers::RequestPriority::BackgroundSync,
+                )
                 .await?
         }
     };
     for (file, track) in &plan.import {
         let key = file.to_string();
-        let Some(recordings) = heard.get_mut(&key) else {
+        let Some(audio) = heard.get_mut(&key) else {
             continue;
         };
-        if matching::heard_own_album_recording(matched, *file, recordings) {
-            recordings.push(found.release.tracks[*track].recording_id.clone());
+        if matching::heard_own_album_recording(matched, *file, &audio.recording_ids) {
+            audio
+                .recording_ids
+                .push(found.release.tracks[*track].recording_id.clone());
         }
     }
     Ok(Some(heard))
@@ -275,7 +281,7 @@ pub(super) async fn decide_hearing(
     matched: &MatchSummary,
     checks: Vec<Check>,
     library: &dyn LandingLibrary,
-) -> (Decision, Option<HashMap<String, Vec<String>>>) {
+) -> (Decision, Option<HashMap<String, HeardAudio>>) {
     let mut unheard = decide(target, landing, policy, matched, None, checks.clone());
     let mut holding = unheard
         .checks
@@ -328,8 +334,11 @@ pub(super) async fn decide_hearing(
                 .map(|file| (pair.local.to_string(), file.path.clone()))
         })
         .collect();
-    let heard = match library
-        .fingerprints(files, RequestPriority::BackgroundSync)
+    let heard_detailed = match library
+        .fingerprints_detailed(
+            files,
+            droppedneedle_providers::RequestPriority::BackgroundSync,
+        )
         .await
     {
         Ok(heard) => heard,
@@ -338,8 +347,12 @@ pub(super) async fn decide_hearing(
             return (unheard, None);
         }
     };
+    let heard_ids: HashMap<String, Vec<String>> = heard_detailed
+        .iter()
+        .map(|(key, audio)| (key.clone(), audio.recording_ids.clone()))
+        .collect();
     let Some(proof) =
-        heard_through_merges(target, landing, found, &pairs, &heard, reason, library).await
+        heard_through_merges(target, landing, found, &pairs, &heard_ids, reason, library).await
     else {
         unheard.outcome = Outcome::Reject(Rejection {
             code: Reason::MusicbrainzUnavailable,
@@ -350,7 +363,22 @@ pub(super) async fn decide_hearing(
         return (unheard, None);
     };
     let decision = decide(target, landing, policy, matched, Some(&proof), checks);
-    (decision, Some(proof))
+    let detailed_proof: HashMap<String, HeardAudio> = proof
+        .into_iter()
+        .map(|(key, recording_ids)| {
+            let top_evidence = heard_detailed
+                .get(&key)
+                .and_then(|audio| audio.top_evidence.clone());
+            (
+                key,
+                HeardAudio {
+                    recording_ids,
+                    top_evidence,
+                },
+            )
+        })
+        .collect();
+    (decision, Some(detailed_proof))
 }
 
 /// `heard` with merged recordings resolved for `pairs`: a heard id MusicBrainz
@@ -439,7 +467,7 @@ async fn heard_through_merges(
                     break;
                 }
                 let answer = library
-                    .canonical_recording(&id, RequestPriority::BackgroundSync)
+                    .canonical_recording(&id, droppedneedle_providers::RequestPriority::BackgroundSync)
                     .await
                     .unwrap_or_else(|error| {
                         tracing::info!(error = %error.0, recording = id, "merged recording not looked up");
@@ -590,6 +618,7 @@ pub(super) fn non_empty(value: &str) -> Option<String> {
 /// The held file for one landed file, with the release track it was
 /// paired to when there is one. The file is named by its path inside the
 /// download, so two discs' `01.flac` stay apart.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn hold_item(
     task: &TaskRow,
     target: &Target,
@@ -598,6 +627,7 @@ pub(super) fn hold_item(
     root: &Path,
     code: Reason,
     detail: &str,
+    evidence: Option<&AcoustIdEvidence>,
 ) -> HoldItem {
     let track = paired.map(|(found, index)| (&found.release, &found.release.tracks[index]));
     let tag = &file.tag;
@@ -606,6 +636,13 @@ pub(super) fn hold_item(
         .strip_prefix(root)
         .map(|path| path.to_string_lossy().into_owned())
         .unwrap_or_else(|_| file.file_name());
+    let (evidence_title, evidence_artist, evidence_score) = match (code, evidence) {
+        (Reason::FingerprintMismatch | Reason::FingerprintUnconfirmed, Some(heard)) => {
+            (heard.title.clone(), heard.artist.clone(), Some(heard.score))
+        }
+        (Reason::FingerprintMismatch | Reason::FingerprintUnconfirmed, None) => (None, None, None),
+        _ => (non_empty(&tag.title), non_empty(&tag.artist), None),
+    };
     HoldItem {
         source: file.path.clone(),
         file: NewFile {
@@ -639,9 +676,9 @@ pub(super) fn hold_item(
             sample_rate: file.header.sample_rate.map(i64::from),
             bit_depth: file.header.bit_depth.map(i64::from),
             bit_rate: file.header.bitrate_kbps.map(i64::from),
-            evidence_title: non_empty(&tag.title),
-            evidence_artist: non_empty(&tag.artist),
-            evidence_score: None,
+            evidence_title,
+            evidence_artist,
+            evidence_score,
             source: task.source.clone(),
             source_task_id: Some(task.id.clone()),
             reason: code,

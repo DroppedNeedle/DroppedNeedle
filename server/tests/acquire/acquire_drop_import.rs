@@ -2473,3 +2473,114 @@ async fn claimed_match_updates_entry_and_unpaired_retry_surfaces() {
         .expect("manual Retry on unpaired local-only upload must succeed");
     assert_eq!(retried.imported, 1, "{retried:?}");
 }
+
+struct DropHeardDetailed {
+    recording_id: &'static str,
+    title: &'static str,
+    artist: &'static str,
+    score: f64,
+}
+
+impl droppedneedle_library::identify::sources::FingerprintSource for DropHeardDetailed {
+    fn identify<'a>(
+        &'a self,
+        _tracks: &'a [droppedneedle_library::identify::models::LocalTrackFacts],
+        _priority: droppedneedle_providers::RequestPriority,
+    ) -> BoxFuture<
+        'a,
+        Result<
+            droppedneedle_library::identify::sources::AudioMatches,
+            droppedneedle_library::identify::sources::AcoustIdUnavailable,
+        >,
+    > {
+        Box::pin(async { Ok(Default::default()) })
+    }
+
+    fn identify_files<'a>(
+        &'a self,
+        files: &'a [(String, PathBuf)],
+        _priority: droppedneedle_providers::RequestPriority,
+    ) -> BoxFuture<'a, droppedneedle_library::identify::sources::HeardFiles> {
+        let recording = self.recording_id.to_owned();
+        Box::pin(async move {
+            Ok(files
+                .iter()
+                .map(|(id, _)| (id.clone(), vec![recording.clone()]))
+                .collect())
+        })
+    }
+
+    fn identify_files_detailed<'a>(
+        &'a self,
+        files: &'a [(String, PathBuf)],
+        _priority: droppedneedle_providers::RequestPriority,
+    ) -> BoxFuture<'a, droppedneedle_library::identify::sources::HeardFilesDetailed> {
+        let recording = self.recording_id.to_owned();
+        let evidence = droppedneedle_providers::acoustid::AcoustIdEvidence {
+            recording_id: recording.clone(),
+            title: Some(self.title.to_owned()),
+            artist: Some(self.artist.to_owned()),
+            score: self.score,
+        };
+        Box::pin(async move {
+            Ok(files
+                .iter()
+                .map(|(id, _)| {
+                    (
+                        id.clone(),
+                        droppedneedle_library::identify::sources::HeardAudio {
+                            recording_ids: vec![recording.clone()],
+                            top_evidence: Some(evidence.clone()),
+                        },
+                    )
+                })
+                .collect())
+        })
+    }
+}
+
+#[tokio::test]
+async fn drop_upload_fingerprint_mismatch_records_acoustid_heard_evidence() {
+    let (_db, mut library, dir, auth) = bundles().await;
+    library.imports.fingerprints = Arc::new(DropHeardDetailed {
+        recording_id: "fe000616-c72c-43d4-8cba-a4083e99636b",
+        title: "Heard Drop Song",
+        artist: "Heard Artist",
+        score: 0.91,
+    });
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).expect("work dir");
+    let track_bytes = tagged(&work, "flac_full_01.flac", "Dummy", "Mysterons", 1);
+    let probed_ms = length_ms(&track_bytes, &work).map(|ms| ms + 6_000);
+    let acquire = acquire_over(
+        &auth,
+        &library,
+        Arc::new(LibraryLanding::new(
+            &library,
+            every_priority(Arc::new(one_release(release(&["Mysterons"], &[probed_ms])))),
+        )),
+    );
+    let curator = Viewer {
+        user_id: "u-curator".to_owned(),
+        admin: false,
+    };
+    let job = drop_zip(
+        &acquire,
+        &curator,
+        "dummy-mismatch",
+        &[("Dummy/01 Mysterons.flac", &track_bytes)],
+    )
+    .await;
+    let item = &job.items[0];
+    assert_eq!(item.status, DropItemStatus::NeedsReview, "{item:?}");
+    let (entry, _) = entry_of(&acquire, &curator.user_id, item.id).await;
+    assert_eq!(entry.files.len(), 1);
+    let held_file = &entry.files[0];
+    assert_eq!(held_file.reason, Reason::FingerprintMismatch);
+    assert_eq!(held_file.evidence_title.as_deref(), Some("Heard Drop Song"));
+    assert_eq!(held_file.evidence_artist.as_deref(), Some("Heard Artist"));
+    assert!(
+        (held_file.evidence_score.unwrap_or(0.0) - 0.91).abs() < 1e-6,
+        "{held_file:?}"
+    );
+}

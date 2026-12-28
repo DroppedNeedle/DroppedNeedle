@@ -536,6 +536,48 @@ impl<'c> HeldRows<'c> {
         Ok(())
     }
 
+    /// Update a held file's heard evidence columns in place.
+    pub fn set_evidence(
+        &self,
+        file_id: i64,
+        title: Option<&str>,
+        artist: Option<&str>,
+        score: Option<f64>,
+    ) -> rusqlite::Result<()> {
+        self.conn.execute(
+            sql::SET_EVIDENCE.text(),
+            params![file_id, title, artist, score],
+        )?;
+        Ok(())
+    }
+
+    /// Keep a held file held for another reason, updating AcoustID heard
+    /// evidence when held for a fingerprint mismatch or unconfirmed print.
+    pub fn rehold_with_evidence(
+        &self,
+        file_id: i64,
+        reason: Reason,
+        detail: Option<&str>,
+        evidence: Option<&droppedneedle_providers::acoustid::AcoustIdEvidence>,
+    ) -> rusqlite::Result<()> {
+        self.rehold(file_id, reason, detail)?;
+        if matches!(
+            reason,
+            Reason::FingerprintMismatch | Reason::FingerprintUnconfirmed
+        ) {
+            match evidence {
+                Some(heard) => self.set_evidence(
+                    file_id,
+                    heard.title.as_deref(),
+                    heard.artist.as_deref(),
+                    Some(heard.score),
+                )?,
+                None => self.set_evidence(file_id, None, None, None)?,
+            }
+        }
+        Ok(())
+    }
+
     /// Pair a held file with the release track a person's album gave it.
     pub fn pair(&self, file_id: i64, pairing: &Pairing) -> rusqlite::Result<()> {
         self.conn.execute(

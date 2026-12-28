@@ -13,9 +13,10 @@ use crate::landing::quality;
 use crate::landing::specs::{self, Check, Verdict};
 use crate::reason::Reason;
 use droppedneedle_kernel::runtime_config::sections::tier_rank;
-use droppedneedle_library::identify::sources::AcoustIdUnavailable;
+use droppedneedle_library::identify::sources::{AcoustIdUnavailable, HeardAudio};
 use droppedneedle_library::import::ImportJoin;
 use droppedneedle_providers::RequestPriority;
+use droppedneedle_providers::acoustid::AcoustIdEvidence;
 
 /// Place a batch in the library: replace the versions its plan names,
 /// compare owned tracks for an upgrade, choose the copy the files join,
@@ -32,7 +33,7 @@ pub async fn place(
     library: &dyn LandingLibrary,
     batch: &IntakeBatch,
     pairing: Pairing,
-    heard: Option<HashMap<String, Vec<String>>>,
+    heard: Option<HashMap<String, HeardAudio>>,
 ) -> Result<Placement, Deferred> {
     run(library, batch, &pairing, heard, None).await
 }
@@ -58,7 +59,7 @@ async fn run(
     library: &dyn LandingLibrary,
     batch: &IntakeBatch,
     pairing: &Pairing,
-    heard: Option<HashMap<String, Vec<String>>>,
+    heard: Option<HashMap<String, HeardAudio>>,
     local: Option<&LocalOnlyAlbum>,
 ) -> Result<Placement, Deferred> {
     let mut answers = Answers::new(heard);
@@ -142,18 +143,35 @@ fn defer_import_failure(failure: ImportFailure) -> Deferred {
 /// AcoustID's answers, asked once per file across both tries.
 struct Answers {
     known: HashMap<String, Vec<String>>,
+    evidence: HashMap<String, AcoustIdEvidence>,
     /// The door asked for every paired file already.
     complete: bool,
     asked: HashSet<usize>,
 }
 
 impl Answers {
-    fn new(heard: Option<HashMap<String, Vec<String>>>) -> Self {
+    fn new(heard: Option<HashMap<String, HeardAudio>>) -> Self {
+        let complete = heard.is_some();
+        let mut known = HashMap::new();
+        let mut evidence = HashMap::new();
+        if let Some(heard) = heard {
+            for (key, audio) in heard {
+                known.insert(key.clone(), audio.recording_ids);
+                if let Some(top) = audio.top_evidence {
+                    evidence.insert(key, top);
+                }
+            }
+        }
         Self {
-            complete: heard.is_some(),
-            known: heard.unwrap_or_default(),
+            known,
+            evidence,
+            complete,
             asked: HashSet::new(),
         }
+    }
+
+    fn evidence_for(&self, file: usize) -> Option<AcoustIdEvidence> {
+        self.evidence.get(&file.to_string()).cloned()
     }
 
     /// The answers for `files`, keyed by file index as text. Empty when no
@@ -179,8 +197,15 @@ impl Answers {
                         RequestPriority::UserInitiated
                     }
                 };
-                match library.fingerprints(missing, priority).await {
-                    Ok(heard) => self.known.extend(heard),
+                match library.fingerprints_detailed(missing, priority).await {
+                    Ok(heard) => {
+                        for (key, audio) in heard {
+                            self.known.insert(key.clone(), audio.recording_ids);
+                            if let Some(top) = audio.top_evidence {
+                                self.evidence.insert(key, top);
+                            }
+                        }
+                    }
                     Err(unavailable) => {
                         self.asked
                             .retain(|asked| !files.iter().any(|(file, _)| file == asked));
@@ -211,10 +236,22 @@ struct Planned {
 
 impl Planned {
     fn hold(&mut self, file: usize, track: Option<usize>, reason: Reason, detail: String) {
+        self.hold_with_evidence(file, track, reason, detail, None);
+    }
+
+    fn hold_with_evidence(
+        &mut self,
+        file: usize,
+        track: Option<usize>,
+        reason: Reason,
+        detail: String,
+        evidence: Option<AcoustIdEvidence>,
+    ) {
         self.outcomes[file] = Outcome::Held {
             track,
             reason,
             detail,
+            evidence,
         };
         self.held.push(file);
     }
@@ -592,11 +629,12 @@ async fn plan(
                         release_track.length_ms.map(|ms| ms as f64 / 1000.0),
                     ) {
                         refused.insert(*file);
-                        planned.hold(
+                        planned.hold_with_evidence(
                             *file,
                             Some(*track),
                             Reason::FingerprintMismatch,
                             "AcoustID identified a different recording".to_owned(),
+                            answers.evidence_for(*file),
                         );
                     }
                 }
@@ -624,11 +662,12 @@ async fn plan(
                     let recordings = heard.get(&file.to_string()).map_or(&[][..], Vec::as_slice);
                     if recordings.is_empty() {
                         refused.insert(*file);
-                        planned.hold(
+                        planned.hold_with_evidence(
                             *file,
                             Some(*track),
                             Reason::FingerprintUnconfirmed,
                             "AcoustID could not confirm the recording".to_owned(),
+                            answers.evidence_for(*file),
                         );
                     } else if specs::fingerprint_disagrees(
                         recordings,
@@ -637,11 +676,12 @@ async fn plan(
                         release_track.length_ms.map(|ms| ms as f64 / 1000.0),
                     ) {
                         refused.insert(*file);
-                        planned.hold(
+                        planned.hold_with_evidence(
                             *file,
                             Some(*track),
                             Reason::FingerprintMismatch,
                             "AcoustID identified a different recording".to_owned(),
+                            answers.evidence_for(*file),
                         );
                     } else if !recordings
                         .iter()

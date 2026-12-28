@@ -12,7 +12,9 @@ droppedneedle_kernel::sql! {
              e.release_group_mbid, e.recording_mbid, e.drop_item_id, e.artist_name, \
              e.album_title, e.state, e.created_at, e.expires_at, e.retry_at, \
              EXISTS (SELECT 1 FROM acquire_held_files o \
-                 WHERE o.entry_id = e.id AND o.state != 'held') \
+                 WHERE o.entry_id = e.id AND o.state != 'held'), \
+             COALESCE((SELECT i.folder_name = 'Loose tracks' FROM drop_import_items i \
+                 WHERE i.id = e.drop_item_id), 0) \
              FROM acquire_held_entries e";
     /// Every file column, in the order `HeldFile::from_row` reads them.
     pub(super) fragment FILE_ROW = "SELECT id, entry_id, root, path, original_name, release_mbid, \
@@ -105,6 +107,10 @@ droppedneedle_kernel::sql! {
                  WHERE entry_id = ?1 AND state = 'held')";
     /// Keep held file `?1` for reason `?2` with detail `?3`.
     pub(super) REHOLD = "UPDATE acquire_held_files SET reason = ?2, reason_detail = ?3 \
+             WHERE id = ?1 AND state = 'held'";
+    /// Update the AcoustID heard evidence on held file `?1`.
+    pub(super) SET_EVIDENCE = "UPDATE acquire_held_files \
+             SET evidence_title = ?2, evidence_artist = ?3, evidence_score = ?4 \
              WHERE id = ?1 AND state = 'held'";
     /// Pair held file `?1` with a release track.
     pub(super) PAIR_FILE = "UPDATE acquire_held_files SET release_mbid = ?2, \

@@ -17,17 +17,19 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
+use super::bulk_job::{BulkEntryResult, BulkJobState, BulkJobStatus};
 use super::service::{
-    Acted, BulkAction, HeldError, HeldService, imports_in_bulk, is_retry, rechecks,
-    retries_by_itself,
+    Acted, BULK_ACTION_LIMIT, BULK_SYNC_IMPORT_LIMIT, BulkAction, HeldError, HeldService,
+    ResolvedMatchTarget, imports_in_bulk, is_retry, rechecks, retries_by_itself,
 };
 use super::store::{Entry, EntryOrigin, EntryState, HeldFile, HeldRoot};
 use crate::downloads::queue_rows::Viewer;
 use crate::reason::{Reason, ReasonKind};
 use crate::requests::error::RequestsError;
 use droppedneedle_auth::{Curator, Principal, User};
+use droppedneedle_catalog::local::view::LibraryView;
 use droppedneedle_kernel::beneath::RootLinks;
-use droppedneedle_kernel::error::ApiError;
+use droppedneedle_kernel::error::{ApiError, Unavailable};
 use droppedneedle_kernel::extract::{ValidJson, ValidQuery};
 use droppedneedle_kernel::mount::{Routes, routes};
 use droppedneedle_kernel::page::{Page, PageRequest};
@@ -96,6 +98,8 @@ pub struct HeldFileResponse {
     pub id: i64,
     /// Its name (and folder) as it came.
     pub original_name: String,
+    /// Clean name for display (strips top-level upload staging prefixes only).
+    pub display_name: String,
     pub release_mbid: Option<String>,
     pub release_track_mbid: Option<String>,
     pub recording_mbid: Option<String>,
@@ -137,6 +141,7 @@ pub struct HeldFileResponse {
 impl HeldFileResponse {
     fn from_file(file: HeldFile, actions: Vec<HeldFileAction>) -> Self {
         let reason_text = reason_text(&file);
+        let display_name = file.display_name();
         let reason_detail = if file.reason.kind() == ReasonKind::Library
             && !matches!(
                 file.reason,
@@ -150,6 +155,7 @@ impl HeldFileResponse {
             actions,
             id: file.id,
             original_name: file.original_name,
+            display_name,
             release_mbid: file.pairing.release_mbid,
             release_track_mbid: file.pairing.release_track_mbid,
             recording_mbid: file.pairing.recording_mbid,
@@ -203,6 +209,8 @@ pub struct HeldEntryResponse {
     /// The library album whose match a person should check before the
     /// better copy held here can go in: its "Check this album" target.
     pub check_album_id: Option<String>,
+    /// True when this entry came from a drop upload's loose-tracks unit.
+    pub is_loose_unit: bool,
     pub files: Vec<HeldFileResponse>,
 }
 
@@ -226,6 +234,7 @@ impl From<Entry> for HeldEntryResponse {
         Self {
             next_retry_at: entry.retry_at.filter(|_| retries),
             check_album_id: None,
+            is_loose_unit: entry.is_loose_unit,
             id: entry.id,
             origin: entry.origin,
             state: entry.state,
@@ -284,7 +293,7 @@ pub struct HeldRecheckAllRequest {
 }
 
 /// What a bulk action does to each entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum HeldBulkAction {
     /// Import the files offering Import, Retry or "Use this file"; the rest
@@ -292,6 +301,15 @@ pub enum HeldBulkAction {
     Import,
     /// Delete every held file.
     Discard,
+}
+
+impl From<BulkAction> for HeldBulkAction {
+    fn from(action: BulkAction) -> Self {
+        match action {
+            BulkAction::Import => Self::Import,
+            BulkAction::Discard => Self::Discard,
+        }
+    }
 }
 
 /// Bulk import or discard: these entries, at most 25.
@@ -322,10 +340,135 @@ pub struct HeldBulkItem {
     pub message: Option<String>,
 }
 
-/// A bulk action's results, in the order asked.
+impl HeldBulkItem {
+    fn from_outcome(entry_id: i64, outcome: Result<Acted, String>) -> Self {
+        match outcome {
+            Ok(acted) => Self {
+                entry_id,
+                status: HeldBulkStatus::Done,
+                done: Some(acted.into()),
+                message: None,
+            },
+            Err(message) => Self {
+                entry_id,
+                status: HeldBulkStatus::Failed,
+                done: None,
+                message: Some(message),
+            },
+        }
+    }
+}
+
+impl From<BulkEntryResult> for HeldBulkItem {
+    fn from(item: BulkEntryResult) -> Self {
+        Self::from_outcome(item.entry_id, item.outcome)
+    }
+}
+
+/// A bulk action's results, in the order asked, or queued job details when
+/// handled asynchronously on the job queue.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct HeldBulkResponse {
     pub results: Vec<HeldBulkItem>,
+    /// Durable job id when queued asynchronously (`202 Accepted`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+    /// Number of entries queued when handled asynchronously (`202 Accepted`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued: Option<usize>,
+}
+
+/// Lifecycle state of an asynchronous bulk held job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HeldBulkJobState {
+    Queued,
+    Running,
+    Done,
+    Failed,
+}
+
+impl From<BulkJobState> for HeldBulkJobState {
+    fn from(state: BulkJobState) -> Self {
+        match state {
+            BulkJobState::Queued => Self::Queued,
+            BulkJobState::Running => Self::Running,
+            BulkJobState::Done => Self::Done,
+            BulkJobState::Failed => Self::Failed,
+        }
+    }
+}
+
+/// Live status and per-entry outcomes for an asynchronous bulk held job.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct HeldBulkJobStatusResponse {
+    pub job_id: String,
+    pub action: HeldBulkAction,
+    pub state: HeldBulkJobState,
+    pub processed: usize,
+    pub total: usize,
+    pub results: Vec<HeldBulkItem>,
+    /// Fixed user-safe sentence when `state == failed`.
+    pub message: Option<String>,
+}
+
+impl From<BulkJobStatus> for HeldBulkJobStatusResponse {
+    fn from(status: BulkJobStatus) -> Self {
+        Self {
+            job_id: status.job_id.to_string(),
+            action: status.action.into(),
+            state: status.state.into(),
+            processed: status.processed,
+            total: status.total,
+            results: status.results.into_iter().map(HeldBulkItem::from).collect(),
+            message: status.message,
+        }
+    }
+}
+
+/// Query parameters for `GET /api/v3/held/resolve-mbid`.
+#[derive(Debug, Clone, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct HeldResolveMbidQuery {
+    /// A MusicBrainz release/release-group URL or raw UUID.
+    pub input: String,
+}
+
+/// Resolved MusicBrainz release or release-group target for instant Match picking.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct HeldMatchResolveResponse {
+    pub release_group_mbid: String,
+    pub release_mbid: Option<String>,
+    pub title: String,
+    pub artist: Option<String>,
+    pub year: Option<i32>,
+    pub album_type: Option<String>,
+    pub disambiguation: Option<String>,
+    /// Distinct audio track counts across editions of this release group (sorted ascending).
+    pub track_counts: Vec<u32>,
+    /// Exact audio track count when resolved from a specific MusicBrainz release.
+    pub matched_release_track_count: Option<u32>,
+    /// Unique media formats reported across editions.
+    pub formats: Vec<String>,
+    pub in_library: bool,
+}
+
+impl From<ResolvedMatchTarget> for HeldMatchResolveResponse {
+    fn from(target: ResolvedMatchTarget) -> Self {
+        Self {
+            release_group_mbid: target.release_group_mbid,
+            release_mbid: target.release_mbid,
+            title: target.title,
+            artist: target.artist,
+            year: target.year,
+            album_type: target.album_type,
+            disambiguation: target.disambiguation,
+            track_counts: target.track_counts,
+            matched_release_track_count: target.matched_release_track_count,
+            formats: target.formats,
+            in_library: target.in_library,
+        }
+    }
 }
 
 /// What an action did.
@@ -397,16 +540,26 @@ fn viewer(principal: &Principal) -> Viewer {
 
 impl From<HeldError> for ApiError {
     fn from(error: HeldError) -> Self {
-        ApiError::from(match error {
-            HeldError::NotFound(_) => RequestsError::NotFound,
-            HeldError::Refused(message) => RequestsError::Conflict { message },
-            error @ HeldError::InUse => RequestsError::Conflict {
-                message: error.to_string(),
-            },
-            HeldError::Invalid(message) => RequestsError::InvalidInput { message },
-            HeldError::Busy(operation) => RequestsError::Busy { operation },
-            HeldError::Unavailable(cause) => RequestsError::internal(&cause),
-        })
+        match error {
+            HeldError::ProviderUnavailable(cause) => ApiError::unavailable(
+                Unavailable::Provider {
+                    provider: "musicbrainz",
+                    retry_after: None,
+                },
+                cause,
+            ),
+            other => ApiError::from(match other {
+                HeldError::NotFound(_) => RequestsError::NotFound,
+                HeldError::Refused(message) => RequestsError::Conflict { message },
+                error @ HeldError::InUse => RequestsError::Conflict {
+                    message: error.to_string(),
+                },
+                HeldError::Invalid(message) => RequestsError::InvalidInput { message },
+                HeldError::Busy(operation) => RequestsError::Busy { operation },
+                HeldError::Unavailable(cause) => RequestsError::internal(&cause),
+                HeldError::ProviderUnavailable(_) => unreachable!(),
+            }),
+        }
     }
 }
 
@@ -625,55 +778,109 @@ pub async fn recheck_all_handler(
 }
 
 /// Import or discard many entries (at most 25 a call). Import takes only
-/// the files offering Import, Retry or "Use this file".
+/// the files offering Import, Retry or "Use this file". Batches of 6 to 25
+/// imports queue onto the durable job queue and return `202 Accepted`.
 /// `POST /api/v3/held/bulk`.
 #[utoipa::path(
     post,
     tag = "held",
     path = "/api/v3/held/bulk",
     request_body = HeldBulkRequest,
-    responses((status = 200, body = HeldBulkResponse))
+    responses(
+        (status = 200, description = "Handled synchronously", body = HeldBulkResponse),
+        (status = 202, description = "Queued for background bulk import", body = HeldBulkResponse),
+    )
 )]
 pub async fn bulk_handler(
     State(service): State<Arc<HeldService>>,
     User(principal): User,
     ValidJson(body): ValidJson<HeldBulkRequest>,
-) -> Result<Json<HeldBulkResponse>, ApiError> {
+) -> Result<(StatusCode, Json<HeldBulkResponse>), ApiError> {
+    if body.entry_ids.is_empty() || body.entry_ids.len() > BULK_ACTION_LIMIT {
+        return Err(ApiError::from(HeldError::Invalid(format!(
+            "Pick between 1 and {BULK_ACTION_LIMIT} entries."
+        ))));
+    }
+    let mut seen = std::collections::HashSet::new();
+    let deduped: Vec<i64> = body
+        .entry_ids
+        .into_iter()
+        .filter(|id| seen.insert(*id))
+        .collect();
     let action = match body.action {
         HeldBulkAction::Import => BulkAction::Import,
         HeldBulkAction::Discard => BulkAction::Discard,
     };
+    if action == BulkAction::Import && deduped.len() > BULK_SYNC_IMPORT_LIMIT {
+        let (job_id, queued) = service
+            .enqueue_bulk(&viewer(&principal), deduped, action)
+            .await?;
+        return Ok((
+            StatusCode::ACCEPTED,
+            Json(HeldBulkResponse {
+                results: Vec::new(),
+                job_id: Some(job_id.to_string()),
+                queued: Some(queued),
+            }),
+        ));
+    }
     let held = Arc::clone(&service);
     let results = run_to_end(&held, async move {
         service
-            .bulk(
-                &viewer(&principal),
-                body.entry_ids,
-                action,
-                principal.user_id(),
-            )
+            .bulk(&viewer(&principal), deduped, action, principal.user_id())
             .await
     })
     .await?;
-    Ok(Json(HeldBulkResponse {
-        results: results
-            .into_iter()
-            .map(|(entry_id, done)| match done {
-                Ok(acted) => HeldBulkItem {
-                    entry_id,
-                    status: HeldBulkStatus::Done,
-                    done: Some(acted.into()),
-                    message: None,
-                },
-                Err(message) => HeldBulkItem {
-                    entry_id,
-                    status: HeldBulkStatus::Failed,
-                    done: None,
-                    message: Some(message),
-                },
-            })
-            .collect(),
-    }))
+    Ok((
+        StatusCode::OK,
+        Json(HeldBulkResponse {
+            results: results
+                .into_iter()
+                .map(|(entry_id, done)| HeldBulkItem::from_outcome(entry_id, done))
+                .collect(),
+            job_id: None,
+            queued: None,
+        }),
+    ))
+}
+
+/// Live status and per-entry outcomes for a queued held bulk job.
+/// `GET /api/v3/held/bulk/{job_id}`.
+#[utoipa::path(
+    get,
+    tag = "held",
+    path = "/api/v3/held/bulk/{job_id}",
+    params(("job_id" = i64, Path, description = "Held bulk job id")),
+    responses((status = 200, body = HeldBulkJobStatusResponse))
+)]
+pub async fn bulk_job_status_handler(
+    State(service): State<Arc<HeldService>>,
+    User(principal): User,
+    Path(job_id): Path<String>,
+) -> Result<Json<HeldBulkJobStatusResponse>, ApiError> {
+    let job_id = id_of(&job_id)?;
+    let status = service.bulk_job_status(&viewer(&principal), job_id).await?;
+    Ok(Json(status.into()))
+}
+
+/// Resolve a MusicBrainz release/release-group URL or raw UUID for instant
+/// curator Match picking. `GET /api/v3/held/resolve-mbid`.
+#[utoipa::path(
+    get,
+    tag = "held",
+    path = "/api/v3/held/resolve-mbid",
+    params(HeldResolveMbidQuery),
+    responses((status = 200, body = HeldMatchResolveResponse))
+)]
+pub async fn resolve_mbid_handler(
+    State(service): State<Arc<HeldService>>,
+    curator: Curator,
+    ValidQuery(query): ValidQuery<HeldResolveMbidQuery>,
+) -> Result<Json<HeldMatchResolveResponse>, ApiError> {
+    let target = service
+        .resolve_match_target(&LibraryView::mine(&curator), &query.input)
+        .await?;
+    Ok(Json(target.into()))
 }
 
 /// Delete an entry's held files (all, or those named). For a download, the
@@ -778,6 +985,8 @@ pub fn routes() -> Routes<Arc<HeldService>> {
         .user(routes!(list_handler))
         .user(routes!(recheck_all_handler))
         .user(routes!(bulk_handler))
+        .user(routes!(bulk_job_status_handler))
+        .curator(routes!(resolve_mbid_handler))
         .user(routes!(import_handler))
         .curator(routes!(match_handler))
         .user(routes!(recheck_handler))
