@@ -7,6 +7,7 @@ const { routeState, shellModuleState } = vi.hoisted(() => ({
 	routeState: { pathname: '/' },
 	shellModuleState: {
 		playerImports: 0,
+		activityStripImports: 0,
 		shellFailures: 0,
 		playlistFailures: 0,
 		discographyFailures: 0
@@ -178,6 +179,11 @@ vi.mock('$lib/shell/lazyComponentLoaders', () => ({
 		(await import('$lib/shell/CacheSyncIndicator.svelte')).default,
 	loadBatchDownloadIndicator: async () =>
 		(await import('$lib/shell/BatchDownloadIndicator.svelte')).default,
+	loadLibraryActivityStrip: async () => {
+		shellModuleState.activityStripImports += 1;
+		return (await import('$lib/features/library-management/components/LibraryActivityStrip.svelte'))
+			.default;
+	},
 	loadLockScreen: () => import('$lib/shell/lockScreen')
 }));
 
@@ -334,6 +340,7 @@ describe('+layout.svelte sidebar', () => {
 		sidebarStore.show(false);
 		queryClient.clear();
 		routeState.pathname = '/';
+		shellModuleState.activityStripImports = 0;
 		shellModuleState.shellFailures = 0;
 		shellModuleState.playlistFailures = 0;
 		shellModuleState.discographyFailures = 0;
@@ -697,5 +704,66 @@ describe('+layout.svelte auth-reactive session state (#155)', () => {
 		await expect
 			.element(page.getByRole('heading', { name: 'Keyboard shortcuts' }))
 			.not.toBeInTheDocument();
+	});
+
+	it('lazy-loads LibraryActivityStrip only when library work items are present', async () => {
+		shellModuleState.activityStripImports = 0;
+		const api = serveShell();
+		signInAs('admin', { id: 'admin-idle' });
+		const idle = await renderLayout();
+		await vi.waitFor(() => expect(api.calls('GET /api/v3/library/activity')).toHaveLength(1));
+		await tick();
+		expect(shellModuleState.activityStripImports).toBe(0);
+		await expect.element(page.getByTestId('library-activity-strip')).not.toBeInTheDocument();
+		idle.unmount();
+
+		queryClient.clear();
+		const activeApi = serveShell({
+			'GET /api/v3/library/activity': {
+				items: [],
+				revisions: { scan: 1 },
+				work_items: [
+					{
+						id: 'scan-1',
+						kind: 'scan',
+						mode: null,
+						state: 'indexing',
+						effect: 'catalog_only',
+						priority: 20,
+						phase: 'indexing',
+						processed: 4,
+						total: 10,
+						unit: 'files',
+						indeterminate: false,
+						remaining_count: null,
+						subject_count: null,
+						new_count: 4,
+						changed_count: 0,
+						missing_count: 0,
+						succeeded_count: 0,
+						skipped_count: 0,
+						blocked_count: 0,
+						failed_count: 0,
+						warning_count: 0,
+						profile_name: null,
+						scope_label: null,
+						origin: 'manual',
+						started_at: 1_700_000_000,
+						updated_at: 1_700_000_010,
+						failure_event_id: null,
+						failure_at: null,
+						synthetic: false
+					}
+				]
+			}
+		});
+		signInAs('user', { id: 'user-active-scan' });
+		await renderLayout();
+		await expect.element(page.getByTestId('library-activity-strip')).toBeVisible();
+		expect(shellModuleState.activityStripImports).toBe(1);
+		expect(activeApi.calls('GET /api/v3/library/activity')).toHaveLength(1);
+		await expect
+			.element(page.getByTestId('library-activity-strip').getByRole('link'))
+			.toHaveAttribute('href', '/library');
 	});
 });

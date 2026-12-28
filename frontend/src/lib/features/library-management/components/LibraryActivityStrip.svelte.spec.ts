@@ -78,13 +78,12 @@ afterEach(() => {
 describe('LibraryActivityStrip failure dismissals', () => {
 	it('persists dismissal per user without hiding the failure for another account', async () => {
 		const data = activity([failedScan('evt-1')]);
-		fakeApi({ 'GET /api/v3/library/activity': data });
+		const api = fakeApi({ 'GET /api/v3/library/activity': data });
 		const heading = page.getByText('Library scan failed', { exact: true });
 
 		const first = await renderWithQuery(LibraryActivityStrip, {
-			activityOverride: data,
-			now: NOW,
-			adminOverride: true
+			activity: data,
+			now: NOW
 		});
 
 		await expect.element(heading).toBeVisible();
@@ -94,9 +93,8 @@ describe('LibraryActivityStrip failure dismissals', () => {
 
 		// Same user stays dismissed on remount.
 		const remount = await renderWithQuery(LibraryActivityStrip, {
-			activityOverride: data,
-			now: NOW,
-			adminOverride: true
+			activity: data,
+			now: NOW
 		});
 		await expect.element(heading).not.toBeInTheDocument();
 		remount.unmount();
@@ -107,13 +105,13 @@ describe('LibraryActivityStrip failure dismissals', () => {
 			throw new DOMException('QuotaExceededError');
 		});
 		await renderWithQuery(LibraryActivityStrip, {
-			activityOverride: data,
-			now: NOW,
-			adminOverride: true
+			activity: data,
+			now: NOW
 		});
 		await expect.element(heading).toBeVisible();
 		await page.getByRole('button', { name: 'Dismiss library failure' }).click();
 		await expect.element(heading).not.toBeInTheDocument();
 		expect(setItem).toHaveBeenCalled();
+		expect(api.calls('GET /api/v3/library/activity')).toHaveLength(0);
 	});
 });

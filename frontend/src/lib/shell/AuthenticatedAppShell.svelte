@@ -45,6 +45,7 @@
 		loadCacheSyncIndicator,
 		loadDiscographyModal,
 		loadJamDrawer,
+		loadLibraryActivityStrip,
 		loadLockScreen,
 		loadMoreNavSheet,
 		loadPlayer,
@@ -70,7 +71,7 @@
 	import type { Snippet } from 'svelte';
 	import { serverEvents } from '$lib/queries/events/dispatcher';
 	import { muxEventStream } from '$lib/queries/events/MuxEventStream';
-	import LibraryActivityStrip from '$lib/features/library-management/components/LibraryActivityStrip.svelte';
+	import { getLibraryActivityQuery } from '$lib/features/library-management/queries/LibraryActivityQueries.svelte';
 	import TopBar from '$lib/shell/TopBar.svelte';
 	import SidebarNav from '$lib/shell/SidebarNav.svelte';
 	import BottomNav from '$lib/shell/BottomNav.svelte';
@@ -118,6 +119,7 @@
 	provideAlbumCardAccess();
 	// Kept in the shell so download landing reconciliation still runs on mobile when SidebarNav is unmounted.
 	const downloadActivityQuery = getDownloadActivitySummaryQuery();
+	const libraryActivityQuery = getLibraryActivityQuery(() => authStore.user?.id);
 	const downloadActivityObserved = createDownloadActivityObservation();
 	let downloadActivityFromSse = false;
 	$effect(() => {
@@ -263,7 +265,7 @@
 	): { current: T | null } {
 		let current = $state.raw<T | null>(null);
 		$effect(() => {
-			if (!ready() || current) return;
+			if (current || !ready()) return;
 			let cancelled = false;
 			void load()
 				.then((component) => {
@@ -352,6 +354,8 @@
 		() => batchDownloadStore.hasActive,
 		loadBatchDownloadIndicator
 	);
+	const hasLibraryActivity = $derived((libraryActivityQuery.data?.work_items.length ?? 0) > 0);
+	const LibraryActivityStrip = useLazy(() => hasLibraryActivity, loadLibraryActivityStrip);
 
 	const needsLockScreen = $derived(
 		Boolean(authStore.user?.id) && (needsPlayer || deckSampler.status !== 'idle')
@@ -539,7 +543,9 @@
 		<TopBar onsearch={openSearch} />
 		<DegradedBanner />
 		<VersionOverlays bind:updateAvailable={versionUpdateAvailable} />
-		<LibraryActivityStrip />
+		{#if LibraryActivityStrip.current}
+			<LibraryActivityStrip.current activity={libraryActivityQuery.data} />
+		{/if}
 
 		<div
 			class="droppedneedle-main-content flex-1"

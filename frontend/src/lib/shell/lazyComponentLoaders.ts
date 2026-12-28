@@ -1,5 +1,6 @@
 import type { Component, Snippet } from 'svelte';
 
+import type LibraryActivityStrip from '$lib/features/library-management/components/LibraryActivityStrip.svelte';
 import type { PlaylistModalHandle } from '$lib/features/playlists/state/playlistModal.svelte';
 import type SearchDialog from '$lib/features/search/components/SearchDialog.svelte';
 import type MoreNavSheet from '$lib/shell/MoreNavSheet.svelte';
@@ -57,6 +58,11 @@ export async function loadCacheSyncIndicator(): Promise<Component> {
 
 export async function loadBatchDownloadIndicator(): Promise<Component> {
 	return (await import('$lib/shell/BatchDownloadIndicator.svelte')).default;
+}
+
+export async function loadLibraryActivityStrip(): Promise<typeof LibraryActivityStrip> {
+	return (await import('$lib/features/library-management/components/LibraryActivityStrip.svelte'))
+		.default;
 }
 
 export function loadLockScreen() {

@@ -4,7 +4,6 @@
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { createUserChoice } from '$lib/stores/userChoice.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
-	import { getLibraryActivityQuery } from '$lib/features/library-management/queries/LibraryActivityQueries.svelte';
 	import type {
 		LibraryActivityResponse,
 		LibraryWorkItem
@@ -21,18 +20,11 @@
 	} from './LibraryWorkPresentation';
 
 	interface Props {
-		activityOverride?: LibraryActivityResponse | null;
+		activity?: LibraryActivityResponse | null;
 		now?: number;
-		userIdOverride?: string;
-		adminOverride?: boolean;
 	}
 
-	let {
-		activityOverride = null,
-		now = undefined,
-		userIdOverride = undefined,
-		adminOverride = undefined
-	}: Props = $props();
+	let { activity = null, now = undefined }: Props = $props();
 	let currentTime = $state(Date.now() / 1000);
 	let activityShell: HTMLDivElement | null = $state(null);
 	let expanded = $state(false);
@@ -99,10 +91,8 @@
 		};
 	});
 
-	const userId = $derived(userIdOverride ?? authStore.user?.id);
-	const isAdmin = $derived(adminOverride ?? authStore.isAdmin);
-	const activityQuery = getLibraryActivityQuery(() => userId);
-	const activity = $derived(activityOverride ?? activityQuery.data);
+	const userId = $derived(authStore.user?.id);
+	const isAdmin = $derived(authStore.isAdmin);
 	const rawWorkItems = $derived(activity?.work_items ?? []);
 
 	const dismissedFailureIds = $derived(dismissedFailures.valueFor(userId));
