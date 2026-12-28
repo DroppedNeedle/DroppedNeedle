@@ -103,6 +103,7 @@
 	label={title}
 	{closeLabel}
 	bottom={clearOfPlayer()}
+	playerDrawer
 	onclose={close}
 >
 	<Tabs

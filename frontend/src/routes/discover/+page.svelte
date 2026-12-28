@@ -29,7 +29,7 @@
 <div
 	class="dn-discover"
 	data-keyboard-keys={setEnabled && counter.current && !counter.done
-		? 'ArrowLeft ArrowRight'
+		? 'ArrowLeft ArrowRight k l x s'
 		: undefined}
 >
 	<div class="dn-discover-col">

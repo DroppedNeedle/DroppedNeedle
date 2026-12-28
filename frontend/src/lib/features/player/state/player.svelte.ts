@@ -145,7 +145,9 @@ function createPlayerStore() {
 	let nowPlaying = $state<NowPlaying | null>(null);
 	let playbackState = $state<PlaybackState>('idle');
 	let isSeekable = $state(true);
-	let volume = $state(getStoredVolume());
+	const initialVolume = getStoredVolume();
+	let volume = $state(initialVolume);
+	let unmutedVolume = initialVolume || 75;
 	let progress = $state(0);
 	let duration = $state(0);
 	let isPlayerVisible = $state(false);
@@ -1162,19 +1164,19 @@ function createPlayerStore() {
 		play: resumePlaying,
 		pause: pausePlaying,
 		togglePlay: () => (isPlaying ? pausePlaying() : resumePlaying()),
-
 		seekTo: sharing.choosing(jump),
-
 		setVolume(level: number): void {
 			const clamped = Math.max(0, Math.min(100, level));
+			if (clamped) unmutedVolume = clamped;
 			volume = clamped;
 			currentSource?.setVolume(clamped);
 			transition.setVolume(clamped);
 			storeVolume(clamped);
 		},
-
+		toggleMute(): void {
+			this.setVolume(volume ? 0 : unmutedVolume);
+		},
 		setEvenOutVolume: levels.evenOut,
-
 		stop,
 
 		/** Brings the stored queue back, paused. With the `sameSongs` a list that still loads goes on. */

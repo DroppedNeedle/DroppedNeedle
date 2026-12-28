@@ -88,8 +88,11 @@ vi.mock('$lib/features/player/state/player.svelte', () => ({
 		volume: 50,
 		currentQueueItem: null,
 		togglePlay: vi.fn(),
+		previousTrack: vi.fn(),
+		nextTrack: vi.fn(),
 		seekTo: vi.fn(),
-		setVolume: vi.fn()
+		setVolume: vi.fn(),
+		toggleMute: vi.fn()
 	}
 }));
 vi.mock('$lib/features/player/playback/launchYouTubePlayback', () => ({
@@ -168,7 +171,14 @@ vi.mock('$lib/shell/lazyComponentLoaders', () => ({
 		(await import('$lib/features/discover/components/PreviewWidget.svelte')).default,
 	loadSearchDialog: async () =>
 		(await import('$lib/features/search/components/SearchDialog.svelte')).default,
-	loadMoreNavSheet: async () => (await import('$lib/shell/MoreNavSheet.svelte')).default
+	loadMoreNavSheet: async () => (await import('$lib/shell/MoreNavSheet.svelte')).default,
+	loadShortcutCheatSheetModal: async () =>
+		(await import('$lib/shell/ShortcutCheatSheetModal.svelte')).default,
+	loadCacheSyncIndicator: async () =>
+		(await import('$lib/shell/CacheSyncIndicator.svelte')).default,
+	loadBatchDownloadIndicator: async () =>
+		(await import('$lib/shell/BatchDownloadIndicator.svelte')).default,
+	loadLockScreen: () => import('$lib/shell/lockScreen')
 }));
 
 import Layout from './+layout.svelte';
@@ -622,5 +632,70 @@ describe('+layout.svelte auth-reactive session state (#155)', () => {
 		await vi.waitFor(() => expect(batchDownloadStore.jobs).toEqual([]));
 		expect(discographyDownloadStore.open).toBe(false);
 		expect(discographyDownloadStore.releases).toEqual([]);
+	});
+
+	it('handles g-chord navigation and lazy ? shortcut reference open/close in the shell', async () => {
+		const { goto } = await import('$app/navigation');
+		vi.mocked(goto).mockClear();
+		serveShell();
+		signInAs('user', { id: 'user-1' });
+		await renderLayout();
+		await vi.waitFor(() => expect(nowPlayingStore.start).toHaveBeenCalled());
+
+		// Pressing g arms the quiet Go to... pill, and d navigates to /discover.
+		document.body.dispatchEvent(
+			new KeyboardEvent('keydown', { key: 'g', bubbles: true, cancelable: true })
+		);
+		await expect.element(page.getByRole('status')).toHaveTextContent(/Go to\.\.\./);
+
+		document.body.dispatchEvent(
+			new KeyboardEvent('keydown', { key: 'd', bubbles: true, cancelable: true })
+		);
+		expect(goto).toHaveBeenCalledWith('/discover');
+		await expect.element(page.getByText('Go to...')).not.toBeInTheDocument();
+
+		// Pressing g then Escape clears the chord without navigating.
+		vi.mocked(goto).mockClear();
+		document.body.dispatchEvent(
+			new KeyboardEvent('keydown', { key: 'g', bubbles: true, cancelable: true })
+		);
+		await expect.element(page.getByText('Go to...')).toBeVisible();
+		document.body.dispatchEvent(
+			new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+		);
+		await expect.element(page.getByText('Go to...')).not.toBeInTheDocument();
+		expect(goto).not.toHaveBeenCalled();
+
+		// Window blur clears an armed g-chord pill cleanly.
+		document.body.dispatchEvent(
+			new KeyboardEvent('keydown', { key: 'g', bubbles: true, cancelable: true })
+		);
+		await expect.element(page.getByText('Go to...')).toBeVisible();
+		window.dispatchEvent(new Event('blur'));
+		await expect.element(page.getByText('Go to...')).not.toBeInTheDocument();
+
+		// Pressing ? lazily opens the printed shortcut reference and ? closes it again.
+		document.body.dispatchEvent(
+			new KeyboardEvent('keydown', { key: '?', shiftKey: true, bubbles: true, cancelable: true })
+		);
+		await expect.element(page.getByRole('heading', { name: 'Keyboard shortcuts' })).toBeVisible();
+
+		document.body.dispatchEvent(
+			new KeyboardEvent('keydown', { key: '?', shiftKey: true, bubbles: true, cancelable: true })
+		);
+		await expect
+			.element(page.getByRole('heading', { name: 'Keyboard shortcuts' }))
+			.not.toBeInTheDocument();
+
+		// Re-open with ? and verify Escape closes the modal cleanly.
+		document.body.dispatchEvent(
+			new KeyboardEvent('keydown', { key: '?', shiftKey: true, bubbles: true, cancelable: true })
+		);
+		await expect.element(page.getByRole('heading', { name: 'Keyboard shortcuts' })).toBeVisible();
+		const { userEvent } = await import('vitest/browser');
+		await userEvent.keyboard('{Escape}');
+		await expect
+			.element(page.getByRole('heading', { name: 'Keyboard shortcuts' }))
+			.not.toBeInTheDocument();
 	});
 });

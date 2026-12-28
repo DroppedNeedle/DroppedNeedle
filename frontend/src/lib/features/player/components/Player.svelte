@@ -7,7 +7,7 @@
 	the right-hand PlayerDrawer.
 -->
 <script lang="ts">
-	import { onDestroy, type Component } from 'svelte';
+	import { onDestroy, onMount, type Component } from 'svelte';
 	import {
 		Check,
 		ChevronUp,
@@ -58,6 +58,7 @@
 	import YouTubePlayer from '$lib/features/player/components/YouTubePlayer.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import { servicePath } from '$lib/shell/navItems';
+	import { handlePlayerShortcut } from '$lib/shell/playerSession';
 	import { useServiceEntries } from '$lib/shell/serviceEntries.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { toastStore } from '$lib/stores/toast';
@@ -131,6 +132,10 @@
 	// Claim the single PlayerDrawer instance while mounted so the Listening Room
 	// shares it instead of mounting a second one.
 	playerDrawer.hosted = true;
+	onMount(() => {
+		document.addEventListener('keydown', handlePlayerShortcut);
+		return () => document.removeEventListener('keydown', handlePlayerShortcut);
+	});
 	onDestroy(() => {
 		playerDrawer.hosted = false;
 		playerDrawer.sheetOpen = false;

@@ -11,9 +11,11 @@
 	interface Props {
 		/** Whether the page shows the shell's bottom dot frame. */
 		framed?: boolean;
+		/** Opens the keyboard shortcuts reference dialog when provided. */
+		onshortcuts?: () => void;
 	}
 
-	let { framed = true }: Props = $props();
+	let { framed = true, onshortcuts }: Props = $props();
 
 	const GITHUB_URL = 'https://github.com/DroppedNeedle/DroppedNeedle';
 
@@ -31,6 +33,15 @@
 				<span class="ms-footer__tag">Your Music. Your Way.</span>
 			</div>
 			<div class="ms-footer__links">
+				{#if onshortcuts}
+					<button
+						type="button"
+						class="ms-footer__link min-h-11 cursor-pointer"
+						onclick={onshortcuts}
+					>
+						Keyboard shortcuts
+					</button>
+				{/if}
 				<a class="ms-footer__link" href={GITHUB_URL} target="_blank" rel="noopener noreferrer">
 					<GitHubIcon class="h-4 w-4" />
 					<span>GitHub</span>
@@ -97,8 +108,9 @@
 
 	.ms-footer__links {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
-		gap: 1.5rem;
+		gap: 0.5rem 1.5rem;
 	}
 
 	.ms-footer__link {

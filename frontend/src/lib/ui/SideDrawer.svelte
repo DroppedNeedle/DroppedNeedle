@@ -23,6 +23,8 @@
 		onclose: () => void;
 		/** The drawer's bottom edge, a CSS length; it stays clear of a bar below. */
 		bottom?: string;
+		/** Marks the player's own drawer surface so drawer-tab shortcuts can toggle it. */
+		playerDrawer?: boolean;
 		children: Snippet;
 	}
 
@@ -32,6 +34,7 @@
 		closeLabel,
 		onclose,
 		bottom = '0.75rem',
+		playerDrawer = false,
 		children
 	}: Props = $props();
 
@@ -100,6 +103,7 @@
 		role="dialog"
 		aria-modal="true"
 		aria-label={label}
+		data-player-drawer={playerDrawer ? '' : undefined}
 		tabindex="-1"
 		onkeydown={keepKeys}
 		transition:fly={{ x: 420, duration: 220 }}

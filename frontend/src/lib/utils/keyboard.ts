@@ -25,23 +25,30 @@ function closestAcrossShadow(el: Element | null, selector: string): Element | nu
 	return null;
 }
 
-/** True during IME composition or when any modifier key is held. */
-export function hasShortcutModifier(event: KeyboardEvent): boolean {
+/** True during IME composition or when Alt, Ctrl, or Meta is held (allows Shift). */
+export function hasNonShiftModifier(event: KeyboardEvent): boolean {
 	return (
-		event.isComposing ||
-		event.keyCode === 229 ||
-		event.altKey ||
-		event.ctrlKey ||
-		event.metaKey ||
-		event.shiftKey
+		event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey
 	);
 }
 
+/** True during IME composition or when any modifier key is held. */
+export function hasShortcutModifier(event: KeyboardEvent): boolean {
+	return hasNonShiftModifier(event) || event.shiftKey;
+}
+
+const MODAL_SELECTOR = 'dialog[open],[aria-modal="true"]';
+
 /** True when a modal dialog or modal side drawer is currently open. */
 export function hasOpenModal(): boolean {
+	return typeof document !== 'undefined' && document.querySelector(MODAL_SELECTOR) !== null;
+}
+
+/** True when any modal, drawer, sheet, or dialog popover is currently open. */
+export function hasOpenDialog(): boolean {
 	return (
 		typeof document !== 'undefined' &&
-		document.querySelector('dialog[open], [aria-modal="true"]') !== null
+		document.querySelector(`${MODAL_SELECTOR},[role="dialog"]`) !== null
 	);
 }
 
@@ -69,4 +76,50 @@ export function isKeyClaimedByPage(key: string): boolean {
 		if (el.dataset.keyboardKeys?.split(/\s+/).includes(token)) return true;
 	}
 	return false;
+}
+
+/** Second-key destinations after pressing `g`, keyed to `navItems.ts` ids. */
+export const GO_TO_CHORDS: Readonly<Record<string, string>> = {
+	h: 'home',
+	d: 'discover',
+	l: 'library',
+	s: 'sound',
+	p: 'playlists',
+	u: 'downloads',
+	r: 'requests'
+};
+
+export const GO_TO_CHORD_TIMEOUT_MS = 1000;
+
+export interface GoToChordController {
+	readonly active: boolean;
+	arm(): void;
+	clear(): void;
+}
+
+/** Manages the 1s `g`-prefix chord window with zero timers at rest. */
+export function createGoToChordController(
+	onChange: (active: boolean) => void,
+	timeoutMs = GO_TO_CHORD_TIMEOUT_MS
+): GoToChordController {
+	let active = false;
+	let timer: ReturnType<typeof setTimeout> | null = null;
+	const clear = () => {
+		if (timer !== null) {
+			clearTimeout(timer);
+			timer = null;
+		}
+		if (active) onChange((active = false));
+	};
+	return {
+		get active() {
+			return active;
+		},
+		arm() {
+			if (timer !== null) clearTimeout(timer);
+			if (!active) onChange((active = true));
+			timer = setTimeout(clear, timeoutMs);
+		},
+		clear
+	};
 }

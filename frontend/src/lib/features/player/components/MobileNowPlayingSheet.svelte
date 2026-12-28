@@ -208,6 +208,7 @@
 		role="dialog"
 		aria-modal="true"
 		aria-labelledby={headingId}
+		data-player-drawer
 		tabindex="-1"
 		onkeydown={onSheetKeydown}
 		transition:fly={{ y: 48, duration: 220 }}

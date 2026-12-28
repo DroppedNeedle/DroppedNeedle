@@ -3,6 +3,7 @@ import type { Component, Snippet } from 'svelte';
 import type { PlaylistModalHandle } from '$lib/features/playlists/state/playlistModal.svelte';
 import type SearchDialog from '$lib/features/search/components/SearchDialog.svelte';
 import type MoreNavSheet from '$lib/shell/MoreNavSheet.svelte';
+import type ShortcutCheatSheetModal from '$lib/shell/ShortcutCheatSheetModal.svelte';
 import type WhatsNewModal from '$lib/shell/WhatsNewModal.svelte';
 
 export async function loadAuthenticatedAppShell(): Promise<Component<{ children: Snippet }>> {
@@ -29,6 +30,10 @@ export async function loadMoreNavSheet(): Promise<typeof MoreNavSheet> {
 	return (await import('$lib/shell/MoreNavSheet.svelte')).default;
 }
 
+export async function loadShortcutCheatSheetModal(): Promise<typeof ShortcutCheatSheetModal> {
+	return (await import('$lib/shell/ShortcutCheatSheetModal.svelte')).default;
+}
+
 export async function loadPlaylistModal(): Promise<
 	Component<Record<string, never>, PlaylistModalHandle>
 > {
@@ -44,4 +49,16 @@ export async function loadWhatsNewModal(): Promise<typeof WhatsNewModal> {
 export async function loadDiscographyModal(): Promise<Component> {
 	return (await import('$lib/features/downloads/components/DiscographyDownloadModal.svelte'))
 		.default;
+}
+
+export async function loadCacheSyncIndicator(): Promise<Component> {
+	return (await import('$lib/shell/CacheSyncIndicator.svelte')).default;
+}
+
+export async function loadBatchDownloadIndicator(): Promise<Component> {
+	return (await import('$lib/shell/BatchDownloadIndicator.svelte')).default;
+}
+
+export function loadLockScreen() {
+	return import('$lib/shell/lockScreen');
 }
