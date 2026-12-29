@@ -292,81 +292,68 @@ describe('TagEditor.svelte', () => {
 		});
 	});
 
-	it('saves an edited number field', async () => {
+	it('edits, reverts, clears, and zeroes number fields as strings in the draft', async () => {
 		const context = editorContext();
-		context.fields.push({
-			field_name: 'track_number',
-			scope: 'track',
-			cardinality: 'integer',
-			current_value: 1,
-			override_id: null,
-			override_mode: null,
-			override_row_revision: null
-		});
+		context.fields.push(
+			{
+				field_name: 'track_number',
+				scope: 'track',
+				cardinality: 'integer',
+				current_value: 1,
+				override_id: null,
+				override_mode: null,
+				override_row_revision: null
+			},
+			{
+				field_name: 'disc_number',
+				scope: 'track',
+				cardinality: 'integer',
+				current_value: 2,
+				override_id: null,
+				override_mode: null,
+				override_row_revision: null
+			},
+			{
+				field_name: 'total_tracks',
+				scope: 'track',
+				cardinality: 'integer',
+				current_value: 10,
+				override_id: null,
+				override_mode: null,
+				override_row_revision: null
+			}
+		);
 		const api = serve({
 			'GET /api/v3/library/management/tracks/{track_id}/tag-editor': context
 		});
 		await renderWithQuery(TagEditor, { track, open: true });
 
-		const trackNumber = page.getByRole('spinbutton', { name: /Track Number/ });
-		await trackNumber.fill('7');
-		await page.getByRole('button', { name: 'Save 1 change' }).click();
+		const trackNumber = page.getByRole('spinbutton', { name: 'Track Number' });
+		const discNumber = page.getByRole('spinbutton', { name: 'Disc Number' });
+		const totalTracks = page.getByRole('spinbutton', { name: 'Total Tracks' });
 
-		const saveRoute = 'POST /api/v3/library/management/tag-edits' as const;
-		await expect.poll(() => api.calls(saveRoute).length).toBe(1);
-		expect(api.calls(saveRoute)[0]?.body).toMatchObject({
-			fields: [{ field_name: 'track_number', value: 7 }]
-		});
-	});
-
-	it('sends a cleared number field as null', async () => {
-		const context = editorContext();
-		context.fields.push({
-			field_name: 'track_number',
-			scope: 'track',
-			cardinality: 'integer',
-			current_value: 1,
-			override_id: null,
-			override_mode: null,
-			override_row_revision: null
-		});
-		const api = serve({
-			'GET /api/v3/library/management/tracks/{track_id}/tag-editor': context
-		});
-		await renderWithQuery(TagEditor, { track, open: true });
-
-		const trackNumber = page.getByRole('spinbutton', { name: /Track Number/ });
-		await trackNumber.fill('');
-		await page.getByRole('button', { name: 'Save 1 change' }).click();
-
-		const saveRoute = 'POST /api/v3/library/management/tag-edits' as const;
-		await expect.poll(() => api.calls(saveRoute).length).toBe(1);
-		expect(api.calls(saveRoute)[0]?.body).toMatchObject({
-			fields: [{ field_name: 'track_number', value: null }]
-		});
-	});
-
-	it('drops the change when the old number is typed back', async () => {
-		const context = editorContext();
-		context.fields.push({
-			field_name: 'track_number',
-			scope: 'track',
-			cardinality: 'integer',
-			current_value: 1,
-			override_id: null,
-			override_mode: null,
-			override_row_revision: null
-		});
-		serve({
-			'GET /api/v3/library/management/tracks/{track_id}/tag-editor': context
-		});
-		await renderWithQuery(TagEditor, { track, open: true });
-
-		const trackNumber = page.getByRole('spinbutton', { name: /Track Number/ });
 		await trackNumber.fill('7');
 		await expect.element(page.getByRole('button', { name: 'Save 1 change' })).toBeEnabled();
+		await page.getByRole('button', { name: 'Review diff' }).click();
+		await expect.element(page.getByText(/Track Number:\s*1\s*->\s*7/)).toBeVisible();
+
 		await trackNumber.fill('1');
 		await expect.element(page.getByRole('button', { name: /Save changes/ })).toBeDisabled();
+
+		await trackNumber.fill('7');
+		await discNumber.fill('');
+		await totalTracks.fill('0');
+		await page.getByRole('button', { name: 'Save 3 changes' }).click();
+
+		const saveRoute = 'POST /api/v3/library/management/tag-edits' as const;
+		await expect.poll(() => api.calls(saveRoute).length).toBe(1);
+		expect(api.calls(saveRoute)[0]?.body).toMatchObject({
+			fields: [
+				{ field_name: 'track_number', value: 7 },
+				{ field_name: 'disc_number', value: null },
+				{ field_name: 'total_tracks', value: 0 }
+			]
+		});
 	});
 
 	it('blocks saving when neither accepted identity nor local tags are available', async () => {
