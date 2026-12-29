@@ -1,5 +1,5 @@
 import { page } from 'vitest/browser';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 
 import type { ChartSection } from '$lib/features/discover/queries/types';
 import { playerStore } from '$lib/features/player/state/player.svelte';
@@ -50,6 +50,7 @@ describe('playing an album card from Home', () => {
 		});
 		fakeApi({
 			'GET /api/v3/download/access': { allowed: true },
+			'GET /api/v3/library/tracks/{id}/loudness': {},
 			'GET /api/v3/library/albums/match/{mbid}': {
 				items: [makeTrack({ id: 'tf-1180', album_id: 'al-1180', artist_id: ARTIST })],
 				verified_track_ids: [],
@@ -64,8 +65,10 @@ describe('playing an album card from Home', () => {
 			{ section: albumSection },
 			{ client: queryClient }
 		);
+		// Register after renderWithQuery and fakeApi so LIFO teardown stops
+		// playback before query cancellation and fetch unstubbing.
+		onTestFinished(() => playerStore.stop());
 		await page.getByRole('button', { name: 'Play The Album' }).click();
 		await expect.poll(() => playerStore.queue[0]?.artistId).toBe(ARTIST);
-		playerStore.stop();
 	});
 });
