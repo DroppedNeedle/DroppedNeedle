@@ -9,6 +9,7 @@
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
+	import { withBasePath } from '$lib/utils/basePath';
 	import { formatBytes, formatLastUpdated } from '$lib/utils/formatting';
 
 	const statsQuery = getLibraryStatsQuery();
@@ -58,7 +59,16 @@
 				icon={Music}
 				title="Your library is empty"
 				description="Search for music and add it to your library."
-			/>
+			>
+				{#snippet actions()}
+					<Button variant="primary" size="sm" href={withBasePath('/search')}>Search</Button>
+					{#if localEnabled}
+						<Button variant="outline" size="sm" href={withBasePath('/library/albums?show=server')}>
+							On the server
+						</Button>
+					{/if}
+				{/snippet}
+			</EmptyState>
 		{/if}
 	{/snippet}
 	{#snippet children(loadedStats)}

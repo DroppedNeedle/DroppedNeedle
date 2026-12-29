@@ -1,18 +1,22 @@
 <!--
 	Home's welcome while the library holds nothing. An admin with a library
 	folder starts a scan from here; without one, the button leads to
-	Settings > Library to add it.
+	Settings > Library to add it. Everyone else gets Search and, when local
+	files are on, the server catalog.
 -->
 <script lang="ts">
 	import { settingsHref } from '$lib/features/settings/state/settingsPages';
 	import { Music } from 'lucide-svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
+	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 	import { getTargetLibrarySettingsQuery } from '$lib/features/library-management/queries/LibraryPolicyQueries.svelte';
 	import { createRequestLibraryRunMutation } from '$lib/features/library-management/queries/LibraryOperationMutations.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import EmptyState from '$lib/ui/EmptyState.svelte';
 
+	const integrations = useIntegrationStatus();
+	const localEnabled = $derived(integrations.current.localfiles);
 	const settingsQuery = getTargetLibrarySettingsQuery(() => authStore.isAdmin);
 	const requestRun = createRequestLibraryRunMutation();
 	const settings = $derived(settingsQuery.data);
@@ -54,8 +58,15 @@
 						Start scan
 					</Button>
 				{/if}
+				<Button variant="ghost" href={withBasePath('/library')}>Go to Library</Button>
+			{:else}
+				<Button variant="primary" href={withBasePath('/search')}>Search</Button>
+				{#if localEnabled}
+					<Button variant="outline" href={withBasePath('/library/albums?show=server')}>
+						On the server
+					</Button>
+				{/if}
 			{/if}
-			<Button variant="ghost" href={withBasePath('/library')}>Go to Library</Button>
 		{/snippet}
 	</EmptyState>
 </div>

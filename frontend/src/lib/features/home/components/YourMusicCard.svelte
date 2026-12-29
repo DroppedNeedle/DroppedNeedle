@@ -106,7 +106,13 @@
 								: 'Not scanned yet'
 	);
 	const musicHref = $derived(
-		canReview ? '/library/review' : localEnabled ? '/library/local' : '/library'
+		musicState === 'prompt' && !authStore.isAdmin
+			? '/search'
+			: canReview
+				? '/library/review'
+				: localEnabled
+					? '/library/local'
+					: '/library'
 	);
 	const musicCard: EntryCard = $derived({
 		href: musicHref,
@@ -125,7 +131,9 @@
 		footerMark: needsDecision ? 'warning' : toCheck ? 'check' : null,
 		ctaLabel:
 			musicState === 'prompt'
-				? 'Open library'
+				? authStore.isAdmin
+					? 'Open library'
+					: 'Search music'
 				: canReview
 					? 'Check albums'
 					: localEnabled

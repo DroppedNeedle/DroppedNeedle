@@ -16,6 +16,7 @@
 	import { deckFocus } from '$lib/features/player/state/deckFocus.svelte';
 	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 	import { artistHref, libraryAlbumHref, localArtistHref } from '$lib/utils/entityRoutes';
+	import { withBasePath } from '$lib/utils/basePath';
 	import { count, formatBytes } from '$lib/utils/formatting';
 	import type { CrateTrack } from '$lib/features/library/queries/types';
 	import type { QueueItem } from '$lib/features/player/playback/types';
@@ -29,6 +30,7 @@
 	} from '$lib/features/player/state/playerDrawer.svelte';
 	import SearchCard from '$lib/features/library/components/local/SearchCard.svelte';
 	import HorizontalCarousel from '$lib/ui/HorizontalCarousel.svelte';
+	import Button from '$lib/ui/Button.svelte';
 	import EmptyState from '$lib/ui/EmptyState.svelte';
 	import SectionHead from '$lib/ui/SectionHead.svelte';
 	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
@@ -103,6 +105,7 @@
 	}
 
 	const integrations = useIntegrationStatus();
+	const localEnabled = $derived(integrations.current.localfiles);
 	const soundAnalysisEnabled = $derived(integrations.current.sound_analysis);
 	const crateSeedTrackId = $derived(
 		soundAnalysisEnabled &&
@@ -709,16 +712,35 @@
 						void decadesQuery.refetch();
 					}}
 				/>
-			{:else}
+			{:else if authStore.isAdmin}
 				<EmptyState
 					icon={LocalFilesIcon}
 					title="No local music yet"
-					description={authStore.isAdmin
-						? 'Add a music folder in Settings, then run a scan.'
-						: 'Ask an admin to add a music folder.'}
-					ctaLabel={authStore.isAdmin ? 'Open Library settings' : undefined}
-					ctaHref={authStore.isAdmin ? settingsPath('library-folders') : undefined}
+					description="Add a music folder in Settings, then run a scan."
+					ctaLabel="Open Library settings"
+					ctaHref={settingsPath('library-folders')}
 				/>
+			{:else}
+				<EmptyState
+					icon={LocalFilesIcon}
+					title="Your library is empty"
+					description={localEnabled
+						? 'Search for music or add albums already on the server.'
+						: 'Search for music and add it to your library.'}
+				>
+					{#snippet actions()}
+						<Button variant="primary" size="sm" href={withBasePath('/search')}>Search</Button>
+						{#if localEnabled}
+							<Button
+								variant="outline"
+								size="sm"
+								href={withBasePath('/library/albums?show=server')}
+							>
+								On the server
+							</Button>
+						{/if}
+					{/snippet}
+				</EmptyState>
 			{/if}
 		{/if}
 	</div>

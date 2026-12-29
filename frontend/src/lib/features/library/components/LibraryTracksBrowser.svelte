@@ -994,7 +994,9 @@
 						? 'Try another search term or filter.'
 						: browse.favorites
 							? 'Tap the heart on a track to add it here.'
-							: 'Scan your library to see tracks here.'}
+							: authStore.isAdmin
+								? 'Scan your library to see tracks here.'
+								: 'Tracks from albums you add show up here.'}
 				>
 					{#snippet actions()}
 						{#if browse.q || filtered}
