@@ -935,6 +935,7 @@ function createPlayerStore() {
 		togglePlay: () => (isPlaying ? pausePlaying() : resumePlaying()),
 		seekTo: sharing.choosing(jump),
 		setVolume(level: number): void {
+			if (!Number.isFinite(level)) return;
 			const clamped = Math.max(0, Math.min(100, level));
 			if (clamped) unmutedVolume = clamped;
 			volume = clamped;

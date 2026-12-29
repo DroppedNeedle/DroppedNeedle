@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { QueueItem } from '$lib/features/player/playback/types';
 import { stubLocalStorage } from '$lib/test/fixtures';
 import { getStoredVolume, nextEntryId, stampSharedList, storeVolume } from './playerUtils';
@@ -92,13 +92,18 @@ describe('stampSharedList', () => {
 const KEY = 'droppedneedle_player_volume';
 
 describe('the stored volume', () => {
-	const storage = stubLocalStorage();
-	beforeEach(() => storage.clear());
+	let storage: ReturnType<typeof stubLocalStorage>;
+	beforeEach(() => {
+		storage = stubLocalStorage();
+	});
+	afterEach(() => vi.unstubAllGlobals());
 
 	it('comes back as it was left, silence included', () => {
 		storeVolume(40);
 		expect(getStoredVolume()).toBe(40);
 		storeVolume(0);
+		expect(getStoredVolume()).toBe(0);
+		storage.setItem(KEY, '0');
 		expect(getStoredVolume()).toBe(0);
 	});
 
@@ -109,9 +114,29 @@ describe('the stored volume', () => {
 		expect(getStoredVolume()).toBe(0);
 	});
 
-	it('is the default when nothing, or no number, is stored', () => {
+	it('is the default when nothing, blank, or no finite number is stored', () => {
+		expect(getStoredVolume()).toBe(75);
+		storage.setItem(KEY, '');
+		expect(getStoredVolume()).toBe(75);
+		storage.setItem(KEY, '   ');
 		expect(getStoredVolume()).toBe(75);
 		storage.setItem(KEY, 'loud');
 		expect(getStoredVolume()).toBe(75);
+		storage.setItem(KEY, 'Infinity');
+		expect(getStoredVolume()).toBe(75);
+		storage.setItem(KEY, '-Infinity');
+		expect(getStoredVolume()).toBe(75);
+	});
+
+	it('ignores non-finite writes and leaves storage untouched', () => {
+		storeVolume(40);
+		storeVolume(NaN);
+		storeVolume(Infinity);
+		storeVolume(-Infinity);
+		expect(storage.getItem(KEY)).toBe('40');
+		storage.clear();
+		storeVolume(NaN);
+		storeVolume(Infinity);
+		expect(storage.getItem(KEY)).toBeNull();
 	});
 });
