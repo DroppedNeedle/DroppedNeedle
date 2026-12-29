@@ -385,7 +385,7 @@ pub struct ConnectApps {
     /// The longest a share link lasts, in days (1-3650).
     pub share_max_days: i64,
     /// Offer "Save to" buttons on album and playlist share pages, which send
-    /// the songs' titles, artists, albums and ISRCs to Soundiiz.
+    /// the songs' titles, artists, albums and ISRCs to Soundiiz. Off by default.
     pub share_saves_enabled: bool,
 }
 
@@ -401,7 +401,7 @@ impl Default for ConnectApps {
             advertise_server_version: "10.10.6".to_owned(),
             shares_enabled: false,
             share_max_days: 365,
-            share_saves_enabled: true,
+            share_saves_enabled: false,
         }
     }
 }

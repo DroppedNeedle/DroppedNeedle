@@ -706,9 +706,24 @@ async fn share_save(
     RawQuery(raw_query): RawQuery,
     request: Request,
 ) -> Response {
+    let settings = state.settings.subsonic();
+    if !settings.shares_enabled || !settings.share_saves_enabled {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let Some((id, None, sig)) = share_parts(path, raw_query.as_deref()) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    if state.store.share_links().open(&id, &sig).is_none() {
+        tracing::debug!("share link refused: signature does not match");
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let form_content_type = header(request.headers(), "content-type")
+        .and_then(|value| value.split(';').next())
+        .map(str::trim)
+        .is_some_and(|ct| ct.eq_ignore_ascii_case("application/x-www-form-urlencoded"));
+    if !form_content_type {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let Ok(body) = axum::body::to_bytes(request.into_body(), SAVE_BODY_BYTES).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -719,7 +734,7 @@ async fn share_save(
         share::save(
             &state.store,
             &state.soundiiz,
-            &state.settings.subsonic(),
+            &settings,
             &id,
             &sig,
             to,

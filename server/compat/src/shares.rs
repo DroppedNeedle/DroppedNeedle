@@ -7,10 +7,12 @@
 //! playlist they came from.
 //!
 //! A share page's "Save to" press (`POST /share/{id}`) is the one `/share/`
-//! address that calls out: only for an album or playlist share while
-//! `share_saves_enabled` is on, and through `providers::soundiiz`, which
-//! keeps each link until an hour before it expires (one call per share and
-//! service a day) and follows only a link under its import address.
+//! address that calls out: off by default (`share_saves_enabled: false`),
+//! only for a non-empty album or playlist share while enabled, and through
+//! `providers::soundiiz`, which keeps up to 512 ephemeral 24h links in RAM
+//! (keyed on share, creation time, destination, and live title/tracks digest)
+//! until an hour before they expire and follows only a link under its import
+//! address.
 
 use std::collections::HashMap;
 

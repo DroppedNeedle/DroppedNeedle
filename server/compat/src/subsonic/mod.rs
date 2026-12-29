@@ -380,7 +380,7 @@ impl Default for Settings {
             download_access: DownloadAccess::Everyone,
             shares_enabled: false,
             share_max_days: 365,
-            share_saves_enabled: true,
+            share_saves_enabled: false,
         }
     }
 }

@@ -61,7 +61,7 @@ h1{margin:.375rem 0 0;font:400 clamp(2.25rem,9vw,3.375rem)/.95 var(--d);text-tra
 @media (pointer:coarse){.o a,.o button{min-height:2.75rem}.menu .o a{min-height:0}}
 .save{margin:1.25rem 0 0}
 .save p{flex-basis:100%;margin:0}
-.save .oops{font-weight:600;color:var(--fg)}
+.save .oops{font-weight:600;color:var(--err)}
 .foot{margin:1.5rem 0 2rem;font-size:.8125rem;color:var(--mute)}
 .js main{padding-bottom:6.5rem}
 .bar{position:fixed;left:.625rem;right:.625rem;bottom:max(.75rem,env(safe-area-inset-bottom));z-index:5;max-width:44rem;margin:0 auto;border:1px solid var(--line);border-radius:.75rem;background:var(--card);box-shadow:0 -8px 28px -10px var(--shade)}

@@ -62813,8 +62813,8 @@
           },
           "share_saves_enabled": {
             "type": "boolean",
-            "description": "Offer \"Save to\" buttons on album and playlist share pages, which send\nthe songs' titles, artists, albums and ISRCs to Soundiiz.",
-            "default": true
+            "description": "Offer \"Save to\" buttons on album and playlist share pages, which send\nthe songs' titles, artists, albums and ISRCs to Soundiiz. Off by default.",
+            "default": false
           },
           "shares_enabled": {
             "type": "boolean",

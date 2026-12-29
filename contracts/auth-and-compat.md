@@ -91,9 +91,14 @@ change. (`route_gate.rs`, `http_gate.rs`, `caller_shapes.rs`, `auth_e2e.rs`,
 - **Signed shares & Jam guests**: `/share/` (`compat/src/shares.rs`, active
   whenever share links are enabled, independent of OpenSubsonic toggle) and
   `/share/jam/` (`compat/src/jam_guests.rs` `//!`) run constant-time HMAC checks
-  before any DB read and return an identical empty 404 on every refusal. Jam
-  guests are never `Principal`s, get no audio/outbound calls, and pay from
-  locked guest budgets.
+  before any DB read and return an identical empty 404 on every refusal.
+  `POST /share/{id}` is the sole `/share/` route that calls out (only when
+  `share_saves_enabled` is on, off by default, for non-empty album/playlist
+  shares after HMAC and `application/x-www-form-urlencoded` checks), through
+  `providers::soundiiz` with a bounded in-RAM 512-entry ephemeral 24h link cache
+  (not `ProviderCacheStore`, so expired remote links are never served from disk)
+  and `Singleflight`. Jam guests are never `Principal`s, get no audio/outbound
+  calls, and pay from locked guest budgets.
 - Plugins are trusted unsandboxed code (admin-enabled; update `PLUGINS.md` on
   manifest/protocol/limit changes). v2 exports use stable keys (MBIDs), never
   v2 integer IDs or plaintext secrets.

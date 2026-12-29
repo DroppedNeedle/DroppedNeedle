@@ -7,22 +7,24 @@
 //!
 //! Anyone holding a link may open it again until it expires, so one link
 //! serves every visitor of a share: [`SoundiizClient::import_link`] keeps
-//! each under its caller's key until an hour before it expires, holding
-//! the memo across the check and the call so presses at once make one
-//! call. The link Soundiiz answers is followed only when it sits under the
-//! import address itself.
+//! up to [`MAX_KEPT_LINKS`] ephemeral links in RAM (never in
+//! `ProviderCacheStore`, so expired remote links are never served from
+//! disk) until an hour before they expire, using a short sync lock and
+//! cancellation-safe [`Singleflight`] so concurrent presses share one
+//! call without blocking cache hits for other shares. The link Soundiiz
+//! answers is followed only when it sits under the import address itself.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::Mutex;
 
 use crate::RequestPriority;
 use crate::client::{decode, parse_base, payload, unusable_base};
 use crate::error::{MAX_RETRY_AFTER, PayloadKind, ProviderError};
 use crate::executor::{Backoff, Executor, Request, Spec, Url, standard_classify};
+use crate::singleflight::Singleflight;
 
 /// The import endpoint the client sends to.
 pub const IMPORT_URL: &str = "https://soundiiz.com/go/import-playlist";
@@ -35,6 +37,12 @@ const MAX_BODY_BYTES: usize = 16 * 1024;
 /// A kept link is handed out only while this long is left on it, so the
 /// visitor has time to sign in and transfer.
 const KEEP_LEFT_SECS: i64 = 3_600;
+/// Longest lifetime trusted from an upstream answer (Soundiiz documents 24h).
+const MAX_KEEP_SECS: i64 = 86_400;
+/// Most ephemeral import links kept in memory at once.
+const MAX_KEPT_LINKS: usize = 512;
+/// Longest import link id segment accepted under the import path.
+const MAX_LINK_ID_LEN: usize = 128;
 
 /// Soundiiz on the wire: the standard rules, and a 429 that names no wait
 /// rests a minute (its documented window).
@@ -117,13 +125,20 @@ struct KeptLink {
     expires_at: i64,
 }
 
+impl KeptLink {
+    fn is_fresh(&self, now_unix: i64) -> bool {
+        self.expires_at.saturating_sub(KEEP_LEFT_SECS) > now_unix
+    }
+}
+
 /// Soundiiz import links. Built once with the providers; cheap to clone,
-/// and clones share the kept links.
+/// and clones share the kept links and in-flight coalescer.
 #[derive(Debug, Clone)]
 pub struct SoundiizClient {
     executor: Executor,
     import_url: Option<Url>,
     kept: Arc<Mutex<HashMap<String, KeptLink>>>,
+    flights: Singleflight<Url>,
 }
 
 impl SoundiizClient {
@@ -135,13 +150,24 @@ impl SoundiizClient {
             executor,
             import_url: parse_base(import_url, SOURCE),
             kept: Arc::default(),
+            flights: Singleflight::new(),
         }
+    }
+
+    /// A kept import link for `key` while it still has an hour left at
+    /// `now_unix`, without touching the network.
+    #[must_use]
+    pub fn cached_link(&self, key: &str, now_unix: i64) -> Option<Url> {
+        let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.get(key)
+            .filter(|link| link.is_fresh(now_unix))
+            .map(|link| link.url.clone())
     }
 
     /// An import link for `songs` (the first [`MAX_SONGS`]) as a playlist
     /// named `title`, opening on `destination`. The link kept under `key`
     /// is answered while it has an hour left at `now_unix`; otherwise one
-    /// call makes a new one.
+    /// coalesced call makes a new one.
     ///
     /// # Errors
     ///
@@ -156,14 +182,12 @@ impl SoundiizClient {
         songs: &[ImportSong<'_>],
         priority: RequestPriority,
     ) -> Result<Url, ProviderError> {
-        let mut kept = self.kept.lock().await;
-        kept.retain(|_, link| link.expires_at - KEEP_LEFT_SECS > now_unix);
-        if let Some(link) = kept.get(key) {
-            return Ok(link.url.clone());
+        if let Some(url) = self.cached_link(key, now_unix) {
+            return Ok(url);
         }
         let base = self
             .import_url
-            .as_ref()
+            .clone()
             .ok_or_else(|| unusable_base(SOURCE))?;
         let body = serde_json::to_vec(&ImportRequest {
             title,
@@ -172,30 +196,63 @@ impl SoundiizClient {
             tracklist: &songs[..songs.len().min(MAX_SONGS)],
         })
         .map_err(|_| unusable_base(SOURCE))?;
-        let request = Request::post_json(base, &[], body).map_err(|_| unusable_base(SOURCE))?;
-        let reply = self.executor.send(request, priority).await?;
-        let answer: ImportAnswer = decode(&reply)?;
-        let url = own_link(base, &answer.share_url).ok_or_else(|| {
-            payload(
-                SOURCE,
-                PayloadKind::Contract,
-                "the import link is not under the import address",
-            )
-        })?;
-        kept.insert(
-            key.to_owned(),
-            KeptLink {
-                url: url.clone(),
-                expires_at: answer.expires_at,
-            },
-        );
-        Ok(url)
+        let executor = self.executor.clone();
+        let kept = Arc::clone(&self.kept);
+        let cache_key = key.to_owned();
+        self.flights
+            .run(key, move || async move {
+                {
+                    let map = kept.lock().unwrap_or_else(PoisonError::into_inner);
+                    if let Some(link) = map.get(&cache_key).filter(|link| link.is_fresh(now_unix)) {
+                        return Ok(link.url.clone());
+                    }
+                }
+                let request =
+                    Request::post_json(&base, &[], body).map_err(|_| unusable_base(SOURCE))?;
+                let reply = executor.send(request, priority).await?;
+                let answer: ImportAnswer = decode(&reply)?;
+                let url = own_link(&base, &answer.share_url).ok_or_else(|| {
+                    payload(
+                        SOURCE,
+                        PayloadKind::Contract,
+                        "the import link is not under the import address",
+                    )
+                })?;
+                let expires_at = answer
+                    .expires_at
+                    .min(now_unix.saturating_add(MAX_KEEP_SECS));
+                let entry = KeptLink {
+                    url: url.clone(),
+                    expires_at,
+                };
+                {
+                    let mut map = kept.lock().unwrap_or_else(PoisonError::into_inner);
+                    map.retain(|_, link| link.is_fresh(now_unix));
+                    if entry.is_fresh(now_unix) {
+                        if !map.contains_key(&cache_key) && map.len() >= MAX_KEPT_LINKS {
+                            if let Some(evict) = map
+                                .iter()
+                                .min_by_key(|(_, link)| link.expires_at)
+                                .map(|(oldest, _)| oldest.clone())
+                            {
+                                map.remove(&evict);
+                            }
+                        }
+                        map.insert(cache_key, entry);
+                    }
+                }
+                Ok(url)
+            })
+            .await
+            .map(|url| (*url).clone())
+            .map_err(|err| (*err).clone())
     }
 }
 
 /// `raw` when it is one import link under `base`: the same scheme, host and
-/// port, one more path segment of letters and digits, and nothing else, so
-/// a share page never sends a visitor anywhere Soundiiz's answer names.
+/// port, one more path segment of 1-[`MAX_LINK_ID_LEN`] letters and digits,
+/// and nothing else, so a share page never sends a visitor anywhere
+/// Soundiiz's answer names.
 fn own_link(base: &Url, raw: &str) -> Option<Url> {
     let url = Url::parse(raw).ok()?;
     let id = url
@@ -210,6 +267,7 @@ fn own_link(base: &Url, raw: &str) -> Option<Url> {
         && url.query().is_none()
         && url.fragment().is_none()
         && !id.is_empty()
+        && id.len() <= MAX_LINK_ID_LEN
         && id.bytes().all(|byte| byte.is_ascii_alphanumeric());
     own.then_some(url)
 }
@@ -296,11 +354,20 @@ mod tests {
 
         let last_kept = NOW + 86_400 - KEEP_LEFT_SECS - 1;
         assert_eq!(
+            providers
+                .soundiiz
+                .cached_link("7:spotify", last_kept)
+                .map(String::from)
+                .as_deref(),
+            Some(format!("{BASE}/first").as_str())
+        );
+        assert_eq!(
             link(last_kept, "7:spotify").await.unwrap().as_str(),
             format!("{BASE}/first")
         );
         assert_eq!(wire.sent().len(), 1, "a kept link makes no call");
         let due = NOW + 86_400 - KEEP_LEFT_SECS;
+        assert_eq!(providers.soundiiz.cached_link("7:spotify", due), None);
         assert_eq!(
             link(due, "7:spotify").await.unwrap().as_str(),
             format!("{BASE}/second")
@@ -325,6 +392,18 @@ mod tests {
             own_link(&base, link).map(String::from).as_deref(),
             Some(link)
         );
+        let max_id = format!(
+            "https://soundiiz.com/go/import-playlist/{}",
+            "a".repeat(128)
+        );
+        assert_eq!(
+            own_link(&base, &max_id).map(String::from).as_deref(),
+            Some(max_id.as_str())
+        );
+        let over_id = format!(
+            "https://soundiiz.com/go/import-playlist/{}",
+            "a".repeat(129)
+        );
         for refused in [
             "http://soundiiz.com/go/import-playlist/abc123",
             "https://soundiiz.com.evil.example/go/import-playlist/abc123",
@@ -339,8 +418,371 @@ mod tests {
             "https://soundiiz.com/go/import-playlist/abc123?next=https://evil.example",
             "https://soundiiz.com/go/import-playlist/abc123#x",
             "javascript:alert(1)",
+            over_id.as_str(),
         ] {
             assert_eq!(own_link(&base, refused), None, "{refused}");
         }
+    }
+
+    fn made_expiring(link: &str, expires_at: i64) -> Scripted {
+        Scripted::Answer {
+            status: 200,
+            headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+            body: format!(
+                r#"{{"status":"success","nbTracks":1,"shareUrl":"{link}","expiresAt":{expires_at}}}"#
+            )
+            .into_bytes(),
+        }
+    }
+
+    #[tokio::test]
+    async fn cache_clamps_expiry_survives_underflow_and_evicts_soonest_over_cap() {
+        let wire = Arc::new(ScriptedWire::new());
+        // 1. i64::MIN expiresAt must not underflow/panic, and must not be cached.
+        wire.on(
+            Method::Post,
+            BASE,
+            made_expiring(&format!("{BASE}/min1"), i64::MIN),
+        );
+        wire.on(
+            Method::Post,
+            BASE,
+            made_expiring(&format!("{BASE}/min2"), i64::MIN),
+        );
+        // 2. Far-future expiresAt (10 days) must be clamped to now + 24h.
+        wire.on(
+            Method::Post,
+            BASE,
+            made_expiring(&format!("{BASE}/far1"), NOW + 10 * 86_400),
+        );
+        wire.on(
+            Method::Post,
+            BASE,
+            made_expiring(&format!("{BASE}/far2"), NOW + 2 * 86_400),
+        );
+        let providers = Providers::unpaced(wire.clone());
+        let song = [ImportSong {
+            title: "Song",
+            artists: "Artist",
+            album: None,
+            isrc: None,
+        }];
+        let first_min = providers
+            .soundiiz
+            .import_link(
+                "min",
+                NOW,
+                "Mix",
+                None,
+                &song,
+                RequestPriority::UserInitiated,
+            )
+            .await
+            .unwrap();
+        assert_eq!(first_min.as_str(), format!("{BASE}/min1"));
+        let second_min = providers
+            .soundiiz
+            .import_link(
+                "min",
+                NOW,
+                "Mix",
+                None,
+                &song,
+                RequestPriority::UserInitiated,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            second_min.as_str(),
+            format!("{BASE}/min2"),
+            "already-expiring link must not be kept"
+        );
+
+        let far1 = providers
+            .soundiiz
+            .import_link(
+                "far",
+                NOW,
+                "Mix",
+                None,
+                &song,
+                RequestPriority::UserInitiated,
+            )
+            .await
+            .unwrap();
+        assert_eq!(far1.as_str(), format!("{BASE}/far1"));
+        // At NOW + 86_400 - KEEP_LEFT_SECS, a clamped 24h entry has expired.
+        let far2 = providers
+            .soundiiz
+            .import_link(
+                "far",
+                NOW + 86_400 - KEEP_LEFT_SECS,
+                "Mix",
+                None,
+                &song,
+                RequestPriority::UserInitiated,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            far2.as_str(),
+            format!("{BASE}/far2"),
+            "far-future expiresAt must be clamped to 24h"
+        );
+
+        // 3. Fill 512 entries with varying expiries, then add a 513th: the
+        // soonest-expiring entry ("k0") must be evicted, while a later one stays cached.
+        let cap_wire = Arc::new(ScriptedWire::new());
+        for i in 0..513usize {
+            cap_wire.on(
+                Method::Post,
+                BASE,
+                made_expiring(
+                    &format!("{BASE}/link{i}"),
+                    NOW + KEEP_LEFT_SECS + 100 + i as i64,
+                ),
+            );
+        }
+        cap_wire.on(
+            Method::Post,
+            BASE,
+            made_expiring(&format!("{BASE}/refetched0"), NOW + 86_400),
+        );
+        let cap_providers = Providers::unpaced(cap_wire.clone());
+        for i in 0..513usize {
+            let key = format!("k{i}");
+            let got = cap_providers
+                .soundiiz
+                .import_link(
+                    &key,
+                    NOW,
+                    "Mix",
+                    None,
+                    &song,
+                    RequestPriority::UserInitiated,
+                )
+                .await
+                .unwrap();
+            assert_eq!(got.as_str(), format!("{BASE}/link{i}"));
+        }
+        assert_eq!(cap_wire.sent().len(), 513);
+        // k512 is still cached (0 new wire calls).
+        let hit = cap_providers
+            .soundiiz
+            .import_link(
+                "k512",
+                NOW,
+                "Mix",
+                None,
+                &song,
+                RequestPriority::UserInitiated,
+            )
+            .await
+            .unwrap();
+        assert_eq!(hit.as_str(), format!("{BASE}/link512"));
+        assert_eq!(cap_wire.sent().len(), 513);
+        // k0 had the earliest expires_at and must have been evicted (triggers wire call 514).
+        let evicted = cap_providers
+            .soundiiz
+            .import_link(
+                "k0",
+                NOW,
+                "Mix",
+                None,
+                &song,
+                RequestPriority::UserInitiated,
+            )
+            .await
+            .unwrap();
+        assert_eq!(evicted.as_str(), format!("{BASE}/refetched0"));
+        assert_eq!(cap_wire.sent().len(), 514);
+    }
+
+    #[tokio::test]
+    async fn singleflight_coalesces_concurrent_calls_and_caches_even_if_caller_cancels() {
+        use crate::executor::{Prepared, Wire, WireAnswer, WireError};
+        use futures_util::future::BoxFuture;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::sync::Notify;
+
+        struct GatedWire {
+            calls: AtomicUsize,
+            entered: Notify,
+            release: Notify,
+            finished: Notify,
+        }
+
+        impl Wire for GatedWire {
+            fn send<'a>(
+                &'a self,
+                _prepared: Prepared<'a>,
+            ) -> BoxFuture<'a, Result<WireAnswer, WireError>> {
+                Box::pin(async move {
+                    let n = self.calls.fetch_add(1, Ordering::SeqCst);
+                    self.entered.notify_waiters();
+                    self.release.notified().await;
+                    self.finished.notify_waiters();
+                    Ok(WireAnswer {
+                        status: 200,
+                        headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+                        body: format!(
+                            r#"{{"status":"success","nbTracks":1,"shareUrl":"{BASE}/shared{n}","expiresAt":{}}}"#,
+                            NOW + 86_400
+                        )
+                        .into_bytes(),
+                        peer_public: Some(true),
+                    })
+                })
+            }
+        }
+
+        let wire = Arc::new(GatedWire {
+            calls: AtomicUsize::new(0),
+            entered: Notify::new(),
+            release: Notify::new(),
+            finished: Notify::new(),
+        });
+        let providers = Providers::unpaced(wire.clone());
+        let song = [ImportSong {
+            title: "Song",
+            artists: "Artist",
+            album: None,
+            isrc: None,
+        }];
+
+        // Pre-warm another key? Instead test caller cancellation + concurrent coalescing:
+        // Start caller 1 on "cancel-key", wait for wire entry, cancel caller 1, release wire,
+        // then confirm a subsequent caller gets the cached link without a second wire call.
+        let c1 = providers.soundiiz.clone();
+        let entered = wire.entered.notified();
+        tokio::pin!(entered);
+        entered.as_mut().enable();
+        let task1 = tokio::spawn(async move {
+            let song = [ImportSong {
+                title: "Song",
+                artists: "Artist",
+                album: None,
+                isrc: None,
+            }];
+            c1.import_link(
+                "cancel-key",
+                NOW,
+                "Mix",
+                None,
+                &song,
+                RequestPriority::UserInitiated,
+            )
+            .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), entered)
+            .await
+            .expect("flight entered wire");
+        // Drop/abort caller 1 mid-flight.
+        task1.abort();
+        let _ = task1.await;
+
+        let finished = wire.finished.notified();
+        tokio::pin!(finished);
+        finished.as_mut().enable();
+        wire.release.notify_waiters();
+        tokio::time::timeout(Duration::from_secs(5), finished)
+            .await
+            .expect("background flight finished");
+        // Yield so the background singleflight task stores the link before the next call.
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+
+        // Now ask for "cancel-key" again: with Singleflight caching inside the flight,
+        // it must hit cache immediately with 0 additional wire calls!
+        let cached = tokio::time::timeout(
+            Duration::from_secs(2),
+            providers.soundiiz.import_link(
+                "cancel-key",
+                NOW,
+                "Mix",
+                None,
+                &song,
+                RequestPriority::UserInitiated,
+            ),
+        )
+        .await
+        .expect("cached call must not hang waiting for wire")
+        .unwrap();
+        assert_eq!(cached.as_str(), format!("{BASE}/shared0"));
+        assert_eq!(wire.calls.load(Ordering::SeqCst), 1);
+
+        // Now verify two concurrent callers on "shared-key" coalesce to 1 wire call
+        // AND while "shared-key" is in flight, a cached lookup on "cancel-key" is NOT blocked.
+        let entered2 = wire.entered.notified();
+        tokio::pin!(entered2);
+        entered2.as_mut().enable();
+        let a = {
+            let client = providers.soundiiz.clone();
+            tokio::spawn(async move {
+                let song = [ImportSong {
+                    title: "Song",
+                    artists: "Artist",
+                    album: None,
+                    isrc: None,
+                }];
+                client
+                    .import_link(
+                        "shared-key",
+                        NOW,
+                        "Mix",
+                        None,
+                        &song,
+                        RequestPriority::UserInitiated,
+                    )
+                    .await
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(5), entered2)
+            .await
+            .expect("second flight entered wire");
+        let b = {
+            let client = providers.soundiiz.clone();
+            tokio::spawn(async move {
+                let song = [ImportSong {
+                    title: "Song",
+                    artists: "Artist",
+                    album: None,
+                    isrc: None,
+                }];
+                client
+                    .import_link(
+                        "shared-key",
+                        NOW,
+                        "Mix",
+                        None,
+                        &song,
+                        RequestPriority::UserInitiated,
+                    )
+                    .await
+            })
+        };
+        // Cache hit on another key must complete immediately while "shared-key" is blocked!
+        let other_hit = tokio::time::timeout(
+            Duration::from_secs(2),
+            providers.soundiiz.import_link(
+                "cancel-key",
+                NOW,
+                "Mix",
+                None,
+                &song,
+                RequestPriority::UserInitiated,
+            ),
+        )
+        .await
+        .expect("unrelated cache hit must not block behind in-flight request")
+        .unwrap();
+        assert_eq!(other_hit.as_str(), format!("{BASE}/shared0"));
+
+        wire.release.notify_waiters();
+        let (ra, rb) = tokio::join!(a, b);
+        assert_eq!(ra.unwrap().unwrap().as_str(), format!("{BASE}/shared1"));
+        assert_eq!(rb.unwrap().unwrap().as_str(), format!("{BASE}/shared1"));
+        assert_eq!(wire.calls.load(Ordering::SeqCst), 2);
     }
 }

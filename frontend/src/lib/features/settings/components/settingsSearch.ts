@@ -512,8 +512,11 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 	'share-links': {
 		label: 'Share links',
 		icon: Link,
-		words: 'share guest jam link',
-		settings: [['Longest a link lasts', 'expire days']]
+		words: 'share guest jam link soundiiz save playlist',
+		settings: [
+			['Longest a link lasts', 'expire days'],
+			['Save to a music service', 'soundiiz spotify apple youtube']
+		]
 	},
 	'music-apps': {
 		label: 'Music apps',

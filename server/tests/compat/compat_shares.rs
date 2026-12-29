@@ -1,7 +1,7 @@
 //! Share links: a trusted user makes one from a Subsonic app, anyone opens
 //! it with no account and hears only its songs, also while the OpenSubsonic
-//! API is off, saves an album to a music service through Soundiiz unless
-//! the admin turns that off, and it stops working when it expires, is
+//! API is off, saves an album to a music service through Soundiiz when
+//! the admin turns that on, and it stops working when it expires, is
 //! deleted or shares are turned off.
 
 use std::sync::{Arc, Mutex};
@@ -514,8 +514,8 @@ async fn the_web_app_makes_lists_and_deletes_share_links() {
 
     let (soundiiz, sent) = soundiiz_stub().await;
     let rig = CompatApp::start_with("web-shares", crate::common::outbound_at(&soundiiz)).await;
-    let tina = rig.trusted_secret("tina").await;
-    let songs = call(&rig, "tina", &tina, "search3?query=&songCount=5").await;
+    let tina_secret = rig.trusted_secret("tina").await;
+    let songs = call(&rig, "tina", &tina_secret, "search3?query=&songCount=5").await;
     let song = &songs["searchResult3"]["song"][0];
     let (_, song_id) = decode(song["id"].as_str().expect("a song")).expect("song id");
     let (_, album_id) = decode(song["albumId"].as_str().expect("its album")).expect("album id");
@@ -624,36 +624,81 @@ async fn the_web_app_makes_lists_and_deletes_share_links() {
             .starts_with("image/"),
         "{headers:?}"
     );
-    // "Save to" is on by default: the album's page posts a press back to
-    // itself and the policy lets it go on to Soundiiz; a song's share takes
-    // none.
+    // "Save to" is OFF by default in both ConnectApps and compat::subsonic::Settings:
+    // no buttons, strict form-action 'none', and POST returns empty 404 with 0 calls.
+    assert!(
+        !droppedneedle_kernel::runtime_config::sections::ConnectApps::default().share_saves_enabled,
+        "ConnectApps::default().share_saves_enabled must be false"
+    );
+    assert!(
+        !droppedneedle_compat::subsonic::Settings::default().share_saves_enabled,
+        "compat::subsonic::Settings::default().share_saves_enabled must be false"
+    );
+    assert!(
+        !html.contains("Save to"),
+        "default OFF hides Save to: {html}"
+    );
+    let default_policy = page_headers["content-security-policy"].to_str().unwrap();
+    assert!(
+        default_policy.contains("form-action 'none';") && !default_policy.contains("soundiiz.com"),
+        "default OFF must keep form-action 'none': {default_policy}"
+    );
+    let (status, _, body) = save(&rig, album_path, "spotify").await;
+    assert_eq!((status, body.is_empty()), (StatusCode::NOT_FOUND, true));
+    assert_eq!(sent.lock().unwrap().len(), 0);
+
+    // Turning share_saves_enabled ON shows the form and widens CSP on album shares,
+    // while song shares keep form-action 'none' and reject POST with empty 404.
+    rig.set_connect_apps(json!({"share_saves_enabled": true}))
+        .await;
+    let (_, song_headers, song_body) = open(&rig, &path, &[]).await;
+    let song_html = String::from_utf8(song_body).expect("song html");
+    assert!(!song_html.contains("Save to"), "{song_html}");
+    let song_policy = song_headers["content-security-policy"].to_str().unwrap();
+    assert!(
+        song_policy.contains("form-action 'none';") && !song_policy.contains("soundiiz.com"),
+        "song share must keep form-action 'none': {song_policy}"
+    );
+    let (status, _, _) = save(&rig, &path, "spotify").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, page_headers, body) = open(&rig, album_path, &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    let html = String::from_utf8(body).expect("html");
     let form =
         format!("<form class=\"o save\" method=post action=\"{album_id_part}?sig={album_sig}\">");
     assert!(
         html.contains(&form)
-            && html.contains("<button name=to value=applemusicapp>Apple Music</button>")
+            && html
+                .contains("<button type=submit name=to value=applemusicapp>Apple Music</button>")
             && html.contains("Opens Soundiiz, a separate service"),
         "{html}"
     );
     let policy = page_headers["content-security-policy"].to_str().unwrap();
     assert!(
-        policy.contains("form-action 'self' https://soundiiz.com;"),
+        policy.contains("form-action 'self' https://soundiiz.com;")
+            && policy.matches("form-action").count() == 1,
         "{policy}"
     );
-    let (status, _, _) = save(&rig, &path, "spotify").await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    // Turned off, the page has no buttons and a press is the empty 404,
-    // with nothing sent to Soundiiz.
-    rig.set_connect_apps(json!({"share_saves_enabled": false}))
+
+    // Content-Type enforcement: JSON or missing header rejected with empty 404 and 0 calls;
+    // application/x-www-form-urlencoded with charset parameter is accepted.
+    for bad_headers in [vec![("content-type", "application/json")], vec![]] {
+        let (status, _, body) = crate::common::through_busy(|| {
+            rig.app
+                .raw_bytes("POST", album_path, &bad_headers, b"to=spotify".to_vec())
+        })
         .await;
-    let (_, _, body) = open(&rig, album_path, &[]).await;
-    assert!(!String::from_utf8(body).unwrap().contains("Save to"));
-    let (status, _, body) = save(&rig, album_path, "spotify").await;
-    assert_eq!((status, body.is_empty()), (StatusCode::NOT_FOUND, true));
-    rig.set_connect_apps(json!({"share_saves_enabled": true}))
-        .await;
-    // A press sends the album's songs, with a song's ISRC from its tags,
-    // and answers a 303 to Soundiiz's link.
+        assert_eq!(
+            (status, body.is_empty()),
+            (StatusCode::NOT_FOUND, true),
+            "rejected headers={bad_headers:?}"
+        );
+    }
+    assert_eq!(sent.lock().unwrap().len(), 0);
+
+    // A press (with `; charset=UTF-8` parameter) sends the album's songs,
+    // with a song's ISRC from its tags, and answers a 303 to Soundiiz's link.
     let tagged = song["title"].as_str().expect("title").replace('\'', "''");
     rig.app
         .seed(format!(
@@ -662,7 +707,18 @@ async fn the_web_app_makes_lists_and_deletes_share_links() {
              ON CONFLICT(local_track_id) DO UPDATE SET isrcs = excluded.isrcs"
         ))
         .await;
-    let (status, headers, _) = save(&rig, album_path, "spotify").await;
+    let (status, headers, _) = crate::common::through_busy(|| {
+        rig.app.raw_bytes(
+            "POST",
+            album_path,
+            &[(
+                "content-type",
+                "Application/X-WWW-Form-Urlencoded; charset=UTF-8",
+            )],
+            b"to=spotify".to_vec(),
+        )
+    })
+    .await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     let link = format!("{soundiiz}/soundiiz/go/import-playlist/link0");
     assert_eq!(headers["location"], link.as_str());
@@ -696,6 +752,29 @@ async fn the_web_app_makes_lists_and_deletes_share_links() {
     assert_eq!(status, StatusCode::SEE_OTHER);
     assert_eq!(sent.lock().unwrap().len(), 2);
     assert!(sent.lock().unwrap()[1].get("destination").is_none());
+
+    // Renaming the share via updateShare busts the cached link and sends the new title.
+    rig.set_connect_apps(json!({"subsonic_enabled": true}))
+        .await;
+    let renamed = call(
+        &rig,
+        "tina",
+        &tina_secret,
+        &format!("updateShare?id={album_id_part}&description=Renamed+Crate"),
+    )
+    .await;
+    assert_eq!(renamed["status"], "ok", "{renamed}");
+    rig.set_connect_apps(json!({"subsonic_enabled": false}))
+        .await;
+    let (status, headers, _) = save(&rig, album_path, "spotify").await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        headers["location"],
+        format!("{soundiiz}/soundiiz/go/import-playlist/link2").as_str()
+    );
+    assert_eq!(sent.lock().unwrap().len(), 3);
+    assert_eq!(sent.lock().unwrap()[2]["title"], "Renamed Crate");
+
     // A link off Soundiiz's import address is never followed: the page
     // again, saying so. A press naming no known service, or on a wrong
     // signature, is the empty 404 and sends nothing.
@@ -712,7 +791,33 @@ async fn the_web_app_makes_lists_and_deletes_share_links() {
             "{to}"
         );
     }
-    assert_eq!(sent.lock().unwrap().len(), 3);
+    assert_eq!(sent.lock().unwrap().len(), 4);
+
+    // An album share whose tracks have all left the library shows no Save to form,
+    // keeps form-action 'none', and refuses POST with empty 404 and 0 calls.
+    rig.app
+        .seed(format!(
+            "DELETE FROM compat_share_tracks WHERE share_id = {album_id_part}"
+        ))
+        .await;
+    let (status, empty_headers, empty_body) = open(&rig, album_path, &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    let empty_html = String::from_utf8(empty_body).unwrap();
+    assert!(!empty_html.contains("Save to"), "{empty_html}");
+    let empty_policy = empty_headers["content-security-policy"].to_str().unwrap();
+    assert!(
+        empty_policy.contains("form-action 'none';") && !empty_policy.contains("soundiiz.com"),
+        "empty album share must keep form-action 'none': {empty_policy}"
+    );
+    let (status, _, body) = save(&rig, album_path, "spotify").await;
+    assert_eq!((status, body.is_empty()), (StatusCode::NOT_FOUND, true));
+    assert_eq!(sent.lock().unwrap().len(), 4);
+
+    // Turned off again, the page has no buttons and a press is empty 404.
+    rig.set_connect_apps(json!({"share_saves_enabled": false}))
+        .await;
+    let (status, _, body) = save(&rig, album_path, "spotify").await;
+    assert_eq!((status, body.is_empty()), (StatusCode::NOT_FOUND, true));
 
     let (status, _) = rig
         .app

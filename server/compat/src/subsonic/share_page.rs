@@ -109,10 +109,22 @@ pub fn font(name: &str) -> Option<&'static [u8]> {
         .map(|(_, bytes)| *bytes)
 }
 
-/// The page's content-security policy. Its one stylesheet and one script
-/// are allowed by their hashes; nothing may be fetched, and the script
-/// writes no HTML, so Trusted Types stay required.
+/// The page's content-security policy when no Save form is rendered. Its
+/// one stylesheet and one script are allowed by their hashes; nothing may
+/// be fetched or submitted, and the script writes no HTML, so Trusted Types
+/// stay required.
 static POLICY: LazyLock<String> = LazyLock::new(|| {
+    policy(
+        STYLE,
+        SCRIPT,
+        "img-src 'self'; media-src 'self'; form-action 'none'",
+    )
+});
+
+/// The page's content-security policy when the "Save to" form is rendered:
+/// allows posting back to the share page and following the 303 redirect to
+/// Soundiiz.
+static POLICY_WITH_SAVE: LazyLock<String> = LazyLock::new(|| {
     let soundiiz = droppedneedle_providers::executor::Url::parse(soundiiz::IMPORT_URL)
         .map(|url| url.origin().ascii_serialization())
         .unwrap_or_default();
@@ -403,9 +415,14 @@ fn preview_tags(
     )
 }
 
-fn headers() -> Vec<(String, String)> {
+fn headers(with_save: bool) -> Vec<(String, String)> {
+    let csp = if with_save {
+        &*POLICY_WITH_SAVE
+    } else {
+        &*POLICY
+    };
     vec![
-        ("Content-Security-Policy".to_owned(), POLICY.clone()),
+        ("Content-Security-Policy".to_owned(), csp.clone()),
         ("X-Content-Type-Options".to_owned(), "nosniff".to_owned()),
         ("Referrer-Policy".to_owned(), "no-referrer".to_owned()),
         ("Cache-Control".to_owned(), "no-store".to_owned()),
@@ -563,7 +580,10 @@ pub(super) fn render(
         }
         _ => String::new(),
     };
-    let save = if saves && matches!(row.kind, Some(ShareKind::Album | ShareKind::Playlist)) {
+    let show_save = saves
+        && !tracks.is_empty()
+        && matches!(row.kind, Some(ShareKind::Album | ShareKind::Playlist));
+    let save = if show_save {
         let mut row_html = format!(
             "<form class=\"o save\" method=post action=\"{id}?sig={sig}\"><span>Save to</span>",
             id = row.id
@@ -572,7 +592,10 @@ pub(super) fn render(
             let _ = write!(row_html, "<p class=oops role=alert>{}</p>", escape(notice));
         }
         for (value, name) in SAVE_TO {
-            let _ = write!(row_html, "<button name=to value={value}>{name}</button>");
+            let _ = write!(
+                row_html,
+                "<button type=submit name=to value={value}>{name}</button>"
+            );
         }
         let first_only = if tracks.len() > MAX_SONGS {
             format!(" Only the first {MAX_SONGS} songs go.")
@@ -714,7 +737,7 @@ pub(super) fn render(
     Rendered {
         status: 200,
         content_type: "text/html; charset=utf-8".to_owned(),
-        headers: headers(),
+        headers: headers(show_save),
         body: html.into_bytes(),
         stream: None,
     }

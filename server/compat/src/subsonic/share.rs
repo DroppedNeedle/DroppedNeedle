@@ -47,7 +47,9 @@ use crate::subsonic::store::{Kept, SubsonicStore};
 use droppedneedle_auth::session::tokens::secret_eq;
 use droppedneedle_kernel::runtime_config::Crypto;
 use droppedneedle_providers::RequestPriority;
+use droppedneedle_providers::executor::Url;
 use droppedneedle_providers::soundiiz::{Destination, ImportSong, MAX_SONGS, SoundiizClient};
+use sha2::{Digest as _, Sha256};
 
 /// Where share pages live. Only this prefix needs to be reachable from
 /// outside for links to work.
@@ -660,6 +662,50 @@ pub fn save_to(body: &[u8]) -> Option<Option<Destination>> {
 /// What the page says when Soundiiz could not make a link.
 const SAVE_FAILED: &str = "Soundiiz didn't answer. Try again in a minute.";
 
+/// Fixed-size cache key for one share's live title, live track ids (up to
+/// [`MAX_SONGS`]) and destination, including `row.created_at` so a recreated
+/// share never reuses a deleted share's cached link and `updateShare` or
+/// removed tracks bust the cache cleanly.
+fn save_cache_key(
+    row: &ShareRow,
+    to: Option<Destination>,
+    title: &str,
+    sent: &[&ViewTrack],
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update((title.len() as u64).to_le_bytes());
+    hasher.update(title.as_bytes());
+    for track in sent {
+        hasher.update((track.file_id.len() as u64).to_le_bytes());
+        hasher.update(track.file_id.as_bytes());
+    }
+    let digest = hex::encode(&hasher.finalize()[..16]);
+    format!(
+        "{}:{}:{}:{digest}",
+        row.id,
+        row.created_at,
+        to.map_or("other", Destination::corename),
+    )
+}
+
+/// The 303 redirect to a validated Soundiiz import link.
+fn redirect_to_soundiiz(link: &Url) -> Opened {
+    Opened::Page(Rendered {
+        status: 303,
+        content_type: "text/plain; charset=utf-8".to_owned(),
+        headers: [
+            ("Location".to_owned(), link.to_string()),
+            ("Cache-Control".to_owned(), "no-store".to_owned()),
+            ("Referrer-Policy".to_owned(), "no-referrer".to_owned()),
+        ]
+        .into_iter()
+        .chain(media_headers())
+        .collect(),
+        body: Vec::new(),
+        stream: None,
+    })
+}
+
 /// A "Save to" press on an album or playlist share's page, while the admin
 /// has saves on: a 303 to a Soundiiz import link for its first
 /// [`MAX_SONGS`] songs, opening on `to`. When Soundiiz fails, the page
@@ -693,6 +739,12 @@ pub async fn save(
     if sent.is_empty() {
         return Opened::Closed;
     }
+    let title = super::share_page::title(&row, sent.first().copied());
+    let key = save_cache_key(&row, to, &title, &sent);
+    let now_unix = store.clock().now_unix();
+    if let Some(link) = soundiiz.cached_link(&key, now_unix) {
+        return redirect_to_soundiiz(&link);
+    }
     let ids: Vec<String> = sent.iter().map(|track| track.file_id.clone()).collect();
     let isrcs = match store.track_isrcs(&ids).await {
         Ok(isrcs) => isrcs,
@@ -713,12 +765,10 @@ pub async fn save(
             isrc: isrcs.get(&track.file_id).map(String::as_str),
         })
         .collect();
-    let key = format!("{}:{}", row.id, to.map_or("other", Destination::corename));
-    let title = super::share_page::title(&row, sent.first().copied());
     let made = soundiiz
         .import_link(
             &key,
-            store.clock().now_unix(),
+            now_unix,
             &title,
             to,
             &list,
@@ -726,20 +776,7 @@ pub async fn save(
         )
         .await;
     match made {
-        Ok(link) => Opened::Page(Rendered {
-            status: 303,
-            content_type: "text/plain; charset=utf-8".to_owned(),
-            headers: [
-                ("Location".to_owned(), link.to_string()),
-                ("Cache-Control".to_owned(), "no-store".to_owned()),
-                ("Referrer-Policy".to_owned(), "no-referrer".to_owned()),
-            ]
-            .into_iter()
-            .chain(media_headers())
-            .collect(),
-            body: Vec::new(),
-            stream: None,
-        }),
+        Ok(link) => redirect_to_soundiiz(&link),
         Err(error) => {
             tracing::warn!(%error, "soundiiz import link failed");
             Opened::Page(super::share_page::render(

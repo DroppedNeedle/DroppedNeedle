@@ -320,3 +320,69 @@ describe('Sign-in and access, single sign-on role mapping', () => {
 			.toBeVisible();
 	});
 });
+
+describe('Sign-in and access, share links and Save to a music service', () => {
+	type ConnectApps = RouteData<'GET /api/v3/settings/connect-apps'>;
+
+	function defaultConnectApps(overrides: Partial<ConnectApps> = {}): ConnectApps {
+		return {
+			subsonic_enabled: false,
+			jellyfin_enabled: false,
+			transcoding_enabled: true,
+			transcode_default_format: 'mp3',
+			transcode_max_bitrate_kbps: 320,
+			advertise_server_name: 'DroppedNeedle',
+			advertise_server_version: '10.10.6',
+			shares_enabled: false,
+			share_max_days: 365,
+			share_saves_enabled: false,
+			...overrides
+		};
+	}
+
+	it('reveals Save to a music service when Share links is on, preserves draft across hide/show, and saves', async () => {
+		signInAs('admin');
+		let saved = defaultConnectApps();
+		const api = fakeApi({
+			'GET /api/v3/settings/security': () => defaultSecurity(),
+			'GET /api/v3/settings/oidc': emptyOidc,
+			'GET /api/v3/settings/connect-apps': () => saved,
+			'PUT /api/v3/settings/connect-apps': (request) => {
+				saved = request.body as ConnectApps;
+				return saved;
+			}
+		});
+		await renderWithQuery(SettingsSignIn, {}, { client: queryClient });
+		await page.getByRole('button', { name: 'Share links', exact: true }).click();
+
+		const sharesToggle = page.getByRole('checkbox', { name: 'Share links' });
+		const savesToggle = page.getByRole('checkbox', { name: 'Save to a music service' });
+		await expect.element(sharesToggle).not.toBeChecked();
+		await expect.element(savesToggle).not.toBeInTheDocument();
+
+		// Turn Share links on: sibling Save to a music service appears, off by default.
+		await sharesToggle.click();
+		await expect.element(sharesToggle).toBeChecked();
+		await expect.element(savesToggle).toBeVisible();
+		await expect.element(savesToggle).not.toBeChecked();
+
+		// Toggle Save to a music service on, then hide and re-show Share links: draft is preserved.
+		await savesToggle.click();
+		await expect.element(savesToggle).toBeChecked();
+
+		await sharesToggle.click();
+		await expect.element(savesToggle).not.toBeInTheDocument();
+
+		await sharesToggle.click();
+		await expect.element(savesToggle).toBeVisible();
+		await expect.element(savesToggle).toBeChecked();
+
+		await page.getByRole('button', { name: 'Save', exact: true }).first().click();
+
+		await expect.poll(() => api.calls('PUT /api/v3/settings/connect-apps').length).toBe(1);
+		expect(api.calls('PUT /api/v3/settings/connect-apps')[0]?.body).toMatchObject({
+			shares_enabled: true,
+			share_saves_enabled: true
+		});
+	});
+});
