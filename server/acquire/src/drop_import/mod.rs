@@ -73,8 +73,10 @@ pub(super) enum Ran {
 /// How one album of the import folder's run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FolderRun {
-    /// Its outcome is recorded, or it was split into albums still to run.
+    /// Its outcome is recorded.
     Done,
+    /// It was split into per-album items still to run in this pass.
+    Split,
     /// It waits on something of its own (an earlier publish of it still
     /// being recovered): it stays queued and the albums after it go on.
     PassOver,
@@ -438,6 +440,11 @@ impl DropImports {
                 )));
             }
         };
+        let shared_folder = if claimed.job.source == DropJobSource::ImportFolder {
+            self.shares_folder(claimed.item.id).await
+        } else {
+            false
+        };
         let organised = self
             .organise(
                 &claimed.job,
@@ -446,6 +453,7 @@ impl DropImports {
                 &claimed.landing,
                 &summary,
                 true,
+                shared_folder,
             )
             .await;
         // The library put the import off: the files stay held as they
@@ -487,12 +495,21 @@ impl DropImports {
                 ..Matched::default()
             });
         }
-        let folder = match claimed.job.source {
-            DropJobSource::Upload => claimed.item.folder_name.clone(),
-            DropJobSource::ImportFolder => match claimed.item.folder_name.rsplit('/').next() {
-                Some(name) if !name.is_empty() => name.to_owned(),
-                _ => extract::LOOSE_UNIT_NAME.to_owned(),
-            },
+        let shared_folder = if claimed.job.source == DropJobSource::ImportFolder {
+            self.shares_folder(claimed.item.id).await
+        } else {
+            false
+        };
+        let folder = if shared_folder {
+            extract::LOOSE_UNIT_NAME.to_owned()
+        } else {
+            match claimed.job.source {
+                DropJobSource::Upload => claimed.item.folder_name.clone(),
+                DropJobSource::ImportFolder => match claimed.item.folder_name.rsplit('/').next() {
+                    Some(name) if !name.is_empty() => name.to_owned(),
+                    _ => extract::LOOSE_UNIT_NAME.to_owned(),
+                },
+            }
         };
         let library = self.library.clone();
         let organised = self
@@ -502,6 +519,7 @@ impl DropImports {
                 library.as_ref(),
                 &claimed.landing,
                 &folder,
+                shared_folder,
             )
             .await;
         // Files having their look that the library puts off now wait for
@@ -701,6 +719,23 @@ impl DropImports {
             Ok(None) => {}
             Err(error) => tracing::warn!(item_id, %error, "drop item unreadable for tidying"),
         }
+    }
+
+    /// Whether an import-folder item shares its folder with sibling split
+    /// items. Falls back to `true` on read error so shared sidecars stay
+    /// untouched.
+    pub(crate) async fn shares_folder(&self, item_id: i64) -> bool {
+        self.store
+            .shares_folder(item_id)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(
+                    item_id,
+                    %error,
+                    "import folder: whether the folder was split does not read; its sidecars stay"
+                );
+                true
+            })
     }
 
     /// Files of an upload or the import folder a person imported from the

@@ -125,23 +125,31 @@ impl HeldService {
         };
         let (sidecars, import_sidecar_rels, upload_sidecar_rels) = match (entry.origin, &folder) {
             (EntryOrigin::ImportFolder, Some(folder)) => {
-                let albums = files
-                    .iter()
-                    .map(|file| crate::import_folder::walk::album_folder(&file.path))
-                    .collect();
-                let sidecars =
-                    crate::import_folder::walk::collect_sidecars(folder.clone(), albums).await;
-                let rels: Vec<String> = sidecars
-                    .iter()
-                    .filter_map(|sidecar| {
-                        sidecar
-                            .path
-                            .strip_prefix(folder)
-                            .ok()
-                            .map(|rel| rel.to_string_lossy().into_owned())
-                    })
-                    .collect();
-                (sidecars, rels, Vec::new())
+                let shared = match entry.drop_item_id {
+                    Some(item_id) => self.drops.shares_folder(item_id).await,
+                    None => true,
+                };
+                if shared {
+                    (Vec::new(), Vec::new(), Vec::new())
+                } else {
+                    let albums = files
+                        .iter()
+                        .map(|file| crate::import_folder::walk::album_folder(&file.path))
+                        .collect();
+                    let sidecars =
+                        crate::import_folder::walk::collect_sidecars(folder.clone(), albums).await;
+                    let rels: Vec<String> = sidecars
+                        .iter()
+                        .filter_map(|sidecar| {
+                            sidecar
+                                .path
+                                .strip_prefix(folder)
+                                .ok()
+                                .map(|rel| rel.to_string_lossy().into_owned())
+                        })
+                        .collect();
+                    (sidecars, rels, Vec::new())
+                }
             }
             (EntryOrigin::Upload, _) => {
                 let mut by_job: HashMap<String, Vec<String>> = HashMap::new();

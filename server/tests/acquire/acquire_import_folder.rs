@@ -88,6 +88,31 @@ fn release() -> Release {
 /// A fixture copy at `path`, tagged as one track of `album` (none when
 /// empty), without MusicBrainz ids.
 fn tagged(path: &Path, fixture: &str, album: &str, title: &str, track: u32) {
+    tagged_full(
+        path,
+        fixture,
+        album,
+        "Portishead",
+        Some("Portishead"),
+        false,
+        title,
+        track,
+    );
+}
+
+/// A fixture copy at `path` with explicit artist, optional album artist, and
+/// compilation flag, without MusicBrainz ids.
+#[allow(clippy::too_many_arguments)]
+fn tagged_full(
+    path: &Path,
+    fixture: &str,
+    album: &str,
+    artist: &str,
+    album_artist: Option<&str>,
+    compilation: bool,
+    title: &str,
+    track: u32,
+) {
     std::fs::create_dir_all(path.parent().expect("folder")).expect("album folder");
     std::fs::copy(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -98,8 +123,19 @@ fn tagged(path: &Path, fixture: &str, album: &str, title: &str, track: u32) {
     .expect("copy fixture");
     let mut edits = vec![
         TagEdit::new(TagField::Title, vec![title.to_owned()]),
-        TagEdit::new(TagField::Artist, vec!["Portishead".to_owned()]),
-        TagEdit::new(TagField::AlbumArtist, vec!["Portishead".to_owned()]),
+        TagEdit::new(TagField::Artist, vec![artist.to_owned()]),
+        TagEdit::new(
+            TagField::AlbumArtist,
+            album_artist
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+                .into_iter()
+                .collect(),
+        ),
+        TagEdit::new(
+            TagField::Compilation,
+            compilation.then(|| "1".to_owned()).into_iter().collect(),
+        ),
         TagEdit::new(
             TagField::Album,
             (!album.is_empty())
@@ -535,6 +571,1131 @@ async fn a_folder_of_several_albums_goes_in_album_by_album() {
         .collect();
     left.sort();
     assert_eq!(left, ["cover.jpg", "d.flac"]);
+}
+
+/// Over 60 files across two albums split and import cleanly; over 60 files
+/// under one album still hold as `TooManyFiles`.
+#[tokio::test]
+async fn over_limit_folder_splits_multi_album_and_holds_single_album() {
+    let rig = Rig::new().await;
+    let mixed = rig.import.join("BigMixed");
+    for idx in 1..=31u32 {
+        tagged(
+            &mixed.join(format!("a_{idx:02}.flac")),
+            "flac_full_01.flac",
+            "Alpha Set",
+            &format!("Alpha {idx}"),
+            idx,
+        );
+        tagged(
+            &mixed.join(format!("b_{idx:02}.flac")),
+            "flac_full_02.flac",
+            "Beta Set",
+            &format!("Beta {idx}"),
+            idx,
+        );
+    }
+    let single = rig.import.join("BigSingle");
+    for idx in 1..=61u32 {
+        tagged(
+            &single.join(format!("s_{idx:02}.flac")),
+            "flac_full_01.flac",
+            "One Huge Album",
+            &format!("Track {idx}"),
+            idx,
+        );
+    }
+
+    rig.pass_after_quiet().await;
+
+    assert!(
+        !mixed.exists(),
+        "62-file multi-album folder splits, imports, and clears"
+    );
+    assert_eq!(rig.drop_tracks("drop_folder"), 62);
+    assert!(
+        rig.music
+            .join("Portishead/Alpha Set (1997)/0101 Alpha 1.flac")
+            .is_file()
+    );
+    assert!(
+        rig.music
+            .join("Portishead/Beta Set (1997)/0131 Beta 31.flac")
+            .is_file()
+    );
+    let listed = rig
+        .acquire
+        .held
+        .list(&admin(), None, None, false)
+        .await
+        .expect("held list");
+    assert_eq!(listed.len(), 1, "only the single 61-track album waits");
+    assert_eq!(listed[0].files.len(), 61);
+    assert!(
+        listed[0]
+            .files
+            .iter()
+            .all(|file| file.reason == droppedneedle_acquire::reason::Reason::TooManyFiles)
+    );
+}
+
+/// Same-title albums with distinct explicit `ALBUMARTIST` tags split and
+/// import separately, while an unmatched compilation lacking `ALBUMARTIST`
+/// and `TCMP=1` stays held intact instead of shattering into 1-track albums.
+#[tokio::test]
+async fn same_title_distinct_album_artists_split_and_unmatched_compilation_stays_held() {
+    let rig = Rig::new().await;
+    let same = rig.import.join("SameTitle");
+    tagged_full(
+        &same.join("a.flac"),
+        "flac_full_01.flac",
+        "Greatest Hits",
+        "Artist A",
+        Some("Artist A"),
+        false,
+        "First Song",
+        1,
+    );
+    tagged_full(
+        &same.join("b.flac"),
+        "flac_full_02.flac",
+        "Greatest Hits",
+        "Artist B",
+        Some("Artist B"),
+        false,
+        "Second Song",
+        1,
+    );
+    let comp = rig.import.join("UnmatchedComp");
+    tagged_full(
+        &comp.join("c.flac"),
+        "flac_full_01.flac",
+        "Summer Mix",
+        "Singer One",
+        None,
+        false,
+        "Track One",
+        1,
+    );
+    tagged_full(
+        &comp.join("d.flac"),
+        "flac_full_02.flac",
+        "Summer Mix",
+        "Singer Two",
+        None,
+        false,
+        "Track Two",
+        2,
+    );
+
+    rig.pass_after_quiet().await;
+
+    assert!(
+        rig.music
+            .join("Artist A/Greatest Hits (1997)/0101 First Song.flac")
+            .is_file()
+    );
+    assert!(
+        rig.music
+            .join("Artist B/Greatest Hits (1997)/0101 Second Song.flac")
+            .is_file()
+    );
+    assert!(!same.exists(), "same-title albums split and left");
+
+    let listed = rig
+        .acquire
+        .held
+        .list(&admin(), None, None, false)
+        .await
+        .expect("held list");
+    assert_eq!(
+        listed.len(),
+        1,
+        "unmatched compilation stays held as one entry"
+    );
+    let mut held_paths: Vec<&str> = listed[0].files.iter().map(|f| f.path.as_str()).collect();
+    held_paths.sort();
+    assert_eq!(held_paths, ["UnmatchedComp/c.flac", "UnmatchedComp/d.flac"]);
+    assert_eq!(
+        rig.drop_tracks("drop_folder"),
+        2,
+        "compilation tracks were never shattered into separate local-only albums"
+    );
+}
+
+/// An untagged leftover inside an `Artist - Misc` mixed folder stays held on
+/// initial run AND on Held Retry instead of inheriting `"Misc"` from the
+/// parent folder name as a fake local-only album.
+#[tokio::test]
+async fn untagged_leftover_in_artist_dash_folder_stays_held_even_on_retry() {
+    let rig = Rig::new().await;
+    let mixed = rig.import.join("Portishead - Misc");
+    tagged(
+        &mixed.join("a.flac"),
+        "flac_full_01.flac",
+        "Nothing Alike",
+        "Glory Box",
+        1,
+    );
+    tagged(&mixed.join("b.flac"), "flac_full_02.flac", "", "Roads", 2);
+
+    rig.pass_after_quiet().await;
+
+    assert!(
+        rig.music
+            .join("Portishead/Nothing Alike (1997)/0101 Glory Box.flac")
+            .is_file()
+    );
+    assert!(
+        !rig.music.join("Portishead/Misc").exists()
+            && !rig.music.join("Portishead/Misc (1997)").exists(),
+        "untagged rest must not inherit parent folder name on initial pass"
+    );
+    assert_eq!(rig.drop_tracks("drop_folder"), 1);
+    let listed = rig
+        .acquire
+        .held
+        .list(&admin(), None, None, false)
+        .await
+        .expect("held list");
+    assert_eq!(listed.len(), 1, "untagged leftover waits for review");
+    let entry_id = listed[0].id;
+    assert_eq!(listed[0].files.len(), 1);
+    assert_eq!(listed[0].files[0].path, "Portishead - Misc/b.flac");
+
+    // Re-arm the entry's one-look retry and run Held Retry (`retry_entry`).
+    rig.acquire
+        .db
+        .write("test.rearm_retry", move |tx| {
+            tx.execute(
+                "UPDATE acquire_held_entries SET retry_tries = 0, retry_at = NULL WHERE id = ?1",
+                [entry_id],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("rearm retry");
+    rig.acquire.held.tend().await;
+
+    let tries: i64 = rig.acquire.db.db().one(
+        "SELECT retry_tries FROM acquire_held_entries WHERE id = ?1",
+        rusqlite::params![entry_id],
+    );
+    assert!(tries >= 1, "Held Retry actually ran on the entry");
+    assert!(
+        !rig.music.join("Portishead/Misc").exists()
+            && !rig.music.join("Portishead/Misc (1997)").exists(),
+        "untagged rest must not inherit parent folder name on Held Retry"
+    );
+    assert_eq!(rig.drop_tracks("drop_folder"), 1);
+    let still_held = rig
+        .acquire
+        .held
+        .list(&admin(), None, None, false)
+        .await
+        .expect("held list after retry");
+    assert_eq!(still_held.len(), 1);
+    assert_eq!(still_held[0].files[0].path, "Portishead - Misc/b.flac");
+    assert!(mixed.join("b.flac").is_file());
+}
+
+/// Crash recovery (`settle_placed`) and Held Match / Held Import on a split
+/// folder leave shared sidecars (`cover.jpg`, `rip.cue`) untouched in the
+/// import folder and never copy them into the library.
+#[tokio::test]
+async fn crash_recovery_and_held_actions_keep_split_folder_sidecars() {
+    // 1. Crash recovery (`settle_placed`) on a split folder keeps cover.jpg and rip.cue.
+    {
+        let rig = Rig::new().await;
+        let split_dir = rig.import.join("SplitCrash");
+        tagged(
+            &split_dir.join("01 Mysterons.flac"),
+            "flac_full_01.flac",
+            "Dummy",
+            "Mysterons",
+            1,
+        );
+        tagged(
+            &split_dir.join("02 Sour Times.flac"),
+            "flac_full_02.flac",
+            "Dummy",
+            "Sour Times",
+            2,
+        );
+        tagged(
+            &split_dir.join("03 Glory Box.flac"),
+            "flac_full_01.flac",
+            "Other Album",
+            "Glory Box",
+            3,
+        );
+        std::fs::write(split_dir.join("cover.jpg"), b"shared cover").expect("cover");
+        std::fs::write(split_dir.join("rip.cue"), b"shared cue").expect("cue");
+
+        let dir = rig.folder().to_string_lossy().into_owned();
+        let part1 = serde_json::to_string(&[
+            "SplitCrash/01 Mysterons.flac",
+            "SplitCrash/02 Sour Times.flac",
+        ])
+        .expect("part1");
+        let part2 = serde_json::to_string(&["SplitCrash/03 Glory Box.flac"]).expect("part2");
+        let item1 = rig
+            .acquire
+            .db
+            .write("test.split_crash_seed", move |tx| {
+                tx.execute(
+                    "INSERT INTO drop_import_jobs (id, user_id, status, created_at, upload_name, \
+                     staging_dir, source) VALUES ('job-split-crash', NULL, 'processing', 1, \
+                     'Import folder', ?1, 'import_folder')",
+                    [dir],
+                )?;
+                tx.execute(
+                    "INSERT INTO drop_import_items (job_id, folder_name, status, files_total, \
+                     staging_paths, updated_at) VALUES ('job-split-crash', 'SplitCrash', \
+                     'processing', 2, ?1, 1)",
+                    [part1],
+                )?;
+                let item1 = tx.last_insert_rowid();
+                tx.execute(
+                    "INSERT INTO drop_import_items (job_id, folder_name, status, files_total, \
+                     staging_paths, updated_at) VALUES ('job-split-crash', 'SplitCrash', \
+                     'processing', 1, ?1, 1)",
+                    [part2],
+                )?;
+                Ok(item1)
+            })
+            .await
+            .expect("seed split crash");
+
+        let real_split = rig.folder().join("SplitCrash");
+        rig.port
+            .import(ImportRequest {
+                task_id: format!("drop-{item1}"),
+                origin: ImportOrigin::Folder,
+                staging: None,
+                read_beneath: Some(vec![rig.folder()]),
+                release: release(),
+                join: None,
+                files: vec![
+                    ImportFile {
+                        path: real_split.join("01 Mysterons.flac"),
+                        track: 0,
+                        replaces: Vec::new(),
+                        set_aside: false,
+                    },
+                    ImportFile {
+                        path: real_split.join("02 Sour Times.flac"),
+                        track: 1,
+                        replaces: Vec::new(),
+                        set_aside: false,
+                    },
+                ],
+                extras: Vec::new(),
+                actor: None,
+                holders: Vec::new(),
+                // Include cover.jpg in the pre-crash publish record so a buggy
+                // `settle_placed` that collects sidecars on a shared folder
+                // would delete `cover.jpg` during `remove_imported`.
+                sidecars: vec![SidecarSource {
+                    path: real_split.join("cover.jpg"),
+                    rel: "cover.jpg".to_owned(),
+                }],
+                require_tag_write: false,
+            })
+            .await
+            .expect("pre-crash publish");
+
+        rig.pass().await;
+
+        assert_eq!(rig.item_status(item1), "imported");
+        assert!(!split_dir.join("01 Mysterons.flac").exists());
+        assert!(!split_dir.join("02 Sour Times.flac").exists());
+        assert!(!split_dir.join("03 Glory Box.flac").exists());
+        assert!(
+            split_dir.join("cover.jpg").is_file(),
+            "crash recovery on split folder must keep shared cover.jpg"
+        );
+        assert!(
+            split_dir.join("rip.cue").is_file(),
+            "crash recovery on split folder must keep shared rip.cue"
+        );
+    }
+
+    // 2. Held Match and Held Import on a split folder keep cover.jpg untouched.
+    {
+        use droppedneedle_library::identify::sources::{
+            Edition, EditionPage, EditionQuery, ReleaseHit, ReleaseSource, SourceError,
+        };
+        struct MatchableRelease(Release);
+        impl ReleaseSource for MatchableRelease {
+            fn search<'a>(
+                &'a self,
+                _title: &'a str,
+                _artist: &'a str,
+            ) -> futures_util::future::BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>>
+            {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+            fn release<'a>(
+                &'a self,
+                mbid: &'a str,
+            ) -> futures_util::future::BoxFuture<'a, Result<Option<Release>, SourceError>>
+            {
+                let found = self.0.answers_to(mbid).then(|| self.0.clone());
+                Box::pin(async move { Ok(found) })
+            }
+            fn canonical_recording<'a>(
+                &'a self,
+                _mbid: &'a str,
+            ) -> futures_util::future::BoxFuture<'a, Result<Option<String>, SourceError>>
+            {
+                Box::pin(async { Ok(None) })
+            }
+            fn search_editions<'a>(
+                &'a self,
+                query: &'a EditionQuery,
+            ) -> futures_util::future::BoxFuture<'a, Result<EditionPage, SourceError>> {
+                let matches = query
+                    .release_group_mbid
+                    .as_deref()
+                    .is_some_and(|group| group.eq_ignore_ascii_case(&self.0.release_group_id));
+                let items = if matches {
+                    vec![Edition {
+                        release_mbid: self.0.id.clone(),
+                        release_group_mbid: self.0.release_group_id.clone(),
+                        title: self.0.title.clone(),
+                        disc_count: 1,
+                        track_count: self.0.tracks.len() as u32,
+                        score: 100,
+                        ..Edition::default()
+                    }]
+                } else {
+                    Vec::new()
+                };
+                let total = items.len() as u64;
+                Box::pin(async move {
+                    Ok(EditionPage {
+                        items,
+                        total,
+                        offset: u64::from(query.offset),
+                    })
+                })
+            }
+        }
+        let rig = Rig::with_sources(Arc::new(MatchableRelease(release()))).await;
+        let held_dir = rig.import.join("SplitHeld");
+        tagged(
+            &held_dir.join("a.flac"),
+            "flac_full_01.flac",
+            "Nothing Alike",
+            "Glory Box",
+            1,
+        );
+        tagged(
+            &held_dir.join("b.flac"),
+            "flac_full_02.flac",
+            "",
+            "Mysterons",
+            1,
+        );
+        std::fs::write(held_dir.join("cover.jpg"), b"shared cover").expect("cover");
+        std::fs::write(held_dir.join("rip.cue"), b"shared cue").expect("cue");
+
+        rig.pass_after_quiet().await;
+
+        let entry = rig
+            .acquire
+            .held
+            .list(&admin(), None, None, false)
+            .await
+            .expect("held list")
+            .into_iter()
+            .find(|entry| entry.origin == EntryOrigin::ImportFolder)
+            .expect("untagged split part waits");
+
+        let matched = rig
+            .acquire
+            .held
+            .match_album(&admin(), entry.id, GROUP, None, "u-admin")
+            .await
+            .expect("held match on split part");
+        assert_eq!(matched.imported, 1);
+
+        rig.pass().await;
+
+        assert!(!held_dir.join("b.flac").exists());
+        assert!(
+            held_dir.join("cover.jpg").is_file(),
+            "held match on split folder must keep cover.jpg"
+        );
+        assert!(
+            held_dir.join("rip.cue").is_file(),
+            "held match on split folder must keep rip.cue"
+        );
+        assert!(
+            !rig.music.join("Portishead/Dummy/cover.jpg").exists(),
+            "shared cover must not be copied to matched album"
+        );
+
+        // Now drop a second split folder holding `Dummy` (target occupied ->
+        // held paired) plus another album and a cover, remove the blocker, and
+        // run Held Import (`recheck_exec.rs`).
+        drop(rig);
+        let rig2 = Rig::new().await;
+        let occupied = rig2.music.join("Portishead/Dummy/0101 Mysterons.flac");
+        std::fs::create_dir_all(occupied.parent().expect("album dir")).expect("create album dir");
+        std::fs::write(&occupied, b"placeholder file blocking target").expect("occupy target");
+
+        let split_imp = rig2.import.join("SplitImport");
+        tagged(
+            &split_imp.join("01 Mysterons.flac"),
+            "flac_full_01.flac",
+            "Dummy",
+            "Mysterons",
+            1,
+        );
+        tagged(
+            &split_imp.join("02 Other.flac"),
+            "flac_full_02.flac",
+            "Another Unmatched",
+            "Roads",
+            1,
+        );
+        std::fs::write(split_imp.join("cover.jpg"), b"shared cover 2").expect("cover 2");
+        rig2.pass_after_quiet().await;
+
+        let entry2 = rig2
+            .acquire
+            .held
+            .list(&admin(), None, None, false)
+            .await
+            .expect("held list 2")
+            .into_iter()
+            .find(|entry| entry.origin == EntryOrigin::ImportFolder)
+            .expect("blocked track in split folder waits paired");
+        std::fs::remove_file(&occupied).expect("clear occupied target");
+        let acted = rig2
+            .acquire
+            .held
+            .import(&admin(), entry2.id, None, "u-admin")
+            .await
+            .expect("held import on split folder");
+        assert_eq!(acted.imported, 1);
+
+        rig2.pass().await;
+
+        assert!(
+            split_imp.join("cover.jpg").is_file(),
+            "held import on split folder must keep cover.jpg"
+        );
+        assert!(
+            !rig2.music.join("Portishead/Dummy/cover.jpg").exists(),
+            "held import on split folder must not copy shared cover.jpg"
+        );
+    }
+}
+
+/// Partial crash recovery (`settle_folder` with non-empty `already`) on a
+/// split folder leaves shared `cover.jpg` and `rip.cue` untouched.
+#[tokio::test]
+async fn settle_folder_with_already_placed_keeps_split_folder_sidecars() {
+    {
+        let rig = Rig::new().await;
+        let split_dir = rig.import.join("SplitPartialCrash");
+        tagged(
+            &split_dir.join("01 Mysterons.flac"),
+            "flac_full_01.flac",
+            "Dummy",
+            "Mysterons",
+            1,
+        );
+        tagged(
+            &split_dir.join("02 Sour Times.flac"),
+            "flac_full_02.flac",
+            "Dummy",
+            "Sour Times",
+            2,
+        );
+        tagged(
+            &split_dir.join("03 Glory Box.flac"),
+            "flac_full_01.flac",
+            "Other Album",
+            "Glory Box",
+            3,
+        );
+        std::fs::write(split_dir.join("cover.jpg"), b"partial crash cover").expect("cover");
+        std::fs::write(split_dir.join("rip.cue"), b"partial crash cue").expect("cue");
+
+        let dir = rig.folder().to_string_lossy().into_owned();
+        let part1 = serde_json::to_string(&[
+            "SplitPartialCrash/01 Mysterons.flac",
+            "SplitPartialCrash/02 Sour Times.flac",
+        ])
+        .expect("part1");
+        let part2 = serde_json::to_string(&["SplitPartialCrash/03 Glory Box.flac"]).expect("part2");
+        let item1 = rig
+            .acquire
+            .db
+            .write("test.split_partial_crash_seed", move |tx| {
+                tx.execute(
+                    "INSERT INTO drop_import_jobs (id, user_id, status, created_at, upload_name, \
+                     staging_dir, source) VALUES ('job-split-partial', NULL, 'processing', 1, \
+                     'Import folder', ?1, 'import_folder')",
+                    [dir],
+                )?;
+                tx.execute(
+                    "INSERT INTO drop_import_items (job_id, folder_name, status, files_total, \
+                     staging_paths, updated_at) VALUES ('job-split-partial', 'SplitPartialCrash', \
+                     'processing', 2, ?1, 1)",
+                    [part1],
+                )?;
+                let item1 = tx.last_insert_rowid();
+                tx.execute(
+                    "INSERT INTO drop_import_items (job_id, folder_name, status, files_total, \
+                     staging_paths, updated_at) VALUES ('job-split-partial', 'SplitPartialCrash', \
+                     'processing', 1, ?1, 1)",
+                    [part2],
+                )?;
+                Ok(item1)
+            })
+            .await
+            .expect("seed split partial crash");
+
+        // Pre-crash publish placed only track 1 + cover.jpg + rip.cue; track 2
+        // remains unplaced so `run_folder_item` routes through `settle_folder`
+        // with non-empty `already`.
+        let real_split = rig.folder().join("SplitPartialCrash");
+        rig.port
+            .import(ImportRequest {
+                task_id: format!("drop-{item1}"),
+                origin: ImportOrigin::Folder,
+                staging: None,
+                read_beneath: Some(vec![rig.folder()]),
+                release: release(),
+                join: None,
+                files: vec![ImportFile {
+                    path: real_split.join("01 Mysterons.flac"),
+                    track: 0,
+                    replaces: Vec::new(),
+                    set_aside: false,
+                }],
+                extras: Vec::new(),
+                actor: None,
+                holders: Vec::new(),
+                sidecars: vec![
+                    SidecarSource {
+                        path: real_split.join("cover.jpg"),
+                        rel: "cover.jpg".to_owned(),
+                    },
+                    SidecarSource {
+                        path: real_split.join("rip.cue"),
+                        rel: "rip.cue".to_owned(),
+                    },
+                ],
+                require_tag_write: false,
+            })
+            .await
+            .expect("pre-crash partial publish");
+
+        rig.pass().await;
+
+        assert_eq!(rig.item_status(item1), "imported");
+        assert!(!split_dir.join("01 Mysterons.flac").exists());
+        assert!(!split_dir.join("02 Sour Times.flac").exists());
+        assert!(!split_dir.join("03 Glory Box.flac").exists());
+        assert!(
+            split_dir.join("cover.jpg").is_file(),
+            "settle_folder with non-empty already on split folder must keep cover.jpg"
+        );
+        assert!(
+            split_dir.join("rip.cue").is_file(),
+            "settle_folder with non-empty already on split folder must keep rip.cue"
+        );
+    }
+}
+
+/// Successful `retry_entry` on a tagged split part held for a library reason
+/// imports audio without copying or deleting shared `cover.jpg` / `rip.cue`.
+#[tokio::test]
+async fn retry_entry_on_split_folder_keeps_shared_sidecars() {
+    {
+        let rig = Rig::new().await;
+        let split_dir = rig.import.join("SplitRetry");
+        let audio_path = split_dir.join("01 Glory Box.flac");
+        tagged(
+            &audio_path,
+            "flac_full_01.flac",
+            "Nothing Alike",
+            "Glory Box",
+            1,
+        );
+        std::fs::write(split_dir.join("cover.jpg"), b"retry cover").expect("cover");
+        std::fs::write(split_dir.join("rip.cue"), b"retry cue").expect("cue");
+        let meta = std::fs::metadata(&audio_path).expect("audio meta");
+        let (file_size, file_modified_at) = droppedneedle_acquire::held::listed_identity(&meta);
+
+        let dir = rig.folder().to_string_lossy().into_owned();
+        rig.acquire
+            .db
+            .write("test.split_retry_seed", move |tx| {
+                tx.execute(
+                    "INSERT INTO drop_import_jobs (id, user_id, status, created_at, upload_name, \
+                     staging_dir, source) VALUES ('job-split-retry', NULL, 'completed', 1, \
+                     'Import folder', ?1, 'import_folder')",
+                    [dir],
+                )?;
+                tx.execute(
+                    "INSERT INTO drop_import_items (job_id, folder_name, status, files_total, \
+                     staging_paths, updated_at, reason_code) VALUES ('job-split-retry', \
+                     'SplitRetry', 'needs_review', 1, '[]', 1, 'library_unavailable')",
+                    [],
+                )?;
+                let item1 = tx.last_insert_rowid();
+                tx.execute(
+                    "INSERT INTO drop_import_items (job_id, folder_name, status, files_total, \
+                     staging_paths, updated_at) VALUES ('job-split-retry', 'SplitRetry', \
+                     'imported', 1, '[]', 1)",
+                    [],
+                )?;
+                tx.execute(
+                    "INSERT INTO acquire_held_entries (user_id, origin, group_key, drop_item_id, \
+                     state, created_at, retry_tries, retry_at) VALUES (NULL, 'import_folder', \
+                     ?1, ?2, 'held', 1, 0, NULL)",
+                    rusqlite::params![format!("upload:{item1}"), item1],
+                )?;
+                let entry_id = tx.last_insert_rowid();
+                tx.execute(
+                    "INSERT INTO acquire_held_files (entry_id, root, path, original_name, \
+                     source, state, reason, file_size, file_modified_at, created_at) VALUES \
+                     (?1, 'import', 'SplitRetry/01 Glory Box.flac', '01 Glory Box.flac', \
+                     'import_folder', 'held', 'library_unavailable', ?2, ?3, 1)",
+                    rusqlite::params![entry_id, file_size, file_modified_at],
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("seed split retry");
+
+        rig.acquire.held.tend().await;
+        rig.pass().await;
+
+        let dest = rig.music.join("Portishead/Nothing Alike (1997)");
+        assert!(
+            dest.join("0101 Glory Box.flac").is_file(),
+            "retry_entry must import the held tagged split part"
+        );
+        assert!(!audio_path.exists(), "imported audio leaves import folder");
+        assert!(
+            split_dir.join("cover.jpg").is_file(),
+            "retry_entry on split folder must keep cover.jpg"
+        );
+        assert!(
+            split_dir.join("rip.cue").is_file(),
+            "retry_entry on split folder must keep rip.cue"
+        );
+        assert!(
+            !dest.join("cover.jpg").exists(),
+            "retry_entry on split folder must not copy cover.jpg into library"
+        );
+        assert!(
+            !dest.join("rip.cue").exists(),
+            "retry_entry on split folder must not copy rip.cue into library"
+        );
+    }
+}
+
+/// Cut-off held recovery (`tend.rs::finish_cut_off`) on a split folder
+/// resolves committed audio while leaving shared `cover.jpg` / `rip.cue` untouched.
+#[tokio::test]
+async fn finish_cut_off_on_split_folder_keeps_shared_sidecars() {
+    {
+        let rig = Rig::new().await;
+        let split_dir = rig.import.join("SplitCutOff");
+        let audio_path = split_dir.join("01 Mysterons.flac");
+        tagged(&audio_path, "flac_full_01.flac", "Dummy", "Mysterons", 1);
+        std::fs::write(split_dir.join("cover.jpg"), b"cutoff cover").expect("cover");
+        std::fs::write(split_dir.join("rip.cue"), b"cutoff cue").expect("cue");
+
+        let dir = rig.folder().to_string_lossy().into_owned();
+        let rel = release();
+        let track0 = rel.tracks[0].clone();
+        let item1 = rig
+            .acquire
+            .db
+            .write("test.split_cutoff_seed", move |tx| {
+                tx.execute(
+                    "INSERT INTO drop_import_jobs (id, user_id, status, created_at, upload_name, \
+                     staging_dir, source) VALUES ('job-split-cutoff', NULL, 'completed', 1, \
+                     'Import folder', ?1, 'import_folder')",
+                    [dir],
+                )?;
+                tx.execute(
+                    "INSERT INTO drop_import_items (job_id, folder_name, status, files_total, \
+                     staging_paths, updated_at, reason_code) VALUES ('job-split-cutoff', \
+                     'SplitCutOff', 'needs_review', 1, '[]', 1, 'target_occupied')",
+                    [],
+                )?;
+                let item1 = tx.last_insert_rowid();
+                tx.execute(
+                    "INSERT INTO drop_import_items (job_id, folder_name, status, files_total, \
+                     staging_paths, updated_at) VALUES ('job-split-cutoff', 'SplitCutOff', \
+                     'imported', 1, '[]', 1)",
+                    [],
+                )?;
+                tx.execute(
+                    "INSERT INTO acquire_held_entries (user_id, origin, group_key, \
+                     release_group_mbid, drop_item_id, state, created_at) VALUES (NULL, \
+                     'import_folder', ?1, ?2, ?3, 'placing', 1)",
+                    rusqlite::params![format!("upload:{item1}"), GROUP, item1],
+                )?;
+                let entry_id = tx.last_insert_rowid();
+                tx.execute(
+                    "INSERT INTO acquire_held_files (entry_id, root, path, original_name, \
+                     source, state, reason, release_mbid, release_track_mbid, recording_mbid, \
+                     created_at) VALUES (?1, 'import', 'SplitCutOff/01 Mysterons.flac', \
+                     '01 Mysterons.flac', 'import_folder', 'held', 'target_occupied', \
+                     ?2, ?3, ?4, 1)",
+                    rusqlite::params![entry_id, RELEASE, track0.id, track0.recording_id],
+                )?;
+                Ok(item1)
+            })
+            .await
+            .expect("seed split cut-off");
+
+        let real_split = rig.folder().join("SplitCutOff");
+        rig.port
+            .import(ImportRequest {
+                task_id: format!("drop-{item1}"),
+                origin: ImportOrigin::Folder,
+                staging: None,
+                read_beneath: Some(vec![rig.folder()]),
+                release: rel,
+                join: None,
+                files: vec![ImportFile {
+                    path: real_split.join("01 Mysterons.flac"),
+                    track: 0,
+                    replaces: Vec::new(),
+                    set_aside: false,
+                }],
+                extras: Vec::new(),
+                actor: None,
+                holders: Vec::new(),
+                sidecars: vec![
+                    SidecarSource {
+                        path: real_split.join("cover.jpg"),
+                        rel: "cover.jpg".to_owned(),
+                    },
+                    SidecarSource {
+                        path: real_split.join("rip.cue"),
+                        rel: "rip.cue".to_owned(),
+                    },
+                ],
+                require_tag_write: false,
+            })
+            .await
+            .expect("pre-crash held publish");
+
+        rig.acquire.held.recover().await;
+        rig.acquire.held.tend().await;
+
+        assert!(
+            !audio_path.exists(),
+            "finish_cut_off consumes committed audio"
+        );
+        assert!(
+            split_dir.join("cover.jpg").is_file(),
+            "finish_cut_off on split folder must keep cover.jpg"
+        );
+        assert!(
+            split_dir.join("rip.cue").is_file(),
+            "finish_cut_off on split folder must keep rip.cue"
+        );
+        let raw_paths: String = rig.acquire.db.db().one(
+            "SELECT staging_paths FROM drop_import_items WHERE id = ?1",
+            rusqlite::params![item1],
+        );
+        let pending: Vec<String> = serde_json::from_str(&raw_paths).expect("json");
+        assert!(
+            !pending
+                .iter()
+                .any(|p| p.ends_with("cover.jpg") || p.ends_with("rip.cue")),
+            "finish_cut_off must not queue shared sidecars for removal: {pending:?}"
+        );
+    }
+}
+
+/// Invalidating the pass-local `shared_folders` cache on `FolderRun::PassOver`
+/// and `FolderRun::Busy` reloads `SHARED_FOLDERS_OF_JOB` so partial multi-turn
+/// split commits visible after retry or pass-over still keep shared sidecars.
+#[tokio::test]
+async fn shared_folders_cache_invalidates_on_pass_over_and_busy() {
+    use std::collections::HashSet;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use droppedneedle_acquire::landing::ports::{
+        ImportFailure, ImportReceipt, JournalReadError, LandingLibrary, LocalOnlyAlbum, OwnedCopy,
+        OwnedTracks, VersionRow,
+    };
+    use droppedneedle_kernel::db::DbError;
+    use droppedneedle_library::identify::sources::{HeardFiles, ReleaseHit, SourceError};
+    use droppedneedle_providers::RequestPriority;
+    use futures_util::future::BoxFuture;
+
+    #[derive(Clone, Copy)]
+    enum Mode {
+        PassOver,
+        BusyOnce,
+    }
+
+    struct SplitMidPassLanding {
+        inner: Arc<LibraryLanding>,
+        db: AcquireDb,
+        trigger_staging: String,
+        job_id: String,
+        folder_name: String,
+        sibling_path: String,
+        mode: Mode,
+        fired: AtomicBool,
+    }
+
+    impl LandingLibrary for SplitMidPassLanding {
+        fn search<'a>(
+            &'a self,
+            title: &'a str,
+            artist: &'a str,
+            priority: RequestPriority,
+        ) -> BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>> {
+            self.inner.search(title, artist, priority)
+        }
+        fn release<'a>(
+            &'a self,
+            mbid: &'a str,
+            priority: RequestPriority,
+        ) -> BoxFuture<'a, Result<Option<Release>, SourceError>> {
+            self.inner.release(mbid, priority)
+        }
+        fn canonical_recording<'a>(
+            &'a self,
+            mbid: &'a str,
+            priority: RequestPriority,
+        ) -> BoxFuture<'a, Result<Option<String>, SourceError>> {
+            self.inner.canonical_recording(mbid, priority)
+        }
+        fn chosen_edition<'a>(
+            &'a self,
+            group: &'a str,
+        ) -> BoxFuture<'a, Result<Option<String>, DbError>> {
+            self.inner.chosen_edition(group)
+        }
+        fn owned<'a>(
+            &'a self,
+            group: &'a str,
+            album: Option<&'a str>,
+        ) -> BoxFuture<'a, OwnedTracks> {
+            self.inner.owned(group, album)
+        }
+        fn held_tier<'a>(
+            &'a self,
+            group: &'a str,
+            album: Option<&'a str>,
+        ) -> BoxFuture<'a, Option<String>> {
+            self.inner.held_tier(group, album)
+        }
+        fn owned_copies<'a>(
+            &'a self,
+            group: &'a str,
+            album: Option<&'a str>,
+            release: &'a str,
+            track: &'a str,
+            recording: &'a str,
+        ) -> BoxFuture<'a, Result<Vec<OwnedCopy>, DbError>> {
+            self.inner
+                .owned_copies(group, album, release, track, recording)
+        }
+        fn version_row<'a>(
+            &'a self,
+            track_id: &'a str,
+            planned: &'a droppedneedle_acquire::downloads::PlannedAlbum,
+            release: &'a Release,
+        ) -> BoxFuture<'a, Result<Option<VersionRow>, DbError>> {
+            self.inner.version_row(track_id, planned, release)
+        }
+        fn fingerprints(
+            &self,
+            files: Vec<(String, PathBuf)>,
+            priority: RequestPriority,
+        ) -> BoxFuture<'_, HeardFiles> {
+            self.inner.fingerprints(files, priority)
+        }
+        fn library_dirs(&self) -> Vec<PathBuf> {
+            self.inner.library_dirs()
+        }
+        fn import(
+            &self,
+            request: ImportRequest,
+        ) -> BoxFuture<'_, Result<ImportReceipt, ImportFailure>> {
+            self.inner.import(request)
+        }
+        fn import_local(
+            &self,
+            request: ImportRequest,
+            local: LocalOnlyAlbum,
+        ) -> BoxFuture<'_, Result<ImportReceipt, ImportFailure>> {
+            self.inner.import_local(request, local)
+        }
+        fn publish_settled<'a>(&'a self, task_id: &'a str) -> BoxFuture<'a, Result<bool, String>> {
+            self.inner.publish_settled(task_id)
+        }
+        fn placed_sources<'a>(
+            &'a self,
+            staging: &'a str,
+        ) -> BoxFuture<'a, Result<Option<HashSet<String>>, JournalReadError>> {
+            if staging == self.trigger_staging && !self.fired.swap(true, Ordering::SeqCst) {
+                let db = self.db.clone();
+                let job_id = self.job_id.clone();
+                let folder_name = self.folder_name.clone();
+                let sibling_path = self.sibling_path.clone();
+                let mode = self.mode;
+                return Box::pin(async move {
+                    let paths = serde_json::to_string(&[sibling_path]).expect("sibling json");
+                    db.write("test.inject_partial_split_sibling", move |tx| {
+                        tx.execute(
+                            "INSERT INTO drop_import_items (job_id, folder_name, status, \
+                             files_total, staging_paths, updated_at) VALUES (?1, ?2, \
+                             'processing', 1, ?3, 1)",
+                            rusqlite::params![job_id, folder_name, paths],
+                        )?;
+                        Ok(())
+                    })
+                    .await
+                    .expect("insert sibling row");
+                    match mode {
+                        Mode::PassOver => Ok(None),
+                        Mode::BusyOnce => Err(JournalReadError::Busy("simulated busy".to_owned())),
+                    }
+                });
+            }
+            self.inner.placed_sources(staging)
+        }
+    }
+
+    for (mode, label) in [(Mode::PassOver, "PassOver"), (Mode::BusyOnce, "Busy")] {
+        let scratch = AcquireDb::scratch().expect("scratch db");
+        let clock = Arc::new(ManualClock::at(1_800_000_000_000));
+        let db = AcquireDb::new(scratch.db().clone(), clock.clone());
+        db.add_user("u-admin", "Ada", "admin").await.expect("admin");
+        let dir = scratch.path().parent().expect("scratch dir").to_path_buf();
+        let config = Arc::new(
+            ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[7u8; 32]).expect("key"))
+                .expect("config"),
+        );
+        let platform = crate::common::TestPlatform::on(db.db(), &dir)
+            .clock(clock.clone())
+            .settings(config.clone())
+            .build()
+            .await;
+        let (library, _) = library_at(&platform);
+        let music = dir.join("music");
+        std::fs::create_dir_all(&music).expect("music root");
+        library
+            .scans
+            .add_root(
+                Some("music".to_owned()),
+                music.to_string_lossy().into_owned(),
+                EffectivePolicy::Automatic,
+            )
+            .expect("root adds");
+        let import = ScratchDir::new(&format!("import-cache-{label}"));
+        config
+            .save_blocking(ImportFolder {
+                path: import.to_string_lossy().into_owned(),
+            })
+            .expect("save import folder");
+
+        let mixed = import.join("PartialSplit");
+        tagged(
+            &mixed.join("01 Mysterons.flac"),
+            "flac_full_01.flac",
+            "Dummy",
+            "Mysterons",
+            1,
+        );
+        tagged(
+            &mixed.join("02 Other.flac"),
+            "flac_full_02.flac",
+            "Other Local",
+            "Roads",
+            1,
+        );
+        std::fs::write(mixed.join("cover.jpg"), b"shared cover").expect("cover");
+
+        let real_import = import.canonicalize().expect("real import");
+        let staging_dir = real_import.to_string_lossy().into_owned();
+        let item1 = db
+            .write("test.seed_partial_split_item", move |tx| {
+                tx.execute(
+                    "INSERT INTO drop_import_jobs (id, user_id, status, created_at, upload_name, \
+                     staging_dir, source) VALUES ('job-partial', NULL, 'processing', 1, \
+                     'Import folder', ?1, 'import_folder')",
+                    [staging_dir],
+                )?;
+                tx.execute(
+                    "INSERT INTO drop_import_items (job_id, folder_name, status, files_total, \
+                     staging_paths, updated_at) VALUES ('job-partial', 'PartialSplit', \
+                     'processing', 1, '[\"PartialSplit/01 Mysterons.flac\"]', 1)",
+                    [],
+                )?;
+                Ok(tx.last_insert_rowid())
+            })
+            .await
+            .expect("seed item1");
+
+        let inner = Arc::new(LibraryLanding::new(
+            &library,
+            every_priority(Arc::new(FixedReleases::one(release()))),
+        ));
+        let wrapped = Arc::new(SplitMidPassLanding {
+            inner,
+            db: db.clone(),
+            trigger_staging: format!("drop-{item1}"),
+            job_id: "job-partial".to_owned(),
+            folder_name: "PartialSplit".to_owned(),
+            sibling_path: "PartialSplit/02 Other.flac".to_owned(),
+            mode,
+            fired: AtomicBool::new(false),
+        });
+        let auth = AuthRig::on(&platform);
+        let acquire = crate::common::bundles::acquire_landing_at(
+            &auth.platform,
+            auth.deps.clone(),
+            &library,
+            &crate::common::bundles::collections_at(&auth.platform).stores,
+            wrapped,
+        );
+
+        droppedneedle_acquire::test_support::import_folder_pass_with_busy_gaps(
+            &acquire.import_folder,
+            &[Duration::ZERO],
+        )
+        .await
+        .expect("pass finishes");
+
+        assert!(
+            mixed.join("cover.jpg").is_file(),
+            "{label}: reloading shared_folders must keep shared cover.jpg in import folder"
+        );
+        assert!(
+            !music.join("Portishead/Dummy/cover.jpg").exists(),
+            "{label}: reloading shared_folders must not copy cover.jpg to matched album"
+        );
+        assert!(
+            !music
+                .join("Portishead/Other Local (1997)/cover.jpg")
+                .exists(),
+            "{label}: reloading shared_folders must not copy cover.jpg to sibling album"
+        );
+    }
 }
 
 /// An album folder whose files keep changing is not taken until they have
@@ -1773,15 +2934,15 @@ async fn settle_preserves_pending_removals_and_global_fault_waits() {
         tagged(
             &odd_dir.join("01 Mysterons.flac"),
             "flac_full_01.flac",
-            "Unrecognized Album",
+            "",
             "Mysterons",
             1,
         );
-        // Second track with a different album tag so local-only holds both for review.
+        // Empty album tags so local-only holds both for review.
         tagged(
             &odd_dir.join("02 Sour Times.flac"),
             "flac_full_02.flac",
-            "Other Split Album",
+            "",
             "Sour Times",
             2,
         );

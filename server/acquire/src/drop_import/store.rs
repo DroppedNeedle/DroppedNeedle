@@ -222,6 +222,19 @@ fn with_items(conn: &rusqlite::Connection, mut job: JobRecord) -> rusqlite::Resu
     Ok(job)
 }
 
+/// Maximum sibling inserts per writer-lane turn when splitting an item:
+/// 1 UPDATE on the parent item plus at most 499 INSERTs = 500 rows/turn.
+const SPLIT_CHUNK_INSERTS: usize = 499;
+
+/// One part produced when splitting a multi-album drop-import item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SplitPart {
+    pub files: Vec<String>,
+    /// Optional replacement `folder_name` for this part (`None` keeps the
+    /// parent item's `folder_name`).
+    pub folder_name: Option<String>,
+}
+
 /// Drop-import rows over the application database.
 #[derive(Clone)]
 pub struct DropStore {
@@ -335,51 +348,141 @@ impl DropStore {
             .map_err(write_error)
     }
 
-    /// Queue import-folder item `item`, still to run, as one item for each
-    /// of `parts` (its files, below the folder), in one transaction: it
-    /// keeps the first part, and the others follow it.
-    pub async fn split_folder_item(
+    /// Split processing item `item_id` into `parts`, returning their item IDs
+    /// 1:1 with `parts` (with `item_id` keeping `parts[0]`). Runs internally in
+    /// bounded chunks of at most 500 rows per writer-lane turn (1 UPDATE on
+    /// `item_id` + up to 499 sibling INSERTs), keeping every intermediate
+    /// committed prefix 100% disjoint and crash-safe. Returns `Ok(None)` if
+    /// `item_id` is no longer queued/processing (e.g. cancelled by a concurrent
+    /// import-folder switch).
+    pub async fn split_item(
         &self,
-        item: &ItemRecord,
-        parts: Vec<Vec<String>>,
-    ) -> Result<(), StoreError> {
-        let item = item.clone();
-        let clock = self.db.clock().clone();
-        self.db
-            .write_background("drop_import.split_folder_item", move |tx| {
-                let at = clock.now_ms();
-                for (index, files) in parts.iter().enumerate() {
-                    let total = i64::try_from(files.len()).unwrap_or(i64::MAX);
-                    let files = serde_json::to_string(files).unwrap_or_else(|_| "[]".to_owned());
-                    if index == 0 {
-                        tx.execute(sql::KEEP_FILES.text(), params![item.id, total, files, at])?;
-                    } else {
+        item_id: i64,
+        parts: &[SplitPart],
+    ) -> Result<Option<Vec<i64>>, StoreError> {
+        let Some(first) = parts.first() else {
+            return Ok(Some(Vec::new()));
+        };
+        let siblings = &parts[1..];
+        let mut ids = Vec::with_capacity(parts.len());
+        ids.push(item_id);
+        let mut parent_meta: Option<(String, String)> = None;
+
+        let mut offset = 0usize;
+        loop {
+            let end = (offset + SPLIT_CHUNK_INSERTS).min(siblings.len());
+            let is_final = end == siblings.len();
+            let chunk: Vec<SplitPart> = siblings[offset..end].to_vec();
+
+            let parent_files: Vec<String> = if is_final {
+                first.files.clone()
+            } else {
+                let tail_len: usize = siblings[end..].iter().map(|part| part.files.len()).sum();
+                let mut remaining = Vec::with_capacity(first.files.len() + tail_len);
+                remaining.extend(first.files.iter().cloned());
+                for part in &siblings[end..] {
+                    remaining.extend(part.files.iter().cloned());
+                }
+                remaining
+            };
+            let parent_folder_override = if is_final {
+                first.folder_name.clone()
+            } else {
+                None
+            };
+            let known_meta = parent_meta.clone();
+            let clock = self.db.clock().clone();
+            let turn = self
+                .db
+                .write_background("drop_import.split_item", move |tx| {
+                    let (job_id, parent_folder) = match known_meta {
+                        Some(meta) => meta,
+                        None => {
+                            let Some(item) = tx
+                                .query_row(
+                                    sql::ITEM_BY_ID.text(),
+                                    params![item_id],
+                                    ItemRecord::from_row,
+                                )
+                                .optional()?
+                            else {
+                                return Ok(None);
+                            };
+                            (item.job_id, item.folder_name)
+                        }
+                    };
+                    let at = clock.now_ms();
+                    let parent_total = i64::try_from(parent_files.len()).unwrap_or(i64::MAX);
+                    let parent_json =
+                        serde_json::to_string(&parent_files).unwrap_or_else(|_| "[]".to_owned());
+                    let changed = tx.execute(
+                        sql::KEEP_FILES.text(),
+                        params![
+                            item_id,
+                            parent_total,
+                            parent_json,
+                            at,
+                            parent_folder_override
+                        ],
+                    )?;
+                    if changed != 1 {
+                        return Ok(None);
+                    }
+                    let mut chunk_ids = Vec::with_capacity(chunk.len());
+                    for part in &chunk {
+                        let total = i64::try_from(part.files.len()).unwrap_or(i64::MAX);
+                        let files =
+                            serde_json::to_string(&part.files).unwrap_or_else(|_| "[]".to_owned());
+                        let folder = part.folder_name.as_deref().unwrap_or(&parent_folder);
                         tx.execute(
                             sql::INSERT_ITEM.text(),
-                            params![item.job_id, item.folder_name, total, files, at],
+                            params![job_id, folder, total, files, at],
                         )?;
+                        chunk_ids.push(tx.last_insert_rowid());
                     }
-                }
-                Ok(())
-            })
-            .await
-            .map_err(write_error)
+                    Ok(Some(((job_id, parent_folder), chunk_ids)))
+                })
+                .await
+                .map_err(write_error)?;
+
+            let Some((meta, chunk_ids)) = turn else {
+                return Ok(None);
+            };
+            parent_meta = Some(meta);
+            ids.extend(chunk_ids);
+            if is_final {
+                break;
+            }
+            offset = end;
+        }
+
+        Ok(Some(ids))
+    }
+
+    /// Folders of `job_id` shared by more than one item (split multi-album
+    /// folders whose sidecars stay untouched).
+    pub async fn shared_folders_of_job(
+        &self,
+        job_id: &str,
+    ) -> Result<std::collections::HashSet<String>, StoreError> {
+        let job_id = job_id.to_owned();
+        self.read("drop_import.shared_folders_of_job", move |conn| {
+            conn.prepare_cached(sql::SHARED_FOLDERS_OF_JOB.text())?
+                .query_map(params![job_id], |row| row.get::<_, String>(0))?
+                .collect()
+        })
+        .await
     }
 
     /// Whether `item_id`'s folder was queued as several items, so its other
     /// files (covers, cue sheets) belong to none of them in particular.
     pub async fn shares_folder(&self, item_id: i64) -> Result<bool, StoreError> {
-        self.db
-            .db()
-            .read("drop_import.shares_folder", move |conn| {
-                Ok(
-                    conn.query_row(sql::SHARES_FOLDER.text(), params![item_id], |row| {
-                        row.get(0)
-                    })?,
-                )
+        self.read("drop_import.shares_folder", move |conn| {
+            conn.query_row(sql::SHARES_FOLDER.text(), params![item_id], |row| {
+                row.get(0)
             })
-            .await
-            .map_err(read_error)
+        })
+        .await
     }
 
     /// Claim a review item for a person's match: `needs_review` to
@@ -809,4 +912,230 @@ pub(crate) fn write_item(
         ],
     )?;
     Ok(changed == 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{HashMap, HashSet};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn split_item_chunks_past_500_rows_disjointly_and_aborts_when_cancelled() {
+        let db = AcquireDb::scratch().expect("scratch db");
+        let store = DropStore::new(db.clone());
+        let queued = store
+            .queue_folder(
+                "job-big-split",
+                "/import",
+                vec![(
+                    "HugeMixed".to_owned(),
+                    vec!["HugeMixed/placeholder.flac".to_owned()],
+                )],
+                HashMap::new(),
+            )
+            .await
+            .expect("queue");
+        assert_eq!(queued, 1);
+        let items = store.folder_items("/import").await.expect("items");
+        let item_id = items[0].id;
+
+        // 520 parts forces 2 writer-lane turns (1 update + 499 inserts, then 1 update + 20 inserts).
+        let parts: Vec<SplitPart> = (0..520)
+            .map(|idx| SplitPart {
+                files: vec![format!("HugeMixed/album_{idx:03}_t1.flac")],
+                folder_name: (idx == 519).then(|| "CustomRest".to_owned()),
+            })
+            .collect();
+
+        let ids = store
+            .split_item(item_id, &parts)
+            .await
+            .expect("split succeeds")
+            .expect("item was still processing");
+        assert_eq!(ids.len(), 520);
+        assert_eq!(ids[0], item_id);
+
+        let all_items = store.folder_items("/import").await.expect("split items");
+        assert_eq!(all_items.len(), 520);
+        let by_id: HashMap<i64, ItemRecord> =
+            all_items.into_iter().map(|item| (item.id, item)).collect();
+        let mut seen_files = HashSet::new();
+        for (idx, (id, part)) in ids.iter().zip(&parts).enumerate() {
+            let row = by_id.get(id).expect("returned id exists");
+            assert_eq!(row.staging_paths, part.files, "1:1 file match at {idx}");
+            assert_eq!(row.files_total, 1);
+            let expected_folder = part.folder_name.as_deref().unwrap_or("HugeMixed");
+            assert_eq!(row.folder_name, expected_folder);
+            for path in &row.staging_paths {
+                assert!(seen_files.insert(path.clone()), "disjoint file {path}");
+            }
+        }
+        assert_eq!(seen_files.len(), 520);
+
+        // Concurrent cancel (`leave_other_folders`) makes KEEP_FILES return changed == 0 -> Ok(None).
+        let left = store
+            .leave_other_folders(Some("/other-import"))
+            .await
+            .expect("leave other folders");
+        assert_eq!(left, 520);
+
+        let extra_parts = vec![
+            SplitPart {
+                files: vec!["HugeMixed/x1.flac".to_owned()],
+                folder_name: None,
+            },
+            SplitPart {
+                files: vec!["HugeMixed/x2.flac".to_owned()],
+                folder_name: None,
+            },
+        ];
+        let cancelled = store
+            .split_item(item_id, &extra_parts)
+            .await
+            .expect("cancelled split does not error");
+        assert_eq!(cancelled, None, "non-processing item must return Ok(None)");
+
+        let total_rows: i64 = db
+            .db()
+            .read("test.count_items", |conn| {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM drop_import_items WHERE job_id = 'job-big-split'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(DbError::from)
+            })
+            .await
+            .expect("count items");
+        assert_eq!(
+            total_rows, 520,
+            "cancelled split must insert zero sibling rows"
+        );
+    }
+
+    #[tokio::test]
+    async fn shared_folders_of_job_uses_job_index_with_and_without_sqlite_stat1() {
+        let db = AcquireDb::scratch().expect("scratch db");
+        let store = DropStore::new(db.clone());
+        store
+            .queue_folder(
+                "job-plan",
+                "/import",
+                vec![
+                    (
+                        "SharedA".to_owned(),
+                        vec!["SharedA/1.flac".to_owned(), "SharedA/2.flac".to_owned()],
+                    ),
+                    ("SoloB".to_owned(), vec!["SoloB/1.flac".to_owned()]),
+                ],
+                HashMap::new(),
+            )
+            .await
+            .expect("queue");
+        let items = store.folder_items("/import").await.expect("items");
+        let shared_item = items
+            .iter()
+            .find(|item| item.folder_name == "SharedA")
+            .expect("SharedA")
+            .id;
+        store
+            .split_item(
+                shared_item,
+                &[
+                    SplitPart {
+                        files: vec!["SharedA/1.flac".to_owned()],
+                        folder_name: None,
+                    },
+                    SplitPart {
+                        files: vec!["SharedA/2.flac".to_owned()],
+                        folder_name: None,
+                    },
+                ],
+            )
+            .await
+            .expect("split")
+            .expect("split ids");
+
+        let shared = store
+            .shared_folders_of_job("job-plan")
+            .await
+            .expect("shared folders");
+        assert_eq!(shared, HashSet::from(["SharedA".to_owned()]));
+
+        assert!(store.shares_folder(shared_item).await.expect("shares"));
+        let solo_item = items
+            .iter()
+            .find(|item| item.folder_name == "SoloB")
+            .expect("SoloB")
+            .id;
+        assert!(!store.shares_folder(solo_item).await.expect("solo"));
+
+        async fn explain(
+            db: &AcquireDb,
+            sql_text: &'static str,
+            job_or_id: Option<i64>,
+        ) -> Vec<String> {
+            db.db()
+                .read("test.explain_shared_folders", move |conn| {
+                    let sql = format!("EXPLAIN QUERY PLAN {sql_text}");
+                    let mut stmt = conn.prepare(&sql).map_err(DbError::from)?;
+                    let lines: Vec<String> = match job_or_id {
+                        Some(id) => stmt
+                            .query_map(params![id], |row| row.get::<_, String>(3))
+                            .map_err(DbError::from)?
+                            .collect::<Result<_, _>>()
+                            .map_err(DbError::from)?,
+                        None => stmt
+                            .query_map(params!["job-plan"], |row| row.get::<_, String>(3))
+                            .map_err(DbError::from)?
+                            .collect::<Result<_, _>>()
+                            .map_err(DbError::from)?,
+                    };
+                    Ok::<_, DbError>(lines)
+                })
+                .await
+                .expect("explain")
+        }
+
+        async fn check_plans(db: &AcquireDb, shared_item: i64, phase: &str) {
+            let job_plan = explain(db, sql::SHARED_FOLDERS_OF_JOB.text(), None)
+                .await
+                .join(" | ");
+            assert!(
+                job_plan.contains("USING INDEX idx_drop_import_items_job"),
+                "SHARED_FOLDERS_OF_JOB ({phase}) must use idx_drop_import_items_job: {job_plan}"
+            );
+            assert!(
+                !job_plan.contains("SCAN drop_import_items"),
+                "SHARED_FOLDERS_OF_JOB ({phase}) must not table-scan: {job_plan}"
+            );
+
+            let item_plan = explain(db, sql::SHARES_FOLDER.text(), Some(shared_item))
+                .await
+                .join(" | ");
+            assert!(
+                item_plan.contains("SEARCH i USING INTEGER PRIMARY KEY")
+                    && item_plan.contains("SEARCH o USING INDEX idx_drop_import_items_job"),
+                "SHARES_FOLDER ({phase}) must search i by pk and o via idx_drop_import_items_job: {item_plan}"
+            );
+            assert!(
+                !item_plan.contains("SCAN drop_import_items")
+                    && !item_plan.contains("SCAN i")
+                    && !item_plan.contains("SCAN o"),
+                "SHARES_FOLDER ({phase}) must not table-scan: {item_plan}"
+            );
+        }
+
+        check_plans(&db, shared_item, "without sqlite_stat1").await;
+
+        db.write("test.analyze", |tx| {
+            tx.execute_batch("ANALYZE;")?;
+            Ok(())
+        })
+        .await
+        .expect("analyze");
+
+        check_plans(&db, shared_item, "with sqlite_stat1").await;
+    }
 }

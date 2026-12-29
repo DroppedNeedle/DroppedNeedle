@@ -16,12 +16,19 @@ droppedneedle_kernel::sql! {
              created_at, upload_name, staging_dir) \
              VALUES (?1, ?2, ?3, 'processing', ?4, ?5, ?6)";
     /// Item `?1`, still to run, keeps `?3` of its files, `?2` of them, at
-    /// `?4`.
+    /// `?4`, optionally changing its folder name when `?5` is given.
     pub(super) KEEP_FILES = "UPDATE drop_import_items SET files_total = ?2, \
-             staging_paths = ?3, updated_at = ?4 WHERE id = ?1 AND status = 'processing'";
+             staging_paths = ?3, updated_at = ?4, \
+             folder_name = COALESCE(?5, folder_name) \
+             WHERE id = ?1 AND status = 'processing' AND reason_code IS NULL";
+    /// Folders of job `?1` split across more than one item.
+    pub(super) SHARED_FOLDERS_OF_JOB = "SELECT folder_name FROM drop_import_items \
+             INDEXED BY idx_drop_import_items_job \
+             WHERE job_id = ?1 GROUP BY folder_name HAVING COUNT(*) > 1";
     /// Whether item `?1`'s folder was queued as several items.
     pub(super) SHARES_FOLDER = "SELECT EXISTS (SELECT 1 FROM drop_import_items i \
-             JOIN drop_import_items o ON o.job_id = i.job_id \
+             JOIN drop_import_items o INDEXED BY idx_drop_import_items_job \
+             ON o.job_id = i.job_id \
              AND o.folder_name = i.folder_name AND o.id != i.id WHERE i.id = ?1)";
     /// Settle job `?1` with status `?2` and note `?3`.
     pub(super) SET_JOB_STATUS = "UPDATE drop_import_jobs SET status = ?2, error = ?3 \

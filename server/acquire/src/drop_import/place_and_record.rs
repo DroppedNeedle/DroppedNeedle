@@ -37,6 +37,7 @@ impl DropImports {
         library: &dyn LandingLibrary,
         landing: &Landing,
         folder: &str,
+        shared_folder: bool,
     ) -> Organised {
         let from_folder = job.source == DropJobSource::ImportFolder;
         let hold = |item: ItemRecord, reason, specifics, deferred| {
@@ -69,7 +70,7 @@ impl DropImports {
             release_group_mbid: None,
             ..item
         };
-        let (origin, sidecars) = batch_origin(&self.store, job, &item, landing).await;
+        let (origin, sidecars) = batch_origin(job, &item, landing, shared_folder).await;
         let batch = intake::IntakeBatch {
             files: landing
                 .audio
@@ -213,6 +214,7 @@ impl DropImports {
         folder: &Path,
         mut organised: Organised,
         already: Vec<String>,
+        shared_folder: bool,
     ) -> FolderRun {
         // Distinguish transient DB busy, mid-pass library off, and global
         // library outages (disk full, missing folder, unreadable library,
@@ -247,8 +249,9 @@ impl DropImports {
             }
             _ => {}
         }
-        // Sidecars an earlier publish placed leave with its files.
-        if !already.is_empty() {
+        // Sidecars an earlier publish placed leave with its files, unless
+        // the folder is shared across split albums.
+        if !already.is_empty() && !shared_folder {
             let (root, album) = (folder.to_path_buf(), organised.item.folder_name.clone());
             let sidecars = tokio::task::spawn_blocking(move || {
                 crate::import_folder::walk::sidecars(&root, &album)

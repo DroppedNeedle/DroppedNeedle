@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::store::{DropItemStatus, DropJobSource, DropStore, ItemRecord, JobRecord};
+use super::store::{DropItemStatus, DropJobSource, ItemRecord, JobRecord};
 use super::{Counts, Fate, FileFate, extract, identify};
 use crate::intake;
 use crate::landing::matching::{FilePlan, FoundRelease, MatchSummary, plan};
@@ -190,10 +190,10 @@ pub(super) fn unreadable_fates(landing: &Landing, from_folder: bool) -> Vec<Fate
 /// A folder split into several albums keeps its sidecars: nothing says which
 /// album one belongs to.
 pub(super) async fn batch_origin(
-    store: &DropStore,
     job: &JobRecord,
     item: &ItemRecord,
     landing: &Landing,
+    shared_folder: bool,
 ) -> (intake::Origin, Vec<intake::SidecarFile>) {
     let base_root = PathBuf::from(&job.staging_dir);
     if job.source != DropJobSource::ImportFolder {
@@ -215,11 +215,7 @@ pub(super) async fn batch_origin(
             sidecars,
         );
     }
-    let shared = store.shares_folder(item.id).await.unwrap_or_else(|error| {
-        tracing::warn!(item_id = item.id, %error, "import folder: whether the folder was split does not read; its sidecars stay");
-        true
-    });
-    let sidecars = if shared {
+    let sidecars = if shared_folder {
         Vec::new()
     } else {
         crate::import_folder::walk::collect_sidecars(

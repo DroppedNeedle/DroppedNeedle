@@ -263,7 +263,15 @@ impl DropImports {
         match identify::identify(library.as_ref(), &landing, folder).await {
             Outcome::Matched(summary) => {
                 let organised = self
-                    .organise(job, item, library.as_ref(), &landing, &summary, false)
+                    .organise(
+                        job,
+                        item,
+                        library.as_ref(),
+                        &landing,
+                        &summary,
+                        false,
+                        false,
+                    )
                     .await;
                 self.finish(job, organised, None, false).await;
             }
@@ -271,7 +279,7 @@ impl DropImports {
                 if identify::places_local(library.as_ref(), &landing, reason).await =>
             {
                 let organised = self
-                    .place_local(job, item, library.as_ref(), &landing, folder)
+                    .place_local(job, item, library.as_ref(), &landing, folder, false)
                     .await;
                 self.finish(job, organised, None, false).await;
             }
@@ -321,7 +329,12 @@ impl DropImports {
     /// nothing, so the album stays queued. Files a publish of this album
     /// already put in the library (a restart cut it off before its record)
     /// are not imported again: they only wait to leave the folder.
-    pub(crate) async fn run_folder_item(&self, folder: &Path, item: ItemRecord) -> FolderRun {
+    pub(crate) async fn run_folder_item(
+        &self,
+        folder: &Path,
+        item: ItemRecord,
+        shared_folder: bool,
+    ) -> FolderRun {
         let job = match self.store.get_job(&item.job_id).await {
             Ok(Some(job)) => job,
             Ok(None) => {
@@ -395,9 +408,13 @@ impl DropImports {
             paths = rest;
         }
         let landing = self.probe(library.as_ref(), paths, Some(folder)).await;
-        let name = match item.folder_name.rsplit('/').next() {
-            Some(name) if !name.is_empty() => name.to_owned(),
-            _ => extract::LOOSE_UNIT_NAME.to_owned(),
+        let name = if shared_folder {
+            extract::LOOSE_UNIT_NAME.to_owned()
+        } else {
+            match item.folder_name.rsplit('/').next() {
+                Some(name) if !name.is_empty() => name.to_owned(),
+                _ => extract::LOOSE_UNIT_NAME.to_owned(),
+            }
         };
         // Everything readable went in before a restart cut the album off.
         if landing.audio.is_empty()
@@ -405,7 +422,9 @@ impl DropImports {
             && landing.samples.is_empty()
             && !already.is_empty()
         {
-            return self.settle_placed(&job, item, folder, already, &name).await;
+            return self
+                .settle_placed(&job, item, folder, already, &name, shared_folder)
+                .await;
         }
         if landing.audio.is_empty() {
             self.folder_wait(
@@ -446,9 +465,19 @@ impl DropImports {
                     return run;
                 }
                 let organised = self
-                    .organise(&job, item, library.as_ref(), &landing, &summary, false)
+                    .organise(
+                        &job,
+                        item,
+                        library.as_ref(),
+                        &landing,
+                        &summary,
+                        false,
+                        shared_folder,
+                    )
                     .await;
-                return self.settle_folder(&job, folder, organised, already).await;
+                return self
+                    .settle_folder(&job, folder, organised, already, shared_folder)
+                    .await;
             }
             Outcome::Review { reason, .. }
                 if identify::places_local(library.as_ref(), &landing, reason).await =>
@@ -460,9 +489,11 @@ impl DropImports {
                     return run;
                 }
                 let organised = self
-                    .place_local(&job, item, library.as_ref(), &landing, &name)
+                    .place_local(&job, item, library.as_ref(), &landing, &name, shared_folder)
                     .await;
-                return self.settle_folder(&job, folder, organised, already).await;
+                return self
+                    .settle_folder(&job, folder, organised, already, shared_folder)
+                    .await;
             }
             Outcome::Review { reason, detail } => {
                 self.folder_wait(
@@ -501,24 +532,56 @@ impl DropImports {
         item: &ItemRecord,
         landing: &Landing,
     ) -> Option<FolderRun> {
-        let parts: Vec<Vec<String>> = identify::parts_by_album(landing)?
+        if landing.truncated {
+            return None;
+        }
+        let (tagged, rest) = identify::parts_by_album(landing)?;
+        let albums = tagged.len();
+        let has_rest = rest.is_some();
+        let parts: Vec<super::store::SplitPart> = tagged
             .into_iter()
-            .map(|files| {
-                files
+            .chain(rest)
+            .map(|files| super::store::SplitPart {
+                files: files
                     .into_iter()
                     .map(|path| rel_below(folder, path))
-                    .collect()
+                    .collect(),
+                folder_name: None,
             })
             .collect();
-        tracing::info!(
-            item_id = item.id,
-            albums = parts.len(),
-            "import folder: a folder of several albums is split"
-        );
-        match self.store.split_folder_item(item, parts).await {
-            Ok(()) => Some(FolderRun::Done),
+        let total_parts = parts.len();
+        match self.store.split_item(item.id, &parts).await {
+            Ok(Some(_)) => {
+                tracing::info!(
+                    item_id = item.id,
+                    albums,
+                    parts = total_parts,
+                    has_rest,
+                    "import folder: a folder of several albums is split"
+                );
+                Some(FolderRun::Split)
+            }
+            Ok(None) => {
+                tracing::info!(
+                    item_id = item.id,
+                    "import folder: album changed before it could be split"
+                );
+                Some(FolderRun::PassOver)
+            }
+            Err(StoreError::Busy { operation }) => {
+                tracing::info!(
+                    item_id = item.id,
+                    operation,
+                    "import folder: database busy splitting folder"
+                );
+                Some(FolderRun::Busy)
+            }
             Err(error) => {
-                tracing::warn!(item_id = item.id, %error, "import folder: a folder of several albums not split");
+                tracing::warn!(
+                    item_id = item.id,
+                    %error,
+                    "import folder: a folder of several albums not split"
+                );
                 Some(FolderRun::Waits)
             }
         }
@@ -535,6 +598,7 @@ impl DropImports {
         folder: &Path,
         already: Vec<String>,
         name: &str,
+        shared_folder: bool,
     ) -> FolderRun {
         let library = self.library.clone();
         let all: Vec<PathBuf> = already
@@ -556,12 +620,14 @@ impl DropImports {
             Outcome::Closed => return FolderRun::Stopped,
             Outcome::Review { .. } => None,
         };
-        let (root, album) = (folder.to_path_buf(), item.folder_name.clone());
-        let sidecars = tokio::task::spawn_blocking(move || {
-            crate::import_folder::walk::sidecars(&root, &album)
-        })
-        .await
-        .unwrap_or_default();
+        let sidecars = if shared_folder {
+            Vec::new()
+        } else {
+            let (root, album) = (folder.to_path_buf(), item.folder_name.clone());
+            tokio::task::spawn_blocking(move || crate::import_folder::walk::sidecars(&root, &album))
+                .await
+                .unwrap_or_default()
+        };
         let count = already.len();
         let mut leaving = already;
         leaving.extend(sidecars.into_iter().map(|(below, _)| below));
@@ -672,6 +738,7 @@ impl DropImports {
     /// Put an identified item's files in the library and work out what
     /// became of each file and of the item. Nothing is written here:
     /// [`Self::finish`] records it.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn organise(
         &self,
         job: &JobRecord,
@@ -680,6 +747,7 @@ impl DropImports {
         landing: &Landing,
         summary: &MatchSummary,
         manual: bool,
+        shared_folder: bool,
     ) -> Organised {
         let from_folder = job.source == DropJobSource::ImportFolder;
         let all_wait = |item: ItemRecord, reason: Reason, specifics: Option<String>| {
@@ -715,7 +783,7 @@ impl DropImports {
             };
         };
         let folder = PathBuf::from(&job.staging_dir);
-        let (origin, sidecars) = batch_origin(&self.store, job, &item, landing).await;
+        let (origin, sidecars) = batch_origin(job, &item, landing, shared_folder).await;
         let batch = intake::IntakeBatch {
             files: landing
                 .audio

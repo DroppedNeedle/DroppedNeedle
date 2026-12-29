@@ -22,10 +22,11 @@ use std::time::Duration;
 
 use super::extract::LOOSE_UNIT_NAME;
 use crate::landing::matching::{
-    FoundRelease, MatchState, MatchSummary, album_tag, choose, find, local_album, merged_recordings,
+    FoundRelease, MatchState, MatchSummary, album_tag, choose, find, is_various, local_album,
+    merged_recordings,
 };
 use crate::landing::ports::{LandingLibrary, LocalOnlyAlbum};
-use crate::landing::probe::Landing;
+use crate::landing::probe::{LandedFile, Landing};
 use crate::landing::specs::Target;
 use crate::reason::Reason;
 use droppedneedle_kernel::db::DbError;
@@ -33,7 +34,10 @@ use droppedneedle_kernel::jobs::{Schedule, SplitMix64};
 use droppedneedle_library::matching::Release;
 use droppedneedle_library::matching::decide::ACCEPT_ALBUM;
 use droppedneedle_library::matching::score::NAME_GATE;
-use droppedneedle_library::matching::strings::{string_dist, strip_edition_words};
+use droppedneedle_library::matching::strings::{
+    artist_dist, artist_subset, string_dist, strip_edition_words,
+};
+use droppedneedle_library::scan::naming::VARIOUS_ARTISTS;
 use droppedneedle_providers::RequestPriority;
 
 /// Releases fetched from fingerprint or group lookups.
@@ -302,28 +306,77 @@ pub(super) fn local_only(
     })
 }
 
+/// Explicit album-artist grouping key for splitting multi-album folders:
+/// trimmed `album_artist`, falling back only to `Various Artists` when the
+/// compilation flag is set, and otherwise empty. Never falls back to per-track
+/// `artist`, so unmatched compilations lacking `ALBUMARTIST`/`TCMP=1` and
+/// collaboration albums stay grouped intact instead of shattering.
+fn explicit_album_artist(file: &LandedFile) -> &str {
+    file.tag
+        .album_artist
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| {
+            if file.tag.compilation {
+                VARIOUS_ARTISTS
+            } else {
+                ""
+            }
+        })
+}
+
 /// Whether a folder matched as one album also holds a file of another: one
-/// the release does not list, whose tags name an album by another title. It
-/// would be filed beside this album as an extra.
+/// the release does not list, whose tags name another album title or (on a
+/// non-compilation release) a distinct explicit album artist. Never splits a
+/// matched folder whose matched tracks lack an album tag, so matched untagged
+/// files cannot be stranded in held leftovers.
 pub(super) fn holds_another_album(landing: &Landing, summary: &MatchSummary) -> bool {
     let Some(found) = summary.best() else {
         return false;
     };
+    let has_paired_without_album =
+        landing.audio.iter().enumerate().any(|(index, file)| {
+            found.scored.pair_for(index).is_some() && album_tag(file).is_empty()
+        });
+    if has_paired_without_album {
+        return false;
+    }
     let title = strip_edition_words(&found.release.title);
+    let release_artist = found.release.artist_text();
+    let check_artist = !found.release.is_various_artists() && !is_various(&release_artist);
     landing.audio.iter().enumerate().any(|(index, file)| {
         let album = album_tag(file);
-        !album.is_empty()
-            && found.scored.pair_for(index).is_none()
-            && string_dist(&strip_edition_words(album), &title) > NAME_GATE
+        if album.is_empty() || found.scored.pair_for(index).is_some() {
+            return false;
+        }
+        if string_dist(&strip_edition_words(album), &title) > NAME_GATE {
+            return true;
+        }
+        if check_artist {
+            let file_artist = explicit_album_artist(file);
+            if !file_artist.is_empty()
+                && artist_dist(file_artist, &release_artist) > NAME_GATE
+                && !artist_subset(file_artist, &release_artist)
+            {
+                return true;
+            }
+        }
+        false
     })
 }
 
 /// The files of a folder by the album their tags name, when they name
-/// several: one part for each album title and album artist, then one for the
-/// files that name none, with those that could not be read and the samples.
-/// `None` when the files are one part already.
-pub(super) fn parts_by_album(landing: &Landing) -> Option<Vec<Vec<&Path>>> {
+/// several: tagged album parts grouped by album title and explicit album
+/// artist (or compilation flag), plus an optional leftover part for untagged
+/// audio together with unreadable files and samples. `None` when the audio
+/// files are one part already.
+pub(super) fn parts_by_album(landing: &Landing) -> Option<(Vec<Vec<&Path>>, Option<Vec<&Path>>)> {
     use droppedneedle_kernel::db::fold_text;
+
+    if landing.truncated {
+        return None;
+    }
 
     let mut albums: BTreeMap<(String, String), Vec<&Path>> = BTreeMap::new();
     let mut rest: Vec<&Path> = Vec::new();
@@ -332,11 +385,8 @@ pub(super) fn parts_by_album(landing: &Landing) -> Option<Vec<Vec<&Path>>> {
         if album.is_empty() {
             rest.push(&file.path);
         } else {
-            let artist = file.tag.album_artist.as_deref().unwrap_or_default();
-            albums
-                .entry((album, fold_text(artist.trim())))
-                .or_default()
-                .push(&file.path);
+            let artist = fold_text(explicit_album_artist(file));
+            albums.entry((album, artist)).or_default().push(&file.path);
         }
     }
     if albums.len() + usize::from(!rest.is_empty()) < 2 {
@@ -344,11 +394,9 @@ pub(super) fn parts_by_album(landing: &Landing) -> Option<Vec<Vec<&Path>>> {
     }
     rest.extend(landing.unreadable.iter().map(PathBuf::as_path));
     rest.extend(landing.samples.iter().map(PathBuf::as_path));
-    let mut parts: Vec<Vec<&Path>> = albums.into_values().collect();
-    if !rest.is_empty() {
-        parts.push(rest);
-    }
-    Some(parts)
+    let tagged: Vec<Vec<&Path>> = albums.into_values().collect();
+    let rest = (!rest.is_empty()).then_some(rest);
+    Some((tagged, rest))
 }
 
 /// Identify one folder's files.
@@ -801,6 +849,228 @@ mod tests {
                 }
             ),
             "dropped files matching a non-chosen sibling release must review as NotChosenEdition, got {outcome:?}"
+        );
+    }
+
+    #[test]
+    fn holds_another_album_guards_va_collabs_and_untagged_matched_tracks() {
+        use super::holds_another_album;
+        use crate::landing::matching::{FoundRelease, MatchState, MatchSummary, SiblingCheck};
+        use droppedneedle_library::matching::distance::Distance;
+        use droppedneedle_library::matching::model::VARIOUS_ARTISTS_MBID;
+        use droppedneedle_library::matching::score::{ReleaseMatch, Support, TrackPair};
+
+        let make_file =
+            |idx: u32, album: &str, artist: &str, album_artist: Option<&str>| LandedFile {
+                path: PathBuf::from(format!("/import/Mixed/{idx:02}.flac")),
+                format: AudioFormat::Flac,
+                size_bytes: 1_000_000,
+                tag: AudioTag {
+                    title: format!("Track {idx}"),
+                    artist: artist.to_owned(),
+                    album_artist: album_artist.map(str::to_owned),
+                    album: album.to_owned(),
+                    track_number: idx,
+                    disc_number: 1,
+                    ..AudioTag::default()
+                },
+                header: HeaderInfo::default(),
+            };
+
+        let summary_for = |release: Release, paired: &[usize]| -> MatchSummary {
+            let pairs = paired
+                .iter()
+                .enumerate()
+                .map(|(track, &local)| TrackPair {
+                    local,
+                    track,
+                    distance: 0.0,
+                    support: Support::Description,
+                })
+                .collect();
+            let scored = ReleaseMatch {
+                distance: Distance::default(),
+                pairs,
+                unmatched: Vec::new(),
+                missing: Vec::new(),
+                conflicts: Vec::new(),
+                names_agree: true,
+                disputed: Vec::new(),
+                overruled: Vec::new(),
+            };
+            MatchSummary {
+                state: MatchState::Matched,
+                found: Some(FoundRelease { release, scored }),
+                considered: Vec::new(),
+                owned: OwnedTracks::default(),
+                album_copies: HashMap::new(),
+                set_aside: HashMap::new(),
+                other_album: None,
+                preferred_group: None,
+                sibling_check: SiblingCheck::None,
+                single_from_parent: None,
+            }
+        };
+
+        let base_release = make_release(
+            "rel-1",
+            "grp-1",
+            &[("rec-1", "Track 1", 180_000), ("rec-2", "Track 2", 180_000)],
+        );
+
+        // Same title + distinct explicit ALBUMARTIST on non-VA release MUST trigger split.
+        let distinct_aa = Landing {
+            audio: vec![
+                make_file(1, "Rumours", "Fleetwood Mac", Some("Fleetwood Mac")),
+                make_file(2, "Rumours", "Other Band", Some("Other Band")),
+            ],
+            ..Landing::default()
+        };
+        assert!(
+            holds_another_album(&distinct_aa, &summary_for(base_release.clone(), &[0])),
+            "unpaired file with same album title but distinct explicit album artist must split"
+        );
+
+        // Collaboration bonus track ("Fleetwood Mac & Guest") must NOT trigger split.
+        let collab_bonus = Landing {
+            audio: vec![
+                make_file(1, "Rumours", "Fleetwood Mac", Some("Fleetwood Mac")),
+                make_file(
+                    2,
+                    "Rumours",
+                    "Fleetwood Mac & Guest",
+                    Some("Fleetwood Mac & Guest"),
+                ),
+            ],
+            ..Landing::default()
+        };
+        assert!(
+            !holds_another_album(&collab_bonus, &summary_for(base_release.clone(), &[0])),
+            "collaboration bonus track must not split matched album"
+        );
+
+        // Various Artists release must NOT split on per-track/bonus album artist.
+        let mut va_release = base_release.clone();
+        va_release.artists = vec![CreditedArtist {
+            id: VARIOUS_ARTISTS_MBID.to_owned(),
+            name: "Various Artists".to_owned(),
+            sort_name: Some("Various Artists".to_owned()),
+            join: String::new(),
+            disambiguation: None,
+        }];
+        assert!(
+            !holds_another_album(&distinct_aa, &summary_for(va_release, &[0])),
+            "Various Artists release must not split on differing bonus artist"
+        );
+
+        // Matched tracks lacking an album tag must NOT split (prevents matched
+        // untagged files from falling into held rest).
+        let untagged_matched = Landing {
+            audio: vec![
+                make_file(1, "", "Fleetwood Mac", Some("Fleetwood Mac")),
+                make_file(2, "Other Album", "Other Band", Some("Other Band")),
+            ],
+            ..Landing::default()
+        };
+        assert!(
+            !holds_another_album(&untagged_matched, &summary_for(base_release, &[0])),
+            "matched folder with untagged matched tracks must not split"
+        );
+    }
+
+    #[test]
+    fn parts_by_album_guards_unreadable_samples_and_compilations() {
+        use super::parts_by_album;
+
+        let make_file = |name: &str,
+                         album: &str,
+                         artist: &str,
+                         album_artist: Option<&str>,
+                         compilation: bool| {
+            LandedFile {
+                path: PathBuf::from(format!("/import/Folder/{name}")),
+                format: AudioFormat::Flac,
+                size_bytes: 1_000_000,
+                tag: AudioTag {
+                    title: name.to_owned(),
+                    artist: artist.to_owned(),
+                    album_artist: album_artist.map(str::to_owned),
+                    album: album.to_owned(),
+                    compilation,
+                    track_number: 1,
+                    disc_number: 1,
+                    ..AudioTag::default()
+                },
+                header: HeaderInfo::default(),
+            }
+        };
+
+        // Single album + unreadable + sample must NOT spuriously split.
+        let one_with_junk = Landing {
+            audio: vec![make_file(
+                "01.flac",
+                "Dummy",
+                "Portishead",
+                Some("Portishead"),
+                false,
+            )],
+            unreadable: vec![PathBuf::from("/import/Folder/broken.flac")],
+            samples: vec![PathBuf::from("/import/Folder/sample.flac")],
+            ..Landing::default()
+        };
+        assert!(
+            parts_by_album(&one_with_junk).is_none(),
+            "1-album folder with unreadable/sample must not split"
+        );
+
+        // Two albums + unreadable + sample splits into 2 tagged parts + rest carrying junk.
+        let two_with_junk = Landing {
+            audio: vec![
+                make_file("01.flac", "Alpha", "Portishead", Some("Portishead"), false),
+                make_file("02.flac", "Beta", "Portishead", Some("Portishead"), false),
+            ],
+            unreadable: vec![PathBuf::from("/import/Folder/broken.flac")],
+            samples: vec![PathBuf::from("/import/Folder/sample.flac")],
+            ..Landing::default()
+        };
+        let (tagged, rest) = parts_by_album(&two_with_junk).expect("2-album folder splits");
+        assert_eq!(tagged.len(), 2);
+        assert_eq!(rest.expect("rest retains unreadable and samples").len(), 2);
+
+        // Unmatched compilation lacking ALBUMARTIST/TCMP=1 stays intact (None).
+        let unmatched_comp = Landing {
+            audio: vec![
+                make_file("01.flac", "Summer Hits", "Singer A", None, false),
+                make_file("02.flac", "Summer Hits", "Singer B", None, false),
+            ],
+            ..Landing::default()
+        };
+        assert!(
+            parts_by_album(&unmatched_comp).is_none(),
+            "unmatched compilation without album_artist/compilation flag must not shatter"
+        );
+
+        // Same title where one has compilation=true and another has explicit album_artist splits.
+        let comp_vs_solo = Landing {
+            audio: vec![
+                make_file("01.flac", "Hits", "Singer A", None, true),
+                make_file("02.flac", "Hits", "Solo Band", Some("Solo Band"), false),
+            ],
+            ..Landing::default()
+        };
+        let (tagged, rest) =
+            parts_by_album(&comp_vs_solo).expect("compilation vs explicit album_artist splits");
+        assert_eq!(tagged.len(), 2);
+        assert!(rest.is_none());
+
+        // Truncated probes (>MAX_FILES) must not split so unprobed paths are never dropped.
+        let truncated_multi = Landing {
+            truncated: true,
+            ..comp_vs_solo
+        };
+        assert!(
+            parts_by_album(&truncated_multi).is_none(),
+            "truncated landing must not split"
         );
     }
 }

@@ -12,9 +12,10 @@
 //! user, only admins see, and never expires.
 //!
 //! A folder that is not one album (nothing identifies it, some of its songs
-//! are tagged with another album than the one found, or it holds over 60
-//! audio files) runs as one item per album tag and album artist. Its
-//! untagged files are held together and its sidecars stay.
+//! are tagged with another album or album artist than the one found, or it
+//! holds over 60 audio files) runs as one item per album tag and explicit
+//! album artist (or compilation flag). Its untagged files are held together
+//! without inheriting the parent folder name, and its sidecars stay.
 //!
 //! The albums waiting are drop import's own item rows, which this loop is
 //! the one reader of: a wait on MusicBrainz, AcoustID, the library or a
@@ -180,6 +181,7 @@ impl ImportFolders {
         self.remove_imported(&folder, &text).await;
         self.discover(&folder, &text).await;
         let mut passed_over: HashSet<i64> = HashSet::new();
+        let mut shared_folders: HashMap<String, HashSet<String>> = HashMap::new();
         let mut busy_tries: usize = 0;
         loop {
             if token.is_cancelled() {
@@ -231,18 +233,71 @@ impl ImportFolders {
             let Some(item) = next else {
                 break;
             };
+            let shared_folder = if let Some(folders) = shared_folders.get(&item.job_id) {
+                folders.contains(&item.folder_name)
+            } else {
+                match self.drops.store().shared_folders_of_job(&item.job_id).await {
+                    Ok(folders) => {
+                        let is_shared = folders.contains(&item.folder_name);
+                        shared_folders.insert(item.job_id.clone(), folders);
+                        is_shared
+                    }
+                    Err(crate::drop_import::store::StoreError::Busy { operation }) => {
+                        if let Some(gap) = busy_gaps.get(busy_tries).copied() {
+                            busy_tries += 1;
+                            tracing::info!(
+                                operation,
+                                attempt = busy_tries,
+                                "import folder: database busy reading shared folders; retrying briefly"
+                            );
+                            if !gap.is_zero() {
+                                tokio::select! {
+                                    () = token.cancelled() => return Ok(()),
+                                    () = tokio::time::sleep(gap) => {}
+                                }
+                            }
+                            continue;
+                        }
+                        tracing::info!(
+                            operation,
+                            "import folder: database stayed busy; waiting for next pass"
+                        );
+                        self.note(Some((folder, ImportFolderState::Retrying)));
+                        return Ok(());
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "import folder: shared folders do not read");
+                        return Err(TickError::new("IMPORT_FOLDER_UNREADABLE", error));
+                    }
+                }
+            };
             self.note(Some((folder.clone(), ImportFolderState::Importing)));
             let item_id = item.id;
-            match self.drops.run_folder_item(&folder, item).await {
+            let item_job_id = item.job_id.clone();
+            let item_folder_name = item.folder_name.clone();
+            match self
+                .drops
+                .run_folder_item(&folder, item, shared_folder)
+                .await
+            {
                 FolderRun::Done => {
                     busy_tries = 0;
                     self.remove_imported(&folder, &text).await;
                 }
+                FolderRun::Split => {
+                    busy_tries = 0;
+                    shared_folders
+                        .entry(item_job_id)
+                        .or_default()
+                        .insert(item_folder_name);
+                }
                 FolderRun::PassOver => {
                     busy_tries = 0;
+                    shared_folders.remove(&item_job_id);
                     passed_over.insert(item_id);
                 }
                 FolderRun::Busy => {
+                    shared_folders.remove(&item_job_id);
                     if let Some(gap) = busy_gaps.get(busy_tries).copied() {
                         busy_tries += 1;
                         tracing::info!(

@@ -403,7 +403,13 @@ impl HeldService {
             }
             let sidecar_rels: Vec<String> =
                 if entry.origin == EntryOrigin::ImportFolder && !committed.is_empty() {
-                    if let Ok(folder) = self.import_folder_of(&entry).await {
+                    let shared = match entry.drop_item_id {
+                        Some(item_id) => self.drops.shares_folder(item_id).await,
+                        None => true,
+                    };
+                    if shared {
+                        Vec::new()
+                    } else if let Ok(folder) = self.import_folder_of(&entry).await {
                         let albums = committed
                             .iter()
                             .map(|file| crate::import_folder::walk::album_folder(&file.path))
