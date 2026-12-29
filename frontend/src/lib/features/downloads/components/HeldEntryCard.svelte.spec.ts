@@ -656,47 +656,58 @@ describe('the owner label on a held entry', () => {
 		user_name: 'Bob'
 	};
 
-	it('names the owner to an admin viewing another user entry', async () => {
-		await renderWithQuery(HeldEntryCard, { entry: other });
-
+	it('names another user to an admin and falls back when no display name is set', async () => {
+		const named = await renderWithQuery(HeldEntryCard, { entry: other });
 		await expect.element(page.getByText('For Bob', { exact: false })).toBeVisible();
-	});
+		named.unmount();
 
-	it('uses the privacy fallback when another user has not chosen a display name', async () => {
-		await renderWithQuery(HeldEntryCard, {
-			entry: { ...other, user_id: 'user-3', user_name: 'No display name' }
+		const missing = await renderWithQuery(HeldEntryCard, {
+			entry: { ...other, user_id: 'user-3', user_name: null }
 		});
-
 		await expect.element(page.getByText('For No display name', { exact: false })).toBeVisible();
-		await expect.element(page.getByText('For Cid', { exact: false })).not.toBeInTheDocument();
+		missing.unmount();
+
+		const blank = await renderWithQuery(HeldEntryCard, {
+			entry: { ...other, user_id: 'user-4', user_name: '   ' }
+		});
+		await expect.element(page.getByText('For No display name', { exact: false })).toBeVisible();
+		blank.unmount();
 	});
 
-	it('adds no owner label to the admins own entry or an import-folder entry', async () => {
-		await renderWithQuery(HeldEntryCard, {
+	it('hides the owner label on own, import-folder, compact, and non-admin cards', async () => {
+		const own = await renderWithQuery(HeldEntryCard, {
 			entry: { ...other, user_id: 'admin-1', user_name: 'Admin' }
 		});
 		await expect.element(page.getByText('For Admin', { exact: false })).not.toBeInTheDocument();
+		own.unmount();
 
-		await renderWithQuery(HeldEntryCard, { entry: leftover });
+		const importFolder = await renderWithQuery(HeldEntryCard, { entry: leftover });
 		const subtitle = page.getByText('2 files · FLAC · Import folder', { exact: false });
 		await expect.element(subtitle).toBeVisible();
 		expect(subtitle.element().textContent ?? '').not.toContain('For ');
-	});
+		importFolder.unmount();
 
-	it('adds no owner label for a non-admin', async () => {
+		const compactCard = await renderWithQuery(HeldEntryCard, {
+			entry: other,
+			compact: true,
+			embedded: true
+		});
+		await expect.element(page.getByText('For Bob', { exact: false })).not.toBeInTheDocument();
+		compactCard.unmount();
+
 		authStore.setUser(
 			toAuthUser({
-				id: 'user-2',
-				display_name: 'Bob',
+				id: 'user-1',
+				display_name: 'Ada',
 				role: 'user',
 				email: null,
 				avatar_url: null,
-				username: 'bob',
-				username_display: 'Bob'
+				username: 'ada',
+				username_display: 'Ada'
 			})
 		);
-		await renderWithQuery(HeldEntryCard, { entry: other });
-
+		const member = await renderWithQuery(HeldEntryCard, { entry: other });
 		await expect.element(page.getByText('For Bob', { exact: false })).not.toBeInTheDocument();
+		member.unmount();
 	});
 });

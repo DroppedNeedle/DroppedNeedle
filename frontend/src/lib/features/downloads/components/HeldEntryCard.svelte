@@ -169,10 +169,11 @@
 	const singleHasDiff = $derived(single && files[0] ? fileHasDiffEvidence(files[0]) : false);
 	const audioSummary = $derived(single ? null : summarizeHeldFilesAudio(files));
 	// An admin sees everyone's held entries: say whose request this is, by the
-	// display name they chose (never their login name).
+	// display name they chose (never their login name). Compact cards sit inside
+	// a drop-import job header that already names the uploader.
 	const owner = $derived(
-		authStore.isAdmin && entry.user_id && entry.user_id !== authStore.user?.id
-			? `For ${entry.user_name ?? 'No display name'}`
+		!compact && authStore.isAdmin && entry.user_id && entry.user_id !== authStore.user?.id
+			? `For ${entry.user_name?.trim() || 'No display name'}`
 			: null
 	);
 	const subtitle = $derived(
@@ -448,7 +449,7 @@
 					{/if}
 				</h3>
 			{/if}
-			<p class="mt-1 font-mono text-xs tracking-wide text-muted uppercase tabular-nums">
+			<p class="mt-1 font-mono text-xs tracking-wide break-words text-muted uppercase tabular-nums">
 				{subtitle}<span aria-hidden="true">&nbsp;·&nbsp;</span><span class="whitespace-nowrap">
 					{expiry}
 				</span>

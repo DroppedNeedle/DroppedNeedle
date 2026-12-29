@@ -2303,6 +2303,17 @@ async fn held_files_import_as_upgrades_or_discard() {
         .expect("import folder entry");
     assert!(import_folder["user_id"].is_null(), "{body}");
     assert!(import_folder["user_name"].is_null(), "{body}");
+    let (status, body) = held_call(&acquire, "GET", "/api/v3/held?all=true", None, ada).await;
+    assert_eq!(status, 200, "{body}");
+    let ada_entries = body["items"].as_array().expect("items");
+    assert_eq!(
+        ada_entries.len(),
+        1,
+        "non-admin ?all=true stays scoped: {body}"
+    );
+    assert_eq!(ada_entries[0]["id"], 1, "{body}");
+    assert_eq!(ada_entries[0]["user_id"], "u-ada", "{body}");
+    assert_eq!(ada_entries[0]["user_name"], "Ada", "{body}");
     let only = |file: i64| Some(serde_json::json!({ "file_ids": [file] }));
 
     let import = |entry: i64| format!("/api/v3/held/{entry}/import");
