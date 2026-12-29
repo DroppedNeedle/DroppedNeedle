@@ -197,7 +197,7 @@ const HTTP: Rule = Rule {
         },
         Shape {
             name: "factory",
-            pattern: r"\bHttpClientFactory\b|\.\s*(?:no_redirect|remote_audio|direct_no_redirect|public_direct_no_redirect|lan_probe|public_no_redirect|safe_lan_no_redirect|lan_no_redirect|card_feed_public|card_feed)\(\)|\b\w*(?:http|factory)\w*\s*\.\s*shared\(\)",
+            pattern: r"\bHttpClientFactory\b|\.\s*(?:no_redirect|remote_audio|public_direct_no_redirect|lan_probe|public_no_redirect|safe_lan_no_redirect|lan_no_redirect|card_feed_public|card_feed)\(\)|\b\w*(?:http|factory)\w*\s*\.\s*shared\(\)",
         },
         Shape {
             name: "send",
@@ -292,9 +292,10 @@ const HTTP: Rule = Rule {
         },
         Allow {
             path: "src/health_check.rs",
-            shapes: &["factory", "send"],
-            why: "the image's health check asks this server's own /health, not an outside \
-                  service",
+            shapes: &["client", "factory", "send"],
+            why: "the image's health check builds a plain-HTTP `reqwest::Client` via \
+                  `HttpClientFactory::health_check_client()` to ask this server's own \
+                  /health, not an outside service",
         },
         Allow {
             path: "src/bootstrap/",

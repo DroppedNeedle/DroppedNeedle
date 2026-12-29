@@ -40,6 +40,7 @@ Everything user-editable lives in the web UI and is stored in the database, so a
 | `HTTP_CONNECT_TIMEOUT` | `10` | Outbound connect timeout, seconds |
 | `HTTP_MAX_KEEPALIVE` | `50` | Idle outbound connections kept per host |
 | `SSL_CERT_FILE` | unset | PEM file of extra certificate authorities to trust for outbound HTTPS, on top of the built-in public ones; see [Private certificate authority](#private-certificate-authority) |
+| `SSL_CERT_DIR` | unset | Colon-separated list of folders of PEM certificate authorities to trust for outbound HTTPS, on top of the built-in public ones; see [Private certificate authority](#private-certificate-authority) |
 | `RUST_LOG` | unset | Full log filter (e.g. `info,droppedneedle_library=debug`, or `droppedneedle_auth=debug` for sign-in); wins over `LOG_LEVEL` |
 | `LOG_FORMAT` | `text` | `text` writes readable lines; `json` writes one JSON object per line, for a log collector. Anything else stops the start |
 | `NO_COLOR` | unset | Set to any value to keep colour codes out of the log. Unset, the log is coloured only when it goes to a terminal, never in `docker logs` |
@@ -68,13 +69,15 @@ Behind a reverse proxy, list the proxy in `TRUSTED_PROXY_IPS` and have it pass `
 If your sign-in provider or another service uses a certificate from your own CA (step-ca, a homelab root), mount the CA's root certificate and name it in `SSL_CERT_FILE`:
 
 ```yaml
+services:
+  droppedneedle:
     environment:
       - SSL_CERT_FILE=/certs/root_ca.crt
     volumes:
       - /path/to/root_ca.crt:/certs/root_ca.crt:ro
 ```
 
-The server trusts it on top of its built-in public roots. It reads the file at start, so restart after changing it. Without the variable, it reads the system's own store. `SSL_CERT_DIR` names a folder of PEM files instead.
+The server trusts it on top of its built-in public roots. It reads the file at start, so restart after changing it. Without the variable, it reads the system's own store. `SSL_CERT_DIR` names a colon-separated list of folders of PEM files instead.
 
 Plugins get the same variable, but a Python plugin then trusts only what is in that file. If one calls public sites, name a bundle that holds the public roots and yours.
 

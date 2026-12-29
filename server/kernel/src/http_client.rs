@@ -7,10 +7,7 @@
 //! bounced to another host, the
 //! [`same_host_redirects`](HttpClientFactory::same_host_redirects) one
 //! follows only a hop that stays on the first URL's host, for services
-//! that take a key in a header, and the
-//! [`direct_no_redirect`](HttpClientFactory::direct_no_redirect) one also
-//! skips any proxy and has no total timeout, for local loopback/LAN health
-//! checks.
+//! that take a key in a header.
 //! The [`lan_probe`](HttpClientFactory::lan_probe) one reaches only
 //! private and loopback addresses, for the setup guide's look at the
 //! services on the user's own network; the
@@ -21,9 +18,11 @@
 //! any non-blocked address directly with standard timeouts; and
 //! [`lan_no_redirect`](HttpClientFactory::lan_no_redirect) restricts plain
 //! local-network traffic to private and loopback addresses directly.
-//! Every client trusts the public roots compiled in plus the system store,
-//! which `SSL_CERT_FILE` and `SSL_CERT_DIR` override, so a service behind a
-//! private CA works once that CA is in either.
+//! Every factory client trusts the public roots compiled in plus the system
+//! store, which `SSL_CERT_FILE` and `SSL_CERT_DIR` override, so a service
+//! behind a private CA works once that CA is in either.
+//! [`health_check_client`](HttpClientFactory::health_check_client) is
+//! plain-HTTP only and skips loading root certificates.
 //! Provider rates live in the providers crate's rate table, and every
 //! provider in that crate sends through its executor, which paces,
 //! retries and cools down.
@@ -100,7 +99,6 @@ pub struct HttpClientFactory {
     card_feed_public: Client,
     card_feed: Client,
     remote_audio: Client,
-    direct: Client,
     lan_probe: Client,
 }
 
@@ -215,14 +213,6 @@ impl HttpClientFactory {
                 .connect_timeout(settings.connect_timeout)
                 .redirect(Policy::none())
                 .build()?,
-            // No total timeout: used for direct loopback/LAN health checks
-            // and callers that validate the peer themselves.
-            direct: Client::builder()
-                .user_agent(settings.user_agent())
-                .connect_timeout(settings.connect_timeout)
-                .redirect(Policy::none())
-                .no_proxy()
-                .build()?,
             // The setup guide asks fixed names on the user's network, and a
             // name the network's DNS passes upstream must not reach the
             // internet or a cloud metadata address.
@@ -266,12 +256,19 @@ impl HttpClientFactory {
         &self.remote_audio
     }
 
-    /// Redirects off, no proxy, and no total timeout: for local loopback/LAN
-    /// health checks (`health_check.rs`) that connect directly to this server's
-    /// bind address. External public streams must use
-    /// [`public_direct_no_redirect`](Self::public_direct_no_redirect) instead.
-    pub fn direct_no_redirect(&self) -> &Client {
-        &self.direct
+    /// Standalone client for local loopback/LAN health checks
+    /// (`health_check.rs`): no proxy, redirects off, no total timeout, and
+    /// built-in/system root certificates disabled so `--health-check` skips
+    /// scanning the CA store on every probe and cannot fail on a corrupt
+    /// `SSL_CERT_FILE`. Plain HTTP only.
+    pub fn health_check_client() -> Result<Client, HttpClientError> {
+        Ok(Client::builder()
+            .user_agent(HttpSettings::default().user_agent())
+            .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
+            .redirect(Policy::none())
+            .no_proxy()
+            .tls_built_in_root_certs(false)
+            .build()?)
     }
 
     /// For the setup guide's keyless look at the services on the user's
@@ -909,9 +906,9 @@ mod tests {
         (String::from_utf8(raw).unwrap().to_lowercase(), status)
     }
 
-    /// Ask an HTTPS server whose certificate the test CA signed, with every
-    /// client that may reach loopback.
-    async fn ask_private_ca_server() -> Vec<Result<u16, String>> {
+    /// Ask an HTTPS server whose certificate the test CA signed, with all 11
+    /// factory clients and with `health_check_client()`.
+    async fn ask_private_ca_server() -> (Vec<Result<u16, String>>, Result<u16, String>) {
         use tokio_rustls::rustls::{
             ServerConfig,
             pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject as _},
@@ -927,7 +924,7 @@ mod tests {
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("https://{}/", listener.local_addr().unwrap());
-        tokio::spawn(async move {
+        let server = tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
                 // A client that refuses the certificate ends the handshake.
                 let Ok(mut stream) = acceptor.accept(socket).await else {
@@ -955,7 +952,6 @@ mod tests {
             factory.card_feed_public(),
             factory.card_feed(),
             factory.remote_audio(),
-            factory.direct_no_redirect(),
             factory.lan_probe(),
         ] {
             let answer = client.get(&url).send().await;
@@ -965,45 +961,101 @@ mod tests {
                     .map_err(transport_error),
             );
         }
-        answers
+        let health_answer = HttpClientFactory::health_check_client()
+            .unwrap()
+            .get(&url)
+            .send()
+            .await
+            .map(|response| response.status().as_u16())
+            .map_err(transport_error);
+        server.abort();
+        (answers, health_answer)
     }
 
     /// A private CA is refused until `SSL_CERT_FILE` names it, then every
-    /// client trusts it. The variable is read when the clients are built, so
-    /// the trusted half runs this same test in a process of its own.
+    /// factory client trusts it while `health_check_client()` still refuses it.
+    /// Both phases run in child processes with proxy and CA variables isolated
+    /// because reqwest reads them when building clients.
     #[tokio::test]
-    // Reads only the marker this test sets on its own child process.
-    #[allow(clippy::disallowed_methods)]
     async fn a_private_ca_is_trusted_through_ssl_cert_file() {
-        const TRUSTED: &str = "DROPPEDNEEDLE_TEST_CA_TRUSTED";
-        if std::env::var_os(TRUSTED).is_some() {
-            for answer in ask_private_ca_server().await {
-                assert_eq!(answer, Ok(204));
+        const PHASE: &str = "DROPPEDNEEDLE_TEST_CA_PHASE";
+        // Reads only the marker this test sets on its own child process.
+        #[allow(clippy::disallowed_methods)]
+        let phase = std::env::var_os(PHASE);
+        match phase.as_deref().and_then(|value| value.to_str()) {
+            Some("untrusted") => {
+                let (factory_answers, health_answer) = ask_private_ca_server().await;
+                assert_eq!(factory_answers.len(), 11);
+                for answer in factory_answers {
+                    let error = answer.unwrap_err();
+                    assert!(error.contains("UnknownIssuer"), "{error}");
+                }
+                let error = health_answer.unwrap_err();
+                assert!(error.contains("UnknownIssuer"), "{error}");
+                return;
             }
-            return;
+            Some("trusted") => {
+                let (factory_answers, health_answer) = ask_private_ca_server().await;
+                assert_eq!(factory_answers.len(), 11);
+                for answer in factory_answers {
+                    assert_eq!(answer, Ok(204));
+                }
+                let error = health_answer.unwrap_err();
+                assert!(
+                    error.contains("UnknownIssuer"),
+                    "health_check_client must ignore SSL_CERT_FILE: {error}"
+                );
+                return;
+            }
+            Some(other) => panic!("unexpected {PHASE}={other}"),
+            None => {}
         }
 
-        for answer in ask_private_ca_server().await {
-            let error = answer.unwrap_err();
-            assert!(error.contains("UnknownIssuer"), "{error}");
+        for (phase, ssl_cert_file) in [
+            ("untrusted", None),
+            (
+                "trusted",
+                Some(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/tls/ca.pem")),
+            ),
+        ] {
+            let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "http_client::tests::a_private_ca_is_trusted_through_ssl_cert_file",
+                ])
+                .env(PHASE, phase)
+                .env_remove("SSL_CERT_DIR");
+            for var in [
+                "HTTP_PROXY",
+                "http_proxy",
+                "HTTPS_PROXY",
+                "https_proxy",
+                "ALL_PROXY",
+                "all_proxy",
+            ] {
+                command.env_remove(var);
+            }
+            match ssl_cert_file {
+                Some(path) => {
+                    command.env("SSL_CERT_FILE", path);
+                }
+                None => {
+                    command.env_remove("SSL_CERT_FILE");
+                }
+            }
+            let run = command.output().await.unwrap();
+            let stdout = String::from_utf8_lossy(&run.stdout);
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(
+                run.status.success(),
+                "phase {phase} failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            );
+            assert!(
+                stdout.contains("1 passed"),
+                "phase {phase} did not report 1 passed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            );
         }
-        let run = tokio::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "http_client::tests::a_private_ca_is_trusted_through_ssl_cert_file",
-            ])
-            .env(TRUSTED, "1")
-            .env(
-                "SSL_CERT_FILE",
-                concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/tls/ca.pem"),
-            )
-            .env_remove("SSL_CERT_DIR")
-            .output()
-            .await
-            .unwrap();
-        let text = String::from_utf8_lossy(&run.stdout);
-        assert!(run.status.success(), "{text}");
-        assert!(text.contains("1 passed"), "{text}");
     }
 
     /// A reqwest error found further down the chain keeps its URL, so its

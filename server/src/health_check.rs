@@ -32,8 +32,8 @@ pub fn run() -> ! {
             std::process::exit(1);
         }
     };
-    let factory = match HttpClientFactory::new() {
-        Ok(factory) => factory,
+    let client = match HttpClientFactory::health_check_client() {
+        Ok(client) => client,
         Err(error) => {
             println!("unhealthy: cannot build an HTTP client: {error}");
             std::process::exit(1);
@@ -49,7 +49,7 @@ pub fn run() -> ! {
             std::process::exit(1);
         }
     };
-    let verdict = runtime.block_on(check(&factory, url, ANSWER_WITHIN));
+    let verdict = runtime.block_on(check(&client, url, ANSWER_WITHIN));
     println!("{}", verdict.line());
     std::process::exit(if verdict.healthy() { 0 } else { 1 });
 }
@@ -104,14 +104,8 @@ impl Verdict {
 
 /// One GET, with no proxy and no redirects: a 3xx is an answer, and it
 /// is not healthy. The body is never read.
-async fn check(factory: &HttpClientFactory, url: Url, within: Duration) -> Verdict {
-    match factory
-        .direct_no_redirect()
-        .get(url)
-        .timeout(within)
-        .send()
-        .await
-    {
+async fn check(client: &reqwest::Client, url: Url, within: Duration) -> Verdict {
+    match client.get(url).timeout(within).send().await {
         Ok(response) => Verdict::Answered(response.status()),
         Err(error) if error.is_timeout() => Verdict::TimedOut,
         Err(error) if error.is_connect() => Verdict::NoConnection,
@@ -170,7 +164,7 @@ mod tests {
 
     async fn verdict_for(url: Url) -> Verdict {
         check(
-            &HttpClientFactory::new().unwrap(),
+            &HttpClientFactory::health_check_client().unwrap(),
             url,
             Duration::from_millis(300),
         )
