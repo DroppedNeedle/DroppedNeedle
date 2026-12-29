@@ -311,19 +311,16 @@ pub(super) fn local_only(
 /// compilation flag is set, and otherwise empty. Never falls back to per-track
 /// `artist`, so unmatched compilations lacking `ALBUMARTIST`/`TCMP=1` and
 /// collaboration albums stay grouped intact instead of shattering.
-fn explicit_album_artist(file: &LandedFile) -> &str {
-    file.tag
-        .album_artist
+pub(super) fn explicit_album_artist_from_tag(tag: &droppedneedle_library::tags::AudioTag) -> &str {
+    tag.album_artist
         .as_deref()
         .map(str::trim)
         .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| {
-            if file.tag.compilation {
-                VARIOUS_ARTISTS
-            } else {
-                ""
-            }
-        })
+        .unwrap_or(if tag.compilation { VARIOUS_ARTISTS } else { "" })
+}
+
+fn explicit_album_artist(file: &LandedFile) -> &str {
+    explicit_album_artist_from_tag(&file.tag)
 }
 
 /// Whether a folder matched as one album also holds a file of another: one

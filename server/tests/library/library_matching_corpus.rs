@@ -423,7 +423,8 @@ impl FingerprintSource for RecordedPrints {
                     RequestPriority::BackgroundSync,
                 )
                 .await
-                .map_err(AcoustIdUnavailable::from)?;
+                .map_err(AcoustIdUnavailable::from)?
+                .into_matches();
             let mut matches = AudioMatches::default();
             for (index, heard) in found {
                 let Some(print) = sent.get(index) else {

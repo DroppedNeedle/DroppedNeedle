@@ -3030,3 +3030,2042 @@ async fn settle_preserves_pending_removals_and_global_fault_waits() {
         );
     }
 }
+
+// -----------------------------------------------------------------------
+// Loose import-folder songs proven by AcoustID and tags (PR #1208)
+// -----------------------------------------------------------------------
+
+mod loose_songs {
+    use std::collections::{HashMap, HashSet};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use droppedneedle_acquire::db::AcquireDb;
+    use droppedneedle_acquire::edition::ChosenEdition;
+    use droppedneedle_acquire::held::store::{
+        EntryOrigin, EntryState, GroupKey, HeldRows, NewEntry, NewFile,
+    };
+    use droppedneedle_acquire::import_folder::ImportFolderState;
+    use droppedneedle_acquire::landing::library::LibraryLanding;
+    use droppedneedle_acquire::landing::ports::{
+        ImportFailure, ImportReceipt, ImportRequest, JournalReadError, LandingLibrary,
+        LocalOnlyAlbum, OwnedAlbumHit, OwnedCopy, OwnedTracks, VersionRow,
+    };
+    use droppedneedle_acquire::reason::Reason;
+    use droppedneedle_acquire::target::lookup::{
+        AlbumLookup, AlbumRelease, CreditedName, LookupError, RecordingLookupFull,
+        RecordingReleaseCandidate, ReleaseCandidate,
+    };
+    use droppedneedle_kernel::clock::Clock as _;
+    use droppedneedle_kernel::db::DbError;
+    use droppedneedle_kernel::jobs::CancellationToken;
+    use droppedneedle_kernel::runtime_config::sections::ImportFolder;
+    use droppedneedle_kernel::runtime_config::{ConfigStore, Crypto};
+    use droppedneedle_kernel::test_support::ManualClock;
+    use droppedneedle_library::identify::sources::{
+        AcoustIdKeyState, AcoustIdUnavailable, HeardFiles, HeardFilesDetailed, HeardFilesFull,
+        ReleaseHit, ReleaseSource, SourceError, StopCheck,
+    };
+    use droppedneedle_library::loudness::{LoudnessError, MeasuredTrackSummary};
+    use droppedneedle_library::matching::{CreditedArtist, Release, ReleaseMedium, ReleaseTrack};
+    use droppedneedle_library::scan::EffectivePolicy;
+    use droppedneedle_providers::RequestPriority;
+    use droppedneedle_providers::acoustid::{AcoustIdEvidence, BatchMatch, BatchMatchedRecording};
+    use futures_util::future::BoxFuture;
+    use sha2::{Digest as _, Sha256};
+
+    use super::{QUIET, admin, tagged_full};
+    use crate::common::ScratchDir;
+    use crate::common::auth::AuthRig;
+    use crate::common::library::{LookupOnlyReleases, every_priority, library_at};
+    use crate::common::probe::Probe as _;
+
+    const ARTIST_ID: &str = "8f6bd1e4-fbe1-4f50-aa9b-94c450ec0f11";
+    const RG_DUMMY: &str = "11111111-1111-4111-8111-111111111101";
+    const REL_DUMMY: &str = "11111111-1111-4111-8111-111111111102";
+    const REC_MYSTERONS: &str = "11111111-1111-4111-8111-111111111201";
+    const REC_SOUR_TIMES: &str = "11111111-1111-4111-8111-111111111202";
+    const RG_THIRD: &str = "22222222-2222-4222-8222-222222222101";
+    const REL_THIRD: &str = "22222222-2222-4222-8222-222222222102";
+    const REC_SILENCE: &str = "22222222-2222-4222-8222-222222222201";
+    const RG_COMP: &str = "33333333-3333-4333-8333-333333333101";
+    const REL_COMP: &str = "33333333-3333-4333-8333-333333333102";
+    const REC_COMP_ONLY: &str = "33333333-3333-4333-8333-333333333201";
+    const REC_NO_LEN: &str = "44444444-4444-4444-8444-444444444201";
+    const RG_NO_LEN: &str = "44444444-4444-4444-8444-444444444101";
+    const REL_NO_LEN: &str = "44444444-4444-4444-8444-444444444102";
+    const REC_TIE: &str = "55555555-5555-4555-8555-555555555201";
+    const RG_TIE_A: &str = "55555555-5555-4555-8555-555555555101";
+    const REL_TIE_A: &str = "55555555-5555-4555-8555-555555555102";
+    const RG_TIE_B: &str = "55555555-5555-4555-8555-555555555103";
+    const REL_TIE_B: &str = "55555555-5555-4555-8555-555555555104";
+
+    fn credited(name: &str) -> Vec<CreditedName> {
+        vec![CreditedName {
+            artist_id: ARTIST_ID.to_owned(),
+            name: name.to_owned(),
+            join: String::new(),
+        }]
+    }
+
+    fn make_release(
+        id: &str,
+        group: &str,
+        artist: &str,
+        title: &str,
+        secondary_types: &[&str],
+        tracks: &[(&str, &str, Option<u64>)],
+    ) -> Release {
+        Release {
+            id: id.to_owned(),
+            release_group_id: group.to_owned(),
+            title: title.to_owned(),
+            artists: vec![CreditedArtist {
+                id: ARTIST_ID.to_owned(),
+                name: artist.to_owned(),
+                sort_name: Some(artist.to_owned()),
+                join: String::new(),
+                disambiguation: None,
+            }],
+            status: Some("Official".to_owned()),
+            secondary_types: secondary_types.iter().map(|s| (*s).to_owned()).collect(),
+            media: vec![ReleaseMedium {
+                position: 1,
+                format: Some("CD".to_owned()),
+                title: None,
+                track_count: tracks.len() as u32,
+            }],
+            tracks: tracks
+                .iter()
+                .enumerate()
+                .map(|(idx, (rec_id, track_title, length_ms))| ReleaseTrack {
+                    id: format!("{id}-t{}", idx + 1),
+                    recording_id: (*rec_id).to_owned(),
+                    title: (*track_title).to_owned(),
+                    artists: Vec::new(),
+                    disc: 1,
+                    position: (idx + 1) as u32,
+                    absolute_position: (idx + 1) as u32,
+                    length_ms: *length_ms,
+                    isrcs: Vec::new(),
+                    genres: Vec::new(),
+                })
+                .collect(),
+            ..Release::default()
+        }
+    }
+
+    fn batch_match_for(
+        rec_id: &str,
+        title: &str,
+        artist: &str,
+        duration: Option<f64>,
+        release_ids: &[&str],
+    ) -> BatchMatch {
+        BatchMatch {
+            recording_ids: vec![rec_id.to_owned()],
+            release_ids: release_ids.iter().map(|s| (*s).to_owned()).collect(),
+            top_evidence: Some(AcoustIdEvidence {
+                recording_id: rec_id.to_owned(),
+                title: Some(title.to_owned()),
+                artist: Some(artist.to_owned()),
+                score: 0.94,
+            }),
+            recordings: vec![BatchMatchedRecording {
+                id: rec_id.to_owned(),
+                score: 0.94,
+                title: Some(title.to_owned()),
+                artists: vec![artist.to_owned()],
+                duration,
+                release_ids: release_ids.iter().map(|s| (*s).to_owned()).collect(),
+            }],
+        }
+    }
+
+    /// Scripted `AlbumLookup` tracking `recording_releases_full` call count.
+    struct ScriptedAlbums {
+        recordings: Mutex<HashMap<String, RecordingLookupFull>>,
+        calls: AtomicUsize,
+        fail_next: AtomicBool,
+        flip_scanning_on_call: Mutex<Option<Arc<AtomicBool>>>,
+        cancel_on_call: Mutex<Option<CancellationToken>>,
+    }
+
+    impl ScriptedAlbums {
+        fn new() -> Self {
+            Self {
+                recordings: Mutex::new(HashMap::new()),
+                calls: AtomicUsize::new(0),
+                fail_next: AtomicBool::new(false),
+                flip_scanning_on_call: Mutex::new(None),
+                cancel_on_call: Mutex::new(None),
+            }
+        }
+
+        fn put(&self, rec: RecordingLookupFull) {
+            self.recordings
+                .lock()
+                .expect("lock")
+                .insert(rec.id.to_ascii_lowercase(), rec);
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    impl AlbumLookup for ScriptedAlbums {
+        fn recording_releases<'a>(
+            &'a self,
+            _recording_mbid: &'a str,
+        ) -> BoxFuture<'a, Result<Option<Vec<ReleaseCandidate>>, LookupError>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn recording_releases_full<'a>(
+            &'a self,
+            recording_mbid: &'a str,
+        ) -> BoxFuture<'a, Result<Option<RecordingLookupFull>, LookupError>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.fail_next.swap(false, Ordering::SeqCst) {
+                return Box::pin(async { Err(LookupError("scripted MB outage".to_owned())) });
+            }
+            if let Some(flag) = self.flip_scanning_on_call.lock().expect("lock").as_ref() {
+                flag.store(true, Ordering::SeqCst);
+            }
+            if let Some(tok) = self.cancel_on_call.lock().expect("lock").as_ref() {
+                tok.cancel();
+            }
+            let found = self
+                .recordings
+                .lock()
+                .expect("lock")
+                .get(&recording_mbid.to_ascii_lowercase())
+                .cloned();
+            Box::pin(async move { Ok(found) })
+        }
+
+        fn release<'a>(
+            &'a self,
+            _release_mbid: &'a str,
+        ) -> BoxFuture<'a, Result<Option<AlbumRelease>, LookupError>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn first_release_date<'a>(
+            &'a self,
+            _release_group_mbid: &'a str,
+        ) -> BoxFuture<'a, Result<Option<String>, LookupError>> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    /// Delegating wrapper around the real `LibraryLanding` that scripts
+    /// AcoustID responses/state, optional scan/cancel hooks, and
+    /// `placed_sources` recovery state while counting exact calls.
+    struct ScriptedLooseLanding {
+        inner: Arc<LibraryLanding>,
+        key_state: Mutex<AcoustIdKeyState>,
+        acoustid_by_name: Mutex<HashMap<String, BatchMatch>>,
+        acoustid_outage: AtomicBool,
+        scanning: Arc<AtomicBool>,
+        flip_scanning_on_fp: AtomicBool,
+        mid_fp_flip_scanning_after_one: AtomicBool,
+        fp_files_processed: AtomicUsize,
+        cancel_on_fp: Mutex<Option<CancellationToken>>,
+        flip_scanning_on_last_release: AtomicBool,
+        cancel_on_last_release: Mutex<Option<CancellationToken>>,
+        release_trigger_at: AtomicUsize,
+        pass_over_staging: Mutex<HashSet<String>>,
+        fp_full_calls: AtomicUsize,
+        fp_legacy_calls: AtomicUsize,
+        release_calls: AtomicUsize,
+    }
+
+    impl ScriptedLooseLanding {
+        fn new(inner: Arc<LibraryLanding>) -> Self {
+            Self {
+                inner,
+                key_state: Mutex::new(AcoustIdKeyState::Ready),
+                acoustid_by_name: Mutex::new(HashMap::new()),
+                acoustid_outage: AtomicBool::new(false),
+                scanning: Arc::new(AtomicBool::new(false)),
+                flip_scanning_on_fp: AtomicBool::new(false),
+                mid_fp_flip_scanning_after_one: AtomicBool::new(false),
+                fp_files_processed: AtomicUsize::new(0),
+                cancel_on_fp: Mutex::new(None),
+                flip_scanning_on_last_release: AtomicBool::new(false),
+                cancel_on_last_release: Mutex::new(None),
+                release_trigger_at: AtomicUsize::new(0),
+                pass_over_staging: Mutex::new(HashSet::new()),
+                fp_full_calls: AtomicUsize::new(0),
+                fp_legacy_calls: AtomicUsize::new(0),
+                release_calls: AtomicUsize::new(0),
+            }
+        }
+
+        fn set_key_state(&self, state: AcoustIdKeyState) {
+            *self.key_state.lock().expect("lock") = state;
+        }
+
+        fn map_file(&self, filename: &str, matched: BatchMatch) {
+            self.acoustid_by_name
+                .lock()
+                .expect("lock")
+                .insert(filename.to_owned(), matched);
+        }
+    }
+
+    impl LandingLibrary for ScriptedLooseLanding {
+        fn search<'a>(
+            &'a self,
+            title: &'a str,
+            artist: &'a str,
+            priority: RequestPriority,
+        ) -> BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>> {
+            self.inner.search(title, artist, priority)
+        }
+
+        fn release<'a>(
+            &'a self,
+            mbid: &'a str,
+            priority: RequestPriority,
+        ) -> BoxFuture<'a, Result<Option<Release>, SourceError>> {
+            let count = self.release_calls.fetch_add(1, Ordering::SeqCst) + 1;
+            let trigger_at = self.release_trigger_at.load(Ordering::SeqCst);
+            if trigger_at > 0 && count == trigger_at {
+                if self.flip_scanning_on_last_release.load(Ordering::SeqCst) {
+                    self.scanning.store(true, Ordering::SeqCst);
+                }
+                if let Some(tok) = self.cancel_on_last_release.lock().expect("lock").as_ref() {
+                    tok.cancel();
+                }
+            }
+            self.inner.release(mbid, priority)
+        }
+
+        fn canonical_recording<'a>(
+            &'a self,
+            mbid: &'a str,
+            priority: RequestPriority,
+        ) -> BoxFuture<'a, Result<Option<String>, SourceError>> {
+            self.inner.canonical_recording(mbid, priority)
+        }
+
+        fn chosen_edition<'a>(
+            &'a self,
+            release_group_mbid: &'a str,
+        ) -> BoxFuture<'a, Result<Option<String>, DbError>> {
+            self.inner.chosen_edition(release_group_mbid)
+        }
+
+        fn chosen_edition_with_basis<'a>(
+            &'a self,
+            release_group_mbid: &'a str,
+        ) -> BoxFuture<'a, Result<Option<ChosenEdition>, DbError>> {
+            self.inner.chosen_edition_with_basis(release_group_mbid)
+        }
+
+        fn owned<'a>(
+            &'a self,
+            release_group_mbid: &'a str,
+            album: Option<&'a str>,
+        ) -> BoxFuture<'a, OwnedTracks> {
+            self.inner.owned(release_group_mbid, album)
+        }
+
+        fn held_tier<'a>(
+            &'a self,
+            release_group_mbid: &'a str,
+            album: Option<&'a str>,
+        ) -> BoxFuture<'a, Option<String>> {
+            self.inner.held_tier(release_group_mbid, album)
+        }
+
+        fn has_corrupt_owned<'a>(
+            &'a self,
+            release_group_mbid: &'a str,
+            album: Option<&'a str>,
+        ) -> BoxFuture<'a, bool> {
+            self.inner.has_corrupt_owned(release_group_mbid, album)
+        }
+
+        fn owned_copies<'a>(
+            &'a self,
+            release_group_mbid: &'a str,
+            album: Option<&'a str>,
+            release_mbid: &'a str,
+            release_track_mbid: &'a str,
+            recording_mbid: &'a str,
+        ) -> BoxFuture<'a, Result<Vec<OwnedCopy>, DbError>> {
+            self.inner.owned_copies(
+                release_group_mbid,
+                album,
+                release_mbid,
+                release_track_mbid,
+                recording_mbid,
+            )
+        }
+
+        fn version_row<'a>(
+            &'a self,
+            track_id: &'a str,
+            planned: &'a droppedneedle_acquire::downloads::plan::PlannedAlbum,
+            release: &'a Release,
+        ) -> BoxFuture<'a, Result<Option<VersionRow>, DbError>> {
+            self.inner.version_row(track_id, planned, release)
+        }
+
+        fn fingerprints(
+            &self,
+            files: Vec<(String, PathBuf)>,
+            priority: RequestPriority,
+        ) -> BoxFuture<'_, HeardFiles> {
+            self.fp_legacy_calls.fetch_add(1, Ordering::SeqCst);
+            self.inner.fingerprints(files, priority)
+        }
+
+        fn fingerprints_detailed(
+            &self,
+            files: Vec<(String, PathBuf)>,
+            priority: RequestPriority,
+        ) -> BoxFuture<'_, HeardFilesDetailed> {
+            self.fp_legacy_calls.fetch_add(1, Ordering::SeqCst);
+            self.inner.fingerprints_detailed(files, priority)
+        }
+
+        fn group_releases<'a>(
+            &'a self,
+            release_group_mbid: &'a str,
+            priority: RequestPriority,
+        ) -> BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>> {
+            self.inner.group_releases(release_group_mbid, priority)
+        }
+
+        fn fingerprint_releases(
+            &self,
+            files: Vec<(String, PathBuf)>,
+            priority: RequestPriority,
+        ) -> BoxFuture<'_, HeardFiles> {
+            self.inner.fingerprint_releases(files, priority)
+        }
+
+        fn acoustid_configured(&self) -> bool {
+            self.acoustid_key_state() == AcoustIdKeyState::Ready
+        }
+
+        fn acoustid_key_state(&self) -> AcoustIdKeyState {
+            *self.key_state.lock().expect("lock")
+        }
+
+        fn fingerprints_full(
+            &self,
+            files: Vec<(String, PathBuf)>,
+            _priority: RequestPriority,
+            cancel: CancellationToken,
+            stop: StopCheck,
+        ) -> BoxFuture<'_, HeardFilesFull> {
+            self.fp_full_calls.fetch_add(1, Ordering::SeqCst);
+            if self.flip_scanning_on_fp.load(Ordering::SeqCst) {
+                self.scanning.store(true, Ordering::SeqCst);
+            }
+            if let Some(tok) = self.cancel_on_fp.lock().expect("lock").as_ref() {
+                tok.cancel();
+            }
+            if self.acoustid_outage.load(Ordering::SeqCst) {
+                return Box::pin(async { Err(AcoustIdUnavailable::Unreachable) });
+            }
+            let table = self.acoustid_by_name.lock().expect("lock").clone();
+            let mid_flip = self.mid_fp_flip_scanning_after_one.load(Ordering::SeqCst);
+            let mut out = HashMap::new();
+            let mut stopped_early = false;
+            for (idx, (key, path)) in files.into_iter().enumerate() {
+                if cancel.is_cancelled() || stop.should_stop() {
+                    stopped_early = true;
+                    break;
+                }
+                self.fp_files_processed.fetch_add(1, Ordering::SeqCst);
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if let Some(matched) = table.get(&name) {
+                    out.insert(key, matched.clone());
+                }
+                if mid_flip && idx == 0 {
+                    self.scanning.store(true, Ordering::SeqCst);
+                }
+            }
+            if stopped_early || cancel.is_cancelled() || stop.should_stop() {
+                return Box::pin(async { Ok(HashMap::new()) });
+            }
+            Box::pin(async move { Ok(out) })
+        }
+
+        fn owned_albums_for<'a>(
+            &'a self,
+            release_mbids: &'a [String],
+            recording_mbids: &'a [String],
+        ) -> BoxFuture<'a, Result<Vec<OwnedAlbumHit>, DbError>> {
+            self.inner.owned_albums_for(release_mbids, recording_mbids)
+        }
+
+        fn stored_release<'a>(
+            &'a self,
+            release_mbid: &'a str,
+        ) -> BoxFuture<'a, Result<Option<Release>, DbError>> {
+            self.inner.stored_release(release_mbid)
+        }
+
+        fn measure_owned_track<'a>(
+            &'a self,
+            track_id: &'a str,
+            timeout: Duration,
+        ) -> BoxFuture<'a, Result<Option<MeasuredTrackSummary>, LoudnessError>> {
+            self.inner.measure_owned_track(track_id, timeout)
+        }
+
+        fn library_dirs(&self) -> Vec<PathBuf> {
+            self.inner.library_dirs()
+        }
+
+        fn import_folder(&self) -> Option<PathBuf> {
+            self.inner.import_folder()
+        }
+
+        fn library_off(&self) -> bool {
+            self.inner.library_off()
+        }
+
+        fn import_writes_tags(&self) -> Option<bool> {
+            self.inner.import_writes_tags()
+        }
+
+        fn scanning(&self) -> bool {
+            self.scanning.load(Ordering::SeqCst) || self.inner.scanning()
+        }
+
+        fn import(
+            &self,
+            request: ImportRequest,
+        ) -> BoxFuture<'_, Result<ImportReceipt, ImportFailure>> {
+            self.inner.import(request)
+        }
+
+        fn import_local(
+            &self,
+            request: ImportRequest,
+            local: LocalOnlyAlbum,
+        ) -> BoxFuture<'_, Result<ImportReceipt, ImportFailure>> {
+            self.inner.import_local(request, local)
+        }
+
+        fn publish_settled<'a>(&'a self, task_id: &'a str) -> BoxFuture<'a, Result<bool, String>> {
+            self.inner.publish_settled(task_id)
+        }
+
+        fn placed_sources<'a>(
+            &'a self,
+            staging: &'a str,
+        ) -> BoxFuture<'a, Result<Option<HashSet<String>>, JournalReadError>> {
+            if self
+                .pass_over_staging
+                .lock()
+                .expect("lock")
+                .contains(staging)
+            {
+                return Box::pin(async { Ok(None) });
+            }
+            self.inner.placed_sources(staging)
+        }
+    }
+
+    struct LooseRig {
+        acquire: droppedneedle_acquire::AcquireSetup,
+        landing: Arc<ScriptedLooseLanding>,
+        albums: Arc<ScriptedAlbums>,
+        clock: Arc<ManualClock>,
+        import: ScratchDir,
+        _db: AcquireDb,
+    }
+
+    impl LooseRig {
+        async fn new(releases: Vec<Release>) -> Self {
+            let scratch = AcquireDb::scratch().expect("scratch db");
+            let clock = Arc::new(ManualClock::at(1_800_000_000_000));
+            let db = AcquireDb::new(scratch.db().clone(), clock.clone());
+            db.add_user("u-admin", "Ada", "admin").await.expect("admin");
+            let dir = scratch.path().parent().expect("scratch dir").to_path_buf();
+            let config = Arc::new(
+                ConfigStore::scratch(&dir, Crypto::from_key_bytes(&[8u8; 32]).expect("key"))
+                    .expect("config"),
+            );
+            let platform = crate::common::TestPlatform::on(db.db(), &dir)
+                .clock(clock.clone())
+                .settings(config.clone())
+                .build()
+                .await;
+            let (library, _) = library_at(&platform);
+            let music = dir.join("music");
+            std::fs::create_dir_all(&music).expect("music root");
+            library
+                .scans
+                .add_root(
+                    Some("music".to_owned()),
+                    music.to_string_lossy().into_owned(),
+                    EffectivePolicy::Automatic,
+                )
+                .expect("root adds");
+            let auth = AuthRig::on(&platform);
+            let sources: Arc<dyn ReleaseSource> = Arc::new(LookupOnlyReleases(releases));
+            let real_port = Arc::new(LibraryLanding::new(&library, every_priority(sources)));
+            let landing = Arc::new(ScriptedLooseLanding::new(real_port));
+            let albums = Arc::new(ScriptedAlbums::new());
+            let acquire = crate::common::bundles::acquire_landing_with_albums_at(
+                &auth.platform,
+                auth.deps.clone(),
+                &library,
+                &crate::common::bundles::collections_at(&auth.platform).stores,
+                landing.clone(),
+                albums.clone(),
+            );
+            let import = ScratchDir::new("loose-import-folder");
+            config
+                .save_blocking(ImportFolder {
+                    path: import.to_string_lossy().into_owned(),
+                })
+                .expect("import folder saves");
+            Self {
+                acquire,
+                landing,
+                albums,
+                clock,
+                import,
+                _db: scratch,
+            }
+        }
+
+        async fn pass_after_quiet(&self) {
+            let _ = self.acquire.import_folder.pass().await;
+            self.clock.advance(QUIET);
+            let _ = self.acquire.import_folder.pass().await;
+        }
+
+        async fn seed_release_snapshot(&self, release: &Release) {
+            let payload = serde_json::to_string(release).expect("serialize release");
+            let input_hash: String = Sha256::digest(b"matching-release-v2")
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            let payload_sha: String = Sha256::digest(payload.as_bytes())
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            let entity_id = release.id.to_ascii_lowercase();
+            let now = self.clock.now_ms();
+            self.acquire
+                .db
+                .write("test.seed_snapshot", move |tx| {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO library_management_metadata_snapshots \
+                             (id, provider, entity_kind, entity_id, input_hash, \
+                              canonical_payload_json, payload_sha256, fetched_at, expires_at) \
+                             VALUES (?1, 'musicbrainz', 'release', ?2, ?3, ?4, ?5, ?6, ?7)",
+                        rusqlite::params![
+                            format!("snap-{entity_id}"),
+                            entity_id,
+                            input_hash,
+                            payload,
+                            payload_sha,
+                            now,
+                            now + 86_400_000,
+                        ],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .expect("seed snapshot");
+        }
+    }
+
+    fn dummy_release() -> Release {
+        make_release(
+            REL_DUMMY,
+            RG_DUMMY,
+            "Portishead",
+            "Dummy",
+            &[],
+            &[
+                (REC_MYSTERONS, "Mysterons", Some(300)),
+                (REC_SOUR_TIMES, "Sour Times", Some(300)),
+            ],
+        )
+    }
+
+    fn third_release() -> Release {
+        make_release(
+            REL_THIRD,
+            RG_THIRD,
+            "Portishead",
+            "Third",
+            &[],
+            &[(REC_SILENCE, "Silence", Some(300))],
+        )
+    }
+
+    #[tokio::test]
+    async fn loose_songs_proven_onto_owned_library_album_without_musicbrainz_calls() {
+        let dummy = dummy_release();
+        let third = third_release();
+        let rig = LooseRig::new(vec![dummy.clone(), third.clone()]).await;
+
+        // 1. Seed owned album `Dummy` containing track 1 (`Mysterons`) AND owned
+        //    album `Third` containing track 1 (`Silence`), both with stored
+        //    release snapshots in `library_management_metadata_snapshots`.
+        let seed_dir = ScratchDir::new("loose-seed-owned");
+        let seed_path = seed_dir.join("01 Mysterons.flac");
+        tagged_full(
+            &seed_path,
+            "flac_full_01.flac",
+            "Dummy",
+            "Portishead",
+            Some("Portishead"),
+            false,
+            "Mysterons",
+            1,
+        );
+        rig.landing
+            .import(ImportRequest {
+                task_id: "seed-dummy".to_owned(),
+                origin: droppedneedle_acquire::landing::ports::ImportOrigin::Drop,
+                staging: None,
+                read_beneath: None,
+                release: dummy.clone(),
+                files: vec![droppedneedle_acquire::landing::ports::ImportFile {
+                    path: seed_path,
+                    track: 0,
+                    replaces: Vec::new(),
+                    set_aside: false,
+                }],
+                extras: Vec::new(),
+                join: None,
+                actor: None,
+                holders: Vec::new(),
+                sidecars: Vec::new(),
+                require_tag_write: false,
+            })
+            .await
+            .expect("seed owned album dummy");
+        rig.seed_release_snapshot(&dummy).await;
+
+        let seed_third_path = seed_dir.join("01 Silence.flac");
+        tagged_full(
+            &seed_third_path,
+            "flac_full_02.flac",
+            "Third",
+            "Portishead",
+            Some("Portishead"),
+            false,
+            "Silence",
+            1,
+        );
+        rig.landing
+            .import(ImportRequest {
+                task_id: "seed-third".to_owned(),
+                origin: droppedneedle_acquire::landing::ports::ImportOrigin::Drop,
+                staging: None,
+                read_beneath: None,
+                release: third.clone(),
+                files: vec![droppedneedle_acquire::landing::ports::ImportFile {
+                    path: seed_third_path,
+                    track: 0,
+                    replaces: Vec::new(),
+                    set_aside: false,
+                }],
+                extras: Vec::new(),
+                join: None,
+                actor: None,
+                holders: Vec::new(),
+                sidecars: Vec::new(),
+                require_tag_write: false,
+            })
+            .await
+            .expect("seed owned album third");
+        rig.seed_release_snapshot(&third).await;
+
+        // Confirm `library_track_recordings` holds REC_SILENCE so the empty-release_ids
+        // lookup below exercises `OWNED_ALBUMS_BY_RECORDINGS`.
+        let rec_rows: i64 = rig.acquire.db.db().one(
+            "SELECT COUNT(*) FROM library_track_recordings WHERE recording_mbid = ?1",
+            [REC_SILENCE],
+        );
+        assert_eq!(rec_rows, 1, "Silence recording must be indexed");
+
+        // 2. Drop three loose songs (no album tag):
+        //    - `sour.flac` (missing track 2 on `Dummy`, matched via `release_ids`)
+        //    - `mysterons.flac` (existing track 1 on `Dummy`, same quality -> held)
+        //    - `silence.flac` (existing track 1 on `Third`, `release_ids: &[]` so ONLY
+        //      `library_track_recordings(recording_mbid)` can find `Third` with 0 MB calls!)
+        let loose_dir = rig.import.join("LooseOwned");
+        let missing_file = loose_dir.join("sour.flac");
+        let dup_file = loose_dir.join("mysterons.flac");
+        let by_rec_file = loose_dir.join("silence.flac");
+        tagged_full(
+            &missing_file,
+            "flac_full_02.flac",
+            "",
+            "Portishead",
+            None,
+            false,
+            "Sour Times",
+            0,
+        );
+        tagged_full(
+            &dup_file,
+            "flac_full_01.flac",
+            "",
+            "Portishead",
+            None,
+            false,
+            "Mysterons",
+            0,
+        );
+        tagged_full(
+            &by_rec_file,
+            "flac_full_02.flac",
+            "",
+            "Portishead",
+            None,
+            false,
+            "Silence",
+            0,
+        );
+        rig.landing.map_file(
+            "sour.flac",
+            batch_match_for(
+                REC_SOUR_TIMES,
+                "Sour Times",
+                "Portishead",
+                Some(0.3),
+                &[REL_DUMMY],
+            ),
+        );
+        rig.landing.map_file(
+            "mysterons.flac",
+            batch_match_for(
+                REC_MYSTERONS,
+                "Mysterons",
+                "Portishead",
+                Some(0.3),
+                &[REL_DUMMY],
+            ),
+        );
+        rig.landing.map_file(
+            "silence.flac",
+            batch_match_for(REC_SILENCE, "Silence", "Portishead", Some(0.3), &[]),
+        );
+
+        rig.pass_after_quiet().await;
+
+        // Missing track went into the library and left the import folder!
+        assert!(
+            !missing_file.exists(),
+            "proven missing track of owned album must be imported and removed"
+        );
+        // Existing same-quality tracks stayed held as NoBetterThanYours!
+        assert!(
+            dup_file.exists(),
+            "existing same-quality track on Dummy must stay in import folder"
+        );
+        assert!(
+            by_rec_file.exists(),
+            "existing same-quality track on Third (found via recording_mbid) must stay held"
+        );
+        let tracks_in_lib: i64 = rig.acquire.db.db().one(
+            "SELECT COUNT(*) FROM local_tracks WHERE availability = 'indexed'",
+            [],
+        );
+        assert_eq!(
+            tracks_in_lib, 3,
+            "owned Dummy has both tracks and Third keeps Silence (zero duplicates)"
+        );
+        let held = rig
+            .acquire
+            .held
+            .list(&admin(), None, None, false)
+            .await
+            .expect("held list");
+        assert_eq!(held.len(), 1);
+        assert!(held[0].group_key.starts_with("import-loose:"));
+        // Loose held bucket entry identity MUST stay empty (never named after Dummy/Third).
+        assert_eq!(
+            held[0].release_group_mbid, None,
+            "ImportLoose held bucket must never inherit a proven release_group_mbid"
+        );
+        assert_eq!(
+            held[0].album_title, None,
+            "ImportLoose held bucket must never inherit a proven album_title"
+        );
+        assert_eq!(
+            held[0].artist_name, None,
+            "ImportLoose held bucket must never inherit a proven artist_name"
+        );
+        assert_eq!(held[0].files.len(), 2);
+        let silence_held = held[0]
+            .files
+            .iter()
+            .find(|f| f.path.ends_with("silence.flac"))
+            .expect("silence.flac held");
+        assert_eq!(silence_held.reason, Reason::NoBetterThanYours);
+        assert_eq!(
+            silence_held.pairing.release_mbid.as_deref(),
+            Some(REL_THIRD),
+            "silence.flac with empty AcoustID release_ids must prove onto owned Third via library_track_recordings"
+        );
+        let mysterons_held = held[0]
+            .files
+            .iter()
+            .find(|f| f.path.ends_with("mysterons.flac"))
+            .expect("mysterons.flac held");
+        assert_eq!(mysterons_held.reason, Reason::NoBetterThanYours);
+
+        // ZERO MusicBrainz calls (both snapshotted owned albums!) and ZERO double AcoustID!
+        assert_eq!(
+            rig.albums.calls(),
+            0,
+            "snapshotted owned library albums must make 0 MB recording calls"
+        );
+        assert_eq!(
+            rig.landing.release_calls.load(Ordering::SeqCst),
+            0,
+            "snapshotted owned library albums must make 0 MB release calls"
+        );
+        assert_eq!(
+            rig.landing.fp_full_calls.load(Ordering::SeqCst),
+            1,
+            "one chunk makes exactly 1 AcoustID batch call"
+        );
+        assert_eq!(
+            rig.landing.fp_legacy_calls.load(Ordering::SeqCst),
+            0,
+            "intake::place must receive Some(heard_subset) and make 0 redundant AcoustID calls"
+        );
+    }
+
+    #[tokio::test]
+    async fn loose_songs_prefer_studio_over_earlier_compilation_and_settle_multi_release_chunk() {
+        let dummy = dummy_release();
+        let third = third_release();
+        let comp = make_release(
+            REL_COMP,
+            RG_COMP,
+            "Portishead",
+            "Greatest Hits",
+            &["Compilation"],
+            &[(REC_MYSTERONS, "Mysterons", Some(300))],
+        );
+        let rig = LooseRig::new(vec![dummy, third, comp]).await;
+
+        // Mysterons appears on an earlier 1990 Compilation AND 1994 studio Album -> studio wins!
+        rig.albums.put(RecordingLookupFull {
+            id: REC_MYSTERONS.to_owned(),
+            title: Some("Mysterons".to_owned()),
+            length_ms: Some(300),
+            disambiguation: None,
+            video: Some(false),
+            artist_credit: credited("Portishead"),
+            releases: vec![
+                RecordingReleaseCandidate {
+                    id: REL_COMP.to_owned(),
+                    release_group_mbid: RG_COMP.to_owned(),
+                    status: Some("Official".to_owned()),
+                    primary_type: Some("Album".to_owned()),
+                    secondary_types: vec!["Compilation".to_owned()],
+                    first_release_date: Some("1990-01-01".to_owned()),
+                    date: Some("1990-01-01".to_owned()),
+                    artist_credit: credited("Portishead"),
+                },
+                RecordingReleaseCandidate {
+                    id: REL_DUMMY.to_owned(),
+                    release_group_mbid: RG_DUMMY.to_owned(),
+                    status: Some("Official".to_owned()),
+                    primary_type: Some("Album".to_owned()),
+                    secondary_types: Vec::new(),
+                    first_release_date: Some("1994-08-22".to_owned()),
+                    date: Some("1994-08-22".to_owned()),
+                    artist_credit: credited("Portishead"),
+                },
+            ],
+        });
+        // Silence appears on studio Album `Third` (2008).
+        rig.albums.put(RecordingLookupFull {
+            id: REC_SILENCE.to_owned(),
+            title: Some("Silence".to_owned()),
+            length_ms: Some(300),
+            disambiguation: None,
+            video: Some(false),
+            artist_credit: credited("Portishead"),
+            releases: vec![RecordingReleaseCandidate {
+                id: REL_THIRD.to_owned(),
+                release_group_mbid: RG_THIRD.to_owned(),
+                status: Some("Official".to_owned()),
+                primary_type: Some("Album".to_owned()),
+                secondary_types: Vec::new(),
+                first_release_date: Some("2008-04-28".to_owned()),
+                date: Some("2008-04-28".to_owned()),
+                artist_credit: credited("Portishead"),
+            }],
+        });
+
+        let loose_dir = rig.import.join("MixedLoose");
+        let f1 = loose_dir.join("mysterons.flac");
+        let f1_low = loose_dir.join("mysterons_low.mp3");
+        let f2 = loose_dir.join("silence.flac");
+        tagged_full(
+            &f1,
+            "flac_full_01.flac",
+            "",
+            "Portishead",
+            None,
+            false,
+            "Mysterons",
+            0,
+        );
+        tagged_full(
+            &f1_low,
+            "mp3_full_01.mp3",
+            "",
+            "Portishead",
+            None,
+            false,
+            "Mysterons",
+            0,
+        );
+        tagged_full(
+            &f2,
+            "flac_full_02.flac",
+            "",
+            "Portishead",
+            None,
+            false,
+            "Silence",
+            0,
+        );
+        rig.landing.map_file(
+            "mysterons.flac",
+            batch_match_for(REC_MYSTERONS, "Mysterons", "Portishead", Some(0.3), &[]),
+        );
+        rig.landing.map_file(
+            "mysterons_low.mp3",
+            batch_match_for(REC_MYSTERONS, "Mysterons", "Portishead", Some(0.3), &[]),
+        );
+        rig.landing.map_file(
+            "silence.flac",
+            batch_match_for(REC_SILENCE, "Silence", "Portishead", Some(0.3), &[]),
+        );
+
+        rig.pass_after_quiet().await;
+
+        assert!(
+            !f1.exists(),
+            "Mysterons FLAC imported onto Dummy and removed"
+        );
+        assert!(
+            f1_low.exists(),
+            "same-track lower-quality MP3 duplicate stays in import folder"
+        );
+        assert!(!f2.exists(), "Silence imported onto Third and removed");
+
+        let held = rig
+            .acquire
+            .held
+            .list(&admin(), None, None, false)
+            .await
+            .expect("held list");
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].release_group_mbid, None);
+        assert_eq!(held[0].album_title, None);
+        assert_eq!(held[0].artist_name, None);
+        assert_eq!(held[0].files.len(), 1);
+        assert_eq!(held[0].files[0].reason, Reason::NoBetterThanYours);
+        assert!(held[0].files[0].path.ends_with("mysterons_low.mp3"));
+
+        let groups: Vec<String> = rig.acquire.db.db().column(
+            "SELECT lower(release_group_mbid) FROM local_album_external_identities \
+                 ORDER BY lower(release_group_mbid)",
+            [],
+        );
+        assert_eq!(
+            groups,
+            vec![RG_DUMMY.to_owned(), RG_THIRD.to_owned()],
+            "must file onto Dummy (over earlier compilation) AND Third as separate albums"
+        );
+        let settled_items: Vec<(String, i64)> = rig.acquire.db.db().rows(
+            "SELECT status, files_imported FROM drop_import_items ORDER BY id",
+            [],
+        );
+        assert_eq!(
+            settled_items,
+            vec![("needs_review".to_owned(), 1), ("imported".to_owned(), 1)],
+            "multi-release chunk must spawn a child drop_import_items row per album (Dummy holds lower-quality MP3, Third settles imported)"
+        );
+        assert_eq!(
+            rig.landing.fp_full_calls.load(Ordering::SeqCst),
+            1,
+            "all songs resolved in 1 AcoustID batch"
+        );
+        assert_eq!(
+            rig.landing.fp_legacy_calls.load(Ordering::SeqCst),
+            0,
+            "0 redundant AcoustID calls during multi-release intake::place"
+        );
+    }
+
+    #[tokio::test]
+    async fn loose_songs_hold_compilation_live_wrong_length_vbr_missing_mb_len_ties_and_no_key() {
+        let comp = make_release(
+            REL_COMP,
+            RG_COMP,
+            "Portishead",
+            "Compilation Only",
+            &["Compilation"],
+            &[(REC_COMP_ONLY, "Comp Song", Some(300))],
+        );
+        let wrong_len_rel = make_release(
+            REL_DUMMY,
+            RG_DUMMY,
+            "Portishead",
+            "Dummy",
+            &[],
+            &[(REC_MYSTERONS, "Mysterons", Some(250_000))],
+        );
+        let no_len_rel = make_release(
+            REL_NO_LEN,
+            RG_NO_LEN,
+            "Portishead",
+            "No Length Album",
+            &[],
+            &[(REC_NO_LEN, "No Len Song", None)],
+        );
+        let tie_a = make_release(
+            REL_TIE_A,
+            RG_TIE_A,
+            "Portishead",
+            "Tie Album A",
+            &[],
+            &[(REC_TIE, "Tie Song", Some(300))],
+        );
+        let tie_b = make_release(
+            REL_TIE_B,
+            RG_TIE_B,
+            "Portishead",
+            "Tie Album B",
+            &[],
+            &[(REC_TIE, "Tie Song", Some(300))],
+        );
+        let rig = LooseRig::new(vec![comp, wrong_len_rel, no_len_rel, tie_a, tie_b]).await;
+
+        rig.albums.put(RecordingLookupFull {
+            id: REC_COMP_ONLY.to_owned(),
+            title: Some("Comp Song".to_owned()),
+            length_ms: Some(300),
+            disambiguation: None,
+            video: Some(false),
+            artist_credit: credited("Portishead"),
+            releases: vec![RecordingReleaseCandidate {
+                id: REL_COMP.to_owned(),
+                release_group_mbid: RG_COMP.to_owned(),
+                status: Some("Official".to_owned()),
+                primary_type: Some("Album".to_owned()),
+                secondary_types: vec!["Compilation".to_owned()],
+                first_release_date: Some("1999-01-01".to_owned()),
+                date: Some("1999-01-01".to_owned()),
+                artist_credit: credited("Portishead"),
+            }],
+        });
+        rig.albums.put(RecordingLookupFull {
+            id: REC_MYSTERONS.to_owned(),
+            title: Some("Mysterons".to_owned()),
+            length_ms: Some(250_000),
+            disambiguation: None,
+            video: Some(false),
+            artist_credit: credited("Portishead"),
+            releases: vec![RecordingReleaseCandidate {
+                id: REL_DUMMY.to_owned(),
+                release_group_mbid: RG_DUMMY.to_owned(),
+                status: Some("Official".to_owned()),
+                primary_type: Some("Album".to_owned()),
+                secondary_types: Vec::new(),
+                first_release_date: Some("1994-08-22".to_owned()),
+                date: Some("1994-08-22".to_owned()),
+                artist_credit: credited("Portishead"),
+            }],
+        });
+        rig.albums.put(RecordingLookupFull {
+            id: REC_NO_LEN.to_owned(),
+            title: Some("No Len Song".to_owned()),
+            length_ms: None,
+            disambiguation: None,
+            video: Some(false),
+            artist_credit: credited("Portishead"),
+            releases: vec![RecordingReleaseCandidate {
+                id: REL_NO_LEN.to_owned(),
+                release_group_mbid: RG_NO_LEN.to_owned(),
+                status: Some("Official".to_owned()),
+                primary_type: Some("Album".to_owned()),
+                secondary_types: Vec::new(),
+                first_release_date: Some("1996-01-01".to_owned()),
+                date: Some("1996-01-01".to_owned()),
+                artist_credit: credited("Portishead"),
+            }],
+        });
+        rig.albums.put(RecordingLookupFull {
+            id: REC_TIE.to_owned(),
+            title: Some("Tie Song".to_owned()),
+            length_ms: Some(300),
+            disambiguation: None,
+            video: Some(false),
+            artist_credit: credited("Portishead"),
+            releases: vec![
+                RecordingReleaseCandidate {
+                    id: REL_TIE_A.to_owned(),
+                    release_group_mbid: RG_TIE_A.to_owned(),
+                    status: Some("Official".to_owned()),
+                    primary_type: Some("Album".to_owned()),
+                    secondary_types: Vec::new(),
+                    first_release_date: Some("2000-01-01".to_owned()),
+                    date: Some("2000-01-01".to_owned()),
+                    artist_credit: credited("Portishead"),
+                },
+                RecordingReleaseCandidate {
+                    id: REL_TIE_B.to_owned(),
+                    release_group_mbid: RG_TIE_B.to_owned(),
+                    status: Some("Official".to_owned()),
+                    primary_type: Some("Album".to_owned()),
+                    secondary_types: Vec::new(),
+                    first_release_date: Some("2000-01-01".to_owned()),
+                    date: Some("2000-01-01".to_owned()),
+                    artist_credit: credited("Portishead"),
+                },
+            ],
+        });
+
+        let dir = rig.import.join("StrictVetoes");
+        tagged_full(
+            &dir.join("comp.flac"),
+            "flac_full_01.flac",
+            "",
+            "Portishead",
+            None,
+            false,
+            "Comp Song",
+            0,
+        );
+        tagged_full(
+            &dir.join("live.flac"),
+            "flac_full_01.flac",
+            "",
+            "Portishead",
+            None,
+            false,
+            "Mysterons (Live)",
+            0,
+        );
+        tagged_full(
+            &dir.join("wrong_len.flac"),
+            "flac_full_01.flac",
+            "",
+            "Portishead",
+            None,
+            false,
+            "Mysterons",
+            0,
+        );
+        tagged_full(
+            &dir.join("vbr_no_xing.mp3"),
+            "mp3_vbr_no_xing.mp3",
+            "",
+            "Portishead",
+            None,
+            false,
+            "Mysterons",
+            0,
+        );
+        tagged_full(
+            &dir.join("no_mb_len.flac"),
+            "flac_full_01.flac",
+            "",
+            "Portishead",
+            None,
+            false,
+            "No Len Song",
+            0,
+        );
+        tagged_full(
+            &dir.join("tie.flac"),
+            "flac_full_01.flac",
+            "",
+            "Portishead",
+            None,
+            false,
+            "Tie Song",
+            0,
+        );
+        rig.landing.map_file(
+            "comp.flac",
+            batch_match_for(REC_COMP_ONLY, "Comp Song", "Portishead", Some(0.3), &[]),
+        );
+        rig.landing.map_file(
+            "wrong_len.flac",
+            batch_match_for(REC_MYSTERONS, "Mysterons", "Portishead", Some(0.3), &[]),
+        );
+        rig.landing.map_file(
+            "no_mb_len.flac",
+            batch_match_for(REC_NO_LEN, "No Len Song", "Portishead", None, &[]),
+        );
+        rig.landing.map_file(
+            "tie.flac",
+            batch_match_for(REC_TIE, "Tie Song", "Portishead", Some(0.3), &[]),
+        );
+
+        rig.pass_after_quiet().await;
+
+        let imported: i64 = rig
+            .acquire
+            .db
+            .db()
+            .one("SELECT COUNT(*) FROM local_tracks", []);
+        assert_eq!(imported, 0, "every veto case must hold with 0 imports");
+        let held = rig
+            .acquire
+            .held
+            .list(&admin(), None, None, false)
+            .await
+            .expect("held list");
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].files.len(), 6, "all 6 vetoed files must be held");
+
+        // Now test unconfigured NoKey on a new loose folder: must hold with 0 decodes!
+        let fp_before = rig.landing.fp_full_calls.load(Ordering::SeqCst);
+        rig.landing.set_key_state(AcoustIdKeyState::NoKey);
+        let nokey_dir = rig.import.join("NoKeyLoose");
+        tagged_full(
+            &nokey_dir.join("song.flac"),
+            "flac_full_01.flac",
+            "",
+            "Portishead",
+            None,
+            false,
+            "Mysterons",
+            0,
+        );
+        rig.pass_after_quiet().await;
+        assert_eq!(
+            rig.landing.fp_full_calls.load(Ordering::SeqCst),
+            fp_before,
+            "NoKey must hold without calling fingerprints_full"
+        );
+        let held_after = rig
+            .acquire
+            .held
+            .list(&admin(), None, None, false)
+            .await
+            .expect("held list");
+        assert_eq!(held_after.len(), 2, "NoKey folder held cleanly");
+    }
+
+    #[tokio::test]
+    async fn loose_songs_wait_on_resting_acoustid_outage_scan_and_cancel_without_partial_writes() {
+        let dummy = dummy_release();
+        let third = third_release();
+        let rig = LooseRig::new(vec![dummy, third]).await;
+        rig.albums.put(RecordingLookupFull {
+            id: REC_MYSTERONS.to_owned(),
+            title: Some("Mysterons".to_owned()),
+            length_ms: Some(300),
+            disambiguation: None,
+            video: Some(false),
+            artist_credit: credited("Portishead"),
+            releases: vec![RecordingReleaseCandidate {
+                id: REL_DUMMY.to_owned(),
+                release_group_mbid: RG_DUMMY.to_owned(),
+                status: Some("Official".to_owned()),
+                primary_type: Some("Album".to_owned()),
+                secondary_types: Vec::new(),
+                first_release_date: Some("1994-08-22".to_owned()),
+                date: Some("1994-08-22".to_owned()),
+                artist_credit: credited("Portishead"),
+            }],
+        });
+        rig.albums.put(RecordingLookupFull {
+            id: REC_SILENCE.to_owned(),
+            title: Some("Silence".to_owned()),
+            length_ms: Some(300),
+            disambiguation: None,
+            video: Some(false),
+            artist_credit: credited("Portishead"),
+            releases: vec![RecordingReleaseCandidate {
+                id: REL_THIRD.to_owned(),
+                release_group_mbid: RG_THIRD.to_owned(),
+                status: Some("Official".to_owned()),
+                primary_type: Some("Album".to_owned()),
+                secondary_types: Vec::new(),
+                first_release_date: Some("2008-04-28".to_owned()),
+                date: Some("2008-04-28".to_owned()),
+                artist_credit: credited("Portishead"),
+            }],
+        });
+
+        let dir = rig.import.join("WaitLoose");
+        let song_a = dir.join("mysterons.flac");
+        let song_b = dir.join("silence.flac");
+        tagged_full(
+            &song_a,
+            "flac_full_01.flac",
+            "",
+            "Portishead",
+            None,
+            false,
+            "Mysterons",
+            0,
+        );
+        tagged_full(
+            &song_b,
+            "flac_full_02.flac",
+            "",
+            "Portishead",
+            None,
+            false,
+            "Silence",
+            0,
+        );
+        rig.landing.map_file(
+            "mysterons.flac",
+            batch_match_for(REC_MYSTERONS, "Mysterons", "Portishead", Some(0.3), &[]),
+        );
+        rig.landing.map_file(
+            "silence.flac",
+            batch_match_for(REC_SILENCE, "Silence", "Portishead", Some(0.3), &[]),
+        );
+
+        // 1. Resting AcoustID (`AcoustIdKeyState::Wait`): waits without holding or decoding.
+        rig.landing.set_key_state(AcoustIdKeyState::Wait);
+        let _ = rig.acquire.import_folder.pass().await;
+        rig.clock.advance(QUIET);
+        assert!(
+            rig.acquire.import_folder.pass().await.is_err(),
+            "Wait state must end pass as Retrying error"
+        );
+        assert_eq!(rig.landing.fp_full_calls.load(Ordering::SeqCst), 0);
+        assert!(
+            rig.acquire
+                .held
+                .list(&admin(), None, None, false)
+                .await
+                .expect("held")
+                .is_empty(),
+            "resting AcoustID must never hold files"
+        );
+
+        // 2. AcoustID outage (`Unreachable`): waits without holding or partial writes.
+        rig.landing.set_key_state(AcoustIdKeyState::Ready);
+        rig.landing.acoustid_outage.store(true, Ordering::SeqCst);
+        assert!(rig.acquire.import_folder.pass().await.is_err());
+        assert!(
+            rig.acquire
+                .held
+                .list(&admin(), None, None, false)
+                .await
+                .expect("held")
+                .is_empty()
+        );
+
+        // 3. `library.scanning()` turning true MID-FINGERPRINTING stops remaining
+        //    prints (only file 1 processed out of 2) and yields Waits with 0 writes.
+        rig.landing.acoustid_outage.store(false, Ordering::SeqCst);
+        rig.landing.fp_files_processed.store(0, Ordering::SeqCst);
+        rig.landing
+            .mid_fp_flip_scanning_after_one
+            .store(true, Ordering::SeqCst);
+        assert!(rig.acquire.import_folder.pass().await.is_err());
+        assert_eq!(
+            rig.landing.fp_files_processed.load(Ordering::SeqCst),
+            1,
+            "scan turning true mid-fingerprinting must stop before file 2"
+        );
+        assert!(song_a.exists() && song_b.exists());
+        let tracks: i64 = rig
+            .acquire
+            .db
+            .db()
+            .one("SELECT COUNT(*) FROM local_tracks", []);
+        assert_eq!(tracks, 0, "mid-fp scan yield must leave 0 partial writes");
+
+        // 4. Scan start during the FINAL `library.release` await (2nd release of
+        //    2-file chunk) aborts BEFORE `split_item` and `intake::place`!
+        rig.landing
+            .mid_fp_flip_scanning_after_one
+            .store(false, Ordering::SeqCst);
+        rig.landing.scanning.store(false, Ordering::SeqCst);
+        rig.landing.release_calls.store(0, Ordering::SeqCst);
+        rig.landing.release_trigger_at.store(2, Ordering::SeqCst);
+        rig.landing
+            .flip_scanning_on_last_release
+            .store(true, Ordering::SeqCst);
+        assert!(rig.acquire.import_folder.pass().await.is_err());
+        let items_after_scan: i64 = rig
+            .acquire
+            .db
+            .db()
+            .one("SELECT COUNT(*) FROM drop_import_items", []);
+        assert_eq!(
+            items_after_scan, 1,
+            "scan during final release await must abort before split_item spawns child rows"
+        );
+        let tracks: i64 = rig
+            .acquire
+            .db
+            .db()
+            .one("SELECT COUNT(*) FROM local_tracks", []);
+        assert_eq!(tracks, 0, "scan during final release await leaves 0 writes");
+
+        // 5. Cancellation during the FINAL `library.release` await aborts BEFORE
+        //    `split_item` and `intake::place` with 0 child items and 0 writes.
+        rig.landing
+            .flip_scanning_on_last_release
+            .store(false, Ordering::SeqCst);
+        rig.landing.scanning.store(false, Ordering::SeqCst);
+        rig.landing.release_calls.store(0, Ordering::SeqCst);
+        rig.landing.release_trigger_at.store(2, Ordering::SeqCst);
+        let token = CancellationToken::new();
+        *rig.landing.cancel_on_last_release.lock().expect("lock") = Some(token.clone());
+        assert!(
+            rig.acquire
+                .import_folder
+                .pass_with_token(&token)
+                .await
+                .is_ok()
+        );
+        let items_after_cancel: i64 = rig
+            .acquire
+            .db
+            .db()
+            .one("SELECT COUNT(*) FROM drop_import_items", []);
+        assert_eq!(
+            items_after_cancel, 1,
+            "cancel during final release await must abort before split_item spawns child rows"
+        );
+        assert!(song_a.exists() && song_b.exists());
+        let tracks: i64 = rig
+            .acquire
+            .db
+            .db()
+            .one("SELECT COUNT(*) FROM local_tracks", []);
+        assert_eq!(tracks, 0, "cancel during final await leaves 0 writes");
+
+        // 6. Downstream MB outage waits cleanly, then recovery replays and imports both!
+        *rig.landing.cancel_on_last_release.lock().expect("lock") = None;
+        rig.landing.release_trigger_at.store(0, Ordering::SeqCst);
+        rig.albums.fail_next.store(true, Ordering::SeqCst);
+        assert!(
+            rig.acquire.import_folder.pass().await.is_err(),
+            "MB outage must yield Waits without partial writes"
+        );
+        let tracks: i64 = rig
+            .acquire
+            .db
+            .db()
+            .one("SELECT COUNT(*) FROM local_tracks", []);
+        assert_eq!(tracks, 0);
+
+        assert!(rig.acquire.import_folder.pass().await.is_ok());
+        assert!(!song_a.exists() && !song_b.exists());
+        let tracks: i64 = rig
+            .acquire
+            .db
+            .db()
+            .one("SELECT COUNT(*) FROM local_tracks", []);
+        assert_eq!(tracks, 2, "both songs imported cleanly on recovery");
+    }
+
+    #[tokio::test]
+    async fn loose_songs_distinguish_not_chosen_edition_from_track_corroboration_failure() {
+        // Owned chosen edition `REL_DUMMY` has `REC_MYSTERONS` (mismatched length
+        // 250_000 ms vs file 300 ms) and does NOT contain `REC_BONUS` (which lives
+        // on another release of the same group `RG_DUMMY`).
+        const REC_BONUS: &str = "66666666-6666-4666-8666-666666666201";
+        const REL_DUMMY_DELUXE: &str = "66666666-6666-4666-8666-666666666102";
+
+        let owned_edition = make_release(
+            REL_DUMMY,
+            RG_DUMMY,
+            "Portishead",
+            "Dummy",
+            &[],
+            &[(REC_MYSTERONS, "Mysterons", Some(250_000))],
+        );
+        let deluxe_edition = make_release(
+            REL_DUMMY_DELUXE,
+            RG_DUMMY,
+            "Portishead",
+            "Dummy (Deluxe)",
+            &[],
+            &[
+                (REC_MYSTERONS, "Mysterons", Some(300)),
+                (REC_BONUS, "Bonus Track", Some(300)),
+            ],
+        );
+        let rig = LooseRig::new(vec![owned_edition.clone(), deluxe_edition]).await;
+
+        let seed_dir = ScratchDir::new("loose-seed-chosen-edition");
+        let seed_path = seed_dir.join("01 Mysterons.flac");
+        tagged_full(
+            &seed_path,
+            "flac_full_01.flac",
+            "Dummy",
+            "Portishead",
+            Some("Portishead"),
+            false,
+            "Mysterons",
+            1,
+        );
+        rig.landing
+            .import(ImportRequest {
+                task_id: "seed-chosen".to_owned(),
+                origin: droppedneedle_acquire::landing::ports::ImportOrigin::Drop,
+                staging: None,
+                read_beneath: None,
+                release: owned_edition.clone(),
+                files: vec![droppedneedle_acquire::landing::ports::ImportFile {
+                    path: seed_path,
+                    track: 0,
+                    replaces: Vec::new(),
+                    set_aside: false,
+                }],
+                extras: Vec::new(),
+                join: None,
+                actor: None,
+                holders: Vec::new(),
+                sidecars: Vec::new(),
+                require_tag_write: false,
+            })
+            .await
+            .expect("seed owned chosen edition");
+        rig.seed_release_snapshot(&owned_edition).await;
+
+        // MB recording `REC_MYSTERONS` has matching 300ms (passes MB corroboration)
+        // and lists `REL_DUMMY` + `REL_DUMMY_DELUXE` under `RG_DUMMY`. Because the
+        // chosen edition `REL_DUMMY` DOES contain `REC_MYSTERONS` (and only fails
+        // `corroborate_release_track` on track length), it must hold as
+        // `NoAlbumMatch`, NOT `NotChosenEdition`.
+        rig.albums.put(RecordingLookupFull {
+            id: REC_MYSTERONS.to_owned(),
+            title: Some("Mysterons".to_owned()),
+            length_ms: Some(300),
+            disambiguation: None,
+            video: Some(false),
+            artist_credit: credited("Portishead"),
+            releases: vec![RecordingReleaseCandidate {
+                id: REL_DUMMY_DELUXE.to_owned(),
+                release_group_mbid: RG_DUMMY.to_owned(),
+                status: Some("Official".to_owned()),
+                primary_type: Some("Album".to_owned()),
+                secondary_types: Vec::new(),
+                first_release_date: Some("1994-08-22".to_owned()),
+                date: Some("1994-08-22".to_owned()),
+                artist_credit: credited("Portishead"),
+            }],
+        });
+        // MB recording `REC_BONUS` is only on `REL_DUMMY_DELUXE` (absent from
+        // chosen edition `REL_DUMMY`), so it must hold as `NotChosenEdition`.
+        rig.albums.put(RecordingLookupFull {
+            id: REC_BONUS.to_owned(),
+            title: Some("Bonus Track".to_owned()),
+            length_ms: Some(300),
+            disambiguation: None,
+            video: Some(false),
+            artist_credit: credited("Portishead"),
+            releases: vec![RecordingReleaseCandidate {
+                id: REL_DUMMY_DELUXE.to_owned(),
+                release_group_mbid: RG_DUMMY.to_owned(),
+                status: Some("Official".to_owned()),
+                primary_type: Some("Album".to_owned()),
+                secondary_types: Vec::new(),
+                first_release_date: Some("1994-08-22".to_owned()),
+                date: Some("1994-08-22".to_owned()),
+                artist_credit: credited("Portishead"),
+            }],
+        });
+
+        let dir = rig.import.join("EditionCheck");
+        tagged_full(
+            &dir.join("mismatch.flac"),
+            "flac_full_01.flac",
+            "",
+            "Portishead",
+            None,
+            false,
+            "Mysterons",
+            0,
+        );
+        tagged_full(
+            &dir.join("bonus.flac"),
+            "flac_full_02.flac",
+            "",
+            "Portishead",
+            None,
+            false,
+            "Bonus Track",
+            0,
+        );
+        rig.landing.map_file(
+            "mismatch.flac",
+            batch_match_for(REC_MYSTERONS, "Mysterons", "Portishead", Some(0.3), &[]),
+        );
+        rig.landing.map_file(
+            "bonus.flac",
+            batch_match_for(REC_BONUS, "Bonus Track", "Portishead", Some(0.3), &[]),
+        );
+
+        rig.pass_after_quiet().await;
+
+        let held = rig
+            .acquire
+            .held
+            .list(&admin(), None, None, false)
+            .await
+            .expect("held list");
+        assert_eq!(held.len(), 1);
+        let mismatch_reason = held[0]
+            .files
+            .iter()
+            .find(|f| f.path.ends_with("mismatch.flac"))
+            .expect("mismatch.flac held")
+            .reason;
+        let bonus_reason = held[0]
+            .files
+            .iter()
+            .find(|f| f.path.ends_with("bonus.flac"))
+            .expect("bonus.flac held")
+            .reason;
+        assert_eq!(
+            mismatch_reason,
+            Reason::NoAlbumMatch,
+            "chosen edition containing the recording id that fails corroborate_release_track must hold as NoAlbumMatch"
+        );
+        assert_eq!(
+            bonus_reason,
+            Reason::NotChosenEdition,
+            "recording absent from the library's chosen edition must hold as NotChosenEdition"
+        );
+    }
+
+    #[tokio::test]
+    async fn loose_streaming_preprobe_bypasses_2000_file_cap_and_cursor_handles_pass_over() {
+        let rig = LooseRig::new(Vec::new()).await;
+
+        // 1. Create a folder with 2,005 hardlinked album-less FLACs (> MAX_FILES = 2_000).
+        let huge_dir = rig.import.join("HugeLoose");
+        let template = huge_dir.join("song_0000.flac");
+        tagged_full(
+            &template,
+            "flac_full_01.flac",
+            "",
+            "Portishead",
+            None,
+            false,
+            "Mysterons",
+            0,
+        );
+        for i in 1..2005 {
+            let target = huge_dir.join(format!("song_{i:04}.flac"));
+            std::fs::hard_link(&template, &target).expect("hardlink fixture");
+        }
+        // Set `AcoustIdKeyState::Wait` so the streaming pre-probe splits all
+        // 2,005 files into 101 chunks and the first chunk immediately yields
+        // `Waits` before any Chromaprint decoding runs.
+        rig.landing.set_key_state(AcoustIdKeyState::Wait);
+        let _ = rig.acquire.import_folder.pass().await;
+        rig.clock.advance(QUIET);
+        let _ = rig.acquire.import_folder.pass().await;
+
+        let total_chunks: i64 = rig.acquire.db.db().one(
+            "SELECT COUNT(*) FROM drop_import_items WHERE folder_name = 'HugeLoose'",
+            [],
+        );
+        let total_files: i64 = rig.acquire.db.db().one(
+            "SELECT SUM(files_total) FROM drop_import_items WHERE folder_name = 'HugeLoose'",
+            [],
+        );
+        assert_eq!(
+            total_chunks, 101,
+            "2,005 loose files must split into 101 chunks (100x20 + 5)"
+        );
+        assert_eq!(
+            total_files, 2005,
+            "streaming pre-probe must never truncate at probe.rs::MAX_FILES (2,000)"
+        );
+
+        // 2. Cursor `next_folder_item` PassOver followed by Done in the same pass:
+        let rig2 = LooseRig::new(Vec::new()).await;
+        rig2.landing.set_key_state(AcoustIdKeyState::NoKey);
+        let dir_a = rig2.import.join("FolderA");
+        let dir_b = rig2.import.join("FolderB");
+        tagged_full(
+            &dir_a.join("a.flac"),
+            "flac_full_01.flac",
+            "",
+            "Portishead",
+            None,
+            false,
+            "Song A",
+            0,
+        );
+        tagged_full(
+            &dir_b.join("b.flac"),
+            "flac_full_02.flac",
+            "",
+            "Portishead",
+            None,
+            false,
+            "Song B",
+            0,
+        );
+        // Queue both via discover (first pass starts quiet, second pass would
+        // run both; instead set scanning=true during discover so items queue
+        // without running yet!).
+        let _ = rig2.acquire.import_folder.pass().await;
+        rig2.clock.advance(QUIET);
+        rig2.landing.scanning.store(true, Ordering::SeqCst);
+        let _ = rig2.acquire.import_folder.pass().await;
+        rig2.landing.scanning.store(false, Ordering::SeqCst);
+
+        let first_id: i64 = rig2
+            .acquire
+            .db
+            .db()
+            .one("SELECT MIN(id) FROM drop_import_items", []);
+        rig2.landing
+            .pass_over_staging
+            .lock()
+            .expect("lock")
+            .insert(format!("drop-{first_id}"));
+
+        // Single pass must PassOver `first_id` and settle the 2nd item `Done`!
+        assert!(rig2.acquire.import_folder.pass().await.is_ok());
+        let statuses: Vec<(i64, String)> = rig2
+            .acquire
+            .db
+            .db()
+            .rows("SELECT id, status FROM drop_import_items ORDER BY id", []);
+        assert_eq!(statuses.len(), 2);
+        assert_eq!(
+            statuses[0].1, "processing",
+            "passed-over item stays processing"
+        );
+        assert_eq!(
+            statuses[1].1, "needs_review",
+            "second item after PassOver settles in the same pass"
+        );
+        assert_eq!(
+            rig2.acquire.import_folder.status().await.state,
+            ImportFolderState::Retrying,
+            "pass with any PassOver reports Retrying"
+        );
+    }
+
+    #[tokio::test]
+    async fn loose_held_bucketing_caps_at_100_skips_placing_dedups_by_path_keeps_sidecars_and_settles_non_owner()
+     {
+        let rig = LooseRig::new(Vec::new()).await;
+        rig.landing.set_key_state(AcoustIdKeyState::NoKey);
+
+        // Drop 25 loose unmatched files including subfolder duplicate basenames
+        // (`CD1/01.flac`, `CD2/01.flac`) and a folder `cover.jpg` sidecar.
+        let loose = rig.import.join("BucketedLoose");
+        std::fs::create_dir_all(loose.join("CD1")).expect("cd1");
+        std::fs::create_dir_all(loose.join("CD2")).expect("cd2");
+        std::fs::write(loose.join("cover.jpg"), b"fake-jpeg").expect("cover");
+        tagged_full(
+            &loose.join("CD1/01.flac"),
+            "flac_full_01.flac",
+            "",
+            "Portishead",
+            None,
+            false,
+            "Track One",
+            0,
+        );
+        tagged_full(
+            &loose.join("CD2/01.flac"),
+            "flac_full_02.flac",
+            "",
+            "Portishead",
+            None,
+            false,
+            "Track One",
+            0,
+        );
+        for i in 0..23 {
+            tagged_full(
+                &loose.join(format!("loose_{i:02}.flac")),
+                "flac_full_01.flac",
+                "",
+                "Portishead",
+                None,
+                false,
+                &format!("Song {i}"),
+                0,
+            );
+        }
+
+        rig.pass_after_quiet().await;
+
+        // Both chunks (20 + 5) landed in ONE ImportLoose bucket holding all 25 files!
+        let held = rig
+            .acquire
+            .held
+            .list(&admin(), None, None, false)
+            .await
+            .expect("held list");
+        assert_eq!(held.len(), 1, "25 files fit in 1 ImportLoose bucket");
+        assert!(held[0].group_key.starts_with("import-loose:"));
+        assert_eq!(
+            held[0].files.len(),
+            25,
+            "path-based dedup preserves both CD1/01.flac and CD2/01.flac"
+        );
+        assert!(
+            loose.join("cover.jpg").exists(),
+            "folder sidecars stay untouched for loose folders"
+        );
+
+        // Non-owner chunk settled cleanly (`skipped`), leaving `needs_review` ONLY on owner!
+        let item_statuses: Vec<String> = rig
+            .acquire
+            .db
+            .db()
+            .column("SELECT status FROM drop_import_items ORDER BY id", []);
+        assert_eq!(
+            item_statuses,
+            vec!["needs_review".to_owned(), "skipped".to_owned()],
+            "only the bucket-owning chunk stays needs_review; non-owner chunk settles skipped"
+        );
+
+        // Another pass does NOT re-queue any held files (no infinite re-queue loop!).
+        let jobs_before: i64 = rig
+            .acquire
+            .db
+            .db()
+            .one("SELECT COUNT(*) FROM drop_import_jobs", []);
+        rig.pass_after_quiet().await;
+        let jobs_after: i64 = rig
+            .acquire
+            .db
+            .db()
+            .one("SELECT COUNT(*) FROM drop_import_jobs", []);
+        assert_eq!(
+            jobs_after, jobs_before,
+            "path-deduped held files must never re-queue on later passes"
+        );
+
+        // Atomic bucket rollover at > 100 files and skipping `'placing'` entries:
+        rig.acquire
+            .db
+            .write("test.bucket_rollover", |tx| {
+                let rows = HeldRows::new(tx);
+                let make_files = |prefix: &str, count: usize| -> Vec<NewFile> {
+                    (0..count)
+                        .map(|i| {
+                            NewFile::import_folder(
+                                &format!("Roll/{prefix}_{i:03}.flac"),
+                                Reason::NoAlbumMatch,
+                            )
+                        })
+                        .collect()
+                };
+                let entry_for = || NewEntry {
+                    user_id: None,
+                    origin: EntryOrigin::ImportFolder,
+                    key: GroupKey::ImportLoose {
+                        job_id: "job-roll".to_owned(),
+                        folder: "Roll".to_owned(),
+                        bucket: 0,
+                    },
+                    release_group_mbid: None,
+                    recording_mbid: None,
+                    drop_item_id: None,
+                    artist_name: None,
+                    album_title: None,
+                };
+                let b0 = rows.hold_detailed(&entry_for(), &make_files("a", 95), 1_000)?;
+                assert!(!b0.joined_other_owner);
+                // 95 + 10 = 105 > 100 -> must roll over to bucket 1!
+                let b1 = rows.hold_detailed(&entry_for(), &make_files("b", 10), 2_000)?;
+                assert_ne!(b1.entry_id, b0.entry_id, "must roll over past 100 files");
+                assert!(!b1.joined_other_owner);
+                // Mark bucket 1 as `'placing'`: next batch of 6 files exceeds
+                // bucket 0's remaining capacity (95 + 6 = 101 > 100), skips
+                // `'placing'` bucket 1, and opens bucket 2!
+                assert!(rows.claim(b1.entry_id)?);
+                let b2 = rows.hold_detailed(&entry_for(), &make_files("c", 6), 3_000)?;
+                assert_ne!(b2.entry_id, b0.entry_id);
+                assert_ne!(b2.entry_id, b1.entry_id, "must skip placing bucket");
+                let e1 = rows.entry(b1.entry_id)?.expect("b1 exists");
+                assert_eq!(e1.state, EntryState::Placing);
+                assert_eq!(e1.files.len(), 10, "placing entry was not mutated");
+                let e2 = rows.entry(b2.entry_id)?.expect("b2 exists");
+                assert_eq!(e2.group_key, "import-loose:job-roll:Roll:2");
+                Ok(())
+            })
+            .await
+            .expect("bucket rollover");
+    }
+
+    #[tokio::test]
+    async fn loose_artist_dash_album_folder_under_60_preserves_local_only() {
+        let rig = LooseRig::new(Vec::new()).await;
+        rig.landing.set_key_state(AcoustIdKeyState::NoKey);
+
+        let album_dir = rig.import.join("Local Band - Unlisted Record");
+        tagged_full(
+            &album_dir.join("01 First.flac"),
+            "flac_full_01.flac",
+            "",
+            "Local Band",
+            None,
+            false,
+            "First",
+            1,
+        );
+        tagged_full(
+            &album_dir.join("02 Second.flac"),
+            "flac_full_02.flac",
+            "",
+            "Local Band",
+            None,
+            false,
+            "Second",
+            2,
+        );
+
+        rig.pass_after_quiet().await;
+
+        assert!(
+            !album_dir.join("01 First.flac").exists(),
+            "<= 60-file Artist - Album folder must still place as local_only"
+        );
+        assert!(
+            !album_dir.join("02 Second.flac").exists(),
+            "second track placed as local_only"
+        );
+        let title: String = rig
+            .acquire
+            .db
+            .db()
+            .one("SELECT title FROM local_albums LIMIT 1", []);
+        assert_eq!(title, "Unlisted Record");
+    }
+}

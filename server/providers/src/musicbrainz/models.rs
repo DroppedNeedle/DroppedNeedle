@@ -613,6 +613,9 @@ pub struct RecordingRelease {
     /// Release date.
     #[serde(default)]
     pub date: Option<String>,
+    /// Release artist credit, under `inc=artist-credits`.
+    #[serde(rename = "artist-credit", default)]
+    pub artist_credit: Vec<ArtistCreditName>,
     /// Release group carrying the ranking fields (seen live on 2026-07-20).
     #[serde(rename = "release-group", default)]
     pub release_group: Option<ReleaseGroupRef>,
@@ -631,6 +634,12 @@ pub struct MbRecording {
     /// Recording title.
     #[serde(default)]
     pub title: Option<String>,
+    /// Disambiguation comment (`"live"`, `"acoustic"`, ...).
+    #[serde(default)]
+    pub disambiguation: Option<String>,
+    /// True for a music video recording.
+    #[serde(default)]
+    pub video: Option<bool>,
     /// Length in milliseconds.
     #[serde(default)]
     pub length: Option<u64>,

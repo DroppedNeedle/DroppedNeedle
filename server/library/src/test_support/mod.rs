@@ -60,6 +60,7 @@ pub fn statement_files() -> Vec<StatementFile> {
         crate::scan::sql::registered(),
         crate::scan::sqlite_store::sql::registered(),
         crate::identity::sql::registered(),
+        crate::identity::reads::sql::registered(),
         crate::removal::sql::registered(),
         crate::contrib::sql::registered(),
         crate::publish::sql::registered(),
@@ -83,6 +84,29 @@ impl crate::settings::LibrarySettings {
 impl crate::contrib::sqlite::SqliteContributions {
     pub(crate) fn db(&self) -> &Db {
         &self.db
+    }
+}
+
+impl crate::identify::sources::AcoustIdFingerprints {
+    /// Wait until at least one concurrent caller has coalesced onto an
+    /// in-flight AcoustID lookup (deterministic test helper, no sleeps).
+    pub async fn wait_for_in_flight_follower(&self) {
+        loop {
+            let notified = self.follower_joined.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let joined = {
+                let map = self
+                    .in_flight
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                map.values().any(|slot| slot.waiters > 0)
+            };
+            if joined {
+                return;
+            }
+            notified.await;
+        }
     }
 }
 

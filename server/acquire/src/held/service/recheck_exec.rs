@@ -128,10 +128,11 @@ impl HeldService {
         };
         let (sidecars, import_sidecar_rels, upload_sidecar_rels) = match (entry.origin, &folder) {
             (EntryOrigin::ImportFolder, Some(folder)) => {
-                let shared = match entry.drop_item_id {
-                    Some(item_id) => self.drops.shares_folder(item_id).await,
-                    None => true,
-                };
+                let shared = entry.group_key.starts_with("import-loose:")
+                    || match entry.drop_item_id {
+                        Some(item_id) => self.drops.shares_folder(item_id).await,
+                        None => true,
+                    };
                 if shared {
                     (Vec::new(), Vec::new(), Vec::new())
                 } else {

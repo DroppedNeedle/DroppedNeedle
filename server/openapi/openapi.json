@@ -91379,7 +91379,8 @@
           "lrclib",
           "previews",
           "song_links",
-          "cover_art_archive"
+          "cover_art_archive",
+          "acoustid"
         ]
       },
       "ProviderLimiterView": {

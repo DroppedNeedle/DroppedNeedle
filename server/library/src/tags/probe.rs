@@ -58,11 +58,8 @@ pub struct AudioInfo {
     pub bit_depth: Option<u8>,
 }
 
-/// Interleaved s16 PCM plus the stream layout it was decoded with.
-pub(crate) struct DecodedPcm {
-    pub samples: Vec<i16>,
-    pub sample_rate: u32,
-    pub channels: u32,
+/// Outcome of a streamed s16 PCM decode.
+pub(crate) struct StreamS16End {
     /// True when a mid-stream error was tolerated.
     pub partial: bool,
 }
@@ -963,14 +960,18 @@ pub fn decode_stream(
     Ok(end)
 }
 
-/// Decode to interleaved s16, stopping after `max_seconds` of audio when
-/// set. Tolerates mid-stream errors with the partial flag; a
-/// decode that yields nothing at all is a hard error.
-pub(crate) fn decode_pcm_s16(
+/// Decode one packet at a time into a reusable interleaved s16 scratch buffer,
+/// stopping after `max_seconds` of audio or when `sink` returns `Ok(false)`.
+/// Tolerates mid-stream `DecodeError` / `ResetRequired` with `partial = true`
+/// and continues to subsequent packets; a decode that yields nothing at all is
+/// a hard error.
+pub(crate) fn stream_pcm_s16<S>(
     at: TrackFile<'_>,
     format: AudioFormat,
     max_seconds: Option<f64>,
-) -> Result<DecodedPcm, TagsError> {
+    mut on_open: impl FnMut(u32, u32) -> Result<S, TagsError>,
+    mut sink: impl FnMut(&mut S, &[i16]) -> Result<bool, TagsError>,
+) -> Result<(S, StreamS16End), TagsError> {
     let path = at.path();
     let opened = open_reader(at, format).map_err(|error| match error {
         TagsError::Probe { reason, .. } => TagsError::Decode {
@@ -994,7 +995,9 @@ pub(crate) fn decode_pcm_s16(
         .or((opened.sample_rate > 0).then_some(opened.sample_rate));
     let mut sample_cap = sample_rate
         .and_then(|rate| max_seconds.map(|seconds| (seconds * f64::from(rate)).ceil() as usize));
-    let mut samples = Vec::new();
+    let mut chunk: Vec<i16> = Vec::new();
+    let mut state: Option<S> = None;
+    let mut total_frames: usize = 0;
     let mut partial = false;
     loop {
         let packet = match reader.next_packet() {
@@ -1011,19 +1014,45 @@ pub(crate) fn decode_pcm_s16(
         }
         match decoder.decode(&packet) {
             Ok(decoded) => {
-                if sample_rate.is_none() {
-                    let rate = decoded.spec().rate();
-                    if rate == 0 {
-                        return Err(TagsError::Decode {
-                            path: path.display().to_string(),
-                            reason: "stream has sample rate 0".to_owned(),
-                        });
+                let rate = match sample_rate {
+                    Some(rate) => rate,
+                    None => {
+                        let rate = decoded.spec().rate();
+                        if rate == 0 {
+                            return Err(TagsError::Decode {
+                                path: path.display().to_string(),
+                                reason: "stream has sample rate 0".to_owned(),
+                            });
+                        }
+                        sample_rate = Some(rate);
+                        sample_cap =
+                            max_seconds.map(|seconds| (seconds * f64::from(rate)).ceil() as usize);
+                        rate
                     }
-                    sample_rate = Some(rate);
-                    sample_cap =
-                        max_seconds.map(|seconds| (seconds * f64::from(rate)).ceil() as usize);
+                };
+                let frames = decoded.frames();
+                if frames == 0 {
+                    continue;
                 }
-                append_interleaved(&mut samples, &decoded);
+                let channels = decoded.spec().channels().count().max(1);
+                let required = frames * channels;
+                chunk.resize(required, 0);
+                decoded.copy_to_slice_interleaved(&mut chunk);
+                let keep_frames = match sample_cap {
+                    Some(cap) => frames.min(cap.saturating_sub(total_frames)),
+                    None => frames,
+                };
+                if keep_frames > 0 {
+                    let s = match state.as_mut() {
+                        Some(existing) => existing,
+                        None => state.insert(on_open(rate, opened.channels)?),
+                    };
+                    let keep_going = sink(s, &chunk[..keep_frames * channels])?;
+                    total_frames += keep_frames;
+                    if !keep_going {
+                        break;
+                    }
+                }
             }
             Err(SymphoniaError::DecodeError(_)) | Err(SymphoniaError::ResetRequired) => {
                 partial = true;
@@ -1034,36 +1063,21 @@ pub(crate) fn decode_pcm_s16(
                 break;
             }
         }
-        if sample_cap.is_some_and(|cap| samples.len() / opened.channels as usize >= cap) {
+        if sample_cap.is_some_and(|cap| total_frames >= cap) {
             break;
         }
     }
-    if samples.is_empty() {
+    let Some(state) = state.filter(|_| total_frames > 0) else {
         return Err(TagsError::Decode {
             path: path.display().to_string(),
             reason: "decoder produced no samples".to_owned(),
         });
-    }
-    let sample_rate = sample_rate.ok_or_else(|| TagsError::Decode {
+    };
+    let _ = sample_rate.ok_or_else(|| TagsError::Decode {
         path: path.display().to_string(),
         reason: "stream has sample rate 0".to_owned(),
     })?;
-    if let Some(cap) = sample_cap {
-        samples.truncate(cap * opened.channels as usize);
-    }
-    Ok(DecodedPcm {
-        samples,
-        sample_rate,
-        channels: opened.channels,
-        partial,
-    })
-}
-
-fn append_interleaved(out: &mut Vec<i16>, decoded: &GenericAudioBufferRef) {
-    let channels = decoded.spec().channels().count();
-    let mut chunk = vec![0i16; decoded.frames() * channels];
-    decoded.copy_to_slice_interleaved(&mut chunk);
-    out.extend_from_slice(&chunk);
+    Ok((state, StreamS16End { partial }))
 }
 
 /// Container-average bitrate. Packet-byte tallying is not available:

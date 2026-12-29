@@ -3,8 +3,11 @@
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
+use droppedneedle_kernel::jobs::CancellationToken;
+
 use super::extract;
 use super::identify::{self, Outcome};
+use super::loose;
 use super::outcomes::{
     album_pairing, all_waiting, batch_origin, item_outcome, named, put_off, rel_below, settled,
     unreadable_fates, with_unreadable,
@@ -440,6 +443,7 @@ impl DropImports {
         folder: &Path,
         item: ItemRecord,
         shared_folder: bool,
+        cancel: &CancellationToken,
     ) -> FolderRun {
         let job = match self.store.get_job(&item.job_id).await {
             Ok(Some(job)) => job,
@@ -513,6 +517,16 @@ impl DropImports {
             }
             paths = rest;
         }
+        // Oversized import-folder items (> MAX_FILES_PER_UNIT) stream-probe in
+        // 200-file batches BEFORE `self.probe()`, bypassing `probe.rs::MAX_FILES = 2_000`.
+        if already.is_empty()
+            && paths.len() > MAX_FILES_PER_UNIT
+            && let Some(run) = self
+                .stream_preprobe_and_split(folder, &item, &paths, cancel)
+                .await
+        {
+            return run;
+        }
         let landing = self.probe(library.as_ref(), paths, Some(folder)).await;
         let name = if shared_folder {
             extract::LOOSE_UNIT_NAME.to_owned()
@@ -543,6 +557,14 @@ impl DropImports {
             )
             .await;
             return FolderRun::Done;
+        }
+        if loose::is_loose_folder_item(&landing, &item, &name, shared_folder) {
+            if already.is_empty() && landing.audio.len() > loose::LOOSE_CHUNK_SIZE {
+                return self.split_loose_landing(folder, &item, &landing).await;
+            }
+            return self
+                .run_loose_chunk(&job, item, folder, &landing, already, cancel)
+                .await;
         }
         if landing.audio.len() > MAX_FILES_PER_UNIT {
             if already.is_empty()
@@ -644,9 +666,8 @@ impl DropImports {
         let (tagged, rest) = identify::parts_by_album(landing)?;
         let albums = tagged.len();
         let has_rest = rest.is_some();
-        let parts: Vec<super::store::SplitPart> = tagged
+        let mut parts: Vec<super::store::SplitPart> = tagged
             .into_iter()
-            .chain(rest)
             .map(|files| super::store::SplitPart {
                 files: files
                     .into_iter()
@@ -655,6 +676,9 @@ impl DropImports {
                 folder_name: None,
             })
             .collect();
+        if let Some(rest_paths) = rest {
+            parts.extend(loose::chunk_loose_rest(folder, landing, rest_paths));
+        }
         let total_parts = parts.len();
         match self.store.split_item(item.id, &parts).await {
             Ok(Some(_)) => {
@@ -726,7 +750,7 @@ impl DropImports {
             Outcome::Closed => return FolderRun::Stopped,
             Outcome::Review { .. } => None,
         };
-        let sidecars = if shared_folder {
+        let sidecars = if shared_folder || item.folder_name.is_empty() {
             Vec::new()
         } else {
             let (root, album) = (folder.to_path_buf(), item.folder_name.clone());

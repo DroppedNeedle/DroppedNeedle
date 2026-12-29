@@ -11,6 +11,8 @@
 
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 use crate::RequestPriority;
 use crate::degradation::{IntegrationStatus, record_current};
 use crate::error::{MAX_RETRY_AFTER, ProviderError};
@@ -146,7 +148,10 @@ impl AcoustIdClient {
         user_key: &str,
         queries: &[BatchQuery<'_>],
         priority: RequestPriority,
-    ) -> Result<std::collections::HashMap<usize, BatchMatch>, Unanswered> {
+    ) -> Result<BatchLookupOutcome, Unanswered> {
+        if api_key.is_empty() {
+            return Ok(BatchLookupOutcome::NoKey);
+        }
         let mut found = std::collections::HashMap::new();
         for (chunk_index, chunk) in queries.chunks(MAX_BATCH).enumerate() {
             let offset = chunk_index * MAX_BATCH;
@@ -155,9 +160,8 @@ impl AcoustIdClient {
                 .await
             {
                 BatchOutcome::Answered(entries) => entries,
-                BatchOutcome::NoKey | BatchOutcome::KeyRefused => {
-                    return Ok(std::collections::HashMap::new());
-                }
+                BatchOutcome::NoKey => return Ok(BatchLookupOutcome::NoKey),
+                BatchOutcome::KeyRefused => return Ok(BatchLookupOutcome::KeyRefused),
                 BatchOutcome::Unavailable(Unanswered::Code(INVALID_FINGERPRINT)) => continue,
                 BatchOutcome::Unavailable(why) => return Err(why),
             };
@@ -167,7 +171,7 @@ impl AcoustIdClient {
                 }
             }
         }
-        Ok(found)
+        Ok(BatchLookupOutcome::Answered(found))
     }
 
     /// Whether AcoustID is resting after a run of failed calls: a lookup
@@ -271,12 +275,31 @@ pub const BATCH_MIN_SCORE: f64 = 0.5;
 pub const BATCH_META: &str = "recordings releaseids";
 
 /// Best AcoustID match summary carried for human triage on fingerprint holds.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AcoustIdEvidence {
     pub recording_id: String,
     pub title: Option<String>,
     pub artist: Option<String>,
     pub score: f64,
+}
+
+/// One MusicBrainz recording heard by AcoustID, paired with the highest
+/// parent result score it appeared under and any metadata AcoustID returned.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BatchMatchedRecording {
+    /// Recording MBID, lowercase.
+    pub id: String,
+    /// Highest AcoustID match score among results carrying this recording.
+    pub score: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artists: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration: Option<f64>,
+    /// Release MBIDs AcoustID listed for this recording, lowercase, deduplicated.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub release_ids: Vec<String>,
 }
 
 /// One fingerprint to look up.
@@ -287,14 +310,43 @@ pub struct BatchQuery<'a> {
 }
 
 /// What AcoustID heard in one fingerprint.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct BatchMatch {
     /// Recording MBIDs, lowercase, deduplicated, best result first.
     pub recording_ids: Vec<String>,
     /// Release MBIDs those recordings appear on, lowercase, deduplicated.
     pub release_ids: Vec<String>,
     /// Highest-scoring match summary above [`BATCH_MIN_SCORE`], for held-file triage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub top_evidence: Option<AcoustIdEvidence>,
+    /// Per-recording details with scores, sorted highest score first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recordings: Vec<BatchMatchedRecording>,
+}
+
+/// Outcome of [`AcoustIdClient::lookup_batch`]: keeps a real AcoustID answer
+/// distinct from a missing or refused API key so callers never cache-poison.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BatchLookupOutcome {
+    /// AcoustID answered the lookup; keys are query indices that AcoustID
+    /// explicitly included in its response.
+    Answered(std::collections::HashMap<usize, BatchMatch>),
+    /// No application API key was given, so nothing was sent.
+    NoKey,
+    /// AcoustID refused the application or user key.
+    KeyRefused,
+}
+
+impl BatchLookupOutcome {
+    /// The answered matches, or an empty map when no key was set or it was
+    /// refused.
+    #[must_use]
+    pub fn into_matches(self) -> std::collections::HashMap<usize, BatchMatch> {
+        match self {
+            Self::Answered(found) => found,
+            Self::NoKey | Self::KeyRefused => std::collections::HashMap::new(),
+        }
+    }
 }
 
 /// One batch request's outcome.
@@ -353,15 +405,64 @@ impl BatchOutcome {
 fn fold_batch(results: &[BatchResult]) -> BatchMatch {
     let mut matched = BatchMatch::default();
     let mut best_score: Option<f64> = None;
-    for result in results
+    let clean = |value: &str| {
+        let trimmed = value.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    };
+    let mut scored: Vec<&BatchResult> = results
         .iter()
         .filter(|result| result.score() > BATCH_MIN_SCORE)
-    {
+        .collect();
+    scored.sort_by(|left, right| right.score().total_cmp(&left.score()));
+    for result in scored {
         let score = result.score();
         for recording in result.recordings() {
-            push_id(&mut matched.recording_ids, &recording.id);
+            let rec_id = recording.id.trim().to_ascii_lowercase();
+            if rec_id.is_empty() {
+                continue;
+            }
+            push_id(&mut matched.recording_ids, &rec_id);
+            let mut rec_releases = Vec::new();
             for release in recording.releases.as_deref().unwrap_or_default() {
                 push_id(&mut matched.release_ids, &release.id);
+                push_id(&mut rec_releases, &release.id);
+            }
+            let title = recording.title.as_deref().and_then(clean);
+            let artists: Vec<String> = recording
+                .artists
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|artist| clean(&artist.name))
+                .collect();
+            let duration = recording
+                .duration
+                .filter(|secs| secs.is_finite() && *secs > 0.0);
+            if let Some(existing) = matched.recordings.iter_mut().find(|item| item.id == rec_id) {
+                if score > existing.score {
+                    existing.score = score;
+                }
+                if existing.title.is_none() {
+                    existing.title = title;
+                }
+                if existing.artists.is_empty() {
+                    existing.artists = artists;
+                }
+                if existing.duration.is_none() {
+                    existing.duration = duration;
+                }
+                for rel_id in rec_releases {
+                    push_id(&mut existing.release_ids, &rel_id);
+                }
+            } else {
+                matched.recordings.push(BatchMatchedRecording {
+                    id: rec_id,
+                    score,
+                    title,
+                    artists,
+                    duration,
+                    release_ids: rec_releases,
+                });
             }
         }
         if best_score.is_none_or(|best| score > best)
@@ -371,6 +472,9 @@ fn fold_batch(results: &[BatchResult]) -> BatchMatch {
             matched.top_evidence = Some(evidence);
         }
     }
+    matched
+        .recordings
+        .sort_by(|left, right| right.score.total_cmp(&left.score));
     matched
 }
 

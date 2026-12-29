@@ -426,6 +426,7 @@ impl Endpoints {
             cached(RequestPriority::UserInitiated),
         );
         let acoustid = providers.acoustid.clone();
+        let acoustid_cache = providers.cache.clone();
         let mb_client =
             |priority: RequestPriority| providers.musicbrainz.live(mb_source.clone(), priority);
         // Contributions read MusicBrainz on both lanes (the curator's page
@@ -445,6 +446,7 @@ impl Endpoints {
             identify: Box::new(move |parts| {
                 let fingerprints = super::identify::sources::AcoustIdFingerprints::new(
                     acoustid,
+                    acoustid_cache,
                     parts.library,
                     parts.roots,
                     parts.cpu.clone(),
@@ -1331,6 +1333,7 @@ impl LibrarySetup {
         let fingerprints: Arc<dyn super::identify::sources::FingerprintSource> =
             Arc::new(super::identify::sources::AcoustIdFingerprints::new(
                 import_acoustid,
+                provider_cache.clone(),
                 settings.library.clone(),
                 (*registry).clone(),
                 cpu,

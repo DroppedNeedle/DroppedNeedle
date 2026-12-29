@@ -306,6 +306,7 @@ fn drop_imports(
     events: &EventHub,
     flows: &FlowsBundle,
     site: Arc<ImportSite>,
+    albums: Arc<dyn AlbumLookup>,
 ) -> Arc<DropImports> {
     Arc::new(DropImports::new(
         DropStore::new(db.clone()),
@@ -315,6 +316,7 @@ fn drop_imports(
         flows.ticks.clone(),
         flows.ledger.clone(),
         site,
+        albums,
     ))
 }
 
@@ -807,6 +809,7 @@ impl AcquireSetup {
         let probe_wake = Arc::new(watch::Sender::new(0));
         let deemix = DeemixWiring::build(platform, probe_wake.clone());
         let deemix_checks = deemix.checks().clone();
+        let album_lookup = ports.album_lookup.clone();
         let clients = Arc::new(LiveClients::new(
             platform.http.no_redirect().clone(),
             platform.http.same_host_redirects().clone(),
@@ -1006,6 +1009,7 @@ impl AcquireSetup {
             &events,
             &core.flows,
             site.clone(),
+            album_lookup,
         );
         let held = Arc::new(HeldService::new(
             core.journal.clone(),

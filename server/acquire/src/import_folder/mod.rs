@@ -180,7 +180,8 @@ impl ImportFolders {
         }
         self.remove_imported(&folder, &text).await;
         self.discover(&folder, &text).await;
-        let mut passed_over: HashSet<i64> = HashSet::new();
+        let mut after_id: i64 = 0;
+        let mut had_passed_over = false;
         let mut shared_folders: HashMap<String, HashSet<String>> = HashMap::new();
         let mut busy_tries: usize = 0;
         loop {
@@ -198,10 +199,8 @@ impl ImportFolders {
             if self.check().await.ok().as_ref() != Some(&folder) {
                 return Ok(());
             }
-            let next = match self.drops.store().folder_items(&text).await {
-                Ok(items) => items
-                    .into_iter()
-                    .find(|item| !passed_over.contains(&item.id)),
+            let next = match self.drops.store().next_folder_item(&text, after_id).await {
+                Ok(item) => item,
                 Err(crate::drop_import::store::StoreError::Busy { operation }) => {
                     if let Some(gap) = busy_gaps.get(busy_tries).copied() {
                         busy_tries += 1;
@@ -277,7 +276,7 @@ impl ImportFolders {
             let item_folder_name = item.folder_name.clone();
             match self
                 .drops
-                .run_folder_item(&folder, item, shared_folder)
+                .run_folder_item(&folder, item, shared_folder, token)
                 .await
             {
                 FolderRun::Done => {
@@ -294,7 +293,8 @@ impl ImportFolders {
                 FolderRun::PassOver => {
                     busy_tries = 0;
                     shared_folders.remove(&item_job_id);
-                    passed_over.insert(item_id);
+                    after_id = item_id;
+                    had_passed_over = true;
                 }
                 FolderRun::Busy => {
                     shared_folders.remove(&item_job_id);
@@ -337,10 +337,10 @@ impl ImportFolders {
         if let Err(error) = self.drops.store().settle_folder_jobs().await {
             tracing::warn!(%error, "import folder: finished jobs not settled");
         }
-        let final_state = if passed_over.is_empty() {
-            ImportFolderState::Watching
-        } else {
+        let final_state = if had_passed_over {
             ImportFolderState::Retrying
+        } else {
+            ImportFolderState::Watching
         };
         self.note(Some((folder, final_state)));
         Ok(())

@@ -67,129 +67,43 @@ pub fn generate_fingerprint(at: TrackFile<'_>) -> Result<Fingerprint, TagsError>
                 .duration_seconds
         }
     };
-    let pcm =
-        super::probe::decode_pcm_s16(at, format, Some(WINDOW_SECONDS)).map_err(
-            |error| match error {
-                TagsError::Decode { reason, .. } => TagsError::Fingerprint {
-                    path: path.display().to_string(),
-                    reason,
-                },
-                other => other,
-            },
-        )?;
-    let mono = downmix_to_mono(&pcm.samples, pcm.channels);
-    let at_target = resample_to_target(&mono, pcm.sample_rate, path)?;
-    let quantized = quantize(&at_target);
-    let config = Configuration::preset_test2();
-    let mut printer = Fingerprinter::new(&config);
-    printer
-        .start(TARGET_RATE, 1)
-        .map_err(|error| TagsError::Fingerprint {
+    let (printer, end) = super::probe::stream_pcm_s16(
+        at,
+        format,
+        Some(WINDOW_SECONDS),
+        |sample_rate, channels| StreamingFingerprinter::new(sample_rate, channels, path),
+        |printer, samples| {
+            printer.feed_interleaved_s16(samples)?;
+            Ok(!printer.is_full())
+        },
+    )
+    .map_err(|error| match error {
+        TagsError::Decode { reason, .. } => TagsError::Fingerprint {
             path: path.display().to_string(),
-            reason: format!("chromaprint start failed: {error:?}"),
-        })?;
-    printer.consume(&quantized);
-    printer.finish();
-    let raw = printer.fingerprint().to_vec();
-    let compressed = FingerprintCompressor::from(&config).compress(&raw);
-    let fingerprint = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(compressed);
-    Ok(Fingerprint {
-        fingerprint,
-        duration_seconds: duration_seconds.max(0.0) as u32,
-        partial_decode: pcm.partial,
-        raw_items: raw.len(),
-    })
-}
-
-/// Channel mean in normalized `[-1.0, 1.0)` f64, matching `StreamingFingerprinter`
-/// and `quantize` (`round(x * 32768)`).
-fn downmix_to_mono(samples: &[i16], channels: u32) -> Vec<f64> {
-    let channels = channels.max(1) as usize;
-    let scale = 1.0 / (channels as f64 * 32768.0);
-    samples
-        .chunks(channels)
-        .map(|frame| frame.iter().map(|sample| f64::from(*sample)).sum::<f64>() * scale)
-        .collect()
-}
-
-/// Resample mono audio to 11025 Hz with the reference cubic-256 setup, then
-/// truncate to the 120 s window. Short inputs keep their (over-emitted)
-/// tail, exactly like the reference pipe.
-fn resample_to_target(mono: &[f64], sample_rate: u32, path: &Path) -> Result<Vec<f64>, TagsError> {
-    let fail = |reason: String| TagsError::Fingerprint {
-        path: path.display().to_string(),
-        reason,
-    };
-    if sample_rate == 0 || mono.is_empty() {
-        return Err(fail("nothing to resample".to_owned()));
-    }
-    let params = SincInterpolationParameters {
-        sinc_len: 256,
-        f_cutoff: 0.95,
-        interpolation: SincInterpolationType::Cubic,
-        oversampling_factor: 256,
-        window: WindowFunction::BlackmanHarris,
-    };
-    let ratio = f64::from(TARGET_RATE) / f64::from(sample_rate);
-    let mut resampler = SincFixedIn::<f64>::new(ratio, 1.0, params, CHUNK_FRAMES, 1)
-        .map_err(|error| fail(format!("resampler setup failed: {error}")))?;
-    let mut out: Vec<f64> = Vec::new();
-    let mut chunks = mono.chunks(CHUNK_FRAMES).peekable();
-    while let Some(chunk) = chunks.next() {
-        let wave_in = [chunk];
-        let mut wave_out = resampler.output_buffer_allocate(true);
-        if chunks.peek().is_none() && chunk.len() < CHUNK_FRAMES {
-            let (_, produced) = resampler
-                .process_partial_into_buffer(Some(&wave_in), &mut wave_out, None)
-                .map_err(|error| fail(format!("resample failed: {error}")))?;
-            out.extend_from_slice(&wave_out[0][..produced]);
-        } else {
-            let (_, produced) = resampler
-                .process_into_buffer(&wave_in, &mut wave_out, None)
-                .map_err(|error| fail(format!("resample failed: {error}")))?;
-            out.extend_from_slice(&wave_out[0][..produced]);
-        }
-        if out.len() >= WINDOW_SAMPLES + resampler.output_delay() {
-            break;
-        }
-    }
-    // Push the filter's delayed tail out, then truncate to the window.
-    let mut drained = 0usize;
-    let delay = resampler.output_delay();
-    while drained < delay {
-        let mut wave_out = resampler.output_buffer_allocate(true);
-        let produced = resampler
-            .process_partial_into_buffer::<&[f64], Vec<f64>>(None, &mut wave_out, None)
-            .map(|(_, produced)| produced)
-            .unwrap_or(0);
-        if produced == 0 {
-            break;
-        }
-        out.extend_from_slice(&wave_out[0][..produced]);
-        drained += produced;
-    }
-    out.truncate(WINDOW_SAMPLES);
-    Ok(out)
+            reason,
+        },
+        other => other,
+    })?;
+    printer.finish(duration_seconds, end.partial)
 }
 
 /// `round(x * 32768)` clipped to s16, the reference quantization.
-fn quantize(mono_11k: &[f64]) -> Vec<i16> {
-    mono_11k
-        .iter()
-        .map(|sample| (sample * 32768.0).round().clamp(-32768.0, 32767.0) as i16)
-        .collect()
+#[inline]
+fn quantize_sample(sample: f64) -> i16 {
+    (sample * 32768.0).round().clamp(-32768.0, 32767.0) as i16
 }
 
-/// Streaming single-pass Chromaprint fingerprinter driven by planar `f32`
-/// packets in `[-1.0, 1.0]`. Stops accepting work once the 120-second window
-/// is filled so a full-track forensics pass pays zero extra resampling cost
-/// past 2 minutes.
+/// Streaming single-pass Chromaprint fingerprinter driven by either planar
+/// `f32` packets in `[-1.0, 1.0]` or interleaved `i16` PCM packets. Stops
+/// accepting work once the 120-second window is filled so a full-track
+/// forensics pass or standalone fingerprint pays zero extra resampling or
+/// PCM-buffering cost past 2 minutes.
 pub(crate) struct StreamingFingerprinter {
     channels: usize,
     resampler: SincFixedIn<f64>,
     pending: Vec<f64>,
     wave_out: Vec<Vec<f64>>,
-    out: Vec<f64>,
+    out: Vec<i16>,
     target_with_delay: usize,
     full: bool,
     path: String,
@@ -251,6 +165,24 @@ impl StreamingFingerprinter {
             }
             self.pending.push(sum * inv_ch);
         }
+        self.drain_pending()
+    }
+
+    /// Feed interleaved s16 PCM frames, downmixing to normalized `[-1.0, 1.0)`
+    /// mono f64 matching the reference `round(x * 32768)` pipeline.
+    pub(crate) fn feed_interleaved_s16(&mut self, samples: &[i16]) -> Result<(), TagsError> {
+        if self.full || samples.is_empty() {
+            return Ok(());
+        }
+        let scale = 1.0 / (self.channels as f64 * 32768.0);
+        for frame in samples.chunks_exact(self.channels) {
+            let sum: f64 = frame.iter().map(|&sample| f64::from(sample)).sum();
+            self.pending.push(sum * scale);
+        }
+        self.drain_pending()
+    }
+
+    fn drain_pending(&mut self) -> Result<(), TagsError> {
         let mut consumed = 0usize;
         while self.pending.len() - consumed >= CHUNK_FRAMES {
             let wave_in = [&self.pending[consumed..consumed + CHUNK_FRAMES]];
@@ -261,7 +193,11 @@ impl StreamingFingerprinter {
                     path: self.path.clone(),
                     reason: format!("resample failed: {error}"),
                 })?;
-            self.out.extend_from_slice(&self.wave_out[0][..produced]);
+            self.out.extend(
+                self.wave_out[0][..produced]
+                    .iter()
+                    .map(|&sample| quantize_sample(sample)),
+            );
             consumed += CHUNK_FRAMES;
             if self.out.len() >= self.target_with_delay {
                 self.full = true;
@@ -291,7 +227,11 @@ impl StreamingFingerprinter {
                     path: self.path.clone(),
                     reason: format!("resample failed: {error}"),
                 })?;
-            self.out.extend_from_slice(&self.wave_out[0][..produced]);
+            self.out.extend(
+                self.wave_out[0][..produced]
+                    .iter()
+                    .map(|&sample| quantize_sample(sample)),
+            );
         }
         let mut drained = 0usize;
         let delay = self.resampler.output_delay();
@@ -304,7 +244,11 @@ impl StreamingFingerprinter {
             if produced == 0 {
                 break;
             }
-            self.out.extend_from_slice(&self.wave_out[0][..produced]);
+            self.out.extend(
+                self.wave_out[0][..produced]
+                    .iter()
+                    .map(|&sample| quantize_sample(sample)),
+            );
             drained += produced;
         }
         self.out.truncate(WINDOW_SAMPLES);
@@ -314,7 +258,6 @@ impl StreamingFingerprinter {
                 reason: "nothing to fingerprint".to_owned(),
             });
         }
-        let quantized = quantize(&self.out);
         let config = Configuration::preset_test2();
         let mut printer = Fingerprinter::new(&config);
         printer
@@ -323,7 +266,7 @@ impl StreamingFingerprinter {
                 path: self.path,
                 reason: format!("chromaprint start failed: {error:?}"),
             })?;
-        printer.consume(&quantized);
+        printer.consume(&self.out);
         printer.finish();
         let raw = printer.fingerprint().to_vec();
         let compressed = FingerprintCompressor::from(&config).compress(&raw);

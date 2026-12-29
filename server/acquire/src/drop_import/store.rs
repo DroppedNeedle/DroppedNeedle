@@ -224,8 +224,8 @@ fn with_items(conn: &rusqlite::Connection, mut job: JobRecord) -> rusqlite::Resu
 }
 
 /// Maximum sibling inserts per writer-lane turn when splitting an item:
-/// 1 UPDATE on the parent item plus at most 499 INSERTs = 500 rows/turn.
-const SPLIT_CHUNK_INSERTS: usize = 499;
+/// 1 UPDATE on the parent item plus at most 199 INSERTs = 200 rows/turn.
+const SPLIT_CHUNK_INSERTS: usize = 199;
 
 /// One part produced when splitting a multi-album drop-import item.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -351,8 +351,8 @@ impl DropStore {
 
     /// Split processing item `item_id` into `parts`, returning their item IDs
     /// 1:1 with `parts` (with `item_id` keeping `parts[0]`). Runs internally in
-    /// bounded chunks of at most 500 rows per writer-lane turn (1 UPDATE on
-    /// `item_id` + up to 499 sibling INSERTs), keeping every intermediate
+    /// bounded chunks of at most 200 rows per writer-lane turn (1 UPDATE on
+    /// `item_id` + up to 199 sibling INSERTs), keeping every intermediate
     /// committed prefix 100% disjoint and crash-safe. Returns `Ok(None)` if
     /// `item_id` is no longer queued/processing (e.g. cancelled by a concurrent
     /// import-folder switch).
@@ -839,6 +839,22 @@ impl DropStore {
         .await
     }
 
+    /// The next import-folder item of `folder` still to run strictly after
+    /// `after_id` (`ORDER BY id LIMIT 1`).
+    pub async fn next_folder_item(
+        &self,
+        folder: &str,
+        after_id: i64,
+    ) -> Result<Option<ItemRecord>, StoreError> {
+        let folder = folder.to_owned();
+        self.read("drop_import.next_folder_item", move |conn| {
+            conn.prepare_cached(sql::FOLDER_NEXT_PROCESSING.text())?
+                .query_row(params![folder, after_id], ItemRecord::from_row)
+                .optional()
+        })
+        .await
+    }
+
     /// The import folder's settled albums whose imported files still wait
     /// to leave the folder.
     pub async fn folder_removals(&self, folder: &str) -> Result<Vec<ItemRecord>, StoreError> {
@@ -958,6 +974,12 @@ impl DropStore {
     }
 }
 
+/// SQL statement for [`DropStore::next_folder_item`] (exposed for
+/// `EXPLAIN QUERY PLAN` schema tests).
+pub fn folder_next_processing_sql() -> &'static str {
+    sql::FOLDER_NEXT_PROCESSING.text()
+}
+
 /// Write an item's settled state on `conn`, but only while it is still in
 /// `expected` status. Answers whether the write landed.
 pub(crate) fn write_item(
@@ -1012,7 +1034,7 @@ mod tests {
         let items = store.folder_items("/import").await.expect("items");
         let item_id = items[0].id;
 
-        // 520 parts forces 2 writer-lane turns (1 update + 499 inserts, then 1 update + 20 inserts).
+        // 520 parts forces 3 writer-lane turns (199 + 199 + 121 sibling inserts).
         let parts: Vec<SplitPart> = (0..520)
             .map(|idx| SplitPart {
                 files: vec![format!("HugeMixed/album_{idx:03}_t1.flac")],

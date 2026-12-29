@@ -484,7 +484,7 @@ pub fn artist_conflict(
 }
 
 /// Whether one name's distinctive words all appear in the other's.
-pub(in crate::landing) fn words_within(left: &str, right: &str) -> bool {
+pub(crate) fn words_within(left: &str, right: &str) -> bool {
     let distinctive = |name: &str| -> HashSet<String> {
         folded_words(name)
             .into_iter()

@@ -30,6 +30,7 @@
 pub mod extract;
 pub mod http;
 pub mod identify;
+pub(crate) mod loose;
 pub(crate) mod sql;
 pub mod store;
 
@@ -52,6 +53,7 @@ use crate::landing::ports::LandingLibrary;
 use crate::landing::probe::{LandedFile, Landing};
 use crate::reason::Reason;
 use crate::requests::sqlite::RequestStore;
+use crate::target::lookup::AlbumLookup;
 use droppedneedle_kernel::events::EventHub;
 
 /// Most files one upload may carry.
@@ -306,12 +308,14 @@ pub struct DropImports {
     pub(super) ticks: Arc<dyn TickSink>,
     pub(super) ledger: RequestStore,
     pub(super) site: Arc<ImportSite>,
+    pub(super) albums: Arc<dyn AlbumLookup>,
 }
 
 impl DropImports {
     /// Service over its store, the library port, a staging folder of its
-    /// own, the event sink, the request stores it resolves, and the import
-    /// folder its folder jobs read.
+    /// own, the event sink, the request stores it resolves, the import
+    /// folder its folder jobs read, and the shared MusicBrainz album lookup.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         store: DropStore,
         library: Arc<dyn LandingLibrary>,
@@ -320,6 +324,7 @@ impl DropImports {
         ticks: Arc<dyn TickSink>,
         ledger: RequestStore,
         site: Arc<ImportSite>,
+        albums: Arc<dyn AlbumLookup>,
     ) -> Self {
         Self {
             store,
@@ -329,6 +334,7 @@ impl DropImports {
             ticks,
             ledger,
             site,
+            albums,
         }
     }
 
@@ -443,7 +449,8 @@ impl DropImports {
                 )));
             }
         };
-        let shared_folder = self.item_shares_folder(&claimed.job, &claimed.item).await;
+        let shared_folder = entry.group_key.starts_with("import-loose:")
+            || self.item_shares_folder(&claimed.job, &claimed.item).await;
         let organised = self
             .organise(
                 &claimed.job,
@@ -494,7 +501,8 @@ impl DropImports {
                 ..Matched::default()
             });
         }
-        let shared_folder = self.item_shares_folder(&claimed.job, &claimed.item).await;
+        let shared_folder = entry.group_key.starts_with("import-loose:")
+            || self.item_shares_folder(&claimed.job, &claimed.item).await;
         let folder = if shared_folder {
             extract::LOOSE_UNIT_NAME.to_owned()
         } else {

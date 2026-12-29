@@ -2081,6 +2081,7 @@ fn acoustid_result(
                     id: (*recording).to_owned(),
                     title: None,
                     artists: None,
+                    duration: None,
                     releases: None,
                 })
                 .collect(),

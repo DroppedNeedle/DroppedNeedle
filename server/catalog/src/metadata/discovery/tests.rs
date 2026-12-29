@@ -33,6 +33,7 @@ fn rec_release(
         status: status.map(str::to_owned),
         date: date.map(str::to_owned),
         release_group: group,
+        artist_credit: Vec::new(),
     }
 }
 

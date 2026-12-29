@@ -60,12 +60,28 @@ pub struct HeldRows<'c> {
     conn: &'c Connection,
 }
 
-/// Identity, claim state, and expiry of an existing open held entry.
+/// Maximum held files stored on one `GroupKey::ImportLoose` bucket entry before
+/// rolling over to the next bucket index.
+pub const LOOSE_BUCKET_CAP: usize = 100;
+
+/// Identity, claim state, expiry, and owning drop item of an existing open held entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenEntry {
     pub id: i64,
     pub state: EntryState,
     pub expires_at: Option<i64>,
+    pub drop_item_id: Option<i64>,
+}
+
+/// Result of [`HeldRows::hold_detailed`].
+#[derive(Debug, Clone)]
+pub struct HoldOutcome {
+    pub entry_id: i64,
+    pub recorded: Vec<Option<i64>>,
+    /// True when the files joined an existing open entry owned by a different
+    /// `drop_item_id` (for example a second loose chunk appending into an
+    /// earlier chunk's `ImportLoose` bucket).
+    pub joined_other_owner: bool,
 }
 
 /// Result of checking which files are already held in an open entry.
@@ -96,18 +112,76 @@ impl<'c> HeldRows<'c> {
     }
 
     /// Hold `files` in the open entry `entry` names, made if there is
-    /// none. A file whose track (or, unpaired, whose name) the entry
-    /// already holds is not held again: its answer is `None` and the
-    /// caller keeps no copy of it. Every file held pushes the entry's
-    /// expiry to 90 days after `now`, never earlier than it was.
+    /// none. A file whose track (or, unpaired, whose name; or full relative
+    /// path for import-folder / loose entries) the entry already holds is not
+    /// held again: its answer is `None` and the caller keeps no copy of it.
+    /// Every file held pushes the entry's expiry to 90 days after `now`,
+    /// never earlier than it was.
     pub fn hold(
         &self,
         entry: &NewEntry,
         files: &[NewFile],
         now: i64,
     ) -> rusqlite::Result<(i64, Vec<Option<i64>>)> {
-        let key = entry.key.text();
-        let found: Option<i64> = self.open_entry_state(entry)?.map(|open| open.id);
+        let out = self.hold_detailed(entry, files, now)?;
+        Ok((out.entry_id, out.recorded))
+    }
+
+    /// Like [`Self::hold`], returning [`HoldOutcome`] with atomic loose-bucket
+    /// rollover (skipping `'placing'` entries and rolling past [`LOOSE_BUCKET_CAP`])
+    /// and reporting whether the files joined an entry owned by another
+    /// `drop_item_id`.
+    pub fn hold_detailed(
+        &self,
+        entry: &NewEntry,
+        files: &[NewFile],
+        now: i64,
+    ) -> rusqlite::Result<HoldOutcome> {
+        let (key, found_open) = match &entry.key {
+            GroupKey::ImportLoose {
+                job_id,
+                folder,
+                bucket,
+            } => {
+                let mut current = *bucket;
+                loop {
+                    let candidate_key = GroupKey::ImportLoose {
+                        job_id: job_id.clone(),
+                        folder: folder.clone(),
+                        bucket: current,
+                    }
+                    .text();
+                    let open = self.open_entry_by_key(entry.user_id.as_deref(), &candidate_key)?;
+                    let Some(open) = open else {
+                        break (candidate_key, None);
+                    };
+                    if open.state == EntryState::Placing {
+                        current = current.saturating_add(1);
+                        continue;
+                    }
+                    let existing_count: i64 = self.conn.query_row(
+                        sql::HELD_FILE_COUNT.text(),
+                        params![open.id],
+                        |row| row.get(0),
+                    )?;
+                    let count = usize::try_from(existing_count.max(0)).unwrap_or(usize::MAX);
+                    if count.saturating_add(files.len()) > LOOSE_BUCKET_CAP {
+                        current = current.saturating_add(1);
+                        continue;
+                    }
+                    break (candidate_key, Some(open));
+                }
+            }
+            _ => {
+                let candidate_key = entry.key.text();
+                let open = self.open_entry_by_key(entry.user_id.as_deref(), &candidate_key)?;
+                (candidate_key, open)
+            }
+        };
+        let joined_other_owner = found_open.is_some_and(|open| {
+            open.drop_item_id.is_some() && open.drop_item_id != entry.drop_item_id
+        });
+        let found: Option<i64> = found_open.map(|open| open.id);
         // The import folder's files are a person's own copies: no expiry.
         let expires = (entry.origin != EntryOrigin::ImportFolder).then_some(now + KEEP_MS);
         let group = entry
@@ -136,23 +210,34 @@ impl<'c> HeldRows<'c> {
                 self.conn.last_insert_rowid()
             }
         };
+        let dedup_by_path = entry.origin == EntryOrigin::ImportFolder
+            || matches!(entry.key, GroupKey::ImportLoose { .. });
         let mut held = Vec::with_capacity(files.len());
         for file in files {
-            let same: Option<i64> = self
-                .conn
-                .query_row(
-                    sql::SAME_FILE.text(),
-                    params![
-                        entry_id,
-                        file.pairing
-                            .release_track_mbid
-                            .as_deref()
-                            .filter(|id| !id.is_empty()),
-                        file.original_name
-                    ],
-                    |row| row.get(0),
-                )
-                .optional()?;
+            let same: Option<i64> = if dedup_by_path {
+                self.conn
+                    .query_row(
+                        sql::SAME_FILE_BY_PATH.text(),
+                        params![entry_id, file.path],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+            } else {
+                self.conn
+                    .query_row(
+                        sql::SAME_FILE.text(),
+                        params![
+                            entry_id,
+                            file.pairing
+                                .release_track_mbid
+                                .as_deref()
+                                .filter(|id| !id.is_empty()),
+                            file.original_name
+                        ],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+            };
             if same.is_some() {
                 tracing::info!(
                     entry_id,
@@ -225,24 +310,34 @@ impl<'c> HeldRows<'c> {
             self.conn
                 .execute(sql::MARK_LOOKED.text(), params![entry_id])?;
         }
-        Ok((entry_id, held))
+        Ok(HoldOutcome {
+            entry_id,
+            recorded: held,
+            joined_other_owner,
+        })
     }
 
-    /// The open entry id, state (`held` or `placing`), and expiry for `entry`.
-    pub fn open_entry_state(&self, entry: &NewEntry) -> rusqlite::Result<Option<OpenEntry>> {
+    fn open_entry_by_key(
+        &self,
+        user_id: Option<&str>,
+        key: &str,
+    ) -> rusqlite::Result<Option<OpenEntry>> {
         self.conn
-            .query_row(
-                sql::OPEN_ENTRY.text(),
-                params![entry.user_id, entry.key.text()],
-                |row| {
-                    Ok(OpenEntry {
-                        id: row.get(0)?,
-                        state: row.get(1)?,
-                        expires_at: row.get(2)?,
-                    })
-                },
-            )
+            .query_row(sql::OPEN_ENTRY.text(), params![user_id, key], |row| {
+                Ok(OpenEntry {
+                    id: row.get(0)?,
+                    state: row.get(1)?,
+                    expires_at: row.get(2)?,
+                    drop_item_id: row.get(3)?,
+                })
+            })
             .optional()
+    }
+
+    /// The open entry id, state (`held` or `placing`), expiry, and owning
+    /// drop item for `entry`.
+    pub fn open_entry_state(&self, entry: &NewEntry) -> rusqlite::Result<Option<OpenEntry>> {
+        self.open_entry_by_key(entry.user_id.as_deref(), &entry.key.text())
     }
 
     /// Push `entry_id`'s expiry to 90 days after `now` without resetting retry
@@ -269,24 +364,37 @@ impl<'c> HeldRows<'c> {
         };
         let entry_id = open.id;
         let state = open.state;
-        let mut same = self.conn.prepare_cached(sql::SAME_FILE.text())?;
+        let dedup_by_path = entry.origin == EntryOrigin::ImportFolder
+            || matches!(entry.key, GroupKey::ImportLoose { .. });
         let mut flags = Vec::with_capacity(files.len());
-        for file in files {
-            let exists = same
-                .query_row(
-                    params![
-                        entry_id,
-                        file.pairing
-                            .release_track_mbid
-                            .as_deref()
-                            .filter(|id| !id.is_empty()),
-                        file.original_name
-                    ],
-                    |row| row.get::<_, i64>(0),
-                )
-                .optional()?
-                .is_some();
-            flags.push(exists);
+        if dedup_by_path {
+            let mut same = self.conn.prepare_cached(sql::SAME_FILE_BY_PATH.text())?;
+            for file in files {
+                let exists = same
+                    .query_row(params![entry_id, file.path], |row| row.get::<_, i64>(0))
+                    .optional()?
+                    .is_some();
+                flags.push(exists);
+            }
+        } else {
+            let mut same = self.conn.prepare_cached(sql::SAME_FILE.text())?;
+            for file in files {
+                let exists = same
+                    .query_row(
+                        params![
+                            entry_id,
+                            file.pairing
+                                .release_track_mbid
+                                .as_deref()
+                                .filter(|id| !id.is_empty()),
+                            file.original_name
+                        ],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .optional()?
+                    .is_some();
+                flags.push(exists);
+            }
         }
         Ok(AlreadyHeld {
             flags,
@@ -1005,6 +1113,15 @@ mod tests {
         assert_eq!(key("album", Some("rec"), Some("RG")).text(), "album:rg");
         assert_eq!(key("album", None, Some(" ")).text(), "task:t1");
         assert_eq!(GroupKey::Upload(7).text(), "upload:7");
+        assert_eq!(
+            GroupKey::ImportLoose {
+                job_id: "job1".to_owned(),
+                folder: "Loose".to_owned(),
+                bucket: 2,
+            }
+            .text(),
+            "import-loose:job1:Loose:2"
+        );
     }
 
     #[test]

@@ -15,8 +15,8 @@ mod musicbrainz;
 mod wire;
 
 pub use acoustid::{
-    AcoustIdFingerprints, AcoustIdUnavailable, AudioMatches, FingerprintSource, HeardAudio,
-    HeardFiles, HeardFilesDetailed, NoFingerprints,
+    AcoustIdFingerprints, AcoustIdKeyState, AcoustIdUnavailable, AudioMatches, FingerprintSource,
+    HeardAudio, HeardFiles, HeardFilesDetailed, HeardFilesFull, NoFingerprints, StopCheck,
 };
 pub use musicbrainz::CachedMusicBrainz;
 pub use wire::{

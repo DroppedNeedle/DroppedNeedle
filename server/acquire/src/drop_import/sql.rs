@@ -109,13 +109,29 @@ droppedneedle_kernel::sql! {
     pub(super) INSERT_FOLDER_JOB = "INSERT INTO drop_import_jobs (id, user_id, user_name, \
              status, created_at, upload_name, staging_dir, source) \
              VALUES (?1, NULL, '', 'processing', ?2, 'Import folder', ?3, 'import_folder')";
+    /// Every item column aliased as `i`, in the order `ItemRecord::from_row` reads them.
+    fragment ITEM_ROW_I = "SELECT i.id, i.job_id, i.folder_name, i.status, i.updated_at, \
+             i.release_group_mbid, i.album_title, i.artist_name, i.files_total, i.files_imported, \
+             i.detail, i.reason_code, i.staging_paths FROM drop_import_jobs j \
+             CROSS JOIN drop_import_items i INDEXED BY idx_drop_import_items_job \
+             ON i.job_id = j.id";
     /// The import-folder jobs of folder `?1`.
     fragment FOLDER_JOBS = "(SELECT id FROM drop_import_jobs \
              WHERE source = 'import_folder' AND staging_dir = ?1)";
+    /// Active (processing) import-folder jobs of folder `?1`.
+    fragment ACTIVE_FOLDER_JOBS = "(SELECT id FROM drop_import_jobs \
+             WHERE source = 'import_folder' AND status = 'processing' AND staging_dir = ?1)";
     /// The import-folder items of folder `?1` still to run, oldest first. An
     /// item with a reason is a person's Match running on it, never the loop's.
     pub(super) FOLDER_PROCESSING = ITEM_ROW + " WHERE status = 'processing' \
-             AND reason_code IS NULL AND job_id IN " + FOLDER_JOBS + " ORDER BY id";
+             AND reason_code IS NULL AND job_id IN " + ACTIVE_FOLDER_JOBS + " ORDER BY id";
+    /// The next import-folder item of folder `?1` still to run strictly after
+    /// cursor `id > ?2`, oldest first (`LIMIT 1`), using `idx_drop_import_items_job`
+    /// over processing jobs so 100k-history scans never happen.
+    pub FOLDER_NEXT_PROCESSING = ITEM_ROW_I + " WHERE j.source = 'import_folder' \
+             AND j.status = 'processing' AND j.staging_dir = ?1 \
+             AND i.id > ?2 AND i.status = 'processing' AND i.reason_code IS NULL \
+             ORDER BY i.id LIMIT 1";
     /// Settled import-folder items of folder `?1` whose files still wait to
     /// leave the folder.
     pub(super) FOLDER_REMOVALS = ITEM_ROW + " WHERE status != 'processing' \
@@ -126,7 +142,8 @@ droppedneedle_kernel::sql! {
              WHERE staging_paths != '[]' AND job_id IN " + FOLDER_JOBS;
     /// How many import-folder items of folder `?1` are still to run.
     pub(super) FOLDER_WAITING = "SELECT COUNT(*) FROM drop_import_items \
-             WHERE status = 'processing' AND reason_code IS NULL AND job_id IN " + FOLDER_JOBS;
+             WHERE status = 'processing' AND reason_code IS NULL AND job_id IN "
+             + ACTIVE_FOLDER_JOBS;
     /// Status and pending paths of drop item `?1`.
     pub(crate) ITEM_STATUS_AND_PATHS = "SELECT status, staging_paths FROM drop_import_items \
              WHERE id = ?1";

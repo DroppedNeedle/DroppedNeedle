@@ -99,6 +99,13 @@ pub enum GroupKey {
     Album(String),
     /// A download held before any release was matched, by task.
     Task(String),
+    /// Unmatched loose songs from an import-folder job and folder, bucketed
+    /// to keep each held card bounded at 100 files.
+    ImportLoose {
+        job_id: String,
+        folder: String,
+        bucket: u32,
+    },
 }
 
 impl GroupKey {
@@ -131,6 +138,11 @@ impl GroupKey {
             Self::Track(recording) => format!("track:{}", recording.to_ascii_lowercase()),
             Self::Album(group) => format!("album:{}", group.to_ascii_lowercase()),
             Self::Task(task) => format!("task:{task}"),
+            Self::ImportLoose {
+                job_id,
+                folder,
+                bucket,
+            } => format!("import-loose:{job_id}:{folder}:{bucket}"),
         }
     }
 }

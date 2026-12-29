@@ -12,8 +12,10 @@ use std::time::{Duration, Instant};
 use futures_util::future::BoxFuture;
 
 use droppedneedle_kernel::db::DbError;
+use droppedneedle_kernel::jobs::CancellationToken;
 use droppedneedle_library::identify::sources::{
-    HeardAudio, HeardFiles, HeardFilesDetailed, ReleaseHit, SourceError,
+    AcoustIdKeyState, HeardAudio, HeardFiles, HeardFilesDetailed, HeardFilesFull, ReleaseHit,
+    SourceError, StopCheck,
 };
 use droppedneedle_library::loudness::{LoudnessError, LoudnessOutcome, MeasuredTrackSummary};
 use droppedneedle_library::matching::Release;
@@ -23,6 +25,18 @@ use droppedneedle_library::tags::forensics::{
 use droppedneedle_library::tags::loudness::Unanalysed;
 use droppedneedle_library::tags::{Fingerprint, TrackFile};
 use droppedneedle_providers::RequestPriority;
+
+/// One live accepted library album matching a loose-song chunk's AcoustID
+/// releases or recordings, loaded from local SQLite before any MusicBrainz call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnedAlbumHit {
+    /// Sealed release MBID, lowercase.
+    pub release_mbid: String,
+    /// Release-group MBID, lowercase.
+    pub release_group_mbid: String,
+    /// Manual (person/legacy choice) vs automatic best fit.
+    pub basis: crate::edition::EditionBasis,
+}
 
 /// Tracks the library already holds for one release group.
 #[derive(Debug, Clone, Default)]
@@ -394,6 +408,66 @@ pub trait LandingLibrary: Send + Sync {
     /// tee a single-pass Chromaprint alongside forensic analysis.
     fn acoustid_configured(&self) -> bool {
         false
+    }
+
+    /// Tri-state AcoustID readiness: `Ready`, `NoKey`, or `Wait` (when resting
+    /// after failures or settings are unreadable).
+    fn acoustid_key_state(&self) -> AcoustIdKeyState {
+        if self.acoustid_configured() {
+            AcoustIdKeyState::Ready
+        } else {
+            AcoustIdKeyState::NoKey
+        }
+    }
+
+    /// Print and look up files returning full AcoustID [`BatchMatch`] answers
+    /// (per-recording scores, metadata, release IDs), yielding cleanly when
+    /// `cancel` or blocking `stop` triggers.
+    fn fingerprints_full(
+        &self,
+        files: Vec<(String, PathBuf)>,
+        priority: RequestPriority,
+        _cancel: CancellationToken,
+        _stop: StopCheck,
+    ) -> BoxFuture<'_, HeardFilesFull> {
+        Box::pin(async move {
+            Ok(self
+                .fingerprints_detailed(files, priority)
+                .await?
+                .into_iter()
+                .map(|(id, heard)| {
+                    (
+                        id,
+                        droppedneedle_providers::acoustid::BatchMatch {
+                            recording_ids: heard.recording_ids,
+                            release_ids: Vec::new(),
+                            top_evidence: heard.top_evidence,
+                            recordings: Vec::new(),
+                        },
+                    )
+                })
+                .collect())
+        })
+    }
+
+    /// Batched local-SQLite lookup of live accepted library albums whose sealed
+    /// release is in `release_mbids` or whose verified tracks carry any
+    /// recording in `recording_mbids`.
+    fn owned_albums_for<'a>(
+        &'a self,
+        _release_mbids: &'a [String],
+        _recording_mbids: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<OwnedAlbumHit>, DbError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// Stored release document from `library_management_metadata_snapshots` for
+    /// `release_mbid` (0 MusicBrainz calls when present).
+    fn stored_release<'a>(
+        &'a self,
+        _release_mbid: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Release>, DbError>> {
+        Box::pin(async { Ok(None) })
     }
 
     /// Look up pre-computed Chromaprint fingerprints on AcoustID without

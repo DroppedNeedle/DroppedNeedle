@@ -265,8 +265,8 @@ pub fn heard_own_album_recording(summary: &MatchSummary, file: usize, heard: &[S
 const PLACEHOLDER_ALBUMS: [&str; 2] = ["unknown album", "unknown"];
 
 /// The file's album tag, empty when it is blank or a placeholder.
-pub fn album_tag(file: &LandedFile) -> &str {
-    let album = file.tag.album.trim();
+pub fn album_tag_str(album: &str) -> &str {
+    let album = album.trim();
     if PLACEHOLDER_ALBUMS
         .iter()
         .any(|placeholder| album.eq_ignore_ascii_case(placeholder))
@@ -275,6 +275,10 @@ pub fn album_tag(file: &LandedFile) -> &str {
     } else {
         album
     }
+}
+
+pub fn album_tag(file: &LandedFile) -> &str {
+    album_tag_str(&file.tag.album)
 }
 
 /// The ids MusicBrainz merged the files' recording MBIDs into, for every

@@ -71,11 +71,14 @@ pub enum Source {
     /// Cover Art Archive on-demand image listings for the cover picker.
     #[serde(rename = "cover_art_archive")]
     CoverArtArchive,
+    /// AcoustID fingerprint lookups.
+    #[serde(rename = "acoustid")]
+    AcoustId,
 }
 
 impl Source {
     /// Every source.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::MusicBrainz,
         Self::ListenBrainz,
         Self::AudioDb,
@@ -87,6 +90,7 @@ impl Source {
         Self::Previews,
         Self::SongLinks,
         Self::CoverArtArchive,
+        Self::AcoustId,
     ];
 
     /// The name keys start with and stats report.
@@ -104,6 +108,7 @@ impl Source {
             Self::Previews => "previews",
             Self::SongLinks => "song_links",
             Self::CoverArtArchive => "cover_art_archive",
+            Self::AcoustId => "acoustid",
         }
     }
 
@@ -288,6 +293,12 @@ impl Policy {
     pub const COVER_ART_INDEX: Self = Self {
         fresh: Duration::from_secs(24 * HOUR),
         miss: Duration::from_secs(7 * 24 * HOUR),
+    };
+    /// AcoustID fingerprint lookups: 7 days fresh, 24 hours negative cache on
+    /// confirmed empty answers (never cached on missing/refused keys or errors).
+    pub const ACOUSTID: Self = Self {
+        fresh: Duration::from_secs(7 * 24 * HOUR),
+        miss: Duration::from_secs(24 * HOUR),
     };
 }
 

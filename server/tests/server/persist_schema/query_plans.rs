@@ -2137,3 +2137,123 @@ fn audio_health_and_mastering_query_plans_stay_indexed_with_and_without_stat1() 
     .expect("100k stat1 loads");
     check_all("STAT1_100K");
 }
+
+/// Loose import-folder cursor (`FOLDER_NEXT_PROCESSING`) and batched owned-album
+/// lookups (`OWNED_ALBUMS_BY_RELEASES`, `OWNED_ALBUMS_BY_RECORDINGS`) stay
+/// indexed with zero table scans on `drop_import_items`,
+/// `local_album_external_identities`, `library_track_recordings`,
+/// `local_tracks`, and `local_albums`, both before `ANALYZE` and under 100k
+/// `sqlite_stat1`.
+#[test]
+fn loose_import_and_owned_album_queries_use_indexes_with_and_without_sqlite_stat1() {
+    let dir = crate::common::ScratchDir::new("loose-import-plans");
+    let path = dir.join("app.db");
+    crate::common::migrated_db(&path);
+    let app = rusqlite::Connection::open(&path).expect("template opens");
+
+    let plan_of = |conn: &rusqlite::Connection, sql_text: &str| -> Vec<String> {
+        let mut stmt = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql_text}"))
+            .expect("statement prepares");
+        let mut rows = stmt.raw_query();
+        let mut details = Vec::new();
+        while let Some(row) = rows.next().expect("plan row reads") {
+            details.push(row.get::<_, String>(3).expect("plan detail reads"));
+        }
+        details
+    };
+
+    let check = |phase: &str| {
+        let next_plan = plan_of(
+            &app,
+            droppedneedle_acquire::drop_import::store::folder_next_processing_sql(),
+        );
+        assert!(
+            next_plan
+                .iter()
+                .any(|d| d.contains("USING INDEX idx_drop_import_items_job")),
+            "[{phase}] FOLDER_NEXT_PROCESSING must use idx_drop_import_items_job: {next_plan:?}"
+        );
+        assert!(
+            next_plan
+                .iter()
+                .all(|d| !d.contains("SCAN drop_import_items") && !d.contains("SCAN i")),
+            "[{phase}] FOLDER_NEXT_PROCESSING must not table-scan drop_import_items: {next_plan:?}"
+        );
+
+        let by_rel_plan = plan_of(
+            &app,
+            droppedneedle_library::identity::reads::owned_albums_by_releases_sql(),
+        );
+        assert!(
+            by_rel_plan
+                .iter()
+                .any(|d| d.contains("USING INDEX idx_local_album_identity_release_lower")),
+            "[{phase}] OWNED_ALBUMS_BY_RELEASES must use idx_local_album_identity_release_lower: {by_rel_plan:?}"
+        );
+        assert!(
+            by_rel_plan
+                .iter()
+                .any(|d| d.contains("SEARCH a USING INDEX sqlite_autoindex_local_albums_1")),
+            "[{phase}] OWNED_ALBUMS_BY_RELEASES must seek local_albums by PK: {by_rel_plan:?}"
+        );
+        assert!(
+            by_rel_plan.iter().all(|d| !d.contains("SCAN ai")
+                && !d.contains("SCAN a ")
+                && !d.contains("SCAN local_albums")
+                && !d.contains("SCAN local_album_external_identities")),
+            "[{phase}] OWNED_ALBUMS_BY_RELEASES must not table-scan: {by_rel_plan:?}"
+        );
+
+        let by_rec_plan = plan_of(
+            &app,
+            droppedneedle_library::identity::reads::owned_albums_by_recordings_sql(),
+        );
+        assert!(
+            by_rec_plan
+                .iter()
+                .any(|d| d.contains("idx_library_track_recordings_recording")),
+            "[{phase}] OWNED_ALBUMS_BY_RECORDINGS must use idx_library_track_recordings_recording: {by_rec_plan:?}"
+        );
+        assert!(
+            by_rec_plan
+                .iter()
+                .any(|d| d.contains("SEARCH t USING INDEX sqlite_autoindex_local_tracks_1")),
+            "[{phase}] OWNED_ALBUMS_BY_RECORDINGS must seek local_tracks by PK: {by_rec_plan:?}"
+        );
+        assert!(
+            by_rec_plan
+                .iter()
+                .any(|d| d.contains("SEARCH a USING INDEX sqlite_autoindex_local_albums_1")),
+            "[{phase}] OWNED_ALBUMS_BY_RECORDINGS must seek local_albums by PK: {by_rec_plan:?}"
+        );
+        assert!(
+            by_rec_plan.iter().all(|d| !d.contains("SCAN tr")
+                && !d.contains("SCAN t ")
+                && !d.contains("SCAN a ")
+                && !d.contains("SCAN ai")
+                && !d.contains("SCAN local_tracks")
+                && !d.contains("SCAN local_albums")),
+            "[{phase}] OWNED_ALBUMS_BY_RECORDINGS must not table-scan: {by_rec_plan:?}"
+        );
+    };
+
+    check("NO_STAT1");
+
+    app.execute_batch(
+        "ANALYZE; \
+         DELETE FROM sqlite_stat1; \
+         INSERT INTO sqlite_stat1 VALUES \
+           ('drop_import_jobs', 'sqlite_autoindex_drop_import_jobs_1', '500 1'), \
+           ('drop_import_items', 'idx_drop_import_items_job', '50000 100'), \
+           ('local_tracks', 'sqlite_autoindex_local_tracks_1', '100000 1'), \
+           ('local_albums', 'sqlite_autoindex_local_albums_1', '10000 1'), \
+           ('local_album_external_identities', 'sqlite_autoindex_local_album_external_identities_1', '10000 1 1'), \
+           ('local_album_external_identities', 'idx_local_album_identity_release_lower', '10000 1'), \
+           ('library_track_recordings', 'idx_library_track_recordings_recording', '100000 1'); \
+         ANALYZE sqlite_schema;",
+    )
+    .expect("stat1 loads");
+
+    check("STAT1_100K");
+}

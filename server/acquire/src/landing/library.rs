@@ -12,15 +12,17 @@ use rusqlite::{Connection, OptionalExtension, Params, params};
 
 use super::ports::{
     ImportFailure, ImportReceipt, ImportRequest, JournalReadError, LandingLibrary, LocalOnlyAlbum,
-    OwnedCopy, OwnedTracks, VersionRow,
+    OwnedAlbumHit, OwnedCopy, OwnedTracks, VersionRow,
 };
 use super::sql;
 use crate::downloads::plan::PlannedAlbum;
+use crate::edition::EditionBasis;
 use crate::usenet::policy::QualityTier;
 use droppedneedle_kernel::db::{Db, DbError};
+use droppedneedle_kernel::jobs::CancellationToken;
 use droppedneedle_library::identify::sources::{
-    HeardFiles, HeardFilesDetailed, Prioritised, ReleaseHit, ReleaseSource, SourceError,
-    group_editions,
+    AcoustIdKeyState, HeardFiles, HeardFilesDetailed, HeardFilesFull, Prioritised, ReleaseHit,
+    ReleaseSource, SourceError, StopCheck, group_editions,
 };
 use droppedneedle_library::import::{DownloadImport, ImportError, ImportSource, Imports};
 use droppedneedle_library::loudness::{
@@ -627,6 +629,95 @@ impl LandingLibrary for LibraryLanding {
 
     fn acoustid_configured(&self) -> bool {
         self.library.fingerprints.is_configured()
+    }
+
+    fn acoustid_key_state(&self) -> AcoustIdKeyState {
+        self.library.fingerprints.key_state()
+    }
+
+    fn fingerprints_full(
+        &self,
+        files: Vec<(String, PathBuf)>,
+        priority: RequestPriority,
+        cancel: CancellationToken,
+        stop: StopCheck,
+    ) -> BoxFuture<'_, HeardFilesFull> {
+        Box::pin(async move {
+            let scans = self.scans.clone();
+            let combined =
+                StopCheck::new(move || stop.should_stop() || !scans.current().is_empty());
+            self.library
+                .fingerprints
+                .identify_files_full(&files, priority, &cancel, &combined)
+                .await
+        })
+    }
+
+    fn owned_albums_for<'a>(
+        &'a self,
+        release_mbids: &'a [String],
+        recording_mbids: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<OwnedAlbumHit>, DbError>> {
+        let mut rel_ids: Vec<String> = release_mbids
+            .iter()
+            .map(|id| id.trim().to_ascii_lowercase())
+            .filter(|id| !id.is_empty())
+            .collect();
+        rel_ids.sort_unstable();
+        rel_ids.dedup();
+        let mut rec_ids: Vec<String> = recording_mbids
+            .iter()
+            .map(|id| id.trim().to_ascii_lowercase())
+            .filter(|id| !id.is_empty())
+            .collect();
+        rec_ids.sort_unstable();
+        rec_ids.dedup();
+        Box::pin(async move {
+            if rel_ids.is_empty() && rec_ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            // One WAL snapshot across both queries through `library::identity::reads`.
+            self.library
+                .db
+                .read("landing.owned_albums_for", move |conn| {
+                    let rows = droppedneedle_library::identity::reads::owned_albums_for(
+                        conn, &rel_ids, &rec_ids,
+                    )
+                    .map_err(DbError::from)?;
+                    Ok(rows
+                        .into_iter()
+                        .map(|row| OwnedAlbumHit {
+                            release_mbid: row.release_mbid,
+                            release_group_mbid: row.release_group_mbid,
+                            basis: if row.decision_source.is_persons_choice() {
+                                EditionBasis::Manual
+                            } else {
+                                EditionBasis::BestFit
+                            },
+                        })
+                        .collect())
+                })
+                .await
+        })
+    }
+
+    fn stored_release<'a>(
+        &'a self,
+        release_mbid: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Release>, DbError>> {
+        let mbid = release_mbid.trim().to_ascii_lowercase();
+        Box::pin(async move {
+            if mbid.is_empty() {
+                return Ok(None);
+            }
+            self.library
+                .db
+                .read("landing.stored_release", move |conn| {
+                    droppedneedle_library::identity::reads::stored_release(conn, &mbid, 0.0)
+                        .map_err(DbError::from)
+                })
+                .await
+        })
     }
 
     fn lookup_fingerprints_detailed(

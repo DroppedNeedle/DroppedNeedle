@@ -37,19 +37,18 @@ mod match_checks;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use self::artist_proof::has_unwanted_tribute_marker;
 pub use self::artist_proof::{
     ArtistMismatchProof, ArtistProof, album_version, artist_mismatch_proof, artist_only_mismatch,
     artist_proof, checked_pairs,
 };
-pub(super) use self::artist_proof::{
-    file_artist_tag, has_unwanted_tribute_marker, normalized_isrcs,
-};
+pub(super) use self::artist_proof::{file_artist_tag, normalized_isrcs};
 pub(crate) use self::file_checks::{EditionMarkerSeverity, preflight_edition_marker};
 use self::file_checks::{
     FilesPresent, HasAudio, NotSample, QualityAllowed, RecipeListed, SizesMatch, UpgradeFloor,
     WalkFinished, WrongAlbum, WrongEdition,
 };
-pub(super) use self::match_checks::words_within;
+pub(crate) use self::match_checks::words_within;
 use self::match_checks::{
     ArtistEvidence, CloseAlbumMatch, CloseTrackMatch, FilesAccountedFor, IdsAgree,
     NotAlreadyImported, OwnArtist, PinnedEdition, ReleaseFound, RightTrack,

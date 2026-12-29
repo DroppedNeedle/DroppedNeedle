@@ -1050,6 +1050,60 @@ fn fingerprint_is_deterministic_and_well_formed() {
     }
 }
 
+/// Streaming Chromaprint decode skips corrupt packets (preserving `DecodeError`
+/// continue semantics), keeps decoding frames after the corrupt window, and
+/// reports `partial_decode = true` instead of failing.
+#[test]
+fn fingerprint_streaming_survives_corrupt_packet_and_marks_partial_decode() {
+    // Use `mp3_vbr_no_xing.mp3` (raw MPEG frames with no Xing frame-count cap)
+    // repeated 32x so both the prefix before the corrupt window and the tail
+    // after it span multiple Chromaprint sub-fingerprint windows.
+    let (_dir, base_path) = temp_copy("mp3_vbr_no_xing.mp3", "fp-corrupt-packet");
+    let orig = std::fs::read(&base_path).unwrap();
+    let tail = mp3_audio_tail(&orig);
+    let header_len = orig.len() - tail.len();
+    let mut extended = Vec::with_capacity(header_len + tail.len() * 32);
+    extended.extend_from_slice(&orig[..header_len]);
+    for _ in 0..32 {
+        extended.extend_from_slice(tail);
+    }
+    let mid = header_len + tail.len() * 16;
+    let truncated_path = base_path.with_file_name("truncated.mp3");
+    std::fs::write(&truncated_path, &extended[..mid]).unwrap();
+
+    let mut corrupt = extended;
+    // Keep the 4-byte MPEG frame sync header at `mid` intact so the demuxer
+    // hands the packet to the MP3 decoder, and corrupt its side-info / Huffman
+    // payload so `decoder.decode` hits `DecodeError`, marks `partial_decode`,
+    // and recovers on the following frames.
+    let payload_start = (mid + 4).min(corrupt.len());
+    let payload_end = (mid + 40).min(corrupt.len());
+    for byte in &mut corrupt[payload_start..payload_end] {
+        *byte = 0xFF;
+    }
+    std::fs::write(&base_path, &corrupt).unwrap();
+
+    let fp_truncated = tags::generate_fingerprint(track_file(&truncated_path))
+        .expect("truncated prefix must fingerprint");
+    let fp_corrupt = tags::generate_fingerprint(track_file(&base_path))
+        .expect("corrupt mid-stream MP3 packet must still produce a fingerprint");
+    assert!(!fp_corrupt.fingerprint.is_empty());
+    assert!(
+        fp_corrupt.partial_decode,
+        "skipped corrupt packet must set partial_decode = true"
+    );
+    assert!(
+        fp_corrupt.raw_items > fp_truncated.raw_items && fp_truncated.raw_items > 0,
+        "streaming decode must continue past the corrupt window (corrupt raw_items={}, truncated raw_items={})",
+        fp_corrupt.raw_items,
+        fp_truncated.raw_items,
+    );
+    assert_ne!(
+        fp_corrupt.fingerprint, fp_truncated.fingerprint,
+        "decoded samples after the corrupt window must contribute to the fingerprint"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Save wrapper: preservation round-trips
 // ---------------------------------------------------------------------------

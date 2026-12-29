@@ -249,8 +249,8 @@ impl DropImports {
             _ => {}
         }
         // Sidecars an earlier publish placed leave with its files, unless
-        // the folder is shared across split albums.
-        if !already.is_empty() && !shared_folder {
+        // the folder is shared across split albums or loose at root.
+        if !already.is_empty() && !shared_folder && !organised.item.folder_name.is_empty() {
             let (root, album) = (folder.to_path_buf(), organised.item.folder_name.clone());
             let sidecars = tokio::task::spawn_blocking(move || {
                 crate::import_folder::walk::sidecars(&root, &album)
@@ -320,6 +320,22 @@ impl DropImports {
         fates: &[Fate],
         entry: Option<&Entry>,
         update_entry_identity: bool,
+    ) -> RecordOutcome {
+        self.record_with_key(job, item, fates, entry, update_entry_identity, None)
+            .await
+    }
+
+    /// Like [`Self::record`], allowing loose import-folder chunks to supply a
+    /// shared [`GroupKey::ImportLoose`] bucket key and settling non-owner
+    /// chunks cleanly when their held files join an earlier chunk's bucket.
+    pub(super) async fn record_with_key(
+        &self,
+        job: &JobRecord,
+        item: &ItemRecord,
+        fates: &[Fate],
+        entry: Option<&Entry>,
+        update_entry_identity: bool,
+        group_key: Option<GroupKey>,
     ) -> RecordOutcome {
         let from_folder = job.source == DropJobSource::ImportFolder;
         let root = if from_folder {
@@ -442,6 +458,11 @@ impl DropImports {
                 });
             }
         }
+        let key = group_key.unwrap_or(GroupKey::Upload(item.id));
+        // Loose held buckets group unrelated songs from one folder; keep their
+        // entry identity empty so one proven release from the same chunk never
+        // names the loose bucket or blocks `open_albums()`.
+        let is_loose_bucket = matches!(key, GroupKey::ImportLoose { .. });
         let new_entry = NewEntry {
             user_id: job.user_id.clone(),
             origin: if from_folder {
@@ -449,12 +470,18 @@ impl DropImports {
             } else {
                 EntryOrigin::Upload
             },
-            key: GroupKey::Upload(item.id),
-            release_group_mbid: item.release_group_mbid.clone(),
+            key,
+            release_group_mbid: (!is_loose_bucket)
+                .then(|| item.release_group_mbid.clone())
+                .flatten(),
             recording_mbid: None,
             drop_item_id: Some(item.id),
-            artist_name: item.artist_name.clone(),
-            album_title: item.album_title.clone(),
+            artist_name: (!is_loose_bucket)
+                .then(|| item.artist_name.clone())
+                .flatten(),
+            album_title: (!is_loose_bucket)
+                .then(|| item.album_title.clone())
+                .flatten(),
         };
         let claimed = entry.map(|entry| {
             (
@@ -570,20 +597,38 @@ impl DropImports {
                     rows.release(entry_id, now)?;
                     return Ok(Some((item.status, item.reason_code, entry_resolved)));
                 }
-                if !store::write_item(tx, &item, DropItemStatus::Processing, at)? {
-                    return Ok(None);
-                }
                 let entry_resolved = waiting.is_empty();
                 if !waiting.is_empty() {
-                    let (entry_id, recorded) = rows.hold(&new_entry, &waiting, now)?;
+                    let current_status: Option<DropItemStatus> = tx
+                        .query_row(
+                            sql::ITEM_STATUS_AND_PATHS.text(),
+                            rusqlite::params![item.id],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    if current_status != Some(DropItemStatus::Processing) {
+                        return Ok(None);
+                    }
+                    let hold = rows.hold_detailed(&new_entry, &waiting, now)?;
                     crate::held::store::record_import_held(
                         tx,
                         notifications.as_ref(),
-                        entry_id,
+                        hold.entry_id,
                         &new_entry,
                         &waiting,
-                        &recorded,
+                        &hold.recorded,
                     )?;
+                    if hold.joined_other_owner && item.status == DropItemStatus::NeedsReview {
+                        item.status = if item.files_imported > 0 {
+                            DropItemStatus::Imported
+                        } else {
+                            DropItemStatus::Skipped
+                        };
+                        item.reason_code = None;
+                    }
+                }
+                if !store::write_item(tx, &item, DropItemStatus::Processing, at)? {
+                    return Ok(None);
                 }
                 Ok(Some((item.status, item.reason_code, entry_resolved)))
             })

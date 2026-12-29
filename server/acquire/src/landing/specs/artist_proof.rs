@@ -263,10 +263,7 @@ fn most_common<'a>(values: impl Iterator<Item = &'a str>) -> Option<String> {
         .map(|(value, _)| value.to_owned())
 }
 
-pub(in crate::landing) fn has_unwanted_tribute_marker(
-    text: &str,
-    release_artist_words: &[String],
-) -> bool {
+pub(crate) fn has_unwanted_tribute_marker(text: &str, release_artist_words: &[String]) -> bool {
     let text_words = folded_words(text);
     TRIBUTE_MARKERS.iter().any(|marker| {
         text_words.iter().any(|word| word == marker)

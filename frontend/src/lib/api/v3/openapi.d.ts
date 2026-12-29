@@ -30919,7 +30919,7 @@ export interface components {
          * @description Where a cached answer came from. Every key starts with one.
          * @enum {string}
          */
-        ProviderDataSource: "musicbrainz" | "listenbrainz" | "audiodb" | "wikidata" | "purchase" | "plugins" | "youtube" | "lrclib" | "previews" | "song_links" | "cover_art_archive";
+        ProviderDataSource: "musicbrainz" | "listenbrainz" | "audiodb" | "wikidata" | "purchase" | "plugins" | "youtube" | "lrclib" | "previews" | "song_links" | "cover_art_archive" | "acoustid";
         /** @description One provider's limiter posture. */
         ProviderLimiterView: {
             /**

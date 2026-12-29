@@ -36,8 +36,8 @@ mod choose;
 pub(super) use self::choose::file_name_parts;
 pub(crate) use self::choose::is_various;
 pub use self::choose::{
-    FilePlan, album_copy_proven, album_tag, choose, heard_own_album_recording, merged_recordings,
-    plan, plan_holding, position_in_name, song_from_another_edition,
+    FilePlan, album_copy_proven, album_tag, album_tag_str, choose, heard_own_album_recording,
+    merged_recordings, plan, plan_holding, position_in_name, song_from_another_edition,
 };
 use self::choose::{Recalled, disc_folder, most_common, recall, take_album_copies};
 

@@ -31,9 +31,13 @@ droppedneedle_kernel::sql! {
              forensic_confidence, forensic_md5_mismatch, spectral_profile \
              FROM acquire_held_files";
     /// The open entry of user `?1` (NULL for no user's) under key `?2`, with
-    /// its current state (`held` or `placing`) and expiry timestamp.
-    pub(super) OPEN_ENTRY = "SELECT id, state, expires_at FROM acquire_held_entries \
+    /// its current state (`held` or `placing`), expiry timestamp, and owning
+    /// drop item id.
+    pub(super) OPEN_ENTRY = "SELECT id, state, expires_at, drop_item_id FROM acquire_held_entries \
              WHERE user_id IS ?1 AND group_key = ?2 AND state IN " + OPEN;
+    /// How many files are currently held in entry `?1`.
+    pub(super) HELD_FILE_COUNT = "SELECT COUNT(*) FROM acquire_held_files \
+             WHERE entry_id = ?1 AND state = 'held'";
     /// A new open entry.
     pub(super) INSERT_ENTRY = "INSERT INTO acquire_held_entries (user_id, origin, group_key, \
              release_group_mbid, recording_mbid, drop_item_id, artist_name, album_title, state, \
@@ -57,6 +61,11 @@ droppedneedle_kernel::sql! {
                AND CASE WHEN ?2 IS NOT NULL THEN lower(release_track_mbid) = lower(?2) \
                    ELSE release_track_mbid IS NULL AND original_name = ?3 END \
              LIMIT 1";
+    /// A held file of entry `?1` at exact relative path `?2` (used for import
+    /// folder and loose buckets so duplicate basenames in subfolders and
+    /// lower-quality duplicates at distinct paths never collide or re-queue).
+    pub(super) SAME_FILE_BY_PATH = "SELECT id FROM acquire_held_files \
+             WHERE entry_id = ?1 AND state = 'held' AND path = ?2 LIMIT 1";
     /// A new held file.
     pub(super) INSERT_FILE = "INSERT INTO acquire_held_files (entry_id, root, path, \
              original_name, release_mbid, release_track_mbid, recording_mbid, disc_number, \
