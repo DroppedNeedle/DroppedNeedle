@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use super::RequestsService;
-use crate::dispatch::TaskView;
+use crate::dispatch::{DispatchError, TaskView};
 use crate::downloads::state::TaskStatus;
 use crate::requests::batches::models::{
     ApprovalCard, ApprovalCardItem, ApprovalCardListResponse, BatchSource,
@@ -461,22 +461,34 @@ impl RequestsService {
         Ok(WantedRemovalResponse { removed })
     }
 
-    /// Rows plus their linked tasks' progress, in order. Each owner's
-    /// quota is read once for the page.
+    /// Rows plus their linked tasks' progress, in order. Linked tasks are read
+    /// in one batch; on a non-busy batch failure, unique ids are read one by
+    /// one so a single bad row only blanks itself, stopping early if the
+    /// database turns busy. A busy batch read skips progress without retrying
+    /// per row. Each owner's quota is read once for the page.
     async fn to_items(&self, records: &[RequestRecord]) -> Vec<RequestItem> {
         let mut reasons = HashMap::new();
         let mut items = Vec::with_capacity(records.len());
-        let ids: Vec<_> = records
+        let mut ids: Vec<_> = records
             .iter()
             .filter_map(|row| row.task_id.clone())
             .collect();
         let tasks = match self.dispatch.tasks_by_ids(&ids).await {
             Ok(tasks) => tasks,
-            Err(error) => {
+            Err(error @ DispatchError::Busy { .. }) => {
+                tracing::warn!(
+                    ?error,
+                    "request task batch read hit busy database; skipping progress"
+                );
+                HashMap::new()
+            }
+            Err(error @ DispatchError::Failed(_)) => {
                 tracing::warn!(
                     ?error,
                     "reading request tasks individually after batch failure"
                 );
+                ids.sort_unstable();
+                ids.dedup();
                 let mut tasks = HashMap::new();
                 for id in ids {
                     match self.dispatch.task(&id).await {
@@ -484,8 +496,16 @@ impl RequestsService {
                             tasks.insert(id, task);
                         }
                         Ok(None) => {}
-                        Err(error) => {
-                            tracing::warn!(task_id = %id, ?error, "task progress read failed")
+                        Err(error @ DispatchError::Busy { .. }) => {
+                            tracing::warn!(
+                                task_id = %id,
+                                ?error,
+                                "database busy; stopping per-row task progress fallback"
+                            );
+                            break;
+                        }
+                        Err(error @ DispatchError::Failed(_)) => {
+                            tracing::warn!(task_id = %id, ?error, "task progress read failed");
                         }
                     }
                 }
@@ -528,9 +548,9 @@ impl RequestsService {
         reason
     }
 
-    /// One row plus its linked task's progress snapshot. Rows without a
-    /// task (waiting for approval) read exactly as the record maps; a task
-    /// read failure leaves the progress fields empty and logs why.
+    /// One row plus its pre-read task progress snapshot. Rows without a task
+    /// (waiting for approval) or without a loaded snapshot leave the progress
+    /// fields empty.
     async fn to_item(
         &self,
         record: &RequestRecord,
