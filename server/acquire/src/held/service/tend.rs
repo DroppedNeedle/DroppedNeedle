@@ -440,6 +440,7 @@ impl HeldService {
                 }
             }
             let (item, now, entry_origin) = (entry.drop_item_id, self.now(), entry.origin);
+            let had_absent = !absent.is_empty();
             let written = self
                 .write("held.finish_cut_off", move |rows, _| {
                     if let Some(item) = item {
@@ -463,6 +464,11 @@ impl HeldService {
                         "held action cut off by a restart finished"
                     );
                     self.consume(&entry, &committed, &sidecar_rels).await;
+                    if entry_origin == EntryOrigin::Download
+                        && (!committed.is_empty() || had_absent)
+                    {
+                        self.worker.wake();
+                    }
                     self.forget_cut_off(entry_id);
                 }
                 Err(error) => tracing::warn!(entry_id, %error, "cut-off held entry not finished"),
@@ -494,16 +500,19 @@ impl HeldService {
             }
         };
         let mut expired = 0;
+        let mut expired_download = false;
         for entry_id in due {
             let claimed = self
                 .write("held.expire_claim", move |rows, _| {
-                    let item = rows.entry(entry_id)?.and_then(|entry| entry.drop_item_id);
+                    let entry = rows.entry(entry_id)?;
+                    let origin = entry.as_ref().map(|entry| entry.origin);
+                    let item = entry.and_then(|entry| entry.drop_item_id);
                     Ok(rows
                         .claim_expired(entry_id, now)?
-                        .map(|copies| (copies, item)))
+                        .map(|copies| (copies, item, origin)))
                 })
                 .await;
-            let (copies, item) = match claimed {
+            let (copies, item, origin) = match claimed {
                 Ok(Some(claimed)) => claimed,
                 Ok(None) => continue,
                 Err(error) => {
@@ -531,6 +540,9 @@ impl HeldService {
                     if let Some(item) = item {
                         self.drops.tidy_item(item).await;
                     }
+                    if origin == Some(EntryOrigin::Download) {
+                        expired_download = true;
+                    }
                     tracing::info!(entry_id, files, "held entry expired after 90 days");
                     expired += 1;
                 }
@@ -542,6 +554,9 @@ impl HeldService {
                     self.remember_cut_off(entry_id);
                 }
             }
+        }
+        if expired_download {
+            self.worker.wake();
         }
         expired
     }

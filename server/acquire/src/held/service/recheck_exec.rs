@@ -344,6 +344,9 @@ impl HeldService {
                 (None, Some(task)) => self.settle_task(&library, &task, &release).await,
                 (None, None) => {}
             }
+            if entry_origin == EntryOrigin::Download {
+                self.worker.wake();
+            }
         }
         Ok(())
     }
@@ -701,6 +704,9 @@ impl HeldService {
                 && acted.imported > 0
             {
                 self.settle_task(&library, &task, &release).await;
+            }
+            if !consumed.is_empty() {
+                self.worker.wake();
             }
         }
         Ok(acted)

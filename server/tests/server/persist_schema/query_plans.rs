@@ -696,9 +696,12 @@ fn scan_lookups_reach_albums_and_moves_by_key() {
 }
 
 /// The held-file checks run once per failed task on every retry pass and
-/// history page, so each reaches its rows by key with no statistics: never
-/// the whole held list (entries by state or owner), and never every task a
-/// user asked for (`idx_download_tasks_ask` without its recording term).
+/// history page, so each reaches its rows by key both before `ANALYZE` (no
+/// `sqlite_stat1`) and with skewed `sqlite_stat1` (album-heavy
+/// `idx_download_tasks_ask` and import-folder-heavy NULL `source_task_id` on
+/// `idx_acquire_held_files_task`): never a table/index scan, never an
+/// automatic index, never a Bloom filter, and never every task a user asked
+/// for (`idx_download_tasks_ask` without its recording term).
 #[test]
 fn held_asks_reach_tasks_and_files_by_key() {
     let dir = crate::common::ScratchDir::new("held-plans");
@@ -714,44 +717,134 @@ fn held_asks_reach_tasks_and_files_by_key() {
         r"INDEX idx_acquire_held_files_task \(source_task_id=\?|^SEARCH e (EXISTS )?USING INTEGER PRIMARY KEY",
     )
     .unwrap();
-    let texts: BTreeMap<&str, String> = droppedneedle_acquire::test_support::statement_files()
-        .into_iter()
-        .flat_map(|file| file.declared)
-        .filter_map(|declared| match declared {
-            Declared::Statement(one) => Some((one.name(), one.text().to_owned())),
-            _ => None,
-        })
-        .collect();
-    let mut wrong = Vec::new();
-    for name in [
-        "droppedneedle_acquire::held::sql::ASK_HOLDS",
-        "droppedneedle_acquire::held::sql::ALBUM_VERSION_FILES",
-    ] {
-        let text = &texts[name];
-        let mut statement = app
-            .prepare(&format!("EXPLAIN QUERY PLAN {text}"))
-            .expect("registered statement prepares");
-        let mut rows = statement.raw_query();
-        let mut asks = 0;
-        while let Some(row) = rows.next().expect("plan row reads") {
-            let detail: String = row.get(3).expect("plan detail reads");
-            if by_ask.is_match(&detail) {
-                asks += 1;
-            } else if (detail.starts_with("SEARCH") || detail.starts_with("SCAN"))
-                && detail != "SCAN CONSTANT ROW"
-                && !by_id.is_match(&detail)
-                && !held.is_match(&detail)
-            {
-                wrong.push(format!("{name}: {detail}"));
+    let mut statements: BTreeMap<&str, String> = BTreeMap::new();
+    let mut families: BTreeMap<&str, Vec<(String, String)>> = BTreeMap::new();
+    for file in droppedneedle_acquire::test_support::statement_files() {
+        for declared in file.declared {
+            match declared {
+                Declared::Statement(one) => {
+                    statements.insert(one.name(), one.text().to_owned());
+                }
+                Declared::Family(family) => {
+                    families.insert(family.name(), family.combinations().unwrap_or_default());
+                }
+                Declared::Fragment(_) | Declared::Row(_) => {}
             }
         }
-        assert!(asks > 0, "{name} never reads tasks by their ask");
     }
+    let mut cases: Vec<(String, String, bool)> = vec![
+        (
+            "droppedneedle_acquire::held::sql::ASK_HOLDS".to_owned(),
+            statements["droppedneedle_acquire::held::sql::ASK_HOLDS"].clone(),
+            true,
+        ),
+        (
+            "droppedneedle_acquire::held::sql::ALBUM_VERSION_FILES".to_owned(),
+            statements["droppedneedle_acquire::held::sql::ALBUM_VERSION_FILES"].clone(),
+            true,
+        ),
+        (
+            "droppedneedle_acquire::held::sql::TASK_HOLDS".to_owned(),
+            statements["droppedneedle_acquire::held::sql::TASK_HOLDS"].clone(),
+            false,
+        ),
+    ];
+    let holding_combos = families
+        .get("droppedneedle_acquire::held::sql::ASKS_HOLDING")
+        .expect("ASKS_HOLDING family registered");
     assert!(
-        wrong.is_empty(),
-        "held checks that walk:\n{}",
-        wrong.join("\n")
+        !holding_combos.is_empty(),
+        "ASKS_HOLDING has ListLen combinations"
     );
+    for (label, text) in holding_combos {
+        cases.push((
+            format!("droppedneedle_acquire::held::sql::ASKS_HOLDING [{label}]"),
+            text.clone(),
+            true,
+        ));
+    }
+
+    let check_all = |phase: &str| {
+        let mut wrong = Vec::new();
+        for (name, text, expects_ask) in &cases {
+            let mut statement = app
+                .prepare(&format!("EXPLAIN QUERY PLAN {text}"))
+                .expect("registered statement prepares");
+            let mut rows = statement.raw_query();
+            let mut details = Vec::new();
+            let mut asks = 0;
+            let mut file_seeks = 0;
+            while let Some(row) = rows.next().expect("plan row reads") {
+                let detail: String = row.get(3).expect("plan detail reads");
+                details.push(detail.clone());
+                if detail.contains("AUTOMATIC") || detail.contains("BLOOM FILTER") {
+                    wrong.push(format!("{phase} {name}: {detail}"));
+                    continue;
+                }
+                if by_ask.is_match(&detail) {
+                    asks += 1;
+                } else if detail.contains("INDEX idx_acquire_held_files_task (source_task_id=?") {
+                    file_seeks += 1;
+                } else if (detail.starts_with("SEARCH") || detail.starts_with("SCAN"))
+                    && detail != "SCAN CONSTANT ROW"
+                    && !by_id.is_match(&detail)
+                    && !held.is_match(&detail)
+                {
+                    wrong.push(format!("{phase} {name}: {detail}"));
+                }
+            }
+            if wrong
+                .iter()
+                .any(|line| line.starts_with(&format!("{phase} {name}:")))
+            {
+                wrong.push(format!("  plan: {details:?}"));
+            }
+            if *expects_ask && asks == 0 {
+                wrong.push(format!(
+                    "{phase} {name}: never reads tasks by their ask: {details:?}"
+                ));
+            }
+            if file_seeks == 0 {
+                wrong.push(format!(
+                    "{phase} {name}: never seeks acquire_held_files by source_task_id: {details:?}"
+                ));
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "held checks that walk or use bad plans ({phase}):\n{}",
+            wrong.join("\n")
+        );
+    };
+
+    check_all("without sqlite_stat1");
+
+    // Skewed statistics matching an album-heavy download history and an
+    // import-folder-heavy held queue (most acquire_held_files rows carry NULL
+    // source_task_id, while download_tasks is dominated by album rows where
+    // COALESCE(recording_mbid, '') = '').
+    app.execute_batch(
+        "ANALYZE; \
+         DELETE FROM sqlite_stat1 WHERE tbl IN ( \
+           'download_tasks', 'acquire_held_files', 'acquire_held_entries' \
+         ); \
+         INSERT INTO sqlite_stat1 VALUES \
+           ('download_tasks', 'sqlite_autoindex_download_tasks_1', '50000 1'), \
+           ('download_tasks', 'idx_download_tasks_ask', '50000 25000 25000 25000 2 2 1'), \
+           ('download_tasks', 'idx_download_tasks_status', '50000 12500'), \
+           ('download_tasks', 'idx_download_tasks_status_created', '50000 12500 1'), \
+           ('download_tasks', 'idx_download_tasks_rgmbid', '50000 2'), \
+           ('download_tasks', 'idx_download_tasks_rgmbid_lower', '50000 2'), \
+           ('acquire_held_entries', 'idx_acquire_held_entries_expiry', '5000 2500 1'), \
+           ('acquire_held_entries', 'idx_acquire_held_entries_retry', '5000 2500 10'), \
+           ('acquire_held_entries', 'idx_acquire_held_entries_user', '5000 2500 1250'), \
+           ('acquire_held_files', 'idx_acquire_held_files_entry', '50000 10 5'), \
+           ('acquire_held_files', 'idx_acquire_held_files_task', '50000 5000 2500'); \
+         ANALYZE sqlite_schema;",
+    )
+    .expect("skewed stat1 loads");
+
+    check_all("with skewed sqlite_stat1");
 }
 
 /// `TRACK_FILE_BY_PATH` must seek `local_tracks` via its unique

@@ -131,6 +131,7 @@ droppedneedle_kernel::sql! {
     /// Whether download task `?1` has a file of its own held in an open
     /// entry.
     pub(super) TASK_HOLDS = "SELECT EXISTS (SELECT 1 FROM acquire_held_files f \
+             INDEXED BY idx_acquire_held_files_task \
              JOIN acquire_held_entries e ON e.id = f.entry_id \
              WHERE f.source_task_id = ?1 AND f.state = 'held' AND e.state IN " + OPEN + ")";
     /// Download tasks `t` that wait on a file held in an open entry: their
@@ -141,11 +142,14 @@ droppedneedle_kernel::sql! {
     /// Upgrades take no part across tasks, either way. Each `t` is found by
     /// its id and the tasks of its ask by `idx_download_tasks_ask`, so the
     /// cost follows neither the held list nor a user's task history; the
-    /// caller adds the `t.id` condition.
+    /// caller adds the `t.id` condition. Index hints and primary-key scalar
+    /// lookups prevent scans and Bloom filters under skewed `sqlite_stat1`.
     pub(super) fragment ASK_HELD = "SELECT t.id FROM download_tasks t \
              WHERE (EXISTS (SELECT 1 FROM acquire_held_files f \
-                 CROSS JOIN acquire_held_entries e ON e.id = f.entry_id \
-                 WHERE f.source_task_id = t.id AND f.state = 'held' AND e.state IN " + OPEN + ") \
+                 INDEXED BY idx_acquire_held_files_task \
+                 WHERE f.source_task_id = t.id AND f.state = 'held' \
+                   AND (SELECT e.state FROM acquire_held_entries e \
+                     WHERE e.id = f.entry_id) IN " + OPEN + ") \
                OR (t.status IN ('failed', 'partial') AND t.origin != 'upgrade' \
                  AND ((t.download_type = 'track' AND " + ASK_TWIN_HELD + ")) \
                    OR (t.download_type != 'track' AND " + ASK_TWIN_HELD + " \
@@ -154,11 +158,14 @@ droppedneedle_kernel::sql! {
     /// open entry. Left open: an album ask adds its release group, which
     /// the index reads after the recording.
     fragment ASK_TWIN_HELD = "EXISTS (SELECT 1 FROM download_tasks o \
-                 CROSS JOIN acquire_held_files f ON f.source_task_id = o.id \
-                 CROSS JOIN acquire_held_entries e ON e.id = f.entry_id \
+                 INDEXED BY idx_download_tasks_ask \
+                 CROSS JOIN acquire_held_files f INDEXED BY idx_acquire_held_files_task \
+                   ON f.source_task_id = o.id \
                  WHERE o.user_id = t.user_id AND o.download_type = t.download_type \
                    AND COALESCE(o.recording_mbid, '') = COALESCE(t.recording_mbid, '') \
-                   AND o.origin != 'upgrade' AND f.state = 'held' AND e.state IN " + OPEN;
+                   AND o.origin != 'upgrade' AND f.state = 'held' \
+                   AND (SELECT e.state FROM acquire_held_entries e \
+                     WHERE e.id = f.entry_id) IN " + OPEN;
     /// Whether download task `?1` waits on a file held in an open entry,
     /// its own or another task's for the same ask.
     pub(super) ASK_HOLDS = "SELECT EXISTS (" + ASK_HELD + " AND t.id = ?1)";
@@ -192,11 +199,13 @@ droppedneedle_kernel::sql! {
     /// downloads, never from the owner's held list. The recording is spelled
     /// as `idx_download_tasks_ask` stores it; a plain `=` walks every track
     /// the owner ever asked for.
-    pub(super) ALBUM_VERSION_FILES = FILE_ROW + " f WHERE f.state = 'held' \
+    pub(super) ALBUM_VERSION_FILES = FILE_ROW + " f INDEXED BY idx_acquire_held_files_task \
+             WHERE f.state = 'held' \
              AND f.reason = 'album_version_only' \
-             AND EXISTS (SELECT 1 FROM acquire_held_entries e \
-                 WHERE e.id = f.entry_id AND e.user_id = ?1 AND e.state IN " + OPEN + ") \
+             AND (SELECT e.user_id = ?1 AND e.state IN " + OPEN + " \
+                 FROM acquire_held_entries e WHERE e.id = f.entry_id) \
              AND f.source_task_id IN (SELECT id FROM download_tasks \
+                 INDEXED BY idx_download_tasks_ask \
                  WHERE user_id = ?1 AND download_type = 'track' \
                    AND COALESCE(recording_mbid, '') = ?2 \
                    AND recording_mbid IS NOT NULL AND id != ?3)";

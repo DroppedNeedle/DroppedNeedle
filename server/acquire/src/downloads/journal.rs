@@ -212,7 +212,12 @@ impl Journal {
     /// the write that starts a retry asks again.
     pub async fn read_retryable(&self, max_retry_count: i64) -> Result<Vec<TaskRow>, StoreError> {
         self.read("downloads.retryable", move |store| {
+            // Share one WAL snapshot so list_retryable and asks_holding agree
+            // on which failed tasks are held right now.
             let mut tasks = store.list_retryable(max_retry_count)?;
+            if tasks.is_empty() {
+                return Ok(tasks);
+            }
             let ids: Vec<String> = tasks.iter().map(|task| task.id.clone()).collect();
             let held = HeldRows::new(store.conn()).asks_holding(&ids)?;
             tasks.retain(|task| !held.contains(&task.id));
