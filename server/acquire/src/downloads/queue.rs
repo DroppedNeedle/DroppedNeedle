@@ -18,7 +18,6 @@ use super::reasons::{DecisionReason, task_reason};
 use super::state::TaskStatus;
 use super::store::{QuarantineRow, TaskRow};
 use super::watchdog::RetryPolicy;
-use crate::dispatch::DispatchOrigin;
 use crate::downloads::worker::{DownloadWorker, NextSourceError, RetryError};
 use crate::probes::{DownloadClientIssue, ProbeCache, all_sources_blocked, blocking_client_issues};
 use crate::reason::Reason;
@@ -76,13 +75,15 @@ pub struct DownloadQueue {
 
 /// Whether the retry sweep will pick the task up again by itself.
 fn will_auto_retry(policy: &RetryPolicy, task: &TaskRow, held: bool) -> Option<f64> {
-    if held || task.origin == DispatchOrigin::Upgrade {
+    if held {
         return None;
     }
     policy.next_retry_at(
         u32::try_from(task.retry_count.max(0)).unwrap_or(u32::MAX),
         task.completed_at.unwrap_or(task.updated_at),
         task.status.as_str(),
+        task.outcome_code,
+        task.origin,
     )
 }
 
@@ -437,9 +438,6 @@ impl DownloadQueue {
         // While the download settings do not read, the views leave the
         // retry schedule out instead of failing the page.
         let config = self.worker.current_config();
-        let retry_max = config
-            .as_ref()
-            .map_or(0, |config| i64::from(config.retry.auto_retry_max()));
         let attempt_total = config
             .as_ref()
             .map(|config| config.max_failover_attempts)
@@ -483,6 +481,13 @@ impl DownloadQueue {
                 });
                 // Tasks paused on a held-file review show no countdown: it
                 // would never fire.
+                let retry_max = config.as_ref().map_or(0, |config| {
+                    i64::from(
+                        config
+                            .retry
+                            .effective_max_attempts(row.task.outcome_code, row.task.origin),
+                    )
+                });
                 let next_retry_at = config.as_ref().and_then(|config| {
                     will_auto_retry(&config.retry, &row.task, facts.held_for_review)
                 });

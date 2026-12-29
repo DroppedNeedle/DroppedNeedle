@@ -43,10 +43,9 @@ impl RetryLimitSource {
         live.read().map(|policy| (**policy).clone())
     }
 
-    fn max_retries(&self) -> Option<i64> {
-        self.policy().map(|policy| {
-            i64::from(super::watchdog::RetryPolicy::from_policy(&policy).auto_retry_max())
-        })
+    fn retry_policy(&self) -> Option<super::watchdog::RetryPolicy> {
+        self.policy()
+            .map(|policy| super::watchdog::RetryPolicy::from_policy(&policy))
     }
 }
 
@@ -54,7 +53,7 @@ impl RetryLimitSource {
 pub struct Journal {
     db: AcquireDb,
     ticks: Arc<dyn TickSink>,
-    /// Live download policy for reading `auto_retry_max` on terminal failures.
+    /// Live download policy for reading [`super::watchdog::RetryPolicy`] on terminal failures.
     retry_limit: RetryLimitSource,
     /// Wakes the download worker when its queue changes.
     wake: tokio::sync::watch::Sender<u64>,
@@ -73,7 +72,7 @@ impl Journal {
     }
 
     /// Production constructor with a live download policy handle so terminal
-    /// failures respect `auto_retry_max`.
+    /// failures respect the effective retry policy.
     pub fn open(db: AcquireDb, ticks: Arc<dyn TickSink>, policy: Live<DownloadPolicy>) -> Self {
         Self {
             db,
@@ -130,13 +129,13 @@ impl Journal {
         F: for<'a, 'b> FnOnce(&'a DownloadStore<'b>) -> Result<R, StoreError> + Send + 'static,
     {
         let notifications = self.db.notifications().clone();
-        let auto_retry_max = self.retry_limit.max_retries();
+        let retry_policy = self.retry_limit.retry_policy();
         let notify_mask = super::store::compute_notify_mask(notifications.as_ref());
         let (result, fulfilled) = self
             .db
             .db()
             .write(lane, name, move |tx| {
-                let store = DownloadStore::for_write(tx, notify_mask, auto_retry_max);
+                let store = DownloadStore::for_write(tx, notify_mask, retry_policy);
                 let result = op(&store)?;
                 for event in store.take_notifications() {
                     notifications.record(tx, event)?;

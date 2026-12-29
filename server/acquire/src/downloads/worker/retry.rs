@@ -125,6 +125,8 @@ impl DownloadWorker {
                 u32::try_from(task.retry_count.max(0)).unwrap_or(u32::MAX),
                 anchor,
                 task.status.as_str(),
+                task.outcome_code,
+                task.origin,
             );
             if due.is_none_or(|at| at > now) {
                 continue;
@@ -293,10 +295,10 @@ impl DownloadWorker {
     }
 
     /// Close failed album tasks the retry pass never looks at again, once
-    /// the library holds their album: the ones past the retry ceiling and
-    /// the ones a newer task superseded. They would otherwise stay failed
-    /// for good when the album arrived another way, and Clear leaves them.
-    /// Runs in the hourly slot: it only matters after such an arrival.
+    /// the library holds their album: the ones past their effective retry
+    /// ceiling and the ones a newer task superseded. They would otherwise stay
+    /// failed for good when the album arrived another way, and Clear leaves
+    /// them. Runs in the hourly slot: it only matters after such an arrival.
     pub(super) async fn settle_pass(&self, pass: &Pass) {
         let now = pass.now;
         let max = i64::from(pass.config.retry.auto_retry_max());

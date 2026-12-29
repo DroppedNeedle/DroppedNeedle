@@ -21,9 +21,9 @@ const ORPHAN_EVERY_NTH_PASS: u64 = 120;
 const HOURLY_INTERVAL_SECONDS: f64 = 3600.0;
 
 /// Result of one worker pass: downloads started and the next idle wait cap.
-struct WorkOutcome {
+pub(crate) struct WorkOutcome {
     enqueued: usize,
-    next: Next,
+    pub(crate) next: Next,
 }
 
 /// Run the worker on the supervisor: a pass at once, then one on every
@@ -155,7 +155,11 @@ impl DownloadWorker {
     /// When truly idle (no active tasks, no due cleanup, no due retry, no
     /// active `LibraryWait`), skips `check_library()` (0 NAS probes) and
     /// `CLAIM_CLEANUP` (0 writer-lane writes).
-    async fn work_pass(self: &Arc<Self>, run_hourly: bool, run_leftover: bool) -> WorkOutcome {
+    pub(crate) async fn work_pass(
+        self: &Arc<Self>,
+        run_hourly: bool,
+        run_leftover: bool,
+    ) -> WorkOutcome {
         // Settings that do not read stop the whole pass: nothing starts,
         // lands or fails over until they are saved again.
         let Some(config) = self.settings.config() else {
@@ -188,6 +192,8 @@ impl DownloadWorker {
                             u32::try_from(task.retry_count.max(0)).unwrap_or(u32::MAX),
                             anchor,
                             task.status.as_str(),
+                            task.outcome_code,
+                            task.origin,
                         ) {
                             if at <= now {
                                 has_due = true;

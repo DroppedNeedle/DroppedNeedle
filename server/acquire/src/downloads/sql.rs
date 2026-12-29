@@ -661,12 +661,16 @@ droppedneedle_kernel::sql! {
                         OR (n.created_at = t.created_at AND n.rowid > t.rowid))) \
              ORDER BY t.completed_at ASC NULLS LAST";
     /// Failed album tasks the retry pass never looks at again: past the retry
-    /// ceiling (`?1`), or with a newer task for the same ask.
+    /// ceiling (`?1`), stopped after one retry by the unavailable-source or
+    /// wanted-origin cap, or with a newer task for the same ask.
     pub(super) SETTLEABLE = TASK_ROW + " t \
              WHERE t.status = 'failed' \
                AND t.download_type = 'album' \
                AND t.origin != 'upgrade' \
                AND (t.retry_count >= ?1 \
+                    OR (t.retry_count >= 1 \
+                        AND (t.origin = 'wanted' \
+                             OR t.outcome_code IN ('no_source', 'nothing_allowed', 'track_not_found', 'album_releases_exhausted'))) \
                     OR EXISTS ( \
                       SELECT 1 FROM download_tasks n \
                       WHERE n.user_id = t.user_id \
@@ -680,7 +684,8 @@ droppedneedle_kernel::sql! {
     /// The retry anchor of one task (`?1`) while it is not hidden by Clear
     /// and is still the newest task, hidden or not, for its ask: the rule
     /// `RETRYABLE` lists by.
-    pub(super) RETRY_ANCHOR = "SELECT t.status, t.retry_count, t.completed_at, t.updated_at \
+    pub(super) RETRY_ANCHOR = "SELECT t.status, t.retry_count, t.completed_at, t.updated_at, \
+             t.outcome_code, t.origin \
              FROM download_tasks t WHERE t.id = ?1 AND t.origin != 'upgrade' \
              AND t.cleared_at IS NULL \
              AND NOT EXISTS (SELECT 1 FROM download_tasks n \
@@ -882,7 +887,8 @@ droppedneedle_kernel::sql! {
     /// `?2`: PK-bounded counterpart of [`RETRYABLE`] used by `downloads.clear`
     /// so neither candidate filtering nor the writer-lane re-check scans
     /// `download_tasks`.
-    pub(super) RETRYABLE_IN = "SELECT t.id, t.status, t.retry_count, t.completed_at, t.updated_at \
+    pub(super) RETRYABLE_IN = "SELECT t.id, t.status, t.retry_count, t.completed_at, t.updated_at, \
+             t.outcome_code, t.origin \
              FROM json_each(?1) q \
              CROSS JOIN download_tasks t ON t.id = q.value \
              WHERE +t.status IN ('failed', 'partial') \
@@ -905,6 +911,8 @@ droppedneedle_kernel::sql! {
         retry_count: i64,
         completed_at: Option<i64>,
         updated_at: i64,
+        outcome_code: Option<String>,
+        origin: String,
     }
     /// The settled tasks of one album (`?1`) and one owner (`?2`, NULL for
     /// everyone) that the Downloads page still shows. Kept separate from

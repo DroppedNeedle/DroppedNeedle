@@ -842,6 +842,10 @@ impl<'conn> DownloadStore<'conn> {
                         retry_count: row.get(1)?,
                         completed_at: row.get::<_, Option<i64>>(2)?.map(secs),
                         updated_at: secs(row.get(3)?),
+                        outcome_code: row
+                            .get::<_, Option<String>>(4)?
+                            .map(|code| Reason::from_stored(&code)),
+                        origin: row.get(5)?,
                     })
                 },
             )

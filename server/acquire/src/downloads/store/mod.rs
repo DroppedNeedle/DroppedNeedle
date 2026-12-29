@@ -17,6 +17,7 @@ use rusqlite::{Connection, OptionalExtension, Row};
 use super::source_tag::SourceTag;
 use super::sql;
 use super::state::{AttemptDisposition, AttemptState, TaskStatus};
+use super::watchdog::RetryPolicy;
 use crate::db::secs_f64_from_ms as secs;
 use crate::dispatch::DispatchOrigin;
 use crate::notifications_port::{
@@ -522,6 +523,10 @@ pub struct RetryAnchor {
     pub completed_at: Option<f64>,
     /// Last write time.
     pub updated_at: f64,
+    /// Last outcome, typed, when recorded.
+    pub outcome_code: Option<Reason>,
+    /// Why the task exists.
+    pub origin: DispatchOrigin,
 }
 
 /// What starting a reimport did.
@@ -570,7 +575,7 @@ pub struct DownloadStore<'conn> {
     fulfilled: RefCell<Vec<Fulfilled>>,
     pub(super) notifications: RefCell<Vec<NotificationEvent>>,
     pub(super) notify_mask: u32,
-    auto_retry_max: Option<i64>,
+    retry_policy: Option<RetryPolicy>,
 }
 
 impl<'conn> DownloadStore<'conn> {
@@ -587,23 +592,23 @@ impl<'conn> DownloadStore<'conn> {
             fulfilled: RefCell::new(Vec::new()),
             notifications: RefCell::new(Vec::new()),
             notify_mask: 0,
-            auto_retry_max: None,
+            retry_policy: None,
         }
     }
 
     /// Construct a write-side store carrying precomputed notification interest
-    /// and the current `auto_retry_max` ceiling.
+    /// and the current [`RetryPolicy`].
     pub(crate) fn for_write(
         conn: &'conn Connection,
         notify_mask: u32,
-        auto_retry_max: Option<i64>,
+        retry_policy: Option<RetryPolicy>,
     ) -> Self {
         Self {
             conn,
             fulfilled: RefCell::new(Vec::new()),
             notifications: RefCell::new(Vec::new()),
             notify_mask,
-            auto_retry_max,
+            retry_policy,
         }
     }
 
@@ -650,11 +655,13 @@ impl<'conn> DownloadStore<'conn> {
         };
         let terminal_failure_reason = if status == TaskStatus::Failed
             && (self.notify_mask & NotificationEventKind::RequestFailed.bit()) != 0
-            && let Some(max_retries) = self.auto_retry_max
+            && let Some(policy) = &self.retry_policy
             && let Some(task_row) = self.get_task(task_id)?
-            && task_row.retry_count >= max_retries
         {
-            Some(outcome.map(|o| o.reason.code()))
+            let effective_reason = outcome.map(|o| o.reason).or(task_row.outcome_code);
+            (task_row.retry_count
+                >= i64::from(policy.effective_max_attempts(effective_reason, task_row.origin)))
+            .then(|| effective_reason.map(Reason::code))
         } else {
             None
         };

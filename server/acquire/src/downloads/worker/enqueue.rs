@@ -47,15 +47,16 @@ enum Journaled {
     AlreadyTerminal,
 }
 
-/// Precedence when multiple sources reject the same task: a better copy that
-/// was only blocked by settings outweighs a source that did not answer, which
-/// outweighs a track-specific album-path reason, which outweighs finding only
-/// non-upgrade copies, which outweighs other source failures, which outweigh
-/// generic absence.
+/// Precedence when multiple sources reject the same task: a source that did
+/// not answer outweighs a copy blocked by settings (so a transient outage is
+/// never masked by another source's disallowed copy), which outweighs a
+/// track-specific album-path reason, which outweighs finding only non-upgrade
+/// copies, which outweighs other source failures, which outweigh generic
+/// absence.
 fn rejection_precedence(reason: Reason) -> u8 {
-    if reason == Reason::NothingAllowed {
+    if reason == Reason::SourceUnanswered {
         5
-    } else if reason == Reason::SourceUnanswered {
+    } else if reason == Reason::NothingAllowed {
         4
     } else if TrackReason::from_reason(reason).is_some() {
         3
@@ -704,8 +705,8 @@ mod tests {
     #[test]
     fn rejection_precedence_orders_settings_track_upgrade_and_absence() {
         let ordered = [
-            Reason::NothingAllowed,
             Reason::SourceUnanswered,
+            Reason::NothingAllowed,
             Reason::TrackNotFound,
             Reason::NoBetterCopy,
             Reason::DownloadFailed,

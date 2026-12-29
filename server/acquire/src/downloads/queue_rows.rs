@@ -459,7 +459,11 @@ impl DownloadStore<'_> {
                     .completed_at
                     .map_or_else(|| secs_f64_from_ms(row.updated_at), secs_f64_from_ms);
                 let retries = u32::try_from(row.retry_count.max(0)).unwrap_or(u32::MAX);
-                policy.next_retry_at(retries, anchor, &row.status).is_some()
+                let outcome = row.outcome_code.as_deref().map(Reason::from_stored);
+                let origin = DispatchOrigin::parse(&row.origin).unwrap_or(DispatchOrigin::User);
+                policy
+                    .next_retry_at(retries, anchor, &row.status, outcome, origin)
+                    .is_some()
             })
             .map(|row| row.id)
             .collect())

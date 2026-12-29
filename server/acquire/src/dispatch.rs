@@ -553,10 +553,16 @@ impl DownloadDispatch {
         let retry_count = u32::try_from(row.retry_count).unwrap_or(0);
         let anchor = row.completed_at.unwrap_or(row.updated_at);
         Ok(policy
-            .next_retry_at(retry_count, anchor, &row.status)
+            .next_retry_at(
+                retry_count,
+                anchor,
+                &row.status,
+                row.outcome_code,
+                row.origin,
+            )
             .map(|at| RetrySchedule {
                 retry_count,
-                max_attempts: policy.max_attempts,
+                max_attempts: policy.effective_max_attempts(row.outcome_code, row.origin),
                 next_retry_at: at.max(0.0) as u64,
             }))
     }

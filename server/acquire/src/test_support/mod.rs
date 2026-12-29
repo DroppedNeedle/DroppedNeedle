@@ -115,6 +115,15 @@ impl AcquireDb {
 }
 
 impl DownloadWorker {
+    /// Next wake delay computed by one worker pass.
+    pub async fn work_pass_next(
+        self: &Arc<Self>,
+        run_hourly: bool,
+        run_leftover: bool,
+    ) -> droppedneedle_kernel::jobs::Next {
+        self.work_pass(run_hourly, run_leftover).await.next
+    }
+
     /// Wait until every background search review spawned by this worker has
     /// finished.
     pub async fn wait_reviews_idle(&self) {

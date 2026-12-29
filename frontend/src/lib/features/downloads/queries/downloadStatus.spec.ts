@@ -198,6 +198,23 @@ describe('retryLadderState', () => {
 		expect(state!.secondsUntilNext).toBe(600);
 		expect(state!.fractionElapsed).toBeCloseTo(1 - 600 / (30 * 60), 5);
 	});
+
+	it('caps ladder rungs to task.retry_max so capped tasks show retry 1 of 1', () => {
+		const t = task({
+			status: 'failed',
+			retry_count: 0,
+			retry_max: 1,
+			next_retry_at: NOW + 300
+		});
+		const state = retryLadderState(t, [15, 30, 60, 120, 240, 480], NOW);
+		expect(state).not.toBeNull();
+		expect(state!.rungs).toEqual([15]);
+		expect(state!.index).toBe(0);
+		expect(state!.attempt).toBe(1);
+		expect(state!.total).toBe(1);
+		expect(state!.secondsUntilNext).toBe(300);
+		expect(state!.fractionElapsed).toBeCloseTo(1 - 300 / (15 * 60), 5);
+	});
 });
 
 describe('collapseRetryChains', () => {

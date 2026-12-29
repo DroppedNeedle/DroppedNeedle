@@ -360,9 +360,81 @@ fn auto_retry_sweep_honors_backoff_newest_wins_and_held_gate() {
     let now = 1_700_000_000.0;
     let policy = RetryPolicy::default();
 
-    assert_eq!(policy.next_retry_at(0, now, "failed"), Some(now + 900.0));
-    assert_eq!(policy.next_retry_at(6, now, "failed"), None);
-    assert_eq!(policy.next_retry_at(0, now, "completed"), None);
+    assert_eq!(
+        policy.next_retry_at(0, now, "failed", None, DispatchOrigin::User),
+        Some(now + 900.0)
+    );
+    assert_eq!(
+        policy.next_retry_at(6, now, "failed", None, DispatchOrigin::User),
+        None
+    );
+    assert_eq!(
+        policy.next_retry_at(0, now, "completed", None, DispatchOrigin::User),
+        None
+    );
+    for capped in [
+        Reason::NoSource,
+        Reason::NothingAllowed,
+        Reason::TrackNotFound,
+        Reason::AlbumReleasesExhausted,
+    ] {
+        assert_eq!(
+            policy.effective_max_attempts(Some(capped), DispatchOrigin::User),
+            1,
+            "{capped}"
+        );
+        assert_eq!(
+            policy.next_retry_at(0, now, "failed", Some(capped), DispatchOrigin::User),
+            Some(now + 900.0),
+            "{capped} retries once"
+        );
+        assert_eq!(
+            policy.next_retry_at(1, now, "failed", Some(capped), DispatchOrigin::User),
+            None,
+            "{capped} stops at 1"
+        );
+    }
+    assert_eq!(
+        policy.effective_max_attempts(Some(Reason::DownloadFailed), DispatchOrigin::Wanted),
+        1
+    );
+    assert_eq!(
+        policy.effective_max_attempts(Some(Reason::DownloadFailed), DispatchOrigin::Upgrade),
+        0
+    );
+    for transient in [
+        Reason::SourceUnanswered,
+        Reason::DownloadFailed,
+        Reason::WeakMatch,
+    ] {
+        assert_eq!(
+            policy.effective_max_attempts(Some(transient), DispatchOrigin::User),
+            6,
+            "{transient}"
+        );
+        assert!(
+            policy
+                .next_retry_at(1, now, "failed", Some(transient), DispatchOrigin::User)
+                .is_some(),
+            "{transient} continues past 1"
+        );
+    }
+    let disabled = RetryPolicy {
+        enabled: false,
+        ..RetryPolicy::default()
+    };
+    assert_eq!(
+        disabled.effective_max_attempts(Some(Reason::DownloadFailed), DispatchOrigin::User),
+        0
+    );
+    let zero_max = RetryPolicy {
+        max_attempts: 0,
+        ..RetryPolicy::default()
+    };
+    assert_eq!(
+        zero_max.effective_max_attempts(Some(Reason::NoSource), DispatchOrigin::Wanted),
+        0
+    );
 
     // Original failure plus its retry successor: only the newest seeds.
     let mut first = new_task("orig");

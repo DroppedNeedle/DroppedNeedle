@@ -4374,3 +4374,634 @@ async fn list_tasks_hoists_retry_ladder_and_validates_status_enum() {
     .await;
     assert_eq!(bad_status, StatusCode::BAD_REQUEST, "{bad_body}");
 }
+
+// Outcome-aware retry ceiling: unavailable sources and Wanted dispatches retry
+// once (retry_count 0 -> 1) then stop across queue views, retry_schedule,
+// RequestFailed notifications, Clear, stop-all-retries, retry-all-failed,
+// manual retry, and hourly settle_pass. Transient outcomes (including
+// WeakMatch) keep the full ladder past retry_count = 1.
+#[tokio::test]
+async fn unavailable_sources_and_wanted_cap_at_one_retry_everywhere() {
+    use droppedneedle_acquire::notifications_port::{
+        NotificationEvent, NotificationEventKind, NotificationSink,
+    };
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct RecordingSink {
+        events: Mutex<Vec<NotificationEvent>>,
+    }
+
+    impl NotificationSink for RecordingSink {
+        fn accepts(&self, kind: NotificationEventKind) -> bool {
+            kind == NotificationEventKind::RequestFailed
+        }
+
+        fn record(
+            &self,
+            _tx: &rusqlite::Transaction<'_>,
+            event: NotificationEvent,
+        ) -> Result<(), DbError> {
+            self.events.lock().expect("lock").push(event);
+            Ok(())
+        }
+    }
+
+    let base = AcquireDb::scratch().unwrap();
+    let sink = Arc::new(RecordingSink::default());
+    let db = AcquireDb::open(base.db().clone(), base.clock().clone(), sink.clone());
+    db.add_user("u-ada", "Ada", "user").await.unwrap();
+    let settings_dir = db.path().parent().expect("scratch dir").join("settings");
+    let settings = droppedneedle_acquire::test_support::scratch_settings(&settings_dir).unwrap();
+    let journal = Arc::new(Journal::open(db.clone(), quiet_ticks(), settings.live()));
+    let worker = idle_worker(&journal).await;
+    let dispatch = DownloadDispatch::new(journal.clone(), Arc::new(UuidGenerator), settings.live());
+    let now = now_f64();
+    let past = now - 7_200.0;
+
+    let capped_cases = [
+        ("c-no-source", "rg-c-ns", "user", Reason::NoSource),
+        (
+            "c-nothing-allowed",
+            "rg-c-na",
+            "user",
+            Reason::NothingAllowed,
+        ),
+        (
+            "c-track-not-found",
+            "rg-c-tnf",
+            "user",
+            Reason::TrackNotFound,
+        ),
+        (
+            "c-releases-exhausted",
+            "rg-c-re",
+            "user",
+            Reason::AlbumReleasesExhausted,
+        ),
+        ("c-wanted", "rg-c-w", "wanted", Reason::DownloadFailed),
+    ];
+    let transient_cases = [
+        ("t-unanswered", "rg-t-su", Reason::SourceUnanswered),
+        ("t-download-failed", "rg-t-df", Reason::DownloadFailed),
+        ("t-weak-match", "rg-t-wm", Reason::WeakMatch),
+    ];
+
+    // Seed capped tasks at retry_count = 0 with linked user requests.
+    journal
+        .run("test.seed_capped_0", move |store| {
+            for (id, group, origin, _) in capped_cases {
+                let row = NewTask {
+                    release_group_mbid: group.to_owned(),
+                    origin: origin.to_owned(),
+                    retry_count: 0,
+                    ..task(id)
+                };
+                store.insert_task(&row, past - 60.0)?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    db.write("test.seed_capped_0_reqs", move |tx| {
+        for (id, group, _, _) in capped_cases {
+            tx.execute(
+                "INSERT INTO request_history \
+                 (musicbrainz_id_lower, musicbrainz_id, request_kind, origin, artist_name, \
+                  album_title, status, user_id, download_task_id, requested_at) \
+                 VALUES (?1, ?1, 'album', 'user', 'artist', 'album', 'downloading', 'u-ada', ?2, 1)",
+                [group, id],
+            )?;
+        }
+        Ok(())
+    })
+    .await
+    .unwrap();
+    journal
+        .run("test.fail_capped_0", move |store| {
+            for (id, _, _, reason) in capped_cases {
+                store.transition_task(
+                    id,
+                    TaskStatus::Failed,
+                    past,
+                    Some(TaskOutcome::new(reason, "fail-0")),
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    assert!(
+        sink.events.lock().unwrap().is_empty(),
+        "retry_count = 0 must not emit RequestFailed before its single retry"
+    );
+    let (status, body) = send_to(worker.clone(), get("/api/v3/downloads/tasks", USER)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for (id, _, _, _) in capped_cases {
+        let item = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == id)
+            .unwrap_or_else(|| panic!("missing {id}: {body}"));
+        assert!(!item["next_retry_at"].is_null(), "{id}: retries once");
+        assert_eq!(item["retry_max"], 1, "{id}: retry_max must be 1: {item}");
+        let sched = dispatch.retry_schedule(id).await.unwrap().expect(id);
+        assert_eq!(sched.max_attempts, 1, "{id}: schedule max_attempts");
+    }
+
+    // Backoff elapsed: worker spawns retry_count = 1 for every capped case, and
+    // Wanted preserves its origin so a transient retry cannot start a storm.
+    worker.run_once(1).await;
+    let mut r1_ids = Vec::new();
+    for (id, group, origin, reason) in capped_cases {
+        let r1_id: String = db
+            .db()
+            .read("test.r1", move |conn| {
+                Ok::<_, DbError>(conn.query_row(
+                    "SELECT id FROM download_tasks WHERE release_group_mbid = ?1 AND retry_count = 1",
+                    [group],
+                    |row| row.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        let r1_task = journal.read_task(&r1_id).await.unwrap().unwrap();
+        let expected_origin = if origin == "wanted" {
+            "wanted"
+        } else {
+            "retry"
+        };
+        assert_eq!(
+            r1_task.origin.as_str(),
+            expected_origin,
+            "{id}: successor origin"
+        );
+        r1_ids.push((r1_id, group, origin, reason));
+    }
+
+    // link_task / RETRY_HEAD must follow a preserved-Wanted retry successor
+    // instead of linking back to the already-failed retry_count = 0 Wanted task.
+    let request_store = droppedneedle_acquire::requests::sqlite::RequestStore::new(db.clone());
+    assert!(
+        request_store
+            .link_task(
+                droppedneedle_acquire::requests::models::RequestKind::Album,
+                "rg-c-w",
+                "c-wanted",
+                None,
+            )
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let linked_wanted_task: String = db
+        .db()
+        .read("test.linked_wanted_task", |conn| {
+            Ok::<_, DbError>(conn.query_row(
+                "SELECT download_task_id FROM request_history WHERE musicbrainz_id_lower = 'rg-c-w'",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        linked_wanted_task, r1_ids[4].0,
+        "RETRY_HEAD must follow preserved-Wanted retry successor"
+    );
+
+    // Fail every retry_count = 1 capped task terminally: RequestFailed fires
+    // immediately for all 5, queue shows null next_retry_at and retry_max 1,
+    // and worker spawns zero retry_count = 2 successors.
+    let r1_for_reqs = r1_ids.clone();
+    db.write("test.relink_capped_1_reqs", move |tx| {
+        for (r1_id, group, _, _) in r1_for_reqs {
+            tx.execute(
+                "UPDATE request_history SET download_task_id = ?1, status = 'downloading' \
+                 WHERE musicbrainz_id_lower = ?2",
+                [r1_id.as_str(), group],
+            )?;
+        }
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let r1_for_write = r1_ids.clone();
+    journal
+        .run("test.fail_capped_1", move |store| {
+            for (r1_id, _, _, reason) in r1_for_write {
+                store.transition_task(
+                    &r1_id,
+                    TaskStatus::Failed,
+                    past,
+                    Some(TaskOutcome::new(reason, "fail-1")),
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let emitted: Vec<String> = sink
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| e.kind == NotificationEventKind::RequestFailed)
+        .map(|e| e.dedupe_key.clone())
+        .collect();
+    assert_eq!(
+        emitted.len(),
+        capped_cases.len(),
+        "terminal capped failures must notify immediately: {emitted:?}"
+    );
+    let (status, body) = send_to(worker.clone(), get("/api/v3/downloads/tasks", USER)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for (r1_id, _, _, _) in &r1_ids {
+        let item = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == r1_id.as_str())
+            .unwrap_or_else(|| panic!("missing {r1_id}: {body}"));
+        assert!(
+            item["next_retry_at"].is_null(),
+            "{r1_id}: stopped at 1: {item}"
+        );
+        assert_eq!(item["retry_max"], 1, "{r1_id}: retry_max 1: {item}");
+        assert!(
+            dispatch.retry_schedule(r1_id).await.unwrap().is_none(),
+            "{r1_id}: no retry schedule"
+        );
+    }
+
+    worker.run_once(2).await;
+    let r2_count: i64 = db
+        .db()
+        .read("test.r2_count", |conn| {
+            Ok::<_, DbError>(conn.query_row(
+                "SELECT COUNT(*) FROM download_tasks WHERE retry_count >= 2",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(r2_count, 0, "capped tasks must never spawn retry_count = 2");
+
+    // Transient failures (including WeakMatch) at retry_count = 1 still retry
+    // up to 6 and do NOT notify at retry_count = 1.
+    sink.events.lock().unwrap().clear();
+    journal
+        .run("test.seed_transient_1", move |store| {
+            for (id, group, _) in transient_cases {
+                let row = NewTask {
+                    release_group_mbid: group.to_owned(),
+                    origin: "user".to_owned(),
+                    retry_count: 1,
+                    ..task(id)
+                };
+                store.insert_task(&row, past - 60.0)?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    db.write("test.seed_transient_1_reqs", move |tx| {
+        for (id, group, _) in transient_cases {
+            tx.execute(
+                "INSERT INTO request_history \
+                 (musicbrainz_id_lower, musicbrainz_id, request_kind, origin, artist_name, \
+                  album_title, status, user_id, download_task_id, requested_at) \
+                 VALUES (?1, ?1, 'album', 'user', 'artist', 'album', 'downloading', 'u-ada', ?2, 1)",
+                [group, id],
+            )?;
+        }
+        Ok(())
+    })
+    .await
+    .unwrap();
+    journal
+        .run("test.fail_transient_1", move |store| {
+            for (id, _, reason) in transient_cases {
+                store.transition_task(
+                    id,
+                    TaskStatus::Failed,
+                    past,
+                    Some(TaskOutcome::new(reason, "transient-1")),
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(
+        sink.events.lock().unwrap().is_empty(),
+        "transient retry_count = 1 failures must not emit RequestFailed"
+    );
+    let (_, body) = send_to(worker.clone(), get("/api/v3/downloads/tasks", USER)).await;
+    for (id, _, _) in transient_cases {
+        let item = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == id)
+            .unwrap();
+        assert!(!item["next_retry_at"].is_null(), "{id}: keeps retrying");
+        assert_eq!(item["retry_max"], 6, "{id}: full retry_max 6");
+        assert_eq!(
+            dispatch
+                .retry_schedule(id)
+                .await
+                .unwrap()
+                .unwrap()
+                .max_attempts,
+            6,
+            "{id}: schedule max_attempts 6"
+        );
+    }
+
+    // stop-all-retries stops only the 3 transient tasks, skipping stopped capped
+    // and Wanted tasks (preserving the Wanted watch).
+    db.write("test.seed_watch", |tx| {
+        tx.execute(
+            "INSERT INTO wanted_watches \
+             (release_group_mbid_lower, release_group_mbid, artist_name, album_title, user_id, kind, state, created_at, next_check_at) \
+             VALUES ('rg-c-w', 'rg-c-w', 'artist', 'album', 'u-ada', 'missing', 'watching', 1, 1)",
+            [],
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let (status, stopped_body) = send_to(
+        worker.clone(),
+        post("/api/v3/downloads/stop-all-retries", USER),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{stopped_body}");
+    assert_eq!(
+        stopped_body["stopped"], 3,
+        "only transient tasks should be stopped: {stopped_body}"
+    );
+    let watch_state: String = db
+        .db()
+        .read("test.watch_state", |conn| {
+            Ok::<_, DbError>(conn.query_row(
+                "SELECT state FROM wanted_watches WHERE release_group_mbid_lower = 'rg-c-w'",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(watch_state, "watching", "Wanted watch must stay watching");
+
+    // Re-seed one transient task with past completed_at and prove worker spawns retry_count = 2.
+    journal
+        .run("test.seed_transient_spawn", move |store| {
+            let row = NewTask {
+                release_group_mbid: "rg-t-spawn".to_owned(),
+                origin: "retry".to_owned(),
+                retry_count: 1,
+                ..task("t-spawn-1")
+            };
+            store.insert_task(&row, past - 60.0)?;
+            store.transition_task(
+                "t-spawn-1",
+                TaskStatus::Failed,
+                past,
+                Some(TaskOutcome::new(Reason::WeakMatch, "weak")),
+            )
+        })
+        .await
+        .unwrap();
+    worker.run_once(3).await;
+    let t_r2: i64 = db
+        .db()
+        .read("test.t_r2", |conn| {
+            Ok::<_, DbError>(conn.query_row(
+                "SELECT COUNT(*) FROM download_tasks WHERE release_group_mbid = 'rg-t-spawn' AND retry_count = 2",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(t_r2, 1, "WeakMatch must continue past retry_count = 1");
+
+    // Manual retry and retry-all-failed both still retry stopped capped tasks.
+    let (manual_status, _) = send_to(
+        worker.clone(),
+        post(
+            &format!("/api/v3/downloads/tasks/{}/retry", r1_ids[0].0),
+            USER,
+        ),
+    )
+    .await;
+    assert_eq!(manual_status, StatusCode::OK);
+    // Clear hides stopped capped tasks (the 4 remaining capped r1 tasks + stopped transient tasks, not active retry task).
+    let (clear_status, clear_body) =
+        send_to(worker.clone(), post("/api/v3/downloads/clear", USER)).await;
+    assert_eq!(clear_status, StatusCode::OK, "{clear_body}");
+    let wanted_r1_id = r1_ids[4].0.clone();
+    let cleared_wanted: Option<i64> = db
+        .db()
+        .read("test.cleared_wanted", move |conn| {
+            Ok::<_, DbError>(conn.query_row(
+                "SELECT cleared_at FROM download_tasks WHERE id = ?1",
+                [wanted_r1_id.as_str()],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert!(
+        cleared_wanted.is_some(),
+        "Clear must hide stopped capped Wanted task"
+    );
+
+    // Seed an uncleared stopped capped task for retry-all-failed, plus settle_pass tasks.
+    // Give each settle_pass task its own held album so none is superseded by another row.
+    db.write("test.seed_lib_settled", |tx| {
+        tx.execute_batch(
+            "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+               VALUES ('ar-s', 'A', 'a', 'person', 0, 0);
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+               album_artist_id, album_artist_name, grouping_source, created_at, updated_at)
+               VALUES ('al-s1', 'r1', 'g1', 'T1', 't1', 'ar-s', 'A', 'automatic', 0, 0),
+                      ('al-s2', 'r1', 'g2', 'T2', 't2', 'ar-s', 'A', 'automatic', 0, 0),
+                      ('al-s3', 'r1', 'g3', 'T3', 't3', 'ar-s', 'A', 'automatic', 0, 0);
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path,
+               path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+               album_title, album_title_folded, file_format, bit_rate, ingest_source,
+               imported_at, membership_source, availability)
+               VALUES ('tr-s1', 'al-s1', 'r1', 's1.mp3', 's1.mp3', 'hs1', 1, 0, 's', 'T1', 't1', 'T1', 't1',
+                 'mp3', 320, 'scan', 0, 'automatic', 'indexed'),
+                      ('tr-s2', 'al-s2', 'r1', 's2.mp3', 's2.mp3', 'hs2', 1, 0, 's', 'T2', 't2', 'T2', 't2',
+                 'mp3', 320, 'scan', 0, 'automatic', 'indexed'),
+                      ('tr-s3', 'al-s3', 'r1', 's3.mp3', 's3.mp3', 'hs3', 1, 0, 's', 'T3', 't3', 'T3', 't3',
+                 'mp3', 320, 'scan', 0, 'automatic', 'indexed');
+             INSERT INTO local_album_external_identities
+               (local_album_id, release_group_mbid, decision_source, selected_at)
+               VALUES ('al-s1', 'rg-settle-cap', 'automatic', 0),
+                      ('al-s2', 'rg-settle-wanted', 'automatic', 0),
+                      ('al-s3', 'rg-keep-transient', 'automatic', 0);",
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    journal
+        .run("test.seed_bulk_and_settle", move |store| {
+            for (id, group, origin, reason, at) in [
+                ("bulk-cap", "rg-bulk-cap", "user", Reason::NoSource, past),
+                (
+                    "settle-cap",
+                    "rg-settle-cap",
+                    "user",
+                    Reason::NoSource,
+                    past,
+                ),
+                (
+                    "settle-wanted",
+                    "rg-settle-wanted",
+                    "wanted",
+                    Reason::DownloadFailed,
+                    past,
+                ),
+                (
+                    "keep-transient",
+                    "rg-keep-transient",
+                    "user",
+                    Reason::SourceUnanswered,
+                    now,
+                ),
+            ] {
+                let row = NewTask {
+                    release_group_mbid: group.to_owned(),
+                    origin: origin.to_owned(),
+                    retry_count: 1,
+                    ..task(id)
+                };
+                store.insert_task(&row, at - 60.0)?;
+                store.transition_task(
+                    id,
+                    TaskStatus::Failed,
+                    at,
+                    Some(TaskOutcome::new(reason, "done")),
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    worker.run_once(120).await;
+    assert_eq!(
+        journal
+            .read_task("settle-cap")
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        TaskStatus::Cancelled,
+        "settle_pass must settle stopped capped album task"
+    );
+    assert_eq!(
+        journal
+            .read_task("settle-wanted")
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        TaskStatus::Cancelled,
+        "settle_pass must settle stopped Wanted album task"
+    );
+    assert_eq!(
+        journal
+            .read_task("keep-transient")
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        TaskStatus::Failed,
+        "settle_pass must leave active transient retry task alone"
+    );
+
+    let (bulk_status, bulk_body) = send_to(
+        worker.clone(),
+        post("/api/v3/downloads/retry-all-failed", USER),
+    )
+    .await;
+    assert_eq!(bulk_status, StatusCode::OK, "{bulk_body}");
+    assert_eq!(
+        bulk_body["retried"], 1,
+        "retry-all-failed must retry bulk-cap only: {bulk_body}"
+    );
+
+    // Separate idle DB with only a stopped capped task and a deleted library
+    // root: work_pass returns Next::Continue (no 30s ACTIVE_WORKER_INTERVAL
+    // spin) and skips check_library() (leaving library_wait() as None).
+    let idle_db = AcquireDb::scratch().unwrap();
+    idle_db.add_user("u-ada", "Ada", "user").await.unwrap();
+    let idle_dir = idle_db.path().parent().expect("scratch dir").to_path_buf();
+    let idle_platform = crate::common::TestPlatform::on(idle_db.db(), &idle_dir)
+        .build()
+        .await;
+    let (idle_library, _) = crate::common::library::library_at(&idle_platform);
+    let idle_library_folder = idle_dir.join("music-capped-idle-test");
+    std::fs::create_dir_all(&idle_library_folder).expect("create library folder");
+    idle_library
+        .scans
+        .add_root(
+            Some("music".to_owned()),
+            idle_library_folder.to_string_lossy().into_owned(),
+            droppedneedle_library::scan::EffectivePolicy::Automatic,
+        )
+        .expect("add library root");
+    let idle_journal = Arc::new(Journal::new(idle_db, quiet_ticks()));
+    idle_journal
+        .run("test.seed_idle_capped", move |store| {
+            let row = NewTask {
+                release_group_mbid: "rg-idle-cap".to_owned(),
+                origin: "user".to_owned(),
+                retry_count: 1,
+                ..task("idle-cap")
+            };
+            store.insert_task(&row, past - 60.0)?;
+            store.transition_task(
+                "idle-cap",
+                TaskStatus::Failed,
+                past,
+                Some(TaskOutcome::new(Reason::NoSource, "absent")),
+            )
+        })
+        .await
+        .unwrap();
+    let quiet_worker = crate::common::acquire::worker_with_newznab(
+        &idle_platform,
+        idle_journal.clone(),
+        Arc::new(droppedneedle_kernel::clock::SystemClock),
+        &idle_platform.settings,
+        &idle_dir,
+    )
+    .await;
+    assert_eq!(
+        quiet_worker.landing().library().import_folder(),
+        Some(idle_library_folder.clone())
+    );
+    std::fs::remove_dir_all(&idle_library_folder).expect("remove library folder");
+    assert!(!idle_library_folder.exists());
+    assert_eq!(
+        quiet_worker.work_pass_next(false, false).await,
+        droppedneedle_kernel::jobs::Next::Continue,
+        "stopped capped task must not trigger 30s active worker spin"
+    );
+    assert!(
+        quiet_worker.library_wait().is_none(),
+        "stopped capped task must not trigger an idle library probe"
+    );
+}

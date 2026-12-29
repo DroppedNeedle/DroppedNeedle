@@ -300,7 +300,7 @@ droppedneedle_kernel::sql! {
            ON n.user_id = t.user_id AND n.download_type = t.download_type \
           AND (t.download_type = 'track' OR n.release_group_mbid = t.release_group_mbid) \
           AND COALESCE(n.recording_mbid, '') = COALESCE(t.recording_mbid, '') \
-          AND n.origin = 'retry' AND n.retry_count > t.retry_count \
+          AND n.origin IN ('retry', 'wanted') AND n.retry_count > t.retry_count \
           AND (n.created_at > t.created_at \
                OR (n.created_at = t.created_at AND n.rowid > t.rowid)) \
          WHERE t.id = ?1 AND t.status IN ('failed', 'partial') \

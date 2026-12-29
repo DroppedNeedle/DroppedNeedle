@@ -222,16 +222,17 @@ export function retryLadderState(
 	rungs: readonly number[] = [],
 	nowSeconds: number = Date.now() / 1000
 ): RetryLadderState | null {
-	if (task.next_retry_at == null || rungs.length === 0) return null;
-	const index = Math.min(Math.max(task.retry_count, 0), rungs.length - 1);
-	const rungSeconds = Math.max(1, rungs[index] * 60);
+	const effectiveRungs = task.retry_max > 0 ? rungs.slice(0, task.retry_max) : rungs;
+	if (task.next_retry_at == null || effectiveRungs.length === 0) return null;
+	const index = Math.min(Math.max(task.retry_count, 0), effectiveRungs.length - 1);
+	const rungSeconds = Math.max(1, effectiveRungs[index] * 60);
 	const secondsUntilNext = Math.max(0, task.next_retry_at - nowSeconds);
 	const fractionElapsed = Math.min(1, Math.max(0, 1 - secondsUntilNext / rungSeconds));
 	return {
-		rungs: [...rungs],
+		rungs: [...effectiveRungs],
 		index,
 		attempt: index + 1,
-		total: rungs.length,
+		total: effectiveRungs.length,
 		secondsUntilNext,
 		fractionElapsed
 	};
