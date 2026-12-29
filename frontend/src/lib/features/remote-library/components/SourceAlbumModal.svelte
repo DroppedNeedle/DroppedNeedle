@@ -182,32 +182,18 @@
 
 	function playAll(shuffle: boolean = false): void {
 		if (!album) return;
-		const meta = {
-			albumId: mbid ?? albumId,
-			albumName,
-			artistName,
-			coverUrl
-		};
-
 		if (remoteTracks.length > 0) {
-			launchRemotePlayback([...remoteTracks].sort(compareDiscTrack), 0, shuffle, meta);
+			launchRemotePlayback([...remoteTracks].sort(compareDiscTrack), 0, shuffle, getTrackMeta());
 		}
 	}
 
 	function playTrack(index: number): void {
 		if (!album) return;
-		const meta = {
-			albumId: mbid ?? albumId,
-			albumName,
-			artistName,
-			coverUrl
-		};
-
 		const track = remoteTracks[index];
 		if (track && remoteStreamKey(track) === null) return;
 		const sorted = [...remoteTracks].sort(compareDiscTrack);
 		const sortedIdx = track ? sorted.indexOf(track) : -1;
-		launchRemotePlayback(sorted, Math.max(sortedIdx, 0), false, meta);
+		launchRemotePlayback(sorted, Math.max(sortedIdx, 0), false, getTrackMeta());
 	}
 
 	function getTrackMeta(): TrackMeta {

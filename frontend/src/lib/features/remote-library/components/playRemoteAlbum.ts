@@ -16,6 +16,7 @@ export async function playRemoteAlbum(album: RemoteAlbum): Promise<boolean> {
 		albumId,
 		albumName: album.title,
 		artistName: album.artist_name,
+		artistId: album.artist_mbid ?? undefined,
 		coverUrl: getCoverUrl(album.image_url ?? null, albumId)
 	});
 	return true;

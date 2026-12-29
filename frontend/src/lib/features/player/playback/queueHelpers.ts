@@ -36,6 +36,11 @@ function fromAlbum(meta: TrackMeta): PlayedFrom {
 	return meta.albumId ? { kind: 'album', id: meta.albumId } : { kind: 'album' };
 }
 
+/** Picks the explicit artist id, else the album artist's MBID, else its local id. */
+function resolveArtistId(meta: TrackMeta, track?: LocalTrackInfo | null): string | undefined {
+	return meta.artistId || track?.album_artist_mbid || track?.album_artist_id || undefined;
+}
+
 export interface TrackSourceData {
 	trackPosition: number;
 	discNumber?: number;
@@ -180,7 +185,7 @@ export function buildQueueItem(meta: TrackMeta, data: TrackSourceData): QueueIte
 		albumName: meta.albumName,
 		coverUrl: normalizedCoverUrl,
 		sourceType: best.sourceType,
-		artistId: meta.artistId,
+		artistId: resolveArtistId(meta, data.localTrack),
 		format: best.format,
 		bitDepth: activeQuality?.bitDepth ?? null,
 		bitRate: activeQuality?.bitRate ?? null,
@@ -244,7 +249,7 @@ export function buildQueueItemsFromLocal(tracks: LocalTrackInfo[], meta: TrackMe
 		coverRemoteUrl:
 			t.cover_url === undefined && meta.coverUrl?.startsWith('http') ? meta.coverUrl : null,
 		sourceType: 'local' as const,
-		artistId: meta.artistId ?? t.album_artist_id ?? undefined,
+		artistId: resolveArtistId(meta, t),
 		format: t.format.toLowerCase(),
 		bitDepth: t.bit_depth ?? null,
 		bitRate: t.bitrate ?? null,

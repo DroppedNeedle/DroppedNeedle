@@ -39,6 +39,7 @@ function createSemaphore(limit: number) {
 async function fetchAlbumTracksForSource(
 	release: ReleaseGroup,
 	artistName: string,
+	artistId: string,
 	source: PlaybackSourceType,
 	signal: AbortSignal
 ): Promise<QueueItem[]> {
@@ -47,6 +48,7 @@ async function fetchAlbumTracksForSource(
 		albumId: mbid,
 		albumName: release.title,
 		artistName,
+		artistId: artistId || undefined,
 		coverUrl: getCoverUrl(null, mbid)
 	};
 	const hints = { title: release.title, artist: artistName };
@@ -108,7 +110,7 @@ export function createArtistTrackLoader(
 		matchedAlbums: number;
 		totalAlbums: number;
 	}> {
-		const { artistName, source } = config();
+		const { artistName, artistId, source } = config();
 		const inLibrary = getInLibraryReleases();
 		const sem = createSemaphore(CONCURRENCY);
 
@@ -122,7 +124,13 @@ export function createArtistTrackLoader(
 			inLibrary.map((release) =>
 				sem(async () => {
 					if (signal.aborted) return;
-					const items = await fetchAlbumTracksForSource(release, artistName, source, signal);
+					const items = await fetchAlbumTracksForSource(
+						release,
+						artistName,
+						artistId,
+						source,
+						signal
+					);
 					results.set(release.id, items);
 					loadedAlbums++;
 					loadedTracks += items.length;
@@ -143,7 +151,7 @@ export function createArtistTrackLoader(
 
 	async function fetchTracksProgressive(loader: AbortController, shuffle: boolean): Promise<void> {
 		const { signal } = loader;
-		const { artistName, source } = config();
+		const { artistName, artistId, source } = config();
 		const inLibrary = getInLibraryReleases();
 		const sem = createSemaphore(CONCURRENCY);
 
@@ -176,7 +184,13 @@ export function createArtistTrackLoader(
 			inLibrary.map((release) =>
 				sem(async () => {
 					if (signal.aborted) return;
-					const items = await fetchAlbumTracksForSource(release, artistName, source, signal);
+					const items = await fetchAlbumTracksForSource(
+						release,
+						artistName,
+						artistId,
+						source,
+						signal
+					);
 					if (signal.aborted) return;
 					results.set(release.id, items);
 					resolvedCount++;

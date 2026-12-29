@@ -5,6 +5,8 @@ export type LocalTrackInfo = {
 	track_file_id: string;
 	/** Owning local library album id, when known. */
 	album_id?: string | null;
+	/** Linked MusicBrainz id of the album artist, preferred over the local id. */
+	album_artist_mbid?: string | null;
 	/** The album's artist, for a play that does not name one. */
 	album_artist_id?: string | null;
 	/** Server-selected cover of the track's local album, when resolved. */

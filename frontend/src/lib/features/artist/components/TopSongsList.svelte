@@ -65,6 +65,7 @@
 				trackSourceId: resolved.track_source_id,
 				trackName: song.title,
 				artistName: song.artist_name,
+				artistId: artistId || undefined,
 				trackNumber: song.track_number ?? 0,
 				albumId: song.release_group_mbid ?? '',
 				albumName: song.release_name ?? '',
