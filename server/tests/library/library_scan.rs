@@ -14181,7 +14181,7 @@ fn chunk_spin_budget() -> (usize, LaneLimits) {
             })
             .expect("spin count");
         let elapsed = start.elapsed();
-        if elapsed >= Duration::from_millis(60) || rows >= 280 {
+        if elapsed >= Duration::from_millis(25) || rows >= 280 {
             break elapsed;
         }
         rows += 20;
@@ -14421,7 +14421,8 @@ async fn library_wide_joins_chunk_past_the_write_budget() {
 }
 
 /// The rows the join brief judges: albums whose files another album replaced
-/// on their accepted release, and as many releases split over two copies. Written as the rows a scan would leave, so no file is read.
+/// on their accepted release, and as many releases split over two copies.
+/// Written as the rows a scan would leave, so no file is read.
 fn join_fixture_sql() -> String {
     let mut sql = String::from(
         "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, \

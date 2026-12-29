@@ -243,6 +243,8 @@ it('tears down the iframe and renders a fault plate if the card triggers a secon
 		capabilities: makeCaps(),
 		settings: {},
 		eager: true,
+		// This test checks the second load: a slow first load must not count as a hang.
+		bootTimeoutMs: 30_000,
 		onfault
 	});
 

@@ -302,6 +302,7 @@ describe('the Jam on screen', () => {
 		];
 		const api = fakeApi({
 			[JAM]: { jam: whole, invites: [] },
+			'GET /api/v3/library/tracks/{id}/loudness': {},
 			'POST /api/v3/jam/songs/place': () => places.shift()!(),
 			'DELETE /api/v3/jam/songs': () => removes.shift()!(),
 			'GET /api/v3/me/play-queue': {
@@ -596,7 +597,7 @@ describe('the Jam on screen', () => {
 			tell(
 				change(++rev, {
 					members_steer: true,
-					playing: { ...whole.playing, song_id: 3, position_ms: 12_000 }
+					playing: { ...whole.playing, song_id: 3, position_ms: 12_000, at_ms: Date.now() }
 				})
 			);
 			await expect.element(seek).toBeEnabled();
@@ -686,6 +687,7 @@ describe('the Jam on screen', () => {
 		try {
 			const api = fakeApi({
 				[JAM]: { jam: whole, invites: [] },
+				'GET /api/v3/library/tracks/{id}/loudness': {},
 				'PATCH /api/v3/jam': () => change(9, { members_steer: true }),
 				'POST /api/v3/jam/playing/ask': () =>
 					change(8, {
