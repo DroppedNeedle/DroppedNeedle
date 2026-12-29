@@ -683,45 +683,196 @@ async fn an_upload_nothing_identifies_goes_in_as_a_local_album() {
 
 /// An upload that matches one album but also holds a song tagged with
 /// another goes in as both albums: the song is not filed beside the match as
-/// an extra, while a bonus track of the album still is.
+/// an extra, while a bonus track of the album still is. Folder-level sidecars
+/// stay out of split albums and are cleaned with staging once the job closes,
+/// untagged leftovers inside an `Artist - Album` folder stay held even on
+/// Held Retry, held Match/Retry/Import on split upload items never steal
+/// shared sidecars, and unsplit zips with same-leaf subfolders keep their own
+/// sidecars.
 #[tokio::test]
 async fn an_upload_of_two_albums_files_each_under_its_own() {
+    use droppedneedle_kernel::runtime_config::secret_sections::TypedLibrary;
+
+    const THIRD_GROUP: &str = "7d0b7a1e-0000-4000-8000-000000000031";
+    const THIRD_RELEASE: &str = "7d0b7a1e-0000-4000-8000-000000000032";
+    const ROSELAND_GROUP: &str = "7d0b7a1e-0000-4000-8000-000000000041";
+    const ROSELAND_RELEASE: &str = "7d0b7a1e-0000-4000-8000-000000000042";
+
+    struct SearchAndEditions(Vec<Release>);
+    impl ReleaseSource for SearchAndEditions {
+        fn search<'a>(
+            &'a self,
+            _title: &'a str,
+            _artist: &'a str,
+        ) -> BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>> {
+            let hits = self
+                .0
+                .iter()
+                .map(|release| ReleaseHit {
+                    id: release.id.clone(),
+                    release_group_id: release.release_group_id.clone(),
+                    score: 100,
+                    track_count: Some(release.tracks.len() as u32),
+                    title: release.title.clone(),
+                })
+                .collect();
+            Box::pin(async move { Ok(hits) })
+        }
+
+        fn release<'a>(
+            &'a self,
+            mbid: &'a str,
+        ) -> BoxFuture<'a, Result<Option<Release>, SourceError>> {
+            let found = self
+                .0
+                .iter()
+                .find(|release| release.answers_to(mbid))
+                .cloned();
+            Box::pin(async move { Ok(found) })
+        }
+
+        fn canonical_recording<'a>(
+            &'a self,
+            _mbid: &'a str,
+        ) -> BoxFuture<'a, Result<Option<String>, SourceError>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn search_editions<'a>(
+            &'a self,
+            query: &'a EditionQuery,
+        ) -> BoxFuture<'a, Result<EditionPage, SourceError>> {
+            let in_group = |release: &&Release| {
+                query
+                    .release_group_mbid
+                    .as_deref()
+                    .is_some_and(|group| group.eq_ignore_ascii_case(&release.release_group_id))
+            };
+            let total = self.0.iter().filter(in_group).count() as u64;
+            let items = self
+                .0
+                .iter()
+                .filter(in_group)
+                .skip(query.offset as usize)
+                .take(query.limit as usize)
+                .map(|release| Edition {
+                    release_mbid: release.id.clone(),
+                    release_group_mbid: release.release_group_id.clone(),
+                    title: release.title.clone(),
+                    disc_count: 1,
+                    track_count: release.tracks.len() as u32,
+                    score: 100,
+                    ..Edition::default()
+                })
+                .collect();
+            Box::pin(async move {
+                Ok(EditionPage {
+                    items,
+                    total,
+                    offset: u64::from(query.offset),
+                })
+            })
+        }
+    }
+
     let (_db, library, dir, auth) = bundles().await;
+    let music = dir.join("music");
     let work = dir.join("work");
     std::fs::create_dir_all(&work).expect("work dir");
     let song = |fixture, album, title, track| tagged(&work, fixture, album, title, track);
-    let files = [
-        song("flac_full_01.flac", "Dummy", "Mysterons", 1),
-        song("flac_full_02.flac", "Dummy", "Sour Times", 2),
-        song("flac_full_01.flac", "Dummy", "Hidden Track", 3),
-        song("flac_full_02.flac", "Nothing Alike", "Glory Box", 9),
-    ];
+    let untagged = |fixture_name: &str, out_name: &str| {
+        let path = work.join(out_name);
+        std::fs::copy(fixture(fixture_name), &path).expect("copy fixture");
+        save_tags(
+            &path,
+            &[
+                TagEdit::new(TagField::Title, Vec::new()),
+                TagEdit::new(TagField::Artist, Vec::new()),
+                TagEdit::new(TagField::AlbumArtist, Vec::new()),
+                TagEdit::new(TagField::Album, Vec::new()),
+                TagEdit::new(TagField::TrackNumber, Vec::new()),
+                TagEdit::new(TagField::DiscNumber, Vec::new()),
+                TagEdit::new(TagField::MusicBrainzRecordingId, Vec::new()),
+                TagEdit::new(TagField::MusicBrainzReleaseTrackId, Vec::new()),
+                TagEdit::new(TagField::MusicBrainzReleaseId, Vec::new()),
+                TagEdit::new(TagField::MusicBrainzReleaseGroupId, Vec::new()),
+            ],
+        )
+        .expect("untagged save");
+        std::fs::read(&path).expect("read untagged")
+    };
+
+    let dummy_release = release(&["Mysterons", "Sour Times"], &[None, None]);
+    let mut third_release = release(&["Silence"], &[None]);
+    third_release.id = THIRD_RELEASE.to_owned();
+    third_release.release_group_id = THIRD_GROUP.to_owned();
+    third_release.title = "Third".to_owned();
+    third_release.tracks[0].id = "7d0b7a1e-0000-4000-8000-000000000301".to_owned();
+    third_release.tracks[0].recording_id = "7d0b7a1e-0000-4000-8000-000000000401".to_owned();
+    let mut roseland_release = release(&["All Mine", "Over"], &[None, None]);
+    roseland_release.id = ROSELAND_RELEASE.to_owned();
+    roseland_release.release_group_id = ROSELAND_GROUP.to_owned();
+    roseland_release.title = "Roseland".to_owned();
+    roseland_release.tracks[0].id = "7d0b7a1e-0000-4000-8000-000000000501".to_owned();
+    roseland_release.tracks[0].recording_id = "7d0b7a1e-0000-4000-8000-000000000601".to_owned();
+    roseland_release.tracks[1].id = "7d0b7a1e-0000-4000-8000-000000000502".to_owned();
+    roseland_release.tracks[1].recording_id = "7d0b7a1e-0000-4000-8000-000000000602".to_owned();
+
     let acquire = acquire_over(
         &auth,
         &library,
         Arc::new(LibraryLanding::new(
             &library,
-            every_priority(Arc::new(one_release(release(
-                &["Mysterons", "Sour Times"],
-                &[None, None],
-            )))),
+            every_priority(Arc::new(SearchAndEditions(vec![
+                dummy_release,
+                third_release,
+                roseland_release,
+            ]))),
         )),
     );
     let curator = Viewer {
         user_id: "u-curator".to_owned(),
         admin: false,
     };
+    let held_viewer = HeldViewer {
+        user_id: curator.user_id.clone(),
+        admin: false,
+    };
+    let switch = |on: bool| {
+        library
+            .settings
+            .store()
+            .update_secret_blocking::<TypedLibrary, String, _>(move |stored| {
+                let mut settings = stored.into_inner();
+                settings.enabled = on;
+                Ok(settings)
+            })
+            .expect("library switch saved");
+        library.core.refresh_registry();
+    };
+
+    // 1. Mixed upload with folder-level cover.jpg: both albums land separately,
+    //    neither steals Bought/cover.jpg, and staging (with cover.jpg) is removed
+    //    immediately when the job completes.
+    let files = [
+        song("flac_full_01.flac", "Dummy", "Mysterons", 1),
+        song("flac_full_02.flac", "Dummy", "Sour Times", 2),
+        song("flac_full_01.flac", "Dummy", "Hidden Track", 3),
+        song("flac_full_02.flac", "Nothing Alike", "Glory Box", 9),
+    ];
+    let cover_bytes = b"shared-folder-cover".to_vec();
     let entries = [
         ("Bought/1.flac", &files[0]),
         ("Bought/2.flac", &files[1]),
         ("Bought/3.flac", &files[2]),
         ("Bought/4.flac", &files[3]),
+        ("Bought/cover.jpg", &cover_bytes),
     ];
     let job = drop_zip(&acquire, &curator, "upload-two-albums", &entries).await;
     let went_in: Vec<_> = job.items.iter().map(|item| item.status).collect();
     assert_eq!(went_in, [DropItemStatus::Imported; 2], "{:?}", job.items);
 
-    let shelf = dir.join("music/Portishead");
+    let shelf = music.join("Portishead");
     for placed in [
         "Dummy/0101 Mysterons.flac",
         "Dummy/0102 Sour Times.flac",
@@ -730,6 +881,758 @@ async fn an_upload_of_two_albums_files_each_under_its_own() {
     ] {
         assert!(shelf.join(placed).is_file(), "{placed}");
     }
+    assert!(
+        !shelf.join("Dummy/cover.jpg").exists(),
+        "split upload album 1 must not steal Bought/cover.jpg"
+    );
+    assert!(
+        !shelf.join("Nothing Alike (1997)/cover.jpg").exists(),
+        "split upload album 2 must not steal Bought/cover.jpg"
+    );
+    assert!(
+        !Path::new(&job.staging_dir).exists(),
+        "staging dir (including skipped Bought/cover.jpg) must be removed once the job finishes"
+    );
+
+    // 2. Mixed upload inside an `Artist - Album` folder naming a non-existent album
+    //    (`Portishead - Unreleased Mix`) holding matched Dummy, a twin tagged album
+    //    (held for review), an untagged leftover, and cover.jpg:
+    //    - untagged leftover stays held (never filed local-only under parent folder)
+    //      initially AND across Held Retry;
+    //    - Held Match on the held tagged split item does not steal cover.jpg;
+    //    - discarding the last held item removes staging (including cover.jpg) immediately.
+    let mystery = untagged("flac_full_01.flac", "mystery-untagged.flac");
+    let mixed_job = drop_zip(
+        &acquire,
+        &curator,
+        "upload-artist-album-mixed",
+        &[
+            ("Portishead - Unreleased Mix/01 Mysterons.flac", &files[0]),
+            ("Portishead - Unreleased Mix/02 Sour Times.flac", &files[1]),
+            ("Portishead - Unreleased Mix/03 Glory Box.flac", &files[3]),
+            ("Portishead - Unreleased Mix/04 Mystery.flac", &mystery),
+            ("Portishead - Unreleased Mix/cover.jpg", &cover_bytes),
+        ],
+    )
+    .await;
+    assert_eq!(mixed_job.items.len(), 3, "{:?}", mixed_job.items);
+    let untagged_item = mixed_job
+        .items
+        .iter()
+        .find(|item| item.folder_name == LOOSE_UNIT_NAME)
+        .unwrap_or_else(|| {
+            panic!(
+                "untagged leftover must persist LOOSE_UNIT_NAME: {:?}",
+                mixed_job.items
+            )
+        });
+    assert_eq!(
+        untagged_item.status,
+        DropItemStatus::NeedsReview,
+        "untagged leftover must wait for review: {untagged_item:?}"
+    );
+    assert_eq!(untagged_item.reason_code, Some(Reason::NoAlbumMatch));
+
+    let twin_item = mixed_job
+        .items
+        .iter()
+        .find(|item| item.status == DropItemStatus::NeedsReview && item.id != untagged_item.id)
+        .unwrap_or_else(|| panic!("tagged twin part waits in Held: {:?}", mixed_job.items));
+    assert_eq!(twin_item.folder_name, "Portishead - Unreleased Mix");
+
+    let mixed_staging = PathBuf::from(&mixed_job.staging_dir);
+    assert!(
+        mixed_staging.is_dir(),
+        "staging dir stays while split items wait in Held"
+    );
+
+    // Force a Held Retry (`retry_entry` via `tend`) on the untagged leftover:
+    // it must stay held instead of inheriting `Portishead - Unreleased Mix` as local-only.
+    let (untagged_entry, _) = entry_of(&acquire, &curator.user_id, untagged_item.id).await;
+    let untagged_entry_id = untagged_entry.id;
+    acquire
+        .db
+        .write("test.reset_untagged_look", move |tx| {
+            tx.execute(
+                "UPDATE acquire_held_entries SET retry_tries = 0, retry_at = NULL WHERE id = ?1",
+                rusqlite::params![untagged_entry_id],
+            )?;
+            tx.execute(
+                "UPDATE acquire_held_files SET reason_detail = NULL WHERE entry_id = ?1",
+                rusqlite::params![untagged_entry_id],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("reset look");
+    acquire.held.tend().await;
+    let after_retry = job_now(&acquire.drops, &curator, &mixed_job.id).await;
+    let untagged_after = after_retry
+        .items
+        .iter()
+        .find(|item| item.id == untagged_item.id)
+        .expect("untagged item");
+    assert_eq!(
+        untagged_after.status,
+        DropItemStatus::NeedsReview,
+        "Held Retry on untagged leftover must stay held, never file local-only: {untagged_after:?}"
+    );
+    assert_eq!(
+        untagged_after.album_title, None,
+        "untagged leftover must not inherit parent album name: {untagged_after:?}"
+    );
+    assert_eq!(
+        untagged_after.artist_name, None,
+        "untagged leftover must not inherit parent artist name: {untagged_after:?}"
+    );
+    assert!(
+        !shelf.join("Unreleased Mix").exists()
+            && !files_under(&shelf)
+                .iter()
+                .any(|path| path.to_string_lossy().contains("Unreleased Mix")),
+        "Held Retry must not file untagged leftover under Portishead/Unreleased Mix: {:?}",
+        files_under(&shelf)
+    );
+
+    // Held Match on the held tagged split item (`twin_item`, whose folder_name is
+    // `Portishead - Unreleased Mix`, not `Loose tracks`) must NOT steal cover.jpg.
+    let (twin_entry, _) = entry_of(&acquire, &curator.user_id, twin_item.id).await;
+    let matched = acquire
+        .held
+        .match_album(
+            &held_viewer,
+            twin_entry.id,
+            THIRD_GROUP,
+            None,
+            &curator.user_id,
+        )
+        .await
+        .expect("match split upload item");
+    assert_eq!(matched.imported, 1, "{matched:?}");
+    let third_files = files_under(&shelf.join("Third"));
+    assert!(
+        third_files
+            .iter()
+            .any(|path| path.extension().and_then(|ext| ext.to_str()) == Some("flac")),
+        "matched split upload item lands on Third: {third_files:?}"
+    );
+    assert!(
+        !shelf.join("Third/cover.jpg").exists(),
+        "Held Match on a split upload item must not steal Portishead - Unreleased Mix/cover.jpg"
+    );
+    assert!(
+        mixed_staging.is_dir(),
+        "staging dir still stays while untagged leftover waits in Held"
+    );
+
+    // Discarding the last held item removes staging (and leftover cover.jpg) immediately.
+    acquire
+        .held
+        .discard(&held_viewer, untagged_entry_id, None)
+        .await
+        .expect("discard last held split item");
+    assert!(
+        !mixed_staging.exists(),
+        "staging dir (with leftover cover.jpg) must be removed immediately after last held item is discarded"
+    );
+
+    // 3. Held Retry (`retry_entry`) AND paired Held Import (`place_group`) on split
+    //    upload items must not steal cover.jpg, and staging cleans up when resolved.
+    let all_mine = song("flac_full_01.flac", "Roseland", "All Mine", 1);
+    let over = song("flac_full_02.flac", "Roseland", "Over", 2);
+    let solo_local = song("flac_full_01.flac", "Private Sessions", "Wandering Star", 1);
+    switch(false);
+    let retry_job = drop_zip(
+        &acquire,
+        &curator,
+        "upload-split-held-retry",
+        &[
+            ("Crate/01 All Mine.flac", &all_mine),
+            ("Crate/02 Over.flac", &over),
+            ("Crate/03 Wandering Star.flac", &solo_local),
+            ("Crate/cover.jpg", &cover_bytes),
+        ],
+    )
+    .await;
+    assert_eq!(retry_job.items.len(), 2, "{:?}", retry_job.items);
+    let retry_local_item = retry_job
+        .items
+        .iter()
+        .find(|item| item.album_title.as_deref() == Some("Private Sessions"))
+        .unwrap_or_else(|| {
+            panic!(
+                "local split part held while library off: {:?}",
+                retry_job.items
+            )
+        });
+    let retry_roseland_item = retry_job
+        .items
+        .iter()
+        .find(|item| item.id != retry_local_item.id)
+        .expect("roseland split part");
+    let (retry_local_entry, _) = entry_of(&acquire, &curator.user_id, retry_local_item.id).await;
+    let (retry_roseland_entry, _) =
+        entry_of(&acquire, &curator.user_id, retry_roseland_item.id).await;
+    assert_eq!(retry_local_entry.files[0].reason, Reason::LibraryOff);
+    assert_eq!(retry_roseland_entry.files[0].reason, Reason::LibraryOff);
+    assert!(
+        retry_roseland_entry
+            .files
+            .iter()
+            .all(|file| file.is_paired()),
+        "Roseland split part files must be paired so import routes through place_group"
+    );
+
+    switch(true);
+    let retried_local = acquire
+        .held
+        .import(&held_viewer, retry_local_entry.id, None, &curator.user_id)
+        .await
+        .expect("manual Retry on split local-only item");
+    assert_eq!(retried_local.imported, 1, "{retried_local:?}");
+    assert!(
+        shelf
+            .join("Private Sessions (1997)/0101 Wandering Star.flac")
+            .is_file()
+    );
+    assert!(
+        !shelf.join("Private Sessions (1997)/cover.jpg").exists(),
+        "Held Retry on split upload item must not steal Crate/cover.jpg"
+    );
+
+    // Paired Held Import (`recheck_exec.rs::place_group`) on the Roseland split part
+    // imports both tracks without stealing Crate/cover.jpg, and resolving the last
+    // held item removes staging (including leftover Crate/cover.jpg) immediately.
+    let imported_roseland = acquire
+        .held
+        .import(
+            &held_viewer,
+            retry_roseland_entry.id,
+            None,
+            &curator.user_id,
+        )
+        .await
+        .expect("paired Held Import on Roseland split part");
+    assert_eq!(imported_roseland.imported, 2, "{imported_roseland:?}");
+    assert!(shelf.join("Roseland/0101 All Mine.flac").is_file());
+    assert!(shelf.join("Roseland/0102 Over.flac").is_file());
+    assert!(
+        !shelf.join("Roseland/cover.jpg").exists(),
+        "Held Import on split upload item must not steal Crate/cover.jpg"
+    );
+    assert!(
+        !Path::new(&retry_job.staging_dir).exists(),
+        "staging dir (with leftover Crate/cover.jpg) must be removed once all held items settle"
+    );
+
+    // 4. Unsplit zip with two same-leaf subfolders (`ArtistA/Greatest Hits` and
+    //    `ArtistB/Greatest Hits`) must NOT falsely collide on `folder_name` during
+    //    Held Retry: each album keeps and imports its own cover.jpg.
+    let gh_a = {
+        let p = work.join("gh-a.flac");
+        std::fs::copy(fixture("flac_full_01.flac"), &p).expect("copy");
+        save_tags(
+            &p,
+            &[
+                TagEdit::new(TagField::Title, vec!["Song A".to_owned()]),
+                TagEdit::new(TagField::Artist, vec!["ArtistA".to_owned()]),
+                TagEdit::new(TagField::AlbumArtist, vec!["ArtistA".to_owned()]),
+                TagEdit::new(TagField::Album, vec!["Greatest Hits".to_owned()]),
+                TagEdit::new(TagField::TrackNumber, vec!["1".to_owned()]),
+                TagEdit::new(TagField::DiscNumber, vec!["1".to_owned()]),
+                TagEdit::new(TagField::MusicBrainzRecordingId, Vec::new()),
+                TagEdit::new(TagField::MusicBrainzReleaseTrackId, Vec::new()),
+                TagEdit::new(TagField::MusicBrainzReleaseId, Vec::new()),
+                TagEdit::new(TagField::MusicBrainzReleaseGroupId, Vec::new()),
+            ],
+        )
+        .expect("tags");
+        std::fs::read(&p).expect("read")
+    };
+    let gh_b = {
+        let p = work.join("gh-b.flac");
+        std::fs::copy(fixture("flac_full_02.flac"), &p).expect("copy");
+        save_tags(
+            &p,
+            &[
+                TagEdit::new(TagField::Title, vec!["Song B".to_owned()]),
+                TagEdit::new(TagField::Artist, vec!["ArtistB".to_owned()]),
+                TagEdit::new(TagField::AlbumArtist, vec!["ArtistB".to_owned()]),
+                TagEdit::new(TagField::Album, vec!["Greatest Hits".to_owned()]),
+                TagEdit::new(TagField::TrackNumber, vec!["1".to_owned()]),
+                TagEdit::new(TagField::DiscNumber, vec!["1".to_owned()]),
+                TagEdit::new(TagField::MusicBrainzRecordingId, Vec::new()),
+                TagEdit::new(TagField::MusicBrainzReleaseTrackId, Vec::new()),
+                TagEdit::new(TagField::MusicBrainzReleaseId, Vec::new()),
+                TagEdit::new(TagField::MusicBrainzReleaseGroupId, Vec::new()),
+            ],
+        )
+        .expect("tags");
+        std::fs::read(&p).expect("read")
+    };
+    let cover_a = b"artist-a-cover".to_vec();
+    let cover_b = b"artist-b-cover".to_vec();
+    switch(false);
+    let same_leaf_job = drop_zip(
+        &acquire,
+        &curator,
+        "upload-same-leaf",
+        &[
+            ("ArtistA/Greatest Hits/01 Song A.flac", &gh_a),
+            ("ArtistA/Greatest Hits/cover.jpg", &cover_a),
+            ("ArtistB/Greatest Hits/01 Song B.flac", &gh_b),
+            ("ArtistB/Greatest Hits/cover.jpg", &cover_b),
+        ],
+    )
+    .await;
+    assert_eq!(same_leaf_job.items.len(), 2, "{:?}", same_leaf_job.items);
+    assert!(
+        same_leaf_job
+            .items
+            .iter()
+            .all(|item| item.folder_name == "Greatest Hits"),
+        "both unsplit items share leaf folder_name: {:?}",
+        same_leaf_job.items
+    );
+    switch(true);
+    acquire.held.tend().await;
+    assert_eq!(
+        std::fs::read(music.join("ArtistA/Greatest Hits (1997)/cover.jpg"))
+            .expect("ArtistA cover carried on Held Retry"),
+        cover_a
+    );
+    assert_eq!(
+        std::fs::read(music.join("ArtistB/Greatest Hits (1997)/cover.jpg"))
+            .expect("ArtistB cover carried on Held Retry"),
+        cover_b
+    );
+    assert!(
+        !Path::new(&same_leaf_job.staging_dir).exists(),
+        "same-leaf staging dir removed once both items settle"
+    );
+}
+
+/// Mixed-upload split hardening:
+/// - sample clips in a split upload are held as `Reason::Samples` (not marked
+///   `Failed / Corrupt`), while unreadable files are dropped without creating a
+///   spurious `Failed` item;
+/// - in a 2-part split where part 1 settles `Imported` and part 2 stays held,
+///   matching part 2 does not steal `cover.jpg` (proving settled upload
+///   `staging_paths` retention);
+/// - vanishing a held upload file (`on_disk` -> `held.vanished`) and finishing
+///   a cut-off held upload (`finish_cut_off`) both clean closed staging dirs
+///   (including leftover sidecars) immediately.
+#[tokio::test]
+async fn mixed_upload_samples_unreadable_and_vanished_cutoff_staging_cleanup() {
+    use droppedneedle_kernel::runtime_config::secret_sections::TypedLibrary;
+
+    const EXTRA_GROUP: &str = "7d0b7a1e-0000-4000-8000-000000000051";
+    const EXTRA_RELEASE: &str = "7d0b7a1e-0000-4000-8000-000000000052";
+    const VANISH_GROUP: &str = "7d0b7a1e-0000-4000-8000-000000000061";
+    const VANISH_RELEASE: &str = "7d0b7a1e-0000-4000-8000-000000000062";
+    const CUTOFF_GROUP: &str = "7d0b7a1e-0000-4000-8000-000000000071";
+    const CUTOFF_RELEASE: &str = "7d0b7a1e-0000-4000-8000-000000000072";
+
+    struct MultiRelease(Vec<Release>);
+    impl ReleaseSource for MultiRelease {
+        fn search<'a>(
+            &'a self,
+            _title: &'a str,
+            _artist: &'a str,
+        ) -> BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>> {
+            let hits = self
+                .0
+                .iter()
+                .map(|release| ReleaseHit {
+                    id: release.id.clone(),
+                    release_group_id: release.release_group_id.clone(),
+                    score: 100,
+                    track_count: Some(release.tracks.len() as u32),
+                    title: release.title.clone(),
+                })
+                .collect();
+            Box::pin(async move { Ok(hits) })
+        }
+
+        fn release<'a>(
+            &'a self,
+            mbid: &'a str,
+        ) -> BoxFuture<'a, Result<Option<Release>, SourceError>> {
+            let found = self
+                .0
+                .iter()
+                .find(|release| release.answers_to(mbid))
+                .cloned();
+            Box::pin(async move { Ok(found) })
+        }
+
+        fn canonical_recording<'a>(
+            &'a self,
+            _mbid: &'a str,
+        ) -> BoxFuture<'a, Result<Option<String>, SourceError>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn search_editions<'a>(
+            &'a self,
+            query: &'a EditionQuery,
+        ) -> BoxFuture<'a, Result<EditionPage, SourceError>> {
+            let in_group = |release: &&Release| {
+                query
+                    .release_group_mbid
+                    .as_deref()
+                    .is_some_and(|group| group.eq_ignore_ascii_case(&release.release_group_id))
+            };
+            let total = self.0.iter().filter(in_group).count() as u64;
+            let items = self
+                .0
+                .iter()
+                .filter(in_group)
+                .skip(query.offset as usize)
+                .take(query.limit as usize)
+                .map(|release| Edition {
+                    release_mbid: release.id.clone(),
+                    release_group_mbid: release.release_group_id.clone(),
+                    title: release.title.clone(),
+                    disc_count: 1,
+                    track_count: release.tracks.len() as u32,
+                    score: 100,
+                    ..Edition::default()
+                })
+                .collect();
+            Box::pin(async move {
+                Ok(EditionPage {
+                    items,
+                    total,
+                    offset: u64::from(query.offset),
+                })
+            })
+        }
+    }
+
+    let (_db, library, dir, auth) = bundles().await;
+    let music = dir.join("music");
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).expect("work dir");
+    let song = |fixture, album, title, track| tagged(&work, fixture, album, title, track);
+
+    let dummy_release = release(&["Mysterons", "Sour Times"], &[None, None]);
+    let mut extra_release = release(&["Half Day Closing"], &[None]);
+    extra_release.id = EXTRA_RELEASE.to_owned();
+    extra_release.release_group_id = EXTRA_GROUP.to_owned();
+    extra_release.title = "Extra Match".to_owned();
+    extra_release.tracks[0].id = "7d0b7a1e-0000-4000-8000-000000000701".to_owned();
+    extra_release.tracks[0].recording_id = "7d0b7a1e-0000-4000-8000-000000000801".to_owned();
+    let mut vanish_release = release(&["Silence", "Hunter"], &[None, None]);
+    vanish_release.id = VANISH_RELEASE.to_owned();
+    vanish_release.release_group_id = VANISH_GROUP.to_owned();
+    vanish_release.title = "Vanish Album".to_owned();
+    vanish_release.tracks[0].id = "7d0b7a1e-0000-4000-8000-000000000901".to_owned();
+    vanish_release.tracks[0].recording_id = "7d0b7a1e-0000-4000-8000-000000000951".to_owned();
+    vanish_release.tracks[1].id = "7d0b7a1e-0000-4000-8000-000000000902".to_owned();
+    vanish_release.tracks[1].recording_id = "7d0b7a1e-0000-4000-8000-000000000952".to_owned();
+    let mut cutoff_release = release(&["All Mine"], &[None]);
+    cutoff_release.id = CUTOFF_RELEASE.to_owned();
+    cutoff_release.release_group_id = CUTOFF_GROUP.to_owned();
+    cutoff_release.title = "CutOff Album".to_owned();
+    cutoff_release.tracks[0].id = "7d0b7a1e-0000-4000-8000-000000000961".to_owned();
+    cutoff_release.tracks[0].recording_id = "7d0b7a1e-0000-4000-8000-000000000971".to_owned();
+
+    let acquire = acquire_over(
+        &auth,
+        &library,
+        Arc::new(LibraryLanding::new(
+            &library,
+            every_priority(Arc::new(MultiRelease(vec![
+                dummy_release,
+                extra_release,
+                vanish_release,
+                cutoff_release,
+            ]))),
+        )),
+    );
+    let curator = Viewer {
+        user_id: "u-curator".to_owned(),
+        admin: false,
+    };
+    let held_viewer = HeldViewer {
+        user_id: curator.user_id.clone(),
+        admin: false,
+    };
+    let switch = |on: bool| {
+        library
+            .settings
+            .store()
+            .update_secret_blocking::<TypedLibrary, String, _>(move |stored| {
+                let mut settings = stored.into_inner();
+                settings.enabled = on;
+                Ok(settings)
+            })
+            .expect("library switch saved");
+        library.core.refresh_registry();
+    };
+
+    let mysterons = song("flac_full_01.flac", "Dummy", "Mysterons", 1);
+    let sour_times = song("flac_full_02.flac", "Dummy", "Sour Times", 2);
+    let glory_box = song("flac_full_01.flac", "Nothing Alike", "Glory Box", 1);
+    let roads = song("flac_full_02.flac", "Twin Side", "Roads", 1);
+    let corrupt_bytes = b"not-a-valid-flac-file".to_vec();
+    let cover_bytes = b"split-cover-bytes".to_vec();
+
+    // 1. 2-part split where part 1 settles `Imported` (0 holds) and part 2 stays
+    //    held (`Twin Side` already in library): matching part 2 must NOT steal
+    //    `cover.jpg` because part 1 retained its `staging_paths`.
+    let pre_job = drop_zip(
+        &acquire,
+        &curator,
+        "seed-twin-side",
+        &[("Twin Side/01 Roads.flac", &roads)],
+    )
+    .await;
+    assert_eq!(pre_job.items[0].status, DropItemStatus::Imported);
+
+    let two_part_job = drop_zip(
+        &acquire,
+        &curator,
+        "two-part-settled-first",
+        &[
+            ("Bundle/01 Mysterons.flac", &mysterons),
+            ("Bundle/02 Sour Times.flac", &sour_times),
+            ("Bundle/03 Roads.flac", &roads),
+            ("Bundle/cover.jpg", &cover_bytes),
+        ],
+    )
+    .await;
+    assert_eq!(two_part_job.items.len(), 2, "{:?}", two_part_job.items);
+    let imported_part = two_part_job
+        .items
+        .iter()
+        .find(|item| item.status == DropItemStatus::Imported)
+        .unwrap_or_else(|| panic!("part 1 must settle Imported: {:?}", two_part_job.items));
+    let held_part = two_part_job
+        .items
+        .iter()
+        .find(|item| item.status == DropItemStatus::NeedsReview)
+        .unwrap_or_else(|| panic!("part 2 must stay NeedsReview: {:?}", two_part_job.items));
+    assert_ne!(imported_part.id, held_part.id);
+    assert!(
+        !music.join("Portishead/Dummy/cover.jpg").exists(),
+        "part 1 must not steal Bundle/cover.jpg"
+    );
+    let (held_part_entry, _) = entry_of(&acquire, &curator.user_id, held_part.id).await;
+    let matched_part2 = acquire
+        .held
+        .match_album(
+            &held_viewer,
+            held_part_entry.id,
+            EXTRA_GROUP,
+            None,
+            &curator.user_id,
+        )
+        .await
+        .expect("match part 2");
+    assert_eq!(matched_part2.imported, 1, "{matched_part2:?}");
+    assert!(
+        !music.join("Portishead/Extra Match/cover.jpg").exists(),
+        "matching part 2 after part 1 settled Imported must not steal Bundle/cover.jpg"
+    );
+    assert!(
+        !Path::new(&two_part_job.staging_dir).exists(),
+        "two-part split staging dir removed immediately after part 2 settles"
+    );
+
+    // 2. Mixed upload with a sample clip AND an unreadable file:
+    //    - tagged albums split and settle;
+    //    - corrupt file is dropped (no Failed/Corrupt item);
+    //    - sample clip is held with Reason::Samples (not Failed/Corrupt or deleted);
+    //    - discarding the sample removes staging immediately.
+    let sample_job = drop_zip(
+        &acquire,
+        &curator,
+        "mixed-sample-and-corrupt",
+        &[
+            ("Mixed/01 Mysterons.flac", &mysterons),
+            ("Mixed/02 Sour Times.flac", &sour_times),
+            ("Mixed/03 Glory Box.flac", &glory_box),
+            ("Mixed/04-sample.flac", &mysterons),
+            ("Mixed/05-corrupt.flac", &corrupt_bytes),
+            ("Mixed/cover.jpg", &cover_bytes),
+        ],
+    )
+    .await;
+    assert_eq!(
+        sample_job.items.len(),
+        3,
+        "expected 2 album items + 1 sample item (corrupt dropped): {:?}",
+        sample_job.items
+    );
+    assert!(
+        sample_job
+            .items
+            .iter()
+            .all(|item| item.status != DropItemStatus::Failed),
+        "unreadable file must not produce a Failed item: {:?}",
+        sample_job.items
+    );
+    let sample_item = sample_job
+        .items
+        .iter()
+        .find(|item| item.folder_name == LOOSE_UNIT_NAME)
+        .unwrap_or_else(|| panic!("sample part missing: {:?}", sample_job.items));
+    assert_eq!(
+        sample_item.status,
+        DropItemStatus::NeedsReview,
+        "sample must be held for review: {sample_item:?}"
+    );
+    assert_eq!(sample_item.reason_code, Some(Reason::Samples));
+    let (sample_entry, sample_paths) = entry_of(&acquire, &curator.user_id, sample_item.id).await;
+    assert_eq!(sample_entry.files.len(), 1, "{:?}", sample_entry.files);
+    assert_eq!(sample_entry.files[0].reason, Reason::Samples);
+    assert!(
+        sample_paths[0].is_file(),
+        "sample file must stay on disk while held"
+    );
+    acquire
+        .held
+        .discard(&held_viewer, sample_entry.id, None)
+        .await
+        .expect("discard sample");
+    assert!(
+        !Path::new(&sample_job.staging_dir).exists(),
+        "staging dir removed once sample is discarded"
+    );
+
+    // 2b. Mixed upload with ONLY an unreadable extra (no sample, no untagged audio):
+    //     only the 2 tagged album items exist (no spurious 3rd Failed item), and
+    //     staging cleans up immediately.
+    let another_local = song("flac_full_02.flac", "Clean Local", "Numb", 1);
+    let corrupt_only_job = drop_zip(
+        &acquire,
+        &curator,
+        "mixed-corrupt-only",
+        &[
+            ("CorruptMix/01 Mysterons.flac", &mysterons),
+            ("CorruptMix/02 Sour Times.flac", &sour_times),
+            ("CorruptMix/03 Numb.flac", &another_local),
+            ("CorruptMix/04-broken.flac", &corrupt_bytes),
+        ],
+    )
+    .await;
+    assert_eq!(
+        corrupt_only_job.items.len(),
+        2,
+        "corrupt-only extra must not create a 3rd item: {:?}",
+        corrupt_only_job.items
+    );
+    assert!(
+        !Path::new(&corrupt_only_job.staging_dir).exists(),
+        "staging dir removed when corrupt-only split upload closes"
+    );
+
+    // 3. `bulk.rs::on_disk` (`held.vanished`): when the last held upload file
+    //    vanishes from disk, triggering Import resolves the entry and removes
+    //    the closed staging dir (including leftover cover.jpg) immediately.
+    let vanish_1 = song("flac_full_01.flac", "Vanish Album", "Silence", 1);
+    let vanish_2 = song("flac_full_02.flac", "Vanish Album", "Hunter", 2);
+    switch(false);
+    let vanished_job = drop_zip(
+        &acquire,
+        &curator,
+        "vanished-upload",
+        &[
+            ("Vanish/01 Silence.flac", &vanish_1),
+            ("Vanish/02 Hunter.flac", &vanish_2),
+            ("Vanish/cover.jpg", &cover_bytes),
+        ],
+    )
+    .await;
+    switch(true);
+    let vanished_item = &vanished_job.items[0];
+    let (vanished_entry, vanished_paths) =
+        entry_of(&acquire, &curator.user_id, vanished_item.id).await;
+    assert!(vanished_entry.files.iter().all(|file| file.is_paired()));
+    for path in &vanished_paths {
+        std::fs::remove_file(path).expect("remove audio to simulate vanished held file");
+    }
+    let vanished_staging = PathBuf::from(&vanished_job.staging_dir);
+    assert!(
+        vanished_staging.is_dir(),
+        "staging dir still holds cover.jpg before vanished check"
+    );
+    let first_id = vanished_entry.files[0].id;
+    let second_id = vanished_entry.files[1].id;
+    let _ = acquire
+        .held
+        .import(
+            &held_viewer,
+            vanished_entry.id,
+            Some(vec![first_id]),
+            &curator.user_id,
+        )
+        .await;
+    assert!(
+        vanished_staging.is_dir(),
+        "staging dir stays while second held file is still open"
+    );
+    let _ = acquire
+        .held
+        .import(
+            &held_viewer,
+            vanished_entry.id,
+            Some(vec![second_id]),
+            &curator.user_id,
+        )
+        .await;
+    assert!(
+        !vanished_staging.exists(),
+        "vanishing the last held file must tidy closed upload staging (including cover.jpg) immediately"
+    );
+
+    // 4. `tend.rs::finish_cut_off`: finishing a cut-off upload held action
+    //    cleans the closed staging dir (including leftover cover.jpg) immediately.
+    let cutoff_track = song("flac_full_01.flac", "CutOff Album", "All Mine", 1);
+    switch(false);
+    let cutoff_job = drop_zip(
+        &acquire,
+        &curator,
+        "cutoff-upload",
+        &[
+            ("CutOff/01 All Mine.flac", &cutoff_track),
+            ("CutOff/cover.jpg", &cover_bytes),
+        ],
+    )
+    .await;
+    switch(true);
+    let cutoff_item = &cutoff_job.items[0];
+    let (cutoff_entry, cutoff_paths) = entry_of(&acquire, &curator.user_id, cutoff_item.id).await;
+    let cutoff_entry_id = cutoff_entry.id;
+    // Remove the staged audio and mark the entry `placing` as if a restart cut off
+    // a held action after the file left staging.
+    for path in &cutoff_paths {
+        std::fs::remove_file(path).expect("remove audio for cut-off recovery");
+    }
+    acquire
+        .db
+        .write("test.seed_cutoff_placing", move |tx| {
+            tx.execute(
+                "UPDATE acquire_held_entries SET state = 'placing' WHERE id = ?1",
+                rusqlite::params![cutoff_entry_id],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("mark placing");
+    let cutoff_staging = PathBuf::from(&cutoff_job.staging_dir);
+    assert!(
+        cutoff_staging.is_dir(),
+        "staging dir still holds cover.jpg before finish_cut_off"
+    );
+    acquire.held.recover().await;
+    acquire.held.tend().await;
+    assert!(
+        !cutoff_staging.exists(),
+        "finish_cut_off resolving the last held entry must tidy closed upload staging (including cover.jpg) immediately"
+    );
 }
 
 /// A release source that always reports MusicBrainz unavailable.

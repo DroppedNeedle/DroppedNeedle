@@ -30,6 +30,25 @@ droppedneedle_kernel::sql! {
              JOIN drop_import_items o INDEXED BY idx_drop_import_items_job \
              ON o.job_id = i.job_id \
              AND o.folder_name = i.folder_name AND o.id != i.id WHERE i.id = ?1)";
+    /// Staging folder of upload item `?1`'s job and every item in that job,
+    /// to tell whether sibling split items share the same staging album folder.
+    pub(super) UPLOAD_SIBLING_STAGING_PATHS = "SELECT j.staging_dir, o.id, o.folder_name, \
+             o.staging_paths FROM drop_import_items i \
+             JOIN drop_import_jobs j ON j.id = i.job_id \
+             JOIN drop_import_items o INDEXED BY idx_drop_import_items_job \
+               ON o.job_id = i.job_id \
+             WHERE i.id = ?1 AND j.source = 'upload'";
+    /// Whether upload job `?1` still has processing work or an open held entry
+    /// needing its staging folder. When `?2` is true (the job loop itself is
+    /// closing), the job's own `processing` status is ignored so staging can be
+    /// removed before `set_job_status(Completed)` runs.
+    pub(super) JOB_STILL_OPEN = "SELECT (((NOT ?2) AND j.status = 'processing') OR EXISTS ( \
+             SELECT 1 FROM drop_import_items i INDEXED BY idx_drop_import_items_job \
+             WHERE i.job_id = j.id \
+             AND (i.status = 'processing' OR EXISTS (SELECT 1 FROM acquire_held_entries e \
+                 INDEXED BY idx_acquire_held_entries_drop_item \
+                 WHERE e.drop_item_id = i.id AND e.state IN " + OPEN + ")))) \
+             FROM drop_import_jobs j WHERE j.id = ?1 AND j.source = 'upload'";
     /// Settle job `?1` with status `?2` and note `?3`.
     pub(super) SET_JOB_STATUS = "UPDATE drop_import_jobs SET status = ?2, error = ?3 \
              WHERE id = ?1";

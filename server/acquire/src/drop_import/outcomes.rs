@@ -169,7 +169,9 @@ pub(super) fn all_waiting(
         .chain(unreadable_fates(landing, from_folder))
         .collect();
     let mut review = settled(item, DropItemStatus::NeedsReview, reason, specifics);
-    review.staging_paths = Vec::new();
+    if from_folder {
+        review.staging_paths = Vec::new();
+    }
     (review, fates)
 }
 
@@ -197,17 +199,21 @@ pub(super) async fn batch_origin(
 ) -> (intake::Origin, Vec<intake::SidecarFile>) {
     let base_root = PathBuf::from(&job.staging_dir);
     if job.source != DropJobSource::ImportFolder {
-        let albums: Vec<String> = landing
-            .audio
-            .iter()
-            .filter_map(|file| {
-                let rel = file.path.strip_prefix(&base_root).ok()?;
-                Some(crate::import_folder::walk::album_folder(
-                    &rel.to_string_lossy(),
-                ))
-            })
-            .collect();
-        let sidecars = crate::import_folder::walk::collect_sidecars(base_root, albums).await;
+        let sidecars = if shared_folder {
+            Vec::new()
+        } else {
+            let albums: Vec<String> = landing
+                .audio
+                .iter()
+                .filter_map(|file| {
+                    let rel = file.path.strip_prefix(&base_root).ok()?;
+                    Some(crate::import_folder::walk::album_folder(
+                        &rel.to_string_lossy(),
+                    ))
+                })
+                .collect();
+            crate::import_folder::walk::collect_sidecars(base_root, albums).await
+        };
         return (
             intake::Origin::Upload {
                 drop_item_id: item.id,

@@ -443,11 +443,7 @@ impl DropImports {
                 )));
             }
         };
-        let shared_folder = if claimed.job.source == DropJobSource::ImportFolder {
-            self.shares_folder(claimed.item.id).await
-        } else {
-            false
-        };
+        let shared_folder = self.item_shares_folder(&claimed.job, &claimed.item).await;
         let organised = self
             .organise(
                 &claimed.job,
@@ -498,11 +494,7 @@ impl DropImports {
                 ..Matched::default()
             });
         }
-        let shared_folder = if claimed.job.source == DropJobSource::ImportFolder {
-            self.shares_folder(claimed.item.id).await
-        } else {
-            false
-        };
+        let shared_folder = self.item_shares_folder(&claimed.job, &claimed.item).await;
         let folder = if shared_folder {
             extract::LOOSE_UNIT_NAME.to_owned()
         } else {
@@ -708,7 +700,9 @@ impl DropImports {
         }
     }
 
-    /// Remove empty folders left in a drop item's job folder.
+    /// Tidy an upload item's staging folder: removes empty subfolders while
+    /// work or open held entries remain, or the confined staging folder whole
+    /// once the job closes.
     pub(crate) async fn tidy_item(&self, item_id: i64) {
         match self.store.get_item(item_id).await {
             Ok(Some(item)) => match self.store.get_job(&item.job_id).await {
@@ -724,6 +718,16 @@ impl DropImports {
         }
     }
 
+    /// Whether `item` shares its folder with sibling split items (or was split
+    /// off as loose tracks). Falls back to `true` on read error so shared
+    /// sidecars stay untouched.
+    async fn item_shares_folder(&self, job: &JobRecord, item: &ItemRecord) -> bool {
+        match job.source {
+            DropJobSource::ImportFolder => self.shares_folder(item.id).await,
+            DropJobSource::Upload => self.upload_shares_staging_dir(item.id).await,
+        }
+    }
+
     /// Whether an import-folder item shares its folder with sibling split
     /// items. Falls back to `true` on read error so shared sidecars stay
     /// untouched.
@@ -736,6 +740,23 @@ impl DropImports {
                     item_id,
                     %error,
                     "import folder: whether the folder was split does not read; its sidecars stay"
+                );
+                true
+            })
+    }
+
+    /// Whether an upload item shares its staging album folder with sibling
+    /// split items (or was split off as loose tracks). Falls back to `true` on
+    /// read error so shared sidecars stay untouched.
+    pub(crate) async fn upload_shares_staging_dir(&self, item_id: i64) -> bool {
+        self.store
+            .upload_shares_staging_dir(item_id)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(
+                    item_id,
+                    %error,
+                    "drop import: whether the upload folder was split does not read; its sidecars stay"
                 );
                 true
             })

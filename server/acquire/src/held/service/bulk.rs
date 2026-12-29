@@ -779,13 +779,20 @@ impl HeldService {
             }
         }
         let (entry_id, file_id, now) = (entry.id, file.id, self.now());
-        if let Err(error) = self
+        match self
             .write("held.vanished", move |rows, _| {
                 Ok(rows.resolve(entry_id, &[file_id], FileState::Discarded, now)?)
             })
             .await
         {
-            tracing::warn!(file_id, %error, "a vanished held file stays listed");
+            Ok(_) => {
+                if let Some(item) = entry.drop_item_id {
+                    self.drops.tidy_item(item).await;
+                }
+            }
+            Err(error) => {
+                tracing::warn!(file_id, %error, "a vanished held file stays listed");
+            }
         }
         Ok(None)
     }

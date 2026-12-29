@@ -152,30 +152,39 @@ impl HeldService {
                 }
             }
             (EntryOrigin::Upload, _) => {
-                let mut by_job: HashMap<String, Vec<String>> = HashMap::new();
-                for file in &files {
-                    if let Some((job_id, below_job)) = file.path.split_once('/') {
-                        let album = crate::import_folder::walk::album_folder(below_job);
-                        if !album.is_empty() {
-                            by_job.entry(job_id.to_owned()).or_default().push(album);
+                let shared = match entry.drop_item_id {
+                    Some(item_id) => self.drops.upload_shares_staging_dir(item_id).await,
+                    None => true,
+                };
+                if shared {
+                    (Vec::new(), Vec::new(), Vec::new())
+                } else {
+                    let mut by_job: HashMap<String, Vec<String>> = HashMap::new();
+                    for file in &files {
+                        if let Some((job_id, below_job)) = file.path.split_once('/') {
+                            let album = crate::import_folder::walk::album_folder(below_job);
+                            if !album.is_empty() {
+                                by_job.entry(job_id.to_owned()).or_default().push(album);
+                            }
                         }
                     }
-                }
-                let mut sidecars = Vec::new();
-                let mut rels = Vec::new();
-                for (job_id, albums) in by_job {
-                    let Some(job_dir) = crate::held::below(&self.folders.drop, &job_id) else {
-                        continue;
-                    };
-                    let found = crate::import_folder::walk::collect_sidecars(job_dir, albums).await;
-                    for sidecar in &found {
-                        if let Ok(rel) = sidecar.path.strip_prefix(&self.folders.drop) {
-                            rels.push(rel.to_string_lossy().into_owned());
+                    let mut sidecars = Vec::new();
+                    let mut rels = Vec::new();
+                    for (job_id, albums) in by_job {
+                        let Some(job_dir) = crate::held::below(&self.folders.drop, &job_id) else {
+                            continue;
+                        };
+                        let found =
+                            crate::import_folder::walk::collect_sidecars(job_dir, albums).await;
+                        for sidecar in &found {
+                            if let Ok(rel) = sidecar.path.strip_prefix(&self.folders.drop) {
+                                rels.push(rel.to_string_lossy().into_owned());
+                            }
                         }
+                        sidecars.extend(found);
                     }
-                    sidecars.extend(found);
+                    (sidecars, Vec::new(), rels)
                 }
-                (sidecars, Vec::new(), rels)
             }
             _ => (Vec::new(), Vec::new(), Vec::new()),
         };

@@ -116,10 +116,11 @@ pub struct ItemRecord {
     pub detail: Option<String>,
     /// Why the item stopped short, when it did.
     pub reason_code: Option<Reason>,
-    /// The item's staged files while it is processed; empty once settled
-    /// (files still waiting are in the held list). An import-folder item
-    /// names them below the import folder, and keeps the ones that went in
-    /// once settled, until they have left the folder.
+    /// The item's staged files: kept on upload items so sibling split items
+    /// can be told apart from same-leaf subfolders across held actions and
+    /// restarts (files still waiting are in the held list). An import-folder
+    /// item names them below the import folder, and keeps the ones that went
+    /// in once settled, until they have left the folder.
     pub staging_paths: Vec<String>,
 }
 
@@ -483,6 +484,77 @@ impl DropStore {
             })
         })
         .await
+    }
+
+    /// Whether upload item `item_id` was split from a shared staging album
+    /// folder (or is a loose-tracks unit): compares folded staging album
+    /// directories beneath the job's `staging_dir` rather than leaf
+    /// `folder_name` alone, so unsplit zips with same-leaf subfolders
+    /// (`ArtistA/Greatest Hits` and `ArtistB/Greatest Hits`) do not collide.
+    pub async fn upload_shares_staging_dir(&self, item_id: i64) -> Result<bool, StoreError> {
+        let rows: Vec<(String, i64, String, String)> = self
+            .read("drop_import.upload_shares_staging_dir", move |conn| {
+                conn.prepare_cached(sql::UPLOAD_SIBLING_STAGING_PATHS.text())?
+                    .query_map(params![item_id], |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                    })?
+                    .collect()
+            })
+            .await?;
+        let Some((staging_dir, _, _, _)) = rows.first() else {
+            return Ok(false);
+        };
+        let staging_root = Path::new(staging_dir);
+        let album_dirs = |raw_paths: &str| -> std::collections::HashSet<String> {
+            serde_json::from_str::<Vec<String>>(raw_paths)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|path| {
+                    let rel = Path::new(&path).strip_prefix(staging_root).ok()?;
+                    let album = crate::import_folder::walk::album_folder(&rel.to_string_lossy());
+                    (!album.is_empty()).then_some(album)
+                })
+                .collect()
+        };
+        let Some((_, _, own_folder, own_paths)) = rows.iter().find(|(_, id, _, _)| *id == item_id)
+        else {
+            return Ok(false);
+        };
+        if own_folder == super::extract::LOOSE_UNIT_NAME {
+            return Ok(true);
+        }
+        let own_dirs = album_dirs(own_paths);
+        if own_dirs.is_empty() {
+            return Ok(false);
+        }
+        Ok(rows
+            .iter()
+            .filter(|(_, id, _, _)| *id != item_id)
+            .any(|(_, _, _, paths)| {
+                album_dirs(paths)
+                    .iter()
+                    .any(|album| own_dirs.contains(album))
+            }))
+    }
+
+    /// Whether upload job `job_id` still has processing work or an open held
+    /// entry needing its staging folder. When `closing` is true (called as the
+    /// job loop finishes), `drop_import_jobs.status = 'processing'` is ignored
+    /// so staging can be removed before `set_job_status(Completed)` runs.
+    /// Returns `true` if the job is absent (fail-closed before deleting staging).
+    pub async fn job_still_open(&self, job_id: &str, closing: bool) -> Result<bool, StoreError> {
+        let job_id = job_id.to_owned();
+        let open: Option<bool> = self
+            .read("drop_import.job_still_open", move |conn| {
+                conn.query_row(
+                    sql::JOB_STILL_OPEN.text(),
+                    params![job_id, closing],
+                    |row| row.get(0),
+                )
+                .optional()
+            })
+            .await?;
+        Ok(open.unwrap_or(true))
     }
 
     /// Claim a review item for a person's match: `needs_review` to
@@ -1137,5 +1209,272 @@ mod tests {
         .expect("analyze");
 
         check_plans(&db, shared_item, "with sqlite_stat1").await;
+    }
+
+    #[tokio::test]
+    async fn upload_split_and_tidy_queries_use_indexes_with_and_without_sqlite_stat1() {
+        let db = AcquireDb::scratch().expect("scratch db");
+        db.add_user("u-1", "Cora", "user").await.expect("add user");
+        let store = DropStore::new(db.clone());
+        let staging = "/staging/job-upload-split";
+        store
+            .create_job("job-upload-split", "u-1", "Cora", "Mixed.zip", staging)
+            .await
+            .expect("create job");
+        let ids = store
+            .add_items(
+                "job-upload-split",
+                vec![
+                    (
+                        "Bought".to_owned(),
+                        vec![
+                            format!("{staging}/Mixed/Bought/CD1/01.flac"),
+                            format!("{staging}/Mixed/Bought/CD2/02.flac"),
+                        ],
+                    ),
+                    (
+                        "Greatest Hits".to_owned(),
+                        vec![format!("{staging}/Mixed/ArtistA/Greatest Hits/01.flac")],
+                    ),
+                    (
+                        "Greatest Hits".to_owned(),
+                        vec![format!("{staging}/Mixed/ArtistB/Greatest Hits/01.flac")],
+                    ),
+                ],
+            )
+            .await
+            .expect("add items");
+        let [bought_id, gh_a_id, gh_b_id] = ids.as_slice() else {
+            panic!("expected 3 items");
+        };
+        let split_ids = store
+            .split_item(
+                *bought_id,
+                &[
+                    SplitPart {
+                        files: vec![format!("{staging}/Mixed/Bought/CD1/01.flac")],
+                        folder_name: None,
+                    },
+                    SplitPart {
+                        files: vec![format!("{staging}/Mixed/Bought/CD2/02.flac")],
+                        folder_name: None,
+                    },
+                    SplitPart {
+                        files: vec![format!("{staging}/Mixed/Bought/03_untagged.flac")],
+                        folder_name: Some(super::super::extract::LOOSE_UNIT_NAME.to_owned()),
+                    },
+                ],
+            )
+            .await
+            .expect("split upload")
+            .expect("split ids");
+        let &[part_cd1, part_cd2, part_loose] = split_ids.as_slice() else {
+            panic!("expected 3 split parts");
+        };
+
+        assert!(
+            store
+                .upload_shares_staging_dir(part_cd1)
+                .await
+                .expect("cd1 shares"),
+            "split parts under CD1/CD2 of the same album dir must share staging dir"
+        );
+        assert!(
+            store
+                .upload_shares_staging_dir(part_cd2)
+                .await
+                .expect("cd2 shares")
+        );
+        assert!(
+            store
+                .upload_shares_staging_dir(part_loose)
+                .await
+                .expect("loose shares"),
+            "LOOSE_UNIT_NAME split part must report shared"
+        );
+        assert!(
+            !store
+                .upload_shares_staging_dir(*gh_a_id)
+                .await
+                .expect("gh_a solo"),
+            "unsplit ArtistA/Greatest Hits must not collide with ArtistB/Greatest Hits"
+        );
+        assert!(
+            !store
+                .upload_shares_staging_dir(*gh_b_id)
+                .await
+                .expect("gh_b solo")
+        );
+
+        // `job_still_open`: true while job processing, true while any item processing,
+        // false for `closing = true` once all items settled with no open holds while
+        // `j.status = 'processing'`, true while an open held entry exists, false once
+        // all settled and closed.
+        assert!(
+            store
+                .job_still_open("job-upload-split", false)
+                .await
+                .expect("job processing")
+        );
+        assert!(
+            store
+                .job_still_open("job-upload-split", true)
+                .await
+                .expect("processing item keeps closing job open")
+        );
+        assert!(
+            store
+                .job_still_open("missing-job", false)
+                .await
+                .expect("missing fails closed")
+        );
+        db.write("test.settle_items_while_job_processing", |tx| {
+            tx.execute(
+                "UPDATE drop_import_items SET status = 'imported' WHERE job_id = 'job-upload-split'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("settle items while job processing");
+        assert!(
+            store
+                .job_still_open("job-upload-split", false)
+                .await
+                .expect("j.status = processing keeps non-closing job open"),
+            "non-closing check must treat processing job as open even when all items settled"
+        );
+        assert!(
+            !store.job_still_open("job-upload-split", true).await.expect(
+                "closing check ignores j.status = processing when items settled and no holds"
+            ),
+            "closing check must treat processing job as ready to clean once items settled with no holds"
+        );
+        db.write("test.reopen_one_item", move |tx| {
+            tx.execute(
+                "UPDATE drop_import_items SET status = 'processing' WHERE id = ?1",
+                params![part_loose],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("reopen one item");
+        store
+            .set_job_status("job-upload-split", DropJobStatus::Completed, None)
+            .await
+            .expect("complete job");
+        assert!(
+            store
+                .job_still_open("job-upload-split", false)
+                .await
+                .expect("processing item keeps job open")
+        );
+        db.write("test.settle_items_and_hold", move |tx| {
+            tx.execute(
+                "UPDATE drop_import_items SET status = 'imported' WHERE job_id = 'job-upload-split'",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO acquire_held_entries (user_id, origin, group_key, drop_item_id, \
+                 state, created_at, expires_at) VALUES ('u-1', 'upload', 'upload:hold', ?1, \
+                 'held', 1, 9999999999999)",
+                params![part_loose],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("hold entry");
+        assert!(
+            store
+                .job_still_open("job-upload-split", false)
+                .await
+                .expect("open held entry keeps job open")
+        );
+        db.write("test.resolve_hold", move |tx| {
+            tx.execute(
+                "UPDATE acquire_held_entries SET state = 'resolved' WHERE drop_item_id = ?1",
+                params![part_loose],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("resolve hold");
+        assert!(
+            !store
+                .job_still_open("job-upload-split", false)
+                .await
+                .expect("closed job with no open holds is not open")
+        );
+
+        async fn check_upload_plans(db: &AcquireDb, item_id: i64, phase: &str) {
+            let still_open_plan: String = db
+                .db()
+                .read("test.explain_job_still_open", |conn| {
+                    let sql = format!("EXPLAIN QUERY PLAN {}", sql::JOB_STILL_OPEN.text());
+                    let mut stmt = conn.prepare(&sql).map_err(DbError::from)?;
+                    let lines: Vec<String> = stmt
+                        .query_map(params!["job-upload-split", false], |row| {
+                            row.get::<_, String>(3)
+                        })
+                        .map_err(DbError::from)?
+                        .collect::<Result<_, _>>()
+                        .map_err(DbError::from)?;
+                    Ok::<_, DbError>(lines.join(" | "))
+                })
+                .await
+                .expect("explain JOB_STILL_OPEN");
+            assert!(
+                still_open_plan
+                    .contains("SEARCH j USING INDEX sqlite_autoindex_drop_import_jobs_1")
+                    && still_open_plan.contains("SEARCH i USING INDEX idx_drop_import_items_job")
+                    && still_open_plan
+                        .contains("SEARCH e USING INDEX idx_acquire_held_entries_drop_item"),
+                "JOB_STILL_OPEN ({phase}) must use PK + idx_drop_import_items_job + idx_acquire_held_entries_drop_item: {still_open_plan}"
+            );
+            assert!(
+                !still_open_plan.contains("SCAN "),
+                "JOB_STILL_OPEN ({phase}) must not table-scan: {still_open_plan}"
+            );
+
+            let sibling_plan: String = db
+                .db()
+                .read("test.explain_upload_siblings", move |conn| {
+                    let sql = format!(
+                        "EXPLAIN QUERY PLAN {}",
+                        sql::UPLOAD_SIBLING_STAGING_PATHS.text()
+                    );
+                    let mut stmt = conn.prepare(&sql).map_err(DbError::from)?;
+                    let lines: Vec<String> = stmt
+                        .query_map(params![item_id], |row| row.get::<_, String>(3))
+                        .map_err(DbError::from)?
+                        .collect::<Result<_, _>>()
+                        .map_err(DbError::from)?;
+                    Ok::<_, DbError>(lines.join(" | "))
+                })
+                .await
+                .expect("explain UPLOAD_SIBLING_STAGING_PATHS");
+            assert!(
+                sibling_plan.contains("SEARCH i USING INTEGER PRIMARY KEY")
+                    && sibling_plan
+                        .contains("SEARCH j USING INDEX sqlite_autoindex_drop_import_jobs_1")
+                    && sibling_plan.contains("SEARCH o USING INDEX idx_drop_import_items_job"),
+                "UPLOAD_SIBLING_STAGING_PATHS ({phase}) must use PKs + idx_drop_import_items_job: {sibling_plan}"
+            );
+            assert!(
+                !sibling_plan.contains("SCAN "),
+                "UPLOAD_SIBLING_STAGING_PATHS ({phase}) must not table-scan: {sibling_plan}"
+            );
+        }
+
+        check_upload_plans(&db, part_cd1, "without sqlite_stat1").await;
+
+        db.write("test.analyze_upload", |tx| {
+            tx.execute_batch("ANALYZE;")?;
+            Ok(())
+        })
+        .await
+        .expect("analyze");
+
+        check_upload_plans(&db, part_cd1, "with sqlite_stat1").await;
     }
 }

@@ -7,7 +7,7 @@ use super::outcomes::{
     all_waiting, batch_origin, item_outcome, named, plugin_source, put_off, rel_below,
     remove_empty_dirs, unreadable_fates,
 };
-use super::store::{self, DropItemStatus, DropJobSource, ItemRecord, JobRecord};
+use super::store::{self, DropItemStatus, DropJobSource, DropJobStatus, ItemRecord, JobRecord};
 use super::{
     Counts, DropImports, Fate, FileFate, FolderRun, HeldAudio, Organised, RecordOutcome, sql,
 };
@@ -157,8 +157,9 @@ impl DropImports {
             .files_imported
             .saturating_add(i64::try_from(placed).unwrap_or(i64::MAX));
         // What went in leaves the import folder once the library holds its
-        // bytes, its sidecars with it.
-        item.staging_paths = if from_folder {
+        // bytes, its sidecars with it. Upload items keep their staged paths so
+        // sibling split items remain identifiable across held actions.
+        if from_folder {
             let folder = PathBuf::from(&job.staging_dir);
             let mut leaving: Vec<String> = consumed
                 .iter()
@@ -172,10 +173,8 @@ impl DropImports {
                         .map(|sidecar| rel_below(&folder, &sidecar.path)),
                 );
             }
-            leaving
-        } else {
-            Vec::new()
-        };
+            item.staging_paths = leaving;
+        }
         let upload_sidecars = if !from_folder && placed > 0 {
             batch
                 .sidecars
@@ -725,16 +724,69 @@ impl DropImports {
         }
     }
 
-    /// Remove empty folders left in an upload's staging folder. The import
-    /// folder's are its own pass's to remove.
+    /// Remove empty folders left in an upload's staging folder while work or
+    /// open held entries remain; once the job is fully closed, remove the
+    /// confined staging directory whole (including any skipped split-folder
+    /// sidecars). The import folder's files are its own pass's to remove.
     pub(super) async fn tidy(&self, job: &JobRecord) {
+        let _ = self.tidy_job(job, false).await;
+    }
+
+    /// Tidy an upload job's staging directory. When `closing` is true (called
+    /// as `process_job` finishes its item loop), ignores `j.status = 'processing'`
+    /// so finished staging can be removed before `Completed` is written.
+    /// Returns `true` when the job had no remaining work or open holds.
+    pub(super) async fn tidy_job(&self, job: &JobRecord, closing: bool) -> bool {
         if job.source != DropJobSource::Upload {
-            return;
+            return true;
         }
-        let dir = PathBuf::from(&job.staging_dir);
+        let Some(dir) = crate::held::below(&self.root, &job.id) else {
+            tracing::warn!(job_id = %job.id, "drop staging folder path refused for tidying");
+            return true;
+        };
+        if !closing && job.status == DropJobStatus::Processing {
+            if let Err(error) = tokio::task::spawn_blocking(move || remove_empty_dirs(&dir)).await {
+                tracing::warn!(%error, "drop staging tidy did not run");
+            }
+            return false;
+        }
+        let still_open = match self.store.job_still_open(&job.id, closing).await {
+            Ok(open) => open,
+            Err(error) => {
+                tracing::warn!(job_id = %job.id, %error, "drop job state unreadable for tidying");
+                true
+            }
+        };
+        if !still_open {
+            if let Err(error) = tokio::task::spawn_blocking(move || {
+                match std::fs::symlink_metadata(&dir) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        tracing::warn!(dir = %dir.display(), "drop staging symlink left alone");
+                    }
+                    Ok(meta) if meta.is_dir() => {
+                        if let Err(error) = std::fs::remove_dir_all(&dir) {
+                            tracing::warn!(dir = %dir.display(), %error, "drop staging folder not removed");
+                        }
+                    }
+                    Ok(_) => {
+                        tracing::warn!(dir = %dir.display(), "drop staging path is not a directory");
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        tracing::warn!(dir = %dir.display(), %error, "drop staging folder unreadable");
+                    }
+                }
+            })
+            .await
+            {
+                tracing::warn!(%error, "drop staging removal did not run");
+            }
+            return true;
+        }
         if let Err(error) = tokio::task::spawn_blocking(move || remove_empty_dirs(&dir)).await {
             tracing::warn!(%error, "drop staging tidy did not run");
         }
+        false
     }
 
     /// Tell the job's owner's open tabs. A job of no user has none to tell:

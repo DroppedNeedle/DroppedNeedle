@@ -470,6 +470,9 @@ impl HeldService {
                         "held action cut off by a restart finished"
                     );
                     self.consume(&entry, &committed, &sidecar_rels).await;
+                    if let Some(item) = item {
+                        self.drops.tidy_item(item).await;
+                    }
                     if entry_origin == EntryOrigin::Download
                         && (!committed.is_empty() || had_absent)
                     {

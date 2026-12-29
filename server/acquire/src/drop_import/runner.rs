@@ -185,20 +185,24 @@ impl DropImports {
             .add_items(&job.id, units.iter().map(item_paths).collect())
             .await
             .map_err(|error| error.to_string())?;
-        let mut items: VecDeque<_> = ids.into_iter().zip(units).collect();
+        let mut items: VecDeque<(i64, extract::Unit, bool)> = ids
+            .into_iter()
+            .zip(units)
+            .map(|(id, unit)| (id, unit, false))
+            .collect();
         self.publish(job.user_id.as_deref(), &job.id);
         let mut count = 0;
-        while let Some((id, unit)) = items.pop_front() {
+        while let Some((id, unit, shared_folder)) = items.pop_front() {
             count += 1;
             match self
-                .process_item(job, id, &unit.folder_name, unit.files)
+                .process_item(job, id, &unit.folder_name, unit.files, shared_folder)
                 .await
             {
                 Ok(Ran::Done) => {}
                 Ok(Ran::Split(parts)) => {
                     count -= 1;
-                    for part in parts.into_iter().rev() {
-                        items.push_front(part);
+                    for (part_id, part_unit) in parts.into_iter().rev() {
+                        items.push_front((part_id, part_unit, true));
                     }
                 }
                 // Nothing more is written and nothing is tidied: the files
@@ -222,13 +226,18 @@ impl DropImports {
             self.publish(job.user_id.as_deref(), &job.id);
         }
         // A damaged archive next to good ones is still reported: the job
-        // completes and the notes say what was skipped.
+        // completes and the notes say what was skipped. Remove closed staging
+        // before marking the job completed so observers never see `completed`
+        // while skipped split-folder sidecars are still on disk.
+        let cleaned = self.tidy_job(job, true).await;
         let note = (!notes.is_empty()).then(|| notes.join(" "));
         self.store
             .set_job_status(&job.id, DropJobStatus::Completed, note)
             .await
             .map_err(|error| error.to_string())?;
-        self.tidy(job).await;
+        if !cleaned {
+            let _ = self.tidy_job(job, true).await;
+        }
         self.publish(job.user_id.as_deref(), &job.id);
         Ok(Some((DropJobStatus::Completed, count)))
     }
@@ -239,6 +248,7 @@ impl DropImports {
         item_id: i64,
         folder: &str,
         paths: Vec<PathBuf>,
+        shared_folder: bool,
     ) -> Result<Ran, String> {
         let item = self
             .store
@@ -249,9 +259,24 @@ impl DropImports {
         let library = self.library.clone();
         let landing = self.probe(library.as_ref(), paths, None).await;
         let unreadable = landing.unreadable.len();
+        let name = if shared_folder {
+            extract::LOOSE_UNIT_NAME
+        } else {
+            folder
+        };
         if landing.audio.is_empty() {
-            let mut failed = settled(item, DropItemStatus::Failed, Reason::Corrupt, None);
-            failed.staging_paths = Vec::new();
+            if !landing.samples.is_empty() {
+                self.wait_whole(
+                    job,
+                    named(item, &landing, name),
+                    &landing,
+                    Reason::Samples,
+                    None,
+                )
+                .await;
+                return Ok(Ran::Done);
+            }
+            let failed = settled(item, DropItemStatus::Failed, Reason::Corrupt, None);
             self.save(&failed).await;
             return Ok(Ran::Done);
         }
@@ -259,7 +284,7 @@ impl DropImports {
             let specifics = format!("It has {} audio files.", landing.audio.len());
             self.wait_whole(
                 job,
-                named(item, &landing, folder),
+                named(item, &landing, name),
                 &landing,
                 Reason::TooManyFiles,
                 Some(specifics),
@@ -267,12 +292,15 @@ impl DropImports {
             .await;
             return Ok(Ran::Done);
         }
-        match identify::identify(library.as_ref(), &landing, folder).await {
+        match identify::identify(library.as_ref(), &landing, name).await {
             Outcome::Matched(summary) => {
                 if identify::holds_another_album(&landing, &summary)
                     && let Some((tagged, rest)) = identify::parts_by_album(&landing)
+                    && let Some(ran) = self
+                        .split_upload(&item, folder, &landing, tagged, rest)
+                        .await?
                 {
-                    return self.split_upload(&item, folder, tagged, rest).await;
+                    return Ok(ran);
                 }
                 let organised = self
                     .organise(
@@ -282,7 +310,7 @@ impl DropImports {
                         &landing,
                         &summary,
                         false,
-                        false,
+                        shared_folder,
                     )
                     .await;
                 self.finish(job, organised, None, false).await;
@@ -291,20 +319,20 @@ impl DropImports {
                 if identify::places_local(library.as_ref(), &landing, reason).await =>
             {
                 let organised = self
-                    .place_local(job, item, library.as_ref(), &landing, folder, false)
+                    .place_local(job, item, library.as_ref(), &landing, name, shared_folder)
                     .await;
                 self.finish(job, organised, None, false).await;
             }
             Outcome::Review { reason, detail } => {
                 let detail = with_unreadable(detail, unreadable);
-                self.wait_whole(job, named(item, &landing, folder), &landing, reason, detail)
+                self.wait_whole(job, named(item, &landing, name), &landing, reason, detail)
                     .await;
             }
             Outcome::Unavailable(cause) => {
                 tracing::warn!(item_id, %cause, "drop import: MusicBrainz unavailable");
                 self.wait_whole(
                     job,
-                    named(item, &landing, folder),
+                    named(item, &landing, name),
                     &landing,
                     Reason::MusicbrainzUnavailable,
                     None,
@@ -315,7 +343,7 @@ impl DropImports {
                 tracing::info!(item_id, "drop import: AcoustID unavailable");
                 self.wait_whole(
                     job,
-                    named(item, &landing, folder),
+                    named(item, &landing, name),
                     &landing,
                     Reason::AcoustidUnavailable,
                     None,
@@ -337,38 +365,68 @@ impl DropImports {
 
     /// Queue an upload's folder that matched one album but holds songs of
     /// another as the albums its files' tags name, so none is filed beside
-    /// the match as an extra.
+    /// the match as an extra. Untagged audio and samples persist
+    /// `LOOSE_UNIT_NAME` so held retries never borrow the parent
+    /// `Artist - Album` folder name; unreadable files are dropped (uploads
+    /// ignore unreadable files rather than creating a spurious failed item).
     async fn split_upload(
         &self,
         item: &ItemRecord,
         folder: &str,
+        landing: &Landing,
         tagged: Vec<Vec<&Path>>,
         rest: Option<Vec<&Path>>,
-    ) -> Result<Ran, String> {
-        let units: Vec<extract::Unit> = tagged
-            .into_iter()
-            .chain(rest)
-            .map(|files| extract::Unit {
+    ) -> Result<Option<Ran>, String> {
+        let rest = rest.and_then(|files| {
+            let keep: HashSet<&Path> = landing
+                .audio
+                .iter()
+                .map(|file| file.path.as_path())
+                .chain(landing.samples.iter().map(PathBuf::as_path))
+                .collect();
+            let filtered: Vec<&Path> = files
+                .into_iter()
+                .filter(|path| keep.contains(path))
+                .collect();
+            (!filtered.is_empty()).then_some(filtered)
+        });
+        let capacity = tagged.len() + usize::from(rest.is_some());
+        if capacity < 2 {
+            return Ok(None);
+        }
+        let mut units: Vec<extract::Unit> = Vec::with_capacity(capacity);
+        let mut parts: Vec<super::store::SplitPart> = Vec::with_capacity(capacity);
+        for files in tagged {
+            let unit = extract::Unit {
                 folder_name: folder.to_owned(),
                 files: files.into_iter().map(Path::to_path_buf).collect(),
-            })
-            .collect();
-        let parts: Vec<super::store::SplitPart> = units
-            .iter()
-            .map(|unit| super::store::SplitPart {
-                files: item_paths(unit).1,
+            };
+            parts.push(super::store::SplitPart {
+                files: item_paths(&unit).1,
                 folder_name: None,
-            })
-            .collect();
+            });
+            units.push(unit);
+        }
+        if let Some(files) = rest {
+            let unit = extract::Unit {
+                folder_name: extract::LOOSE_UNIT_NAME.to_owned(),
+                files: files.into_iter().map(Path::to_path_buf).collect(),
+            };
+            parts.push(super::store::SplitPart {
+                files: item_paths(&unit).1,
+                folder_name: Some(extract::LOOSE_UNIT_NAME.to_owned()),
+            });
+            units.push(unit);
+        }
         let Some(ids) = self
             .store
             .split_item(item.id, &parts)
             .await
             .map_err(|error| error.to_string())?
         else {
-            return Ok(Ran::Done);
+            return Ok(Some(Ran::Done));
         };
-        Ok(Ran::Split(ids.into_iter().zip(units).collect()))
+        Ok(Some(Ran::Split(ids.into_iter().zip(units).collect())))
     }
 
     /// Run one album of the import folder `folder` (its real path, checked
@@ -778,8 +836,7 @@ impl DropImports {
                 None => Fate::held(PathBuf::from(path), reason, &detail),
             })
             .collect();
-        let mut review = settled(item, DropItemStatus::NeedsReview, reason, specifics);
-        review.staging_paths = Vec::new();
+        let review = settled(item, DropItemStatus::NeedsReview, reason, specifics);
         self.record(job, &review, &fates, None, false).await;
     }
 
@@ -1029,8 +1086,9 @@ impl DropImports {
             .files_imported
             .saturating_add(i64::try_from(placed).unwrap_or(i64::MAX));
         // What went in leaves the import folder once the library holds its
-        // bytes; the sidecars with it, those the library took.
-        item.staging_paths = if from_folder {
+        // bytes; the sidecars with it, those the library took. Upload items
+        // retain their staged paths so sibling split items remain identifiable.
+        if from_folder {
             let mut leaving: Vec<String> = consumed
                 .iter()
                 .map(|path| rel_below(&folder, path))
@@ -1043,10 +1101,8 @@ impl DropImports {
                         .map(|sidecar| rel_below(&folder, &sidecar.path)),
                 );
             }
-            leaving
-        } else {
-            Vec::new()
-        };
+            item.staging_paths = leaving;
+        }
         let upload_sidecars = if !from_folder && placed > 0 {
             batch
                 .sidecars
