@@ -6,7 +6,8 @@
 	close button, named for the tab showing.
 -->
 <script lang="ts">
-	import { Ban, Check, Download, Plus, X } from 'lucide-svelte';
+	import type { Component } from 'svelte';
+	import { Ban, Check, Download, LoaderCircle, Plus, X } from 'lucide-svelte';
 	import {
 		isStationItem,
 		playingStation,
@@ -27,8 +28,7 @@
 	import Tabs, { type TabItem } from '$lib/ui/Tabs.svelte';
 	import Tape from '$lib/ui/Tape.svelte';
 	import QueueList from '$lib/features/player/components/QueueList.svelte';
-	import LyricsView from '$lib/features/player/components/LyricsView.svelte';
-	import EqView from '$lib/features/player/components/EqView.svelte';
+	import type { LyricAgent, LyricLayer, LyricLine } from '$lib/features/player/queries/types';
 
 	interface Props {
 		open: boolean;
@@ -76,6 +76,43 @@
 	const keepActions = createKeepActions();
 	const kept = $derived(keepActions.isKept(keepWhat));
 	let steering = $state<'more_like' | 'not_this' | null>(null);
+
+	// Lazy-load heavy LyricsView and EqView chunks strictly when their tab opens
+	// so neither bloats the initial Home bundle.
+	type LyricsViewComponent = Component<{
+		lyricsText: string;
+		lines?: LyricLine[];
+		agents?: LyricAgent[];
+		layers?: LyricLayer[];
+		isSynced?: boolean;
+		isLoading?: boolean;
+		hasError?: boolean;
+		currentTime?: number;
+		isPlaying?: boolean;
+		isSeekable?: boolean;
+		onseek?: (seconds: number) => void;
+		getPlaybackTime?: () => number;
+		trackKey?: string | number;
+		trackName?: string;
+		artistName?: string;
+	}>;
+	type EqViewComponent = Component<Record<string, never>>;
+
+	let LazyLyricsView = $state.raw<LyricsViewComponent | null>(null);
+	let LazyEqView = $state.raw<EqViewComponent | null>(null);
+
+	$effect(() => {
+		if (!open || suppressed) return;
+		if (shown === 'lyrics' && !LazyLyricsView) {
+			void import('$lib/features/player/components/LyricsView.svelte').then((mod) => {
+				LazyLyricsView = mod.default;
+			});
+		} else if (shown === 'eq' && !LazyEqView) {
+			void import('$lib/features/player/components/EqView.svelte').then((mod) => {
+				LazyEqView = mod.default;
+			});
+		}
+	});
 
 	async function steer(kind: 'more_like' | 'not_this'): Promise<void> {
 		if (!stationItem || steering) return;
@@ -186,26 +223,38 @@
 			{/if}
 			{#if shared}<shared.Panel />{:else}<QueueList oncleared={close} />{/if}
 		{:else if shown === 'lyrics'}
-			<LyricsView
-				lyricsText={lyricsQuery.data?.text ?? ''}
-				lines={lyricsQuery.data?.lines ?? []}
-				agents={lyricsQuery.data?.agents ?? []}
-				layers={lyricsQuery.data?.layers ?? []}
-				isSynced={lyricsQuery.data?.is_synced ?? false}
-				isLoading={lyricsQuery.isLoading}
-				hasError={lyricsQuery.isError}
-				currentTime={playerStore.progress}
-				isPlaying={playerStore.isPlaying}
-				isSeekable={playerStore.isSeekable && !shared?.locked}
-				onseek={(seconds) => playerStore.seekTo(seconds)}
-				getPlaybackTime={() => playerStore.currentPosition()}
-				trackKey={playerStore.playId}
-				trackName={playerStore.nowPlaying?.trackName ?? ''}
-				artistName={playerStore.nowPlaying?.artistName ?? ''}
-			/>
+			{#if LazyLyricsView}
+				<LazyLyricsView
+					lyricsText={lyricsQuery.data?.text ?? ''}
+					lines={lyricsQuery.data?.lines ?? []}
+					agents={lyricsQuery.data?.agents ?? []}
+					layers={lyricsQuery.data?.layers ?? []}
+					isSynced={lyricsQuery.data?.is_synced ?? false}
+					isLoading={lyricsQuery.isLoading}
+					hasError={lyricsQuery.isError}
+					currentTime={playerStore.progress}
+					isPlaying={playerStore.isPlaying}
+					isSeekable={playerStore.isSeekable && !shared?.locked}
+					onseek={(seconds) => playerStore.seekTo(seconds)}
+					getPlaybackTime={() => playerStore.currentPosition()}
+					trackKey={playerStore.playId}
+					trackName={playerStore.nowPlaying?.trackName ?? ''}
+					artistName={playerStore.nowPlaying?.artistName ?? ''}
+				/>
+			{:else}
+				<div class="flex flex-1 items-center justify-center p-6">
+					<LoaderCircle class="motion-keep size-5 animate-spin text-primary" aria-hidden="true" />
+				</div>
+			{/if}
 		{:else}
 			<div class="min-h-0 flex-1 overflow-y-auto">
-				<EqView />
+				{#if LazyEqView}
+					<LazyEqView />
+				{:else}
+					<div class="flex items-center justify-center p-8">
+						<LoaderCircle class="motion-keep size-5 animate-spin text-primary" aria-hidden="true" />
+					</div>
+				{/if}
 			</div>
 		{/if}
 	</Tabs>

@@ -14,8 +14,8 @@ use droppedneedle_kernel::layouts::PageKey;
 use serde_json::json;
 
 use super::models::{
-    InheritedPageLayoutResponse, PageLayoutResponse, ResetAllPersonalLayoutsResponse,
-    SavePageLayoutRequest, SharedPageLayoutResponse,
+    InheritedPageLayoutResponse, LayoutStatMetricsResponse, PageLayoutResponse,
+    ResetAllPersonalLayoutsResponse, SavePageLayoutRequest, SharedPageLayoutResponse,
 };
 use super::service::{LayoutError, LayoutService};
 use super::wiring::LayoutsSetup;
@@ -92,6 +92,28 @@ impl From<LayoutError> for ApiError {
             }
         }
     }
+}
+
+/// Sound and mastering figures for Home board `stat_ticket` metrics, scoped to caller's view.
+#[utoipa::path(
+    get,
+    tag = "layouts",
+    path = "/api/v3/me/layouts/stat-metrics",
+    responses(
+        (status = 200, description = "Sound and audio health stat ticket metrics", body = LayoutStatMetricsResponse),
+        (status = 503, description = "Server busy (`SERVER_BUSY`)"),
+    )
+)]
+pub async fn get_layout_stat_metrics(
+    State(setup): State<LayoutsSetup>,
+    User(caller): User,
+) -> Result<Json<LayoutStatMetricsResponse>, ApiError> {
+    setup
+        .service()
+        .stat_metrics(&caller)
+        .await
+        .map(Json)
+        .map_err(ApiError::from)
 }
 
 /// Read the caller's effective layout for one page.

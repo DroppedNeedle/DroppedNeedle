@@ -8,6 +8,7 @@ export type RecencyOperator = components['schemas']['RecencyOperator'];
 export type WindowOperator = components['schemas']['WindowOperator'];
 export type DurationOperator = components['schemas']['DurationOperator'];
 export type CuratedSoundTag = components['schemas']['CuratedSoundTag'];
+export type AudioHealthRuleValue = components['schemas']['AudioHealthRuleValue'];
 export type TrackRule = components['schemas']['TrackRule'];
 export type TrackRuleGroup = components['schemas']['TrackRuleGroup'];
 export type TrackRuleSubgroup = components['schemas']['TrackRuleSubgroup'];
@@ -35,6 +36,37 @@ export const MAX_PLAY_COUNT = 1_000_000;
 export const MIN_RECENCY_DAYS = 1;
 export const MAX_RECENCY_DAYS = 36_500;
 export const MAX_DURATION_SECONDS = 86_400;
+export const MIN_DR = 0;
+export const MAX_DR = 60;
+export const MIN_LRA = 0;
+export const MAX_LRA = 100;
+export const MIN_TRUE_PEAK = -60;
+export const MAX_TRUE_PEAK = 12;
+export const MIN_PLR = 0;
+export const MAX_PLR = 60;
+
+export const AUDIO_HEALTH_RULE_OPTIONS: readonly { value: AudioHealthRuleValue; label: string }[] =
+	[
+		{ value: 'verified_lossless', label: 'Verified lossless' },
+		{ value: 'clean', label: 'Clean' },
+		{ value: 'suspect_transcode', label: 'Suspect transcode' },
+		{ value: 'corrupt_md5', label: 'Corrupt MD5' },
+		{ value: 'padded_bit_depth', label: 'Padded 24-bit' }
+	] as const;
+
+export const AUDIO_HEALTH_RULE_LABELS: Readonly<Record<AudioHealthRuleValue, string>> =
+	Object.fromEntries(AUDIO_HEALTH_RULE_OPTIONS.map((opt) => [opt.value, opt.label])) as Record<
+		AudioHealthRuleValue,
+		string
+	>;
+
+export function isAudioHealthRuleValue(value: string): value is AudioHealthRuleValue {
+	return Object.prototype.hasOwnProperty.call(AUDIO_HEALTH_RULE_LABELS, value);
+}
+
+export function audioHealthRuleLabel(value: AudioHealthRuleValue): string {
+	return AUDIO_HEALTH_RULE_LABELS[value] ?? value;
+}
 
 /**
  * The 14 curated sound tags in their exact backend bitmask order
@@ -211,6 +243,17 @@ export function normalizeRule<R extends AnyRule>(rule: R): R {
 			return { field: 'lossless', value: Boolean(rule.value) } as R;
 		case 'sound_tag':
 			return { field: 'sound_tag', op: rule.op, value: rule.value } as R;
+		case 'dynamic_range':
+		case 'loudness_range':
+		case 'true_peak':
+		case 'plr':
+			return (
+				rule.op === 'between'
+					? { field: rule.field, op: 'between', min: rule.min ?? null, max: rule.max ?? null }
+					: { field: rule.field, op: rule.op, value: rule.value ?? null }
+			) as R;
+		case 'audio_health':
+			return { field: 'audio_health', value: rule.value } as R;
 	}
 }
 
@@ -369,6 +412,38 @@ export function validateRule(rule: AnyRule): string | null {
 			return typeof rule.value === 'string' && isCuratedSoundTag(rule.value)
 				? null
 				: 'Choose a sound tag.';
+		case 'dynamic_range':
+		case 'loudness_range':
+		case 'true_peak':
+		case 'plr': {
+			const bounds =
+				rule.field === 'dynamic_range'
+					? { min: MIN_DR, max: MAX_DR, label: 'DR', unit: 'DR' }
+					: rule.field === 'loudness_range'
+						? { min: MIN_LRA, max: MAX_LRA, label: 'LRA', unit: 'LU' }
+						: rule.field === 'true_peak'
+							? { min: MIN_TRUE_PEAK, max: MAX_TRUE_PEAK, label: 'True peak', unit: 'dBTP' }
+							: { min: MIN_PLR, max: MAX_PLR, label: 'PLR', unit: 'dB' };
+			const inRange = (v: number | null | undefined): v is number =>
+				typeof v === 'number' && Number.isInteger(v) && v >= bounds.min && v <= bounds.max;
+			if (rule.op === 'between') {
+				if (!inRange(rule.min) || !inRange(rule.max)) {
+					return `Enter whole ${bounds.unit} values from ${bounds.min} to ${bounds.max}.`;
+				}
+				if (rule.min > rule.max) {
+					return `Minimum ${bounds.label} must be at most maximum ${bounds.label}.`;
+				}
+				return null;
+			}
+			if (!inRange(rule.value)) {
+				return `Enter a whole number from ${bounds.min} to ${bounds.max} ${bounds.unit}.`;
+			}
+			return null;
+		}
+		case 'audio_health':
+			return typeof rule.value === 'string' && isAudioHealthRuleValue(rule.value)
+				? null
+				: 'Choose an audio health state.';
 	}
 }
 
@@ -399,6 +474,16 @@ export function defaultRuleForField(field: AnyRule['field']): AnyRule {
 			return { field: 'lossless', value: true };
 		case 'sound_tag':
 			return { field: 'sound_tag', op: 'is', value: 'mellow' };
+		case 'dynamic_range':
+			return { field: 'dynamic_range', op: 'at_least', value: 11 };
+		case 'loudness_range':
+			return { field: 'loudness_range', op: 'at_least', value: 6 };
+		case 'true_peak':
+			return { field: 'true_peak', op: 'at_most', value: -1 };
+		case 'plr':
+			return { field: 'plr', op: 'at_least', value: 12 };
+		case 'audio_health':
+			return { field: 'audio_health', value: 'verified_lossless' };
 	}
 }
 

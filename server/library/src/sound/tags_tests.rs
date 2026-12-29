@@ -68,15 +68,15 @@ fn backfill_and_carry_forward_keep_stat_revision_parity() {
     assert_eq!(TAGS[33], "Hip-Hop");
     assert_eq!(TAGS[36], "country");
 
-    // 2. Two-gate calibration + relative-lift top-4 cap (v2 real-data thresholds).
-    assert_eq!(CURATED_TAG_VERSION, 2);
+    // 2. Two-gate calibration + relative-lift top-4 cap (v3 probability-floor thresholds).
+    assert_eq!(CURATED_TAG_VERSION, 3);
     let mut raw = [0u8; TAG_COUNT];
     raw[4] = 232; // electronic: lift = 232/58 = 4.0 (best; relative floor = 1.8)
-    raw[6] = 72; // dance: lift = 72/24 = 3.0 (>= 1.8)
-    raw[28] = 48; // ambient: lift = 48/19 = 2.526 (>= 1.8)
-    raw[22] = 40; // chill: lift = 40/20 = 2.0 (>= 1.8)
-    raw[30] = 18; // experimental: lift = 18/16 = 1.125 (< 1.8 and < strong 26 -> dropped!)
-    raw[47] = 11; // sad: strong_score = 6 -> lift = 11/4 = 2.75 (enters top 4, pushes chill out)
+    raw[6] = 78; // dance: lift = 78/26 = 3.0 (>= 1.8)
+    raw[28] = 56; // ambient: lift = 56/22 = 2.545 (>= 1.8)
+    raw[22] = 44; // chill: lift = 44/22 = 2.0 (>= 1.8)
+    raw[30] = 20; // experimental: lift = 20/18 = 1.111 (< 1.8 and < strong 30 -> dropped!)
+    raw[47] = 39; // sad: strong_score = 24 -> lift = 39/14 = 2.785 (enters top 4, pushes chill out)
     let tags = curated_for_raw(&raw);
     assert_eq!(tags.len(), 4, "capped at top 4: {tags:?}");
     let slugs: Vec<CuratedSoundTag> = tags.iter().map(|(t, _)| *t).collect();
@@ -86,12 +86,25 @@ fn backfill_and_carry_forward_keep_stat_revision_parity() {
     assert!(slugs.contains(&CuratedSoundTag::Ambient), "{tags:?}");
     assert!(!slugs.contains(&CuratedSoundTag::Experimental), "{tags:?}");
 
+    // 2b. Low-prior noise (Happy=6, Party=5, Sad=6 -> ~2.3%) must NEVER pass
+    //     or outrank strong Electronic=150.
+    let mut noise_raw = [0u8; TAG_COUNT];
+    noise_raw[4] = 150; // electronic
+    noise_raw[49] = 6; // happy noise
+    noise_raw[35] = 5; // party noise
+    noise_raw[47] = 6; // sad noise
+    let noise_tags: Vec<CuratedSoundTag> = curated_for_raw(&noise_raw)
+        .into_iter()
+        .map(|(t, _)| t)
+        .collect();
+    assert_eq!(noise_tags, vec![CuratedSoundTag::Electronic]);
+
     // 3. Conflict guard: instrumental >= INSTRUMENTAL_SUPPRESS_SCORE (34) suppresses
     //    sub-strong vocals, and single vocal gender unless both clear strong_score.
     let mut inst_raw = [0u8; TAG_COUNT];
     inst_raw[23] = INSTRUMENTAL_SUPPRESS_SCORE; // instrumental == 34
     inst_raw[5] = 70; // female_vocals >= min(56), < strong(82) -> suppressed
-    inst_raw[13] = 7; // male_vocals == strong(7) -> survives!
+    inst_raw[13] = 28; // male_vocals == strong(28) -> survives!
     let inst_tags: Vec<CuratedSoundTag> = curated_for_raw(&inst_raw)
         .into_iter()
         .map(|(t, _)| t)
@@ -102,7 +115,7 @@ fn backfill_and_carry_forward_keep_stat_revision_parity() {
 
     let mut duet_raw = [0u8; TAG_COUNT];
     duet_raw[5] = 60; // female lift = 60/56 = 1.071 (< strong 82)
-    duet_raw[13] = 6; // male lift = 6/5 = 1.200 (< strong 7) -> wins single gender
+    duet_raw[13] = 20; // male lift = 20/16 = 1.250 (< strong 28) -> wins single gender
     let single_gender: Vec<CuratedSoundTag> = curated_for_raw(&duet_raw)
         .into_iter()
         .map(|(t, _)| t)
@@ -110,8 +123,8 @@ fn backfill_and_carry_forward_keep_stat_revision_parity() {
     assert!(!single_gender.contains(&CuratedSoundTag::FemaleVocals));
     assert!(single_gender.contains(&CuratedSoundTag::MaleVocals));
 
-    duet_raw[5] = 85; // both >= strong (82, 7) -> both survive
-    duet_raw[13] = 8;
+    duet_raw[5] = 85; // both >= strong (82, 28) -> both survive
+    duet_raw[13] = 30;
     let both_genders: Vec<CuratedSoundTag> = curated_for_raw(&duet_raw)
         .into_iter()
         .map(|(t, _)| t)

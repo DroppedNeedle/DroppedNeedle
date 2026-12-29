@@ -1,8 +1,9 @@
 import type { AlbumDetailView, TrackView } from '$lib/features/library/queries/types';
+import { formatDrRange } from '$lib/features/mastering/drLog';
 import type { TrackLoudness } from '$lib/features/player/queries/loudness';
 import { formatSampleRate } from '$lib/utils/formatting';
+import { isLosslessCodec } from '$lib/utils/losslessCodecs';
 
-const LOSSLESS_FORMATS = new Set(['flac', 'alac', 'wav', 'aiff', 'dsd', 'ape', 'wv', 'pcm']);
 // DroppedNeedle computes ReplayGain against the -18.0 LUFS reference (`gain = -18 - lufs`).
 const LOUDNESS_REFERENCE_LUFS = -18;
 
@@ -20,12 +21,25 @@ export function buildAlbumTechReceipt(
 	album:
 		| (Pick<AlbumDetailView, 'format' | 'bit_rate' | 'track_count'> & {
 				dr_score?: number | null;
+				dr_min?: number | null;
+				dr_max?: number | null;
 		  })
 		| null
 		| undefined,
-	tracks: readonly Pick<TrackView, 'format' | 'bit_depth' | 'sample_rate' | 'bit_rate'>[],
+	tracks: readonly (Pick<TrackView, 'format' | 'bit_depth' | 'sample_rate' | 'bit_rate'> & {
+		plr_db?: number | null;
+	})[],
 	loudness:
-		| Pick<TrackLoudness, 'album_gain_db' | 'track_gain_db' | 'album_dr_score' | 'dr_score'>
+		| Pick<
+				TrackLoudness,
+				| 'album_gain_db'
+				| 'track_gain_db'
+				| 'album_dr_score'
+				| 'album_dr_min'
+				| 'album_dr_max'
+				| 'dr_score'
+				| 'plr_db'
+		  >
 		| null
 		| undefined
 ): string[] {
@@ -63,7 +77,7 @@ export function buildAlbumTechReceipt(
 		)
 	].sort((a, b) => a - b);
 
-	const lossless = LOSSLESS_FORMATS.has(effectiveFormat) || bitDepths.length > 0;
+	const lossless = isLosslessCodec(effectiveFormat) || bitDepths.length > 0;
 
 	const depthLabel =
 		bitDepths.length === 1
@@ -116,7 +130,7 @@ export function buildAlbumTechReceipt(
 		parts.push(`${lufs.toFixed(1)} LUFS`);
 	}
 
-	const drScore =
+	const drMean =
 		album.dr_score != null && Number.isFinite(album.dr_score)
 			? album.dr_score
 			: loudness?.album_dr_score != null && Number.isFinite(loudness.album_dr_score)
@@ -124,8 +138,24 @@ export function buildAlbumTechReceipt(
 				: tracks.length === 1 && loudness?.dr_score != null && Number.isFinite(loudness.dr_score)
 					? loudness.dr_score
 					: null;
-	if (drScore != null) {
-		parts.push(`DR${Math.round(drScore)}`);
+	const drMin = album.dr_min ?? loudness?.album_dr_min ?? null;
+	const drMax = album.dr_max ?? loudness?.album_dr_max ?? null;
+	const drText = formatDrRange(drMean, drMin, drMax);
+	if (drText) {
+		parts.push(drText);
+	}
+
+	const trackPlrs = tracks
+		.map((t) => t.plr_db)
+		.filter((v): v is number => v != null && Number.isFinite(v));
+	const plrVal =
+		trackPlrs.length > 0
+			? trackPlrs.reduce((sum, v) => sum + v, 0) / trackPlrs.length
+			: tracks.length === 1 && loudness?.plr_db != null && Number.isFinite(loudness.plr_db)
+				? loudness.plr_db
+				: null;
+	if (plrVal != null) {
+		parts.push(`PLR ${plrVal.toFixed(1)} dB`);
 	}
 
 	return parts;

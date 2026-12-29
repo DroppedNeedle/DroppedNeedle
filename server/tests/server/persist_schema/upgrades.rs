@@ -319,6 +319,7 @@ fn forward_walk_upgrades() {
                 245 => upgrade_0244_to_0245_overhaul_indexes(step),
                 246 => upgrade_0245_to_0246_scheduled_requests(step),
                 247 => upgrade_0246_to_0247_audio_forensics(step),
+                248 => upgrade_0247_to_0248_mastering_lab_v2(step),
                 other => panic!(
                     "migration {other} ({}) has no upgrade verification in forward_walk_upgrades",
                     migration.name
@@ -2621,6 +2622,10 @@ const SHIPPED: &[(&str, &str)] = &[
     (
         "0247_audio_forensics.sql",
         "817655acf7fcae8e1dd05c98130a32afabf0a29741820d11573632567310ea08",
+    ),
+    (
+        "0248_mastering_lab_v2.sql",
+        "e5d06e74cbe6dd5a73fc83b21d1abe7e12b86761526d59963646569565379045",
     ),
 ];
 
@@ -7285,7 +7290,9 @@ fn upgrade_0203_to_0204_migrates_home_section_prefs_cleanly(step: UpgradeStep<'_
     let all_off_doc: PageLayoutDocument = serde_json::from_str(&all_off_raw).unwrap();
     assert!(!all_off_doc.show_year_in_review);
     assert!(all_off_doc.items.is_empty());
-    assert_eq!(all_off_doc.hidden, BuiltinHomeWidget::ALL.to_vec());
+    // Historical backfill predates `ListeningClock` (the 18th built-in widget,
+    // appended at read time by `merge_missing_builtins`).
+    assert_eq!(all_off_doc.hidden, BuiltinHomeWidget::ALL[..17].to_vec());
 
     // Foreign key semantics: CASCADE on app_page_layouts, SET NULL on app_shared_page_layouts.
     connection
@@ -12087,6 +12094,188 @@ fn upgrade_0246_to_0247_audio_forensics(step: UpgradeStep<'_>) {
                 .any(|l| l.contains("idx_media_playback_events_failed_track")),
             "[{phase}] failed playback radar must use idx_media_playback_events_failed_track: {p_fail:?}"
         );
+    };
+    assert_plans(&connection, "without sqlite_stat1");
+    connection.execute_batch("ANALYZE;").unwrap();
+    assert_plans(&connection, "with sqlite_stat1");
+}
+
+fn upgrade_0247_to_0248_mastering_lab_v2(step: UpgradeStep<'_>) {
+    let connection = step.pre_clone();
+    connection
+        .execute_batch(
+            "PRAGMA foreign_keys = ON; \
+             INSERT INTO auth_users (id, display_name, created_at) VALUES ('u-248', 'Ada', 1000); \
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, album_artist_id, grouping_source, created_at, updated_at) \
+             VALUES ('alb-248', 'root-248', 'k-248', 'Album 248', 'album 248', '00000000-0000-4000-8000-000000000002', 'automatic', 1000, 1000); \
+             INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, album_title, album_title_folded, file_format, ingest_source, imported_at, membership_source) \
+             VALUES ('trk-248', 'alb-248', 'root-248', '/music-248/01.flac', '01.flac', 'h-248', 1000000, 1000, 'rev-248', 'Track 1', 'track 1', 'Album 248', 'album 248', 'flac', 'scan', 1000, 'automatic'); \
+             INSERT INTO library_loudness_measurements (local_track_id, stat_revision, outcome, peak, blocks, measured_at, measure_version, dr_score, lra_lu, true_peak_dbtp, flac_md5_status, transcode_verdict) \
+             VALUES ('trk-248', 'rev-248', 'measured', 0.9, X'01', 2000, 3, 12.5, 8.0, -0.5, 'pass', 'clean'); \
+             INSERT INTO acquire_held_entries (id, user_id, origin, group_key, state, created_at, expires_at) \
+             VALUES (248, 'u-248', 'upload', 'upload:248', 'held', 1000, 2000); \
+             INSERT INTO acquire_held_files (id, entry_id, root, path, original_name, file_format, source, reason, state, created_at) \
+             VALUES (2480, 248, 'drop', 'sub/01.flac', '01.flac', 'flac', 'upload', 'suspect_transcode', 'held', 1000); \
+             INSERT INTO catalog_smart_playlists (rowid, id, user_id, name, revision, rules_json, sort, sort_order, item_limit) \
+             VALUES (42, 'sp-248', 'u-248', 'Dynamic Masters', 3, '{\"match\":\"all\",\"rules\":[]}', 'rating', 'desc', 50); \
+             INSERT INTO catalog_smart_playlist_creates (user_id, idempotency_key, request_hash, playlist_id, created_at) \
+             VALUES ('u-248', 'k-248', 'hash-248', 'sp-248', 1000);",
+        )
+        .unwrap();
+
+    let connection = step.apply_and_match_schema(connection);
+    connection
+        .execute_batch("PRAGMA foreign_keys = ON;")
+        .unwrap();
+
+    // Existing rows survive with NULL new columns and preserved rowid / FK references.
+    let (sp_rowid, sp_sort, sp_rev): (i64, String, i64) = connection
+        .query_row(
+            "SELECT rowid, sort, revision FROM catalog_smart_playlists WHERE id = 'sp-248'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!((sp_rowid, sp_sort.as_str(), sp_rev), (42, "rating", 3));
+    let linked_sp: Option<String> = connection
+        .query_row(
+            "SELECT playlist_id FROM catalog_smart_playlist_creates WHERE idempotency_key = 'k-248'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(linked_sp.as_deref(), Some("sp-248"));
+
+    // dynamic_range sort is now accepted; unknown sort stays rejected.
+    connection
+        .execute(
+            "UPDATE catalog_smart_playlists SET sort = 'dynamic_range' WHERE id = 'sp-248'",
+            [],
+        )
+        .unwrap();
+    assert!(
+        connection
+            .execute(
+                "UPDATE catalog_smart_playlists SET sort = 'not_a_sort' WHERE id = 'sp-248'",
+                [],
+            )
+            .is_err()
+    );
+
+    // spectral_profile <= 68 bytes and plr_db range checks work on both tables.
+    assert!(
+        connection
+            .execute(
+                "UPDATE library_loudness_measurements SET spectral_profile = ?1 WHERE local_track_id = 'trk-248'",
+                [vec![100u8; 69]],
+            )
+            .is_err()
+    );
+    assert!(
+        connection
+            .execute(
+                "UPDATE acquire_held_files SET spectral_profile = ?1 WHERE id = 2480",
+                [vec![100u8; 69]],
+            )
+            .is_err()
+    );
+    connection
+        .execute(
+            "UPDATE library_loudness_measurements SET spectral_profile = ?1, plr_db = 13.5 WHERE local_track_id = 'trk-248'",
+            [vec![120u8; 68]],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "UPDATE acquire_held_files SET spectral_profile = ?1 WHERE id = 2480",
+            [vec![120u8; 68]],
+        )
+        .unwrap();
+
+    // library_audio_health_dismissals enforces XOR target, closed category, and uniqueness.
+    connection
+        .execute(
+            "INSERT INTO library_audio_health_dismissals (local_track_id, category, dismissed_at) VALUES ('trk-248', 'suspect_transcode', 5000)",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO library_audio_health_dismissals (local_album_id, category, dismissed_at) VALUES ('alb-248', 'upsampled_hires', 5000)",
+            [],
+        )
+        .unwrap();
+    assert!(
+        connection
+            .execute(
+                "INSERT INTO library_audio_health_dismissals (local_track_id, local_album_id, category, dismissed_at) VALUES ('trk-248', 'alb-248', 'padded_bit_depth', 5000)",
+                [],
+            )
+            .is_err(),
+        "both track and album set must fail CHECK"
+    );
+    assert!(
+        connection
+            .execute(
+                "INSERT INTO library_audio_health_dismissals (local_track_id, category, dismissed_at) VALUES ('trk-248', 'corrupt_md5', 5000)",
+                [],
+            )
+            .is_err(),
+        "corrupt_md5 cannot be dismissed"
+    );
+
+    // Verify all new indexes work cleanly with and without sqlite_stat1.
+    let assert_plans = |conn: &rusqlite::Connection, phase: &str| {
+        let plan_of = |sql: &str| -> Vec<String> {
+            conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query_map([], |row| row.get::<_, String>(3))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        for (idx, sql) in [
+            (
+                "idx_loudness_issues_upsampled",
+                "SELECT m.local_track_id FROM library_loudness_measurements m INDEXED BY idx_loudness_issues_upsampled \
+                 WHERE m.transcode_verdict = 'upsampled_hires' ORDER BY m.measured_at DESC, m.local_track_id DESC LIMIT 50",
+            ),
+            (
+                "USING COVERING INDEX idx_loudness_dr",
+                "SELECT m.local_track_id FROM library_loudness_measurements m INDEXED BY idx_loudness_dr \
+                 WHERE m.measure_version >= 3 AND m.outcome = 'measured' AND m.dr_score BETWEEN 10.0 AND 20.0",
+            ),
+            (
+                "USING COVERING INDEX idx_loudness_lra",
+                "SELECT m.local_track_id FROM library_loudness_measurements m INDEXED BY idx_loudness_lra \
+                 WHERE m.measure_version >= 3 AND m.outcome = 'measured' AND m.lra_lu BETWEEN 5.0 AND 15.0",
+            ),
+            (
+                "USING COVERING INDEX idx_loudness_true_peak",
+                "SELECT m.local_track_id FROM library_loudness_measurements m INDEXED BY idx_loudness_true_peak \
+                 WHERE m.measure_version >= 3 AND m.outcome = 'measured' AND m.true_peak_dbtp BETWEEN -3.0 AND 0.0",
+            ),
+            (
+                "USING COVERING INDEX idx_loudness_plr",
+                "SELECT m.local_track_id FROM library_loudness_measurements m INDEXED BY idx_loudness_plr \
+                 WHERE m.measure_version >= 3 AND m.outcome = 'measured' AND m.plr_db BETWEEN 10.0 AND 20.0",
+            ),
+            (
+                "idx_media_playback_events_finished_track",
+                "SELECT 1 FROM media_playback_events e INDEXED BY idx_media_playback_events_finished_track \
+                 WHERE e.ended_by = 'finished' AND e.local_track_id = 'trk-248' AND e.ended_at > 5000",
+            ),
+        ] {
+            let p = plan_of(sql);
+            assert!(
+                p.iter().any(|l| l.contains(idx)),
+                "[{phase}] must use {idx}: {p:?}"
+            );
+            assert!(
+                p.iter().all(|l| !l.contains("TEMP B-TREE")),
+                "[{phase}] {idx} must not use temp B-tree: {p:?}"
+            );
+        }
     };
     assert_plans(&connection, "without sqlite_stat1");
     connection.execute_batch("ANALYZE;").unwrap();

@@ -326,6 +326,8 @@ describe('Queue DJ personalities and invariants', () => {
 		shared?: boolean;
 		radioActive?: boolean;
 		minRating?: number;
+		playUnrated?: boolean;
+		repeatMode?: 'off' | 'queue' | 'one';
 		autoEffect?: boolean;
 		fetchPicks?: (req: DjPicksRequest, signal: AbortSignal) => Promise<DjPicksResponse>;
 		resolveYouTubeVideo?: (
@@ -348,6 +350,8 @@ describe('Queue DJ personalities and invariants', () => {
 		let shared = initial.shared ? ({ name: 'Jam' } as QueueDjPlayer['shared']) : null;
 		let radioActive = initial.radioActive ?? false;
 		let minRating = initial.minRating ?? 0;
+		const playUnrated = initial.playUnrated ?? true;
+		let repeatMode: 'off' | 'queue' | 'one' = initial.repeatMode ?? 'off';
 
 		const edits = createQueueEdits({
 			read: () => state,
@@ -411,8 +415,8 @@ describe('Queue DJ personalities and invariants', () => {
 			get shared() {
 				return shared;
 			},
-			get repeatMode(): 'off' {
-				return 'off';
+			get repeatMode(): 'off' | 'queue' | 'one' {
+				return repeatMode;
 			},
 			earliestTransitionStart: () => earliestStart,
 			applyQueueEdit: edits.applyQueueEdit,
@@ -425,6 +429,7 @@ describe('Queue DJ personalities and invariants', () => {
 			isSoundEnabled: () => true,
 			isRadioActive: () => radioActive,
 			getMinRating: () => (minRating > 0 ? minRating : undefined),
+			getPlayUnrated: () => (minRating > 0 ? playUnrated : undefined),
 			fetchPicks,
 			resolveYouTubeVideo,
 			autoEffect: initial.autoEffect ?? false
@@ -436,6 +441,9 @@ describe('Queue DJ personalities and invariants', () => {
 			edits,
 			fetchPicks,
 			resolveYouTubeVideo,
+			setRepeatMode(next: 'off' | 'queue' | 'one') {
+				repeatMode = next;
+			},
 			setProgress(v: number) {
 				progress = v;
 			},
@@ -1190,5 +1198,122 @@ describe('Queue DJ personalities and invariants', () => {
 		expect(item?.bitRate).toBe(1620);
 		expect(item?.sampleRate).toBe(96000);
 		expect(item?.audioChannels).toBe(2);
+	});
+
+	it('pauses auto-refill under Repeat Queue and passes play_unrated: false when Skip by rating excludes unrated', async () => {
+		const h = makeDjHarness({
+			queue: [makeTrack('a1', 'alb-a', 1)],
+			minRating: 4,
+			playUnrated: false,
+			repeatMode: 'queue',
+			fetchPicks: async (req) => ({
+				mode: req.mode,
+				picks: [
+					{
+						kind: 'local',
+						trace: 'Timepiece · evening',
+						track: soundTrack('tp-1', 'alb-tp', 1),
+						discover: null
+					}
+				],
+				status_note: null
+			})
+		});
+
+		h.dj.setMode('timepiece');
+		await h.dj.evaluate();
+		expect(h.dj.repeatQueuePaused).toBe(true);
+		expect(h.fetchPicks).not.toHaveBeenCalled();
+
+		h.setRepeatMode('off');
+		await h.dj.evaluate();
+		expect(h.dj.repeatQueuePaused).toBe(false);
+		expect(h.fetchPicks).toHaveBeenCalledTimes(1);
+		expect(h.fetchPicks.mock.calls[0][0]).toMatchObject({
+			mode: 'timepiece',
+			min_rating: 4,
+			play_unrated: false
+		});
+	});
+
+	it('steers Arc/Drift/Familiarity, swaps next pick in-place, and cleans up previous mode picks on switch', async () => {
+		let call = 0;
+		const h = makeDjHarness({
+			queue: [makeTrack('a1', 'alb-a', 1)],
+			fetchPicks: async (req) => {
+				call += 1;
+				return {
+					mode: req.mode,
+					picks: [
+						{
+							kind: 'local',
+							trace: `${req.mode} · pick ${call}`,
+							track: soundTrack(`p-${call}`, `alb-p-${call}`, 1),
+							discover: null
+						}
+					],
+					status_note: null
+				};
+			}
+		});
+
+		h.dj.setMode('arc');
+		h.dj.setArcDirection('wind_down');
+		h.dj.setDrift('adventurous');
+		h.dj.setFamiliarity('deep_cuts');
+		await h.dj.evaluate();
+
+		expect(h.fetchPicks.mock.calls[0][0]).toMatchObject({
+			mode: 'arc',
+			arc_direction: 'wind_down',
+			drift: 'adventurous',
+			familiarity: 'deep_cuts'
+		});
+		expect(h.player.queue.map((i) => i.trackSourceId)).toEqual(['a1', 'p-1']);
+
+		// 1-click swap replaces p-1 in-place without resetting the queue.
+		const swapped = await h.dj.swapNextPick();
+		expect(swapped).toBe(true);
+		expect(h.player.queue.map((i) => i.trackSourceId)).toEqual(['a1', 'p-2']);
+
+		// Switching DJ mode removes unplayed picks from the previous mode cleanly.
+		h.dj.setMode('deep_cut');
+		expect(h.player.queue.map((i) => i.trackSourceId)).toEqual(['a1']);
+	});
+
+	it('suppresses immediate re-fill after undo() in non-Bridge modes with steering active', async () => {
+		const h = makeDjHarness({
+			queue: [makeTrack('a1', 'alb-a', 1)],
+			minRating: 4,
+			playUnrated: false,
+			fetchPicks: async (req) => ({
+				mode: req.mode,
+				picks: [
+					{
+						kind: 'local',
+						trace: 'Arc pick',
+						track: soundTrack('p-1', 'alb-p', 1),
+						discover: null
+					}
+				],
+				status_note: null
+			})
+		});
+
+		h.dj.setMode('arc');
+		h.dj.setArcDirection('wind_down');
+		h.dj.setDrift('tight');
+		h.dj.setFamiliarity('favorites');
+		await h.dj.evaluate();
+		expect(h.fetchPicks).toHaveBeenCalledTimes(1);
+		expect(h.player.queue.map((i) => i.trackSourceId)).toEqual(['a1', 'p-1']);
+
+		expect(h.dj.undo()).toBe(true);
+		expect(h.player.queue.map((i) => i.trackSourceId)).toEqual(['a1']);
+
+		// Re-evaluating with the same play/steering state must stay suppressed.
+		await h.dj.evaluate();
+		expect(h.fetchPicks).toHaveBeenCalledTimes(1);
+		expect(h.player.queue.map((i) => i.trackSourceId)).toEqual(['a1']);
 	});
 });

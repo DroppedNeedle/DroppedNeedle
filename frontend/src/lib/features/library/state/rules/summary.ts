@@ -1,4 +1,5 @@
 import {
+	audioHealthRuleLabel,
 	curatedSoundTagLabel,
 	formatClock,
 	type AnyRule,
@@ -82,6 +83,36 @@ export function formatRule(
 			const label = curatedSoundTagLabel(rule.value);
 			return rule.op === 'is_not' ? `Sound tag is not ${label}` : `Sound tag is ${label}`;
 		}
+		case 'dynamic_range': {
+			if (rule.op === 'between') return `DR ${rule.min ?? ''}-${rule.max ?? ''}`;
+			const v = rule.value ?? '';
+			if (rule.op === 'at_least') return `DR ${v}+`;
+			if (rule.op === 'at_most') return `DR up to ${v}`;
+			return `DR ${v}`;
+		}
+		case 'loudness_range': {
+			if (rule.op === 'between') return `LRA ${rule.min ?? ''}-${rule.max ?? ''} LU`;
+			const v = rule.value ?? '';
+			if (rule.op === 'at_least') return `LRA ${v}+ LU`;
+			if (rule.op === 'at_most') return `LRA up to ${v} LU`;
+			return `LRA ${v} LU`;
+		}
+		case 'true_peak': {
+			if (rule.op === 'between') return `True peak ${rule.min ?? ''}-${rule.max ?? ''} dBTP`;
+			const v = rule.value ?? '';
+			if (rule.op === 'at_least') return `True peak ${v}+ dBTP`;
+			if (rule.op === 'at_most') return `True peak up to ${v} dBTP`;
+			return `True peak ${v} dBTP`;
+		}
+		case 'plr': {
+			if (rule.op === 'between') return `PLR ${rule.min ?? ''}-${rule.max ?? ''} dB`;
+			const v = rule.value ?? '';
+			if (rule.op === 'at_least') return `PLR ${v}+ dB`;
+			if (rule.op === 'at_most') return `PLR up to ${v} dB`;
+			return `PLR ${v} dB`;
+		}
+		case 'audio_health':
+			return `Audio health is ${audioHealthRuleLabel(rule.value)}`;
 	}
 }
 

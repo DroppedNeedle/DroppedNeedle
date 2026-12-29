@@ -23,7 +23,6 @@ pub(crate) struct LraMeter {
     ring: [f64; 30],
     pos: usize,
     filled: usize,
-    running_sum: f64,
     pushes: u64,
     hist: Box<[u32; LRA_BINS]>,
     gated_count: u64,
@@ -37,7 +36,6 @@ impl LraMeter {
             ring: [0.0; 30],
             pos: 0,
             filled: 0,
-            running_sum: 0.0,
             pushes: 0,
             hist: Box::new([0u32; LRA_BINS]),
             gated_count: 0,
@@ -49,23 +47,19 @@ impl LraMeter {
     pub(crate) fn push_100ms(&mut self, energy: f64) {
         if self.filled < 30 {
             self.ring[self.filled] = energy;
-            self.running_sum += energy;
             self.filled += 1;
             if self.filled == 30 {
                 self.pos = 0;
             }
         } else {
-            self.running_sum += energy - self.ring[self.pos];
             self.ring[self.pos] = energy;
             self.pos = (self.pos + 1) % 30;
         }
         self.pushes += 1;
-        // Periodically re-sum to prevent floating-point drift on long tracks.
-        if self.pushes.is_multiple_of(1024) {
-            self.running_sum = self.ring[..self.filled].iter().sum();
-        }
         if self.filled == 30 {
-            let mean_3s = self.running_sum / 30.0;
+            // Direct 30-element sum avoids floating-point cancellation drift
+            // when a loud transient leaves the sliding 3-second window.
+            let mean_3s = self.ring.iter().sum::<f64>() / 30.0;
             if mean_3s > 0.0 {
                 let lufs = -0.691 + 10.0 * mean_3s.log10();
                 if lufs >= LRA_FLOOR_LUFS {

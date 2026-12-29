@@ -3,11 +3,10 @@
 // with Home and Code cards and never asks a provider. A shuffled source
 // that changes each day or week reads with a seed made from the date.
 import { createQuery } from '@tanstack/svelte-query';
-import { playerStore } from '$lib/features/player/state/player.svelte';
 import { CardQueryKeyFactory } from '$lib/queries/featureKeys';
 import { authStore } from '$lib/stores/authStore.svelte';
 import type { VisualSource } from '../queries/cards.svelte';
-import { getCardReadQueryOptions } from '../bridge/reads';
+import { getCardReadQueryOptions, readPlayerSnapshot } from '../bridge/reads';
 import { READ_FEED_REGISTRY, isCanonicalReadId, type CanonicalReadId } from '../runtime/manifest';
 import type { DnPlayerState } from '../runtime/protocol';
 import { needsBinding, SOURCE_IDS } from './document';
@@ -32,28 +31,12 @@ function readable(source: VisualSource | undefined): CanonicalReadId | null {
 
 /** The player as a now-playing source reads it, without the position that moves every second. */
 function playerNow(): DnPlayerState {
-	const now = playerStore.nowPlaying;
-	const state = playerStore.playbackState;
+	const snap = readPlayerSnapshot();
 	return {
-		playing: state === 'playing',
-		state: state === 'buffering' ? 'loading' : state,
-		track: now
-			? {
-					id: now.trackSourceId ?? '',
-					title: now.trackName ?? now.albumName,
-					artist: now.artistName,
-					album: now.albumName,
-					album_id: now.albumId || null,
-					artist_id: now.artistId ?? null,
-					cover_ref: now.albumId ? { kind: 'album', id: now.albumId } : null,
-					duration: 0,
-					format: now.format ?? null
-				}
-			: null,
+		...snap,
+		track: snap.track ? { ...snap.track, duration: 0 } : null,
 		progress: 0,
-		duration: 0,
-		queue_length: playerStore.queue.length,
-		queue_index: playerStore.currentIndex
+		duration: 0
 	};
 }
 

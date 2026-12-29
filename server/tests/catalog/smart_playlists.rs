@@ -2864,3 +2864,258 @@ async fn sound_tag_memo_skips_stale_snapshot_after_sound_revision_advances() {
         "T1 reads cache both track total and track letters in CatalogMemo"
     );
 }
+
+/// Mastering Smart Playlist rules (`dynamic_range`, `loudness_range`, `true_peak`,
+/// `plr`, `audio_health`), `DynamicRange` sort (NULLs last), `SoundTag` summary
+/// fast-path, and audio specs on `SuggestionTrack` + `SearchTrackDetail`.
+#[tokio::test]
+async fn mastering_rules_dynamic_range_sort_sound_tag_summary_and_audio_specs() {
+    let app = TestApp::start("mastering-smart-playlists").await;
+    app.state()
+        .settings
+        .service()
+        .save(
+            droppedneedle_kernel::runtime_config::sections::SoundAnalysisSettings {
+                sound_analysis_enabled: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("enable sound analysis");
+    let ada = app.login_user("mastering-ada").await;
+    let auth = [("authorization", ada.authorization.as_str())];
+
+    app.seed(
+        "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+         VALUES ('m-art', 'Mastering Artist', 'mastering artist', 'group', 1, 1);
+         INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, album_artist_id,
+             album_artist_name, album_artist_name_folded, grouping_source, created_at, updated_at)
+         VALUES ('m-alb', 'r1', 'm-alb', 'Mastering Album', 'mastering album', 'm-art',
+             'Mastering Artist', 'mastering artist', 'automatic', 1, 1);
+         INSERT INTO local_album_artists (local_album_id, position, local_artist_id, role)
+         VALUES ('m-alb', 0, 'm-art', 'main');
+         INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path,
+             path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+             artist_name, artist_name_folded, album_title, album_title_folded,
+             availability, file_format, bit_depth, bit_rate, sample_rate, channels,
+             ingest_source, imported_at, membership_source)
+         VALUES
+             ('mt-hi', 'm-alb', 'r1', '/m/hi.flac', 'hi.flac', 'mh1', 1000, 1, 'r1',
+              'Dynamic Jewel', 'dynamic jewel', 'Mastering Artist', 'mastering artist',
+              'Mastering Album', 'mastering album', 'indexed', 'flac', 24, 2400, 96000, 2, 'scan', 1000, 'automatic'),
+             ('mt-lo', 'm-alb', 'r1', '/m/lo.flac', 'lo.flac', 'mh2', 1000, 1, 'r2',
+              'Loud Master', 'loud master', 'Mastering Artist', 'mastering artist',
+              'Mastering Album', 'mastering album', 'indexed', 'flac', 16, 900, 44100, 2, 'scan', 1000, 'automatic'),
+             ('mt-aiff', 'm-alb', 'r1', '/m/aiff.aiff', 'aiff.aiff', 'mh3', 1000, 1, 'r3',
+              'Unmeasured AIFF', 'unmeasured aiff', 'Mastering Artist', 'mastering artist',
+              'Mastering Album', 'mastering album', 'indexed', 'aiff', 16, 1411, 44100, 2, 'scan', 1000, 'automatic'),
+             ('mt-tie', 'm-alb', 'r1', '/m/tie.flac', 'tie.flac', 'mh4', 1000, 1, 'r4',
+              'Dynamic Tie', 'dynamic tie', 'Mastering Artist', 'mastering artist',
+              'Mastering Album', 'mastering album', 'indexed', 'flac', 16, 900, 44100, 2, 'scan', 1000, 'automatic'),
+             ('mt-quiet', 'm-alb', 'r1', '/m/quiet.flac', 'quiet.flac', 'mh5', 1000, 1, 'r5',
+              'Whisper Quiet', 'whisper quiet', 'Mastering Artist', 'mastering artist',
+              'Mastering Album', 'mastering album', 'indexed', 'flac', 16, 900, 44100, 2, 'scan', 1000, 'automatic');
+         INSERT INTO local_track_artists (local_track_id, position, local_artist_id, role)
+         VALUES ('mt-hi', 0, 'm-art', 'main'), ('mt-lo', 0, 'm-art', 'main'), ('mt-aiff', 0, 'm-art', 'main'),
+                ('mt-tie', 0, 'm-art', 'main'), ('mt-quiet', 0, 'm-art', 'main');
+         INSERT INTO library_loudness_measurements (local_track_id, stat_revision, outcome,
+             peak, blocks, measure_version, measured_at, dr_score, lra_lu, true_peak_dbtp,
+             plr_db, flac_md5_status, transcode_verdict, bit_depth_padded)
+         VALUES
+             ('mt-hi', 'r1', 'measured', 0.85, X'01', 3, 2000, 14.2, 9.5, -1.2, 15.8, 'pass', 'clean', 0),
+             ('mt-lo', 'r2', 'measured', 0.99, X'01', 3, 2000, 4.5, 3.1, 0.3, -3.0, 'pass', 'suspect', 1),
+             ('mt-tie', 'r4', 'measured', 0.85, X'01', 3, 2000, 14.2, 7.0, -2.0, 72.0, 'pass', 'clean', 0),
+             ('mt-quiet', 'r5', 'measured', 0.001, X'01', 3, 2000, 9.0, 4.0, -75.0, 10.0, 'pass', 'clean', 0);
+         INSERT INTO library_track_sound_tags (local_track_id, analysis_version, tag_slug, score, stat_revision)
+         VALUES ('mt-hi', 1, 'acoustic', 240, 'r1');"
+            .to_owned(),
+    )
+    .await;
+
+    // 1. DynamicRange + PLR + TruePeak + LoudnessRange + AudioHealth rules.
+    for (name, rule, expected_ids) in [
+        (
+            "High DR",
+            json!({"field": "dynamic_range", "op": "at_least", "value": 12}),
+            vec!["mt-hi", "mt-tie"],
+        ),
+        (
+            "Wide LRA",
+            json!({"field": "loudness_range", "op": "at_least", "value": 8}),
+            vec!["mt-hi"],
+        ),
+        (
+            "Clipping True Peak",
+            json!({"field": "true_peak", "op": "at_least", "value": 0}),
+            vec!["mt-lo"],
+        ),
+        (
+            "Quiet True Peak Below UI Floor",
+            json!({"field": "true_peak", "op": "at_most", "value": -10}),
+            vec!["mt-quiet"],
+        ),
+        (
+            "High PLR Above UI Ceiling",
+            json!({"field": "plr", "op": "at_least", "value": 50}),
+            vec!["mt-tie"],
+        ),
+        (
+            "Low PLR Below Zero",
+            json!({"field": "plr", "op": "at_most", "value": 5}),
+            vec!["mt-lo"],
+        ),
+        (
+            "Verified Lossless",
+            json!({"field": "audio_health", "value": "verified_lossless"}),
+            vec!["mt-hi", "mt-tie", "mt-quiet"],
+        ),
+        (
+            "Suspect Transcode",
+            json!({"field": "audio_health", "value": "suspect_transcode"}),
+            vec!["mt-lo"],
+        ),
+        (
+            "Padded Bit Depth",
+            json!({"field": "audio_health", "value": "padded_bit_depth"}),
+            vec!["mt-lo"],
+        ),
+        (
+            "Lossless includes AIFF",
+            json!({"field": "lossless", "value": true}),
+            vec!["mt-hi", "mt-tie", "mt-quiet", "mt-lo", "mt-aiff"],
+        ),
+        (
+            "SoundTag summary fast-path",
+            json!({"field": "sound_tag", "op": "is", "value": "acoustic"}),
+            vec!["mt-hi"],
+        ),
+    ] {
+        let (st, created) = app
+            .call(
+                "POST",
+                BASE,
+                &auth,
+                Some(json!({
+                    "name": name,
+                    "rule_group": { "match": "all", "rules": [rule] },
+                    "sort": "dynamic_range",
+                    "order": "desc",
+                    "limit": null,
+                })),
+            )
+            .await;
+        assert_eq!(st, StatusCode::CREATED, "{name}: {created}");
+        let id = created["id"].as_str().unwrap();
+        let (st, tracks) = app
+            .call("GET", &format!("{BASE}/{id}/tracks"), &auth, None)
+            .await;
+        assert_eq!(st, StatusCode::OK, "{name}: {tracks}");
+        let got: Vec<&str> = tracks["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(got, expected_ids, "rule {name} ordering/match");
+        // Check summary count (exercises SoundTag fast-path too).
+        let (st, listed) = app.call("GET", BASE, &auth, None).await;
+        assert_eq!(st, StatusCode::OK, "{listed}");
+        let summary = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == id)
+            .expect("summary present");
+        assert_eq!(
+            summary["track_count"].as_u64(),
+            Some(expected_ids.len() as u64),
+            "summary count for {name}"
+        );
+    }
+
+    // 1b. Multi-page limit=1 cursor walk across DR ties (`14.2`, `14.2`) and
+    // NULL (`mt-aiff`) in BOTH `desc` and `asc` for `SmartPlaylistSort::DynamicRange`.
+    for (order, expected) in [
+        (
+            "desc",
+            vec!["mt-hi", "mt-tie", "mt-quiet", "mt-lo", "mt-aiff"],
+        ),
+        (
+            "asc",
+            vec!["mt-lo", "mt-quiet", "mt-hi", "mt-tie", "mt-aiff"],
+        ),
+    ] {
+        let (st, created) = app
+            .call(
+                "POST",
+                BASE,
+                &auth,
+                Some(json!({
+                    "name": format!("DR Cursor Walk {order}"),
+                    "rule_group": { "match": "all", "rules": [{"field": "lossless", "value": true}] },
+                    "sort": "dynamic_range",
+                    "order": order,
+                    "limit": null,
+                })),
+            )
+            .await;
+        assert_eq!(st, StatusCode::CREATED, "{order}: {created}");
+        let id = created["id"].as_str().unwrap();
+        let mut collected = Vec::new();
+        let mut cursor: Option<String> = None;
+        for step in 0..10 {
+            let uri = match &cursor {
+                Some(c) => format!("{BASE}/{id}/tracks?limit=1&cursor={c}"),
+                None => format!("{BASE}/{id}/tracks?limit=1"),
+            };
+            let (st, page) = app.call("GET", &uri, &auth, None).await;
+            assert_eq!(st, StatusCode::OK, "order={order} step={step}: {page}");
+            let items = page["items"].as_array().unwrap();
+            assert_eq!(items.len(), 1, "order={order} step={step} page={page}");
+            collected.push(items[0]["id"].as_str().unwrap().to_owned());
+            cursor = page["next_cursor"].as_str().map(str::to_owned);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        let expected_owned: Vec<String> = expected.into_iter().map(str::to_owned).collect();
+        assert_eq!(
+            collected, expected_owned,
+            "DR limit=1 cursor walk ({order}) must walk ties cleanly with NULLs last"
+        );
+    }
+
+    // 2. Audio specs on SearchTrackDetail and SuggestionTrack.
+    let (st, search) = app
+        .call("GET", "/api/v3/search?q=Dynamic%20Jewel", &auth, None)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{search}");
+    let hit = search["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "mt-hi")
+        .expect("search hit mt-hi");
+    assert_eq!(hit["track"]["bit_depth"], 24);
+    assert_eq!(hit["track"]["bit_rate"], 2400);
+    assert_eq!(hit["track"]["sample_rate"], 96000);
+    assert_eq!(hit["track"]["channels"], 2);
+
+    let (st, sug) = app
+        .call("GET", "/api/v3/library/suggestions?limit=10", &auth, None)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{sug}");
+    if let Some(item) = sug["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "mt-hi")
+    {
+        assert_eq!(item["bit_depth"], 24);
+        assert_eq!(item["bit_rate"], 2400);
+        assert_eq!(item["sample_rate"], 96000);
+        assert_eq!(item["channels"], 2);
+    }
+
+    app.stop().await;
+}

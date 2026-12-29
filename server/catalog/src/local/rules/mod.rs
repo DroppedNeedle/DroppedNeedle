@@ -72,6 +72,38 @@ pub const MIN_PLAYLIST_LIMIT: u32 = 1;
 /// Maximum optional track limit for a saved smart playlist.
 pub const MAX_PLAYLIST_LIMIT: u32 = 10_000;
 
+/// Minimum/maximum user-entered dynamic range (DR) accepted in rules.
+pub const MIN_DR_SCORE: i64 = 0;
+pub const MAX_DR_SCORE: i64 = 60;
+
+/// Schema-wide unbounded DR range covering the `0..=60` CHECK constraint in 0247.
+pub(crate) const DR_UNBOUNDED_MIN: i64 = 0;
+pub(crate) const DR_UNBOUNDED_MAX: i64 = 100;
+
+/// Minimum/maximum user-entered loudness range (LRA, LU) accepted in rules.
+pub const MIN_LRA_LU: i64 = 0;
+pub const MAX_LRA_LU: i64 = 100;
+
+/// Schema-wide unbounded LRA range matching DB CHECK constraints (`0..=100`).
+pub(crate) const LRA_UNBOUNDED_MIN: i64 = 0;
+pub(crate) const LRA_UNBOUNDED_MAX: i64 = 100;
+
+/// Minimum/maximum user-entered true peak (dBTP) accepted in rules.
+pub const MIN_TRUE_PEAK_DBTP: i64 = -60;
+pub const MAX_TRUE_PEAK_DBTP: i64 = 12;
+
+/// Schema-wide unbounded true peak range matching DB CHECK constraints (`-120..=24`).
+pub(crate) const TRUE_PEAK_UNBOUNDED_MIN: i64 = -120;
+pub(crate) const TRUE_PEAK_UNBOUNDED_MAX: i64 = 24;
+
+/// Minimum/maximum user-entered peak-to-loudness ratio (PLR, dB) accepted in rules.
+pub const MIN_PLR_DB: i64 = 0;
+pub const MAX_PLR_DB: i64 = 60;
+
+/// Schema-wide unbounded PLR range matching DB CHECK constraints (`-12..=100`).
+pub(crate) const PLR_UNBOUNDED_MIN: i64 = -12;
+pub(crate) const PLR_UNBOUNDED_MAX: i64 = 100;
+
 /// Deterministic track order for a saved smart playlist.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -93,11 +125,13 @@ pub enum SmartPlaylistSort {
     Rating,
     /// When the listener last played the track.
     LastPlayed,
+    /// Measured DR14 dynamic range score (unmeasured tracks sort last).
+    DynamicRange,
 }
 
 impl SmartPlaylistSort {
     /// Every allowed value of `SmartPlaylistSort`.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Title,
         Self::DateAdded,
         Self::Artist,
@@ -106,6 +140,7 @@ impl SmartPlaylistSort {
         Self::PlayCount,
         Self::Rating,
         Self::LastPlayed,
+        Self::DynamicRange,
     ];
 
     /// Stored SQLite spelling for `catalog_smart_playlists.sort`.
@@ -119,6 +154,7 @@ impl SmartPlaylistSort {
             Self::PlayCount => "play_count",
             Self::Rating => "rating",
             Self::LastPlayed => "last_played",
+            Self::DynamicRange => "dynamic_range",
         }
     }
 
@@ -133,6 +169,7 @@ impl SmartPlaylistSort {
             "play_count" => Some(Self::PlayCount),
             "rating" => Some(Self::Rating),
             "last_played" => Some(Self::LastPlayed),
+            "dynamic_range" => Some(Self::DynamicRange),
             _ => None,
         }
     }
@@ -148,6 +185,7 @@ impl SmartPlaylistSort {
             Self::PlayCount => sql::SmartSort::Plays,
             Self::Rating => sql::SmartSort::Rating,
             Self::LastPlayed => sql::SmartSort::LastPlayed,
+            Self::DynamicRange => sql::SmartSort::DynamicRange,
         }
     }
 
@@ -164,14 +202,17 @@ impl SmartPlaylistSort {
             Self::DateAdded => (sql::CoverSort::DateAdded, descending),
             Self::Artist => (sql::CoverSort::Artist, descending),
             Self::Album => (sql::CoverSort::Album, descending),
-            Self::Random | Self::PlayCount | Self::Rating | Self::LastPlayed => {
-                (sql::CoverSort::Title, false)
-            }
+            Self::Random
+            | Self::PlayCount
+            | Self::Rating
+            | Self::LastPlayed
+            | Self::DynamicRange => (sql::CoverSort::Title, false),
         }
     }
 
-    /// The order a limited personal-sort summary needs so its covers match
-    /// the playlist's first tracks; every other summary uses the cover order.
+    /// The order a limited personal- or mastering-sort summary needs so its
+    /// covers match the playlist's first tracks; every other summary uses the
+    /// cover order.
     pub(crate) const fn summary_order(
         self,
         descending: bool,
@@ -182,6 +223,7 @@ impl SmartPlaylistSort {
                 Self::PlayCount => return (sql::SummarySort::Plays, descending),
                 Self::Rating => return (sql::SummarySort::Rating, descending),
                 Self::LastPlayed => return (sql::SummarySort::LastPlayed, descending),
+                Self::DynamicRange => return (sql::SummarySort::DynamicRange, descending),
                 _ => {}
             }
         }
@@ -273,6 +315,35 @@ pub enum DurationOperator {
     Between,
 }
 
+/// Audio health classification for mastering smart playlist rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioHealthRuleValue {
+    /// Lossless track with clean spectral verdict, unpadded bit depth, and non-failing FLAC MD5.
+    VerifiedLossless,
+    /// Any measured track with no failing MD5, transcode, upsample, or bit-depth padding flags.
+    Clean,
+    /// Track flagged as a suspect lossy transcode.
+    SuspectTranscode,
+    /// FLAC track that failed STREAMINFO MD5 verification.
+    CorruptMd5,
+    /// Lossless >=24-bit track whose PCM is effectively <=16-bit.
+    PaddedBitDepth,
+}
+
+impl AudioHealthRuleValue {
+    /// Canonical SQLite/JSON spelling.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::VerifiedLossless => "verified_lossless",
+            Self::Clean => "clean",
+            Self::SuspectTranscode => "suspect_transcode",
+            Self::CorruptMd5 => "corrupt_md5",
+            Self::PaddedBitDepth => "padded_bit_depth",
+        }
+    }
+}
+
 /// One smart filter rule evaluated against a library track.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "field", rename_all = "snake_case", deny_unknown_fields)]
@@ -362,6 +433,60 @@ pub enum TrackRule {
         op: MembershipOperator,
         value: droppedneedle_library::sound::CuratedSoundTag,
     },
+    /// Filter by measured DR14 dynamic range score (`library_loudness_measurements.dr_score`).
+    DynamicRange {
+        op: NumberRangeOperator,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(minimum = 0, maximum = 60)]
+        value: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(minimum = 0, maximum = 60)]
+        min: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(minimum = 0, maximum = 60)]
+        max: Option<i64>,
+    },
+    /// Filter by EBU R128 loudness range in LU (`library_loudness_measurements.lra_lu`).
+    LoudnessRange {
+        op: NumberRangeOperator,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(minimum = 0, maximum = 100)]
+        value: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(minimum = 0, maximum = 100)]
+        min: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(minimum = 0, maximum = 100)]
+        max: Option<i64>,
+    },
+    /// Filter by ITU-R BS.1770-4 true peak in dBTP (`library_loudness_measurements.true_peak_dbtp`).
+    TruePeak {
+        op: NumberRangeOperator,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(minimum = -60, maximum = 12)]
+        value: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(minimum = -60, maximum = 12)]
+        min: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(minimum = -60, maximum = 12)]
+        max: Option<i64>,
+    },
+    /// Filter by Peak-to-Loudness Ratio in dB (`library_loudness_measurements.plr_db`).
+    Plr {
+        op: NumberRangeOperator,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(minimum = 0, maximum = 60)]
+        value: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(minimum = 0, maximum = 60)]
+        min: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(minimum = 0, maximum = 60)]
+        max: Option<i64>,
+    },
+    /// Filter by forensic audio health status (`library_loudness_measurements`).
+    AudioHealth { value: AudioHealthRuleValue },
 }
 
 /// One smart filter rule evaluated against a library album.

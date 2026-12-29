@@ -4,7 +4,16 @@
 -->
 <script lang="ts">
 	import type { Attachment } from 'svelte/attachments';
-	import { AudioWaveform, ExternalLink, MapPin, Play, Users } from 'lucide-svelte';
+	import {
+		AudioWaveform,
+		ExternalLink,
+		Headphones,
+		ListMusic,
+		MapPin,
+		Play,
+		Square,
+		Users
+	} from 'lucide-svelte';
 	import { getLibraryAlbumTracksQuery } from '$lib/features/library/queries/LibraryQueries.svelte';
 	import { curatedSoundTagLabel } from '$lib/features/library/state/rules/types';
 	import {
@@ -16,10 +25,18 @@
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
+	import ContextMenu from '$lib/ui/ContextMenu.svelte';
+	import IconButton from '$lib/ui/IconButton.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { localAlbumHref } from '$lib/utils/entityRoutes';
 	import { formatDurationSec } from '$lib/utils/formatting';
-	import type { CuratedSoundTag, SoundMapAlbumDetail } from '../queries/soundQueries.svelte';
+	import {
+		soundTrackToQueueItem,
+		type CuratedSoundTag,
+		type SoundMapAlbumDetail,
+		type SoundMapAlbumTrackPoint
+	} from '../queries/soundQueries.svelte';
+	import { soundHubTrackContextItems } from '../state/soundMenu';
 
 	interface Props {
 		album: SoundMapAlbumDetail | null;
@@ -35,10 +52,19 @@
 		playingBusy?: boolean;
 		/** Step Play down from acid primary while a lasso or route banner owns the view's primary CTA. */
 		demotePlay?: boolean;
+		tracksExploded?: boolean;
+		explodedTracks?: readonly SoundMapAlbumTrackPoint[];
+		explodedTracksLoading?: boolean;
+		auditioningTrackId?: string | null;
 		onplay: (album: SoundMapAlbumDetail) => void;
 		onpina: (album: SoundMapAlbumDetail) => void;
 		onpinb: (album: SoundMapAlbumDetail) => void;
 		ontoggleartistspread: (album: SoundMapAlbumDetail) => void;
+		ontoggleexplode?: (album: SoundMapAlbumDetail) => void;
+		onauditiontoggle?: (target: {
+			album: SoundMapAlbumDetail;
+			track?: SoundMapAlbumTrackPoint;
+		}) => void;
 		ontoggletag?: (tag: CuratedSoundTag) => void;
 		ontunebyear?: (album: SoundMapAlbumDetail) => void;
 	}
@@ -55,10 +81,16 @@
 		artistSpreadActive = false,
 		playingBusy = false,
 		demotePlay = false,
+		tracksExploded = false,
+		explodedTracks = [],
+		explodedTracksLoading = false,
+		auditioningTrackId = null,
 		onplay,
 		onpina,
 		onpinb,
 		ontoggleartistspread,
+		ontoggleexplode,
+		onauditiontoggle,
 		ontoggletag,
 		ontunebyear
 	}: Props = $props();
@@ -102,6 +134,27 @@
 			false
 		);
 	}
+
+	function playExplodedTrack(index: number): void {
+		const playable = explodedTracks.filter((t) => t.playable);
+		if (playable.length === 0) return;
+		const target = explodedTracks[index];
+		const startIdx = target ? playable.findIndex((t) => t.track_id === target.track_id) : 0;
+		playerStore.playQueue(
+			playable.map(soundTrackToQueueItem),
+			Math.max(0, startIdx),
+			false
+		);
+	}
+
+	const isAuditioningAlbum = $derived(
+		Boolean(
+			album &&
+				auditioningTrackId &&
+				(auditioningTrackId === album.sample_track_id ||
+					explodedTracks.some((t) => t.track_id === auditioningTrackId))
+		)
+	);
 </script>
 
 <Card variant="paper" padding="md" as="section" aria-label="Selected map album" class="dn-map-slip">
@@ -213,9 +266,104 @@
 				>
 					{artistSpreadActive ? 'Clear spread' : 'Artist spread'}
 				</Button>
+				{#if ontoggleexplode}
+					<Button
+						variant="paper"
+						size="sm"
+						icon={ListMusic}
+						active={tracksExploded}
+						aria-pressed={tracksExploded}
+						disabled={album.analysed_count === 0}
+						onclick={() => ontoggleexplode(album)}
+					>
+						{tracksExploded ? 'Hide tracks' : 'Inspect tracks'}
+					</Button>
+				{/if}
+				{#if onauditiontoggle && album.playable && album.sample_track_id}
+					<Button
+						variant="paper"
+						size="sm"
+						icon={isAuditioningAlbum ? Square : Headphones}
+						active={isAuditioningAlbum}
+						aria-pressed={isAuditioningAlbum}
+						onclick={() => onauditiontoggle({ album })}
+					>
+						{isAuditioningAlbum ? 'Stop preview' : '10s preview'}
+					</Button>
+				{/if}
 			</div>
 
-			{#if highlightedTrackId && albumTracks.length > 0}
+			{#if tracksExploded}
+				<div
+					class="dn-map-tracks"
+					data-theme={themeStore.paper}
+					role="region"
+					aria-label="Exploded album tracks"
+				>
+					<p class="dn-map-tracks__head">
+						Track constellation ({explodedTracks.length})
+					</p>
+					{#if explodedTracksLoading}
+						<div class="space-y-1.5 py-1" role="status" aria-label="Loading album tracks">
+							<div class="skeleton h-6 w-full"></div>
+							<div class="skeleton h-6 w-5/6"></div>
+							<div class="skeleton h-6 w-4/5"></div>
+						</div>
+					{:else if explodedTracks.length > 0}
+						<ol class="dn-map-tracks__list">
+							{#each explodedTracks as track, index (track.track_id)}
+								{@const isTarget = track.track_id === highlightedTrackId}
+								{@const isAuditioning = track.track_id === auditioningTrackId}
+								<li
+									class="dn-map-track flex items-center gap-1"
+									class:dn-map-track--target={isTarget || isAuditioning}
+									aria-current={isTarget ? 'true' : undefined}
+								>
+									{#if track.playable}
+										<button
+											type="button"
+											class="dn-map-track__btn min-w-0 flex-1"
+											aria-label="Play {track.title}"
+											onclick={() => playExplodedTrack(index)}
+										>
+											<span class="dn-map-track__num">{index + 1}</span>
+											<span class="dn-map-track__title">{track.title}</span>
+											<span class="dn-map-track__time">
+												{formatDurationSec(track.duration_seconds)}
+											</span>
+										</button>
+									{:else}
+										<div class="dn-map-track__btn dn-map-track__btn--static min-w-0 flex-1">
+											<span class="dn-map-track__num">{index + 1}</span>
+											<span class="dn-map-track__title">{track.title}</span>
+											<span class="dn-map-track__time">
+												{formatDurationSec(track.duration_seconds)}
+											</span>
+										</div>
+									{/if}
+									{#if onauditiontoggle && track.playable}
+										<IconButton
+											variant="ghost"
+											size="xs"
+											icon={isAuditioning ? Square : Headphones}
+											label={isAuditioning ? `Stop preview of ${track.title}` : `10s preview of ${track.title}`}
+											active={isAuditioning}
+											onclick={() => onauditiontoggle({ album, track })}
+										/>
+									{/if}
+									<ContextMenu
+										items={soundHubTrackContextItems(track, { hideMapJump: true })}
+										size="xs"
+										label="Actions for {track.title}"
+									/>
+								</li>
+							{/each}
+						</ol>
+					{:else}
+						<p class="dn-map-slip__sub text-xs">No analysed tracks mapped for this album yet.</p>
+					{/if}
+				</div>
+			{:else if highlightedTrackId && albumTracks.length > 0}
 				<div
 					class="dn-map-tracks"
 					data-theme={themeStore.paper}
@@ -227,7 +375,7 @@
 						{#each albumTracks as track, index (track.id)}
 							{@const isTarget = track.id === highlightedTrackId}
 							<li
-								class="dn-map-track"
+								class="dn-map-track flex items-center gap-1"
 								class:dn-map-track--target={isTarget}
 								aria-current={isTarget ? 'true' : undefined}
 								{@attach isTarget && scrollTargetIntoView}
@@ -235,7 +383,7 @@
 								{#if album.playable}
 									<button
 										type="button"
-										class="dn-map-track__btn"
+										class="dn-map-track__btn min-w-0 flex-1"
 										aria-label="Play {track.title}"
 										onclick={() => playInspectedTrack(index)}
 									>
@@ -246,7 +394,7 @@
 										</span>
 									</button>
 								{:else}
-									<div class="dn-map-track__btn dn-map-track__btn--static">
+									<div class="dn-map-track__btn dn-map-track__btn--static min-w-0 flex-1">
 										<span class="dn-map-track__num">{track.track_number}</span>
 										<span class="dn-map-track__title">{track.title}</span>
 										<span class="dn-map-track__time">
@@ -254,6 +402,23 @@
 										</span>
 									</div>
 								{/if}
+								<ContextMenu
+									items={soundHubTrackContextItems(
+										{
+											track_id: track.id,
+											title: track.title,
+											artist_name: track.artist_name || album.artist_name,
+											album_id: album.album_id,
+											album_title: album.title,
+											art_missing: album.art_missing,
+											duration_seconds: track.duration_seconds,
+											playable: album.playable
+										},
+										{ hideMapJump: true }
+									)}
+									size="xs"
+									label="Actions for {track.title}"
+								/>
 							</li>
 						{/each}
 					</ol>

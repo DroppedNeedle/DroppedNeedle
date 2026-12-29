@@ -15,22 +15,46 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { AudioWaveform, Ban, Pause, Plus, Radio, Route } from 'lucide-svelte';
+	import {
+		AudioWaveform,
+		Ban,
+		ListPlus,
+		Map as MapIcon,
+		Minus,
+		Pause,
+		Play,
+		Plus,
+		Radio,
+		Route,
+		X
+	} from 'lucide-svelte';
 	import { ApiError } from '$lib/api/errors';
 	import { withBasePath } from '$lib/utils/basePath';
-	import type { SoundSeedTrack } from '$lib/features/sound/state/soundMenu';
+	import { curatedSoundTagLabel } from '$lib/features/library/state/rules/types';
+	import {
+		soundTrackToQueueItem,
+		type SoundViewScope
+	} from '$lib/features/sound/queries/soundQueries.svelte';
+	import {
+		soundHubTrackContextItems,
+		type SoundSeedTrack
+	} from '$lib/features/sound/state/soundMenu';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import Button from '$lib/ui/Button.svelte';
+	import ContextMenu from '$lib/ui/ContextMenu.svelte';
+	import IconButton from '$lib/ui/IconButton.svelte';
 	import Knob from '$lib/ui/Knob.svelte';
 	import Meter from '$lib/ui/Meter.svelte';
 	import { formatDurationSec, isValidMbid } from '$lib/utils/formatting';
 	import Modal from '$lib/ui/Modal.svelte';
 	import Panel from '$lib/ui/Panel.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
+	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
 	import ServiceErrorState from '$lib/ui/ServiceErrorState.svelte';
 	import Scope from '$lib/ui/Scope.svelte';
 	import Tape from '$lib/ui/Tape.svelte';
 	import TextField from '$lib/ui/TextField.svelte';
+	import ToggleRow from '$lib/ui/ToggleRow.svelte';
 	import TunerScale from '$lib/ui/TunerScale.svelte';
 	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 	import {
@@ -42,20 +66,25 @@
 	import { tryGetAudioEngine } from '$lib/features/player/playback/audioElement';
 	import type { QueueItem } from '$lib/features/player/playback/types';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
+	import { toastStore } from '$lib/stores/toast';
 	import {
+		ALCHEMY_CUT_OFF,
 		BENCH_CUT_OFF,
 		getBenchTrackSearchQuery,
 		getSimilarTracksQuery,
+		getSoundAlchemyQuery,
 		getTrackSoundQuery,
 		soundOff,
+		type AlchemyNovelty,
 		type BenchTrack,
-		type Closeness,
-		type SimilarTrack
+		type Closeness
 	} from '../queries/soundBench.svelte';
 	import type { SoundBench as Bench } from '../queries/types';
 
 	interface Props {
 		bench: Bench;
+		/** Library scope (`mine` default, or `server`). */
+		view?: SoundViewScope;
 		/** Optional deep-linked local track id (`?tab=bench&seed=<id>`). */
 		initialSeedId?: string | null;
 		/** Optional navigation-state track metadata for instant frame-1 hydration. */
@@ -68,11 +97,32 @@
 
 	let {
 		bench,
+		view = 'mine',
 		initialSeedId = null,
 		initialSeedTrack = null,
 		onseedchange,
 		head
 	}: Props = $props();
+
+	const NOVELTY_OPTIONS: { value: AlchemyNovelty; label: string }[] = [
+		{ value: 'familiar', label: 'Familiar' },
+		{ value: 'balanced', label: 'Balanced' },
+		{ value: 'deep_cuts', label: 'Deep cuts' }
+	];
+
+	type BenchStation = {
+		track_id: string;
+		title: string;
+		artist_name: string;
+		album_id: string;
+		album_title?: string | null;
+		art_missing: boolean;
+		duration_seconds?: number | null;
+		distance: number;
+		closeness: Closeness;
+		playable: boolean;
+		shared_tags: string[];
+	};
 	/** The closeness word on a station's button. */
 	const WORDS: Record<Closeness, string> = {
 		very_close: 'very close',
@@ -108,9 +158,15 @@
 		};
 	}
 
-	// The seed starts from `initialSeedId` when deep-linked, else the server's pick,
-	// and changes when the user picks another track, clicks Now Playing, or follows a new ?seed= link.
+	// 3-slot Sound Alchemy state: + A (base vibe), + B (blend in), - C (subtract out)
 	let picked = $state<BenchSeed | null>(null);
+	let blendB = $state<BenchSeed | null>(null);
+	let blendBWeight = $state(0.7);
+	let avoidC = $state<BenchSeed | null>(null);
+	let avoidCWeight = $state(0.6);
+	let novelty = $state<AlchemyNovelty>('balanced');
+	let followNowPlaying = $state(false);
+
 	let lastInitialSeedId: string | null = null;
 	$effect(() => {
 		const next = initialSeedId?.trim() || null;
@@ -121,6 +177,17 @@
 				tunedId = null;
 			}
 		}
+	});
+
+	// Follow Now Playing locks slot + A to whichever local track is currently playing.
+	$effect(() => {
+		if (!followNowPlaying) return;
+		const item = playerStore.currentQueueItem;
+		if (!item || item.sourceType !== 'local' || !item.trackSourceId) return;
+		if (picked?.track_id === item.trackSourceId) return;
+		picked = queueItemToBenchSeed(item);
+		tunedId = null;
+		onseedchange?.(item.trackSourceId);
 	});
 
 	const deepLinkedSeed = $derived.by<BenchSeed | null>(() => {
@@ -173,7 +240,30 @@
 		onseedchange?.(nowPlayingLocal.track_id);
 	}
 
-	const similarQuery = getSimilarTracksQuery(() => activeSeedId);
+	const useAlchemy = $derived(
+		Boolean(blendB || avoidC || novelty !== 'balanced' || view === 'server')
+	);
+	const activeCutOff = $derived(useAlchemy ? ALCHEMY_CUT_OFF : BENCH_CUT_OFF);
+	const needsSeedHydration = $derived(
+		Boolean(seedBase && (!seedBase.title || bench.analysis_version === 0))
+	);
+	const similarQuery = getSimilarTracksQuery(
+		() => activeSeedId,
+		() => !useAlchemy || needsSeedHydration,
+		() => view
+	);
+	const alchemyQuery = getSoundAlchemyQuery(
+		() => ({
+			seedA: activeSeedId,
+			seedB: blendB?.track_id ?? null,
+			seedBWeight: blendBWeight,
+			avoidC: avoidC?.track_id ?? null,
+			avoidCWeight: avoidCWeight,
+			novelty,
+			view
+		}),
+		() => useAlchemy
+	);
 	const seed = $derived.by<BenchSeed | null>(() => {
 		if (!seedBase) return null;
 		if (seedBase.title) return seedBase;
@@ -192,15 +282,24 @@
 		}
 		return seedBase;
 	});
+	const hydratingSeed = $derived(
+		Boolean(seed && !seed.title && (similarQuery.isPending || alchemyQuery.isPending))
+	);
 	const seedDisplayTitle = $derived(seed?.title || 'this track');
-	const stations = $derived<SimilarTrack[]>(similarQuery.data?.tracks ?? []);
-	const off = $derived(soundOff(similarQuery.error));
+	const stations = $derived<BenchStation[]>(
+		useAlchemy
+			? (alchemyQuery.data?.tracks ?? []).map((t) => ({ ...t, art_missing: Boolean(t.art_missing) }))
+			: (similarQuery.data?.tracks ?? []).map((t) => ({ ...t, art_missing: Boolean(t.art_missing) }))
+	);
+	const alchemyTopTags = $derived(useAlchemy ? (alchemyQuery.data?.top_tags ?? []) : []);
+	const off = $derived(soundOff(useAlchemy ? alchemyQuery.error : similarQuery.error));
 
 	let tunedId = $state<string | null>(null);
 	const tuned = $derived(stations.find((s) => s.track_id === tunedId) ?? stations[0] ?? null);
 	const tunedAt = $derived(tuned ? stations.indexOf(tuned) : 0);
 
-	const version = () => bench.analysis_version;
+	// Prefer the live analysis_version reported by the backend over any stale initial prop.
+	const version = () => similarQuery.data?.analysis_version ?? bench.analysis_version;
 	const seedSound = getTrackSoundQuery(() => activeSeedId, version);
 	const tunedSound = getTrackSoundQuery(() => tuned?.track_id ?? null, version);
 	const seedMeasures = $derived(seedSound.data?.measures ?? []);
@@ -262,11 +361,12 @@
 			: null
 	);
 
-	// ---------- change track ----------
+	// ---------- change track (slots +A, +B, -C) ----------
 
 	/** How long typing rests before the library is searched, ms. */
 	const SEARCH_REST_MS = 250;
-	let choosing = $state(false);
+	let choosingSlot = $state<'a' | 'b' | 'c' | null>(null);
+	const choosing = $derived(choosingSlot !== null);
 	let search = $state('');
 	let searched = $state('');
 	$effect(() => {
@@ -274,11 +374,20 @@
 		const wait = setTimeout(() => (searched = text), SEARCH_REST_MS);
 		return () => clearTimeout(wait);
 	});
-	const searchQuery = getBenchTrackSearchQuery(() => searched);
+	const searchQuery = getBenchTrackSearchQuery(
+		() => searched,
+		() => view
+	);
 	type Found = NonNullable<typeof searchQuery.data>['items'][number];
 
+	function openPicker(slot: 'a' | 'b' | 'c') {
+		choosingSlot = slot;
+		search = '';
+		searched = '';
+	}
+
 	function choose(track: Found) {
-		picked = {
+		const next: BenchSeed = {
 			track_id: track.id,
 			title: track.title,
 			artist_name: track.artist_name,
@@ -287,10 +396,38 @@
 			art_missing: track.art_missing,
 			duration_seconds: track.duration_seconds ? Math.round(track.duration_seconds) : null
 		};
+		if (choosingSlot === 'b') {
+			blendB = next;
+		} else if (choosingSlot === 'c') {
+			avoidC = next;
+		} else {
+			followNowPlaying = false;
+			picked = next;
+			onseedchange?.(track.id);
+		}
 		tunedId = null;
-		choosing = false;
+		choosingSlot = null;
 		search = '';
-		onseedchange?.(track.id);
+	}
+
+	function playTunedTrack() {
+		if (!tuned || !tuned.playable) return;
+		playerStore.playQueue([soundTrackToQueueItem(tuned)], 0, false);
+	}
+
+	function queueTunedTrack() {
+		if (!tuned || !tuned.playable) return;
+		playerStore.addMultipleToQueue([soundTrackToQueueItem(tuned)]);
+		toastStore.show({ message: `Added "${tuned.title}" to queue`, type: 'info' });
+	}
+
+	function seeTunedOnMap() {
+		if (!tuned?.album_id) return;
+		void goto(
+			withBasePath(
+				`/sound?tab=map&album=${encodeURIComponent(tuned.album_id)}&track=${encodeURIComponent(tuned.track_id)}`
+			)
+		);
 	}
 
 	function openJourneyFromTuned() {
@@ -310,6 +447,14 @@
 			state
 		});
 	}
+
+	const pickerTitle = $derived(
+		choosingSlot === 'b'
+			? 'Blend in track (+ B)'
+			: choosingSlot === 'c'
+				? 'Subtract track (- C)'
+				: 'Change track'
+	);
 </script>
 
 {#if !off}
@@ -322,7 +467,7 @@
 			<h2 id="dn-bench-title" class="dn-bench__title">By ear</h2>
 			<p class="dn-bench__lede">More like one track, found by how your own files sound.</p>
 			<hr class="dn-bench__rule" />
-			<p class="dn-bench__label">Tuned to</p>
+			<p class="dn-bench__label">+ A · Base vibe</p>
 			{#if seed && seed.title}
 				<div class="dn-bench__seed">
 					<AlbumImage
@@ -344,16 +489,119 @@
 						</p>
 					</div>
 				</div>
+			{:else if hydratingSeed}
+				<div class="flex w-full items-center gap-3" role="status" aria-label="Loading seed track">
+					<div class="skeleton size-14 shrink-0"></div>
+					<div class="min-w-0 flex-1 space-y-1.5">
+						<div class="skeleton h-4 w-3/4"></div>
+						<div class="skeleton h-3 w-1/2"></div>
+					</div>
+				</div>
 			{:else if seed}
 				<p class="dn-bench__note">Tuned to linked track from your shelves.</p>
 			{:else}
 				<p class="dn-bench__note">Pick one of your tracks to tune to.</p>
 			{/if}
 			<div class="flex flex-wrap items-center gap-2">
-				<Button variant="caps" size="sm" onclick={() => (choosing = true)}>Change track</Button>
+				<Button variant="caps" size="sm" onclick={() => openPicker('a')}>Change track</Button>
 				{#if nowPlayingLocal}
 					<Button variant="caps-link" size="sm" onclick={useNowPlaying}>Use now playing</Button>
 				{/if}
+			</div>
+
+			<ToggleRow leading label="Follow now playing" bind:checked={followNowPlaying} />
+
+			<hr class="dn-bench__rule" />
+
+			<!-- Alchemy Blend (+ B) and Subtract (- C) slots -->
+			<div class="dn-bench__slots" role="group" aria-label="Sound Alchemy blend slots">
+				<div class="dn-bench__slot">
+					<div class="dn-bench__slot-head">
+						<span class="dn-bench__label">+ B · Blend in</span>
+						{#if blendB}
+							<IconButton
+								variant="ghost"
+								size="xs"
+								icon={X}
+								label="Clear blend track"
+								onclick={() => {
+									blendB = null;
+									tunedId = null;
+								}}
+							/>
+						{/if}
+					</div>
+					{#if blendB}
+						<p class="dn-bench__slot-name">{blendB.title}</p>
+						<p class="dn-bench__small truncate">{blendB.artist_name}</p>
+						<label class="dn-bench__weight">
+							<span>Weight {Math.round(blendBWeight * 100)}%</span>
+							<input
+								type="range"
+								min="0.1"
+								max="2.0"
+								step="0.1"
+								bind:value={blendBWeight}
+								aria-label="Blend B weight"
+							/>
+						</label>
+					{:else}
+						<Button variant="outline" size="xs" icon={Plus} onclick={() => openPicker('b')}>
+							Add + B
+						</Button>
+					{/if}
+				</div>
+
+				<div class="dn-bench__slot">
+					<div class="dn-bench__slot-head">
+						<span class="dn-bench__label">- C · Subtract</span>
+						{#if avoidC}
+							<IconButton
+								variant="ghost"
+								size="xs"
+								icon={X}
+								label="Clear subtract track"
+								onclick={() => {
+									avoidC = null;
+									tunedId = null;
+								}}
+							/>
+						{/if}
+					</div>
+					{#if avoidC}
+						<p class="dn-bench__slot-name">{avoidC.title}</p>
+						<p class="dn-bench__small truncate">{avoidC.artist_name}</p>
+						<label class="dn-bench__weight">
+							<span>Subtract {Math.round(avoidCWeight * 100)}%</span>
+							<input
+								type="range"
+								min="0.1"
+								max="1.5"
+								step="0.1"
+								bind:value={avoidCWeight}
+								aria-label="Subtract C weight"
+							/>
+						</label>
+					{:else}
+						<Button variant="outline" size="xs" icon={Minus} onclick={() => openPicker('c')}>
+							Add - C
+						</Button>
+					{/if}
+				</div>
+			</div>
+
+			<div class="dn-bench__novelty">
+				<span class="dn-bench__label">Novelty</span>
+				<SegmentedChoice
+					label="Alchemy novelty"
+					size="xs"
+					options={NOVELTY_OPTIONS}
+					value={novelty}
+					onchange={(next) => {
+						novelty = next;
+						tunedId = null;
+					}}
+				/>
 			</div>
 		</div>
 
@@ -373,48 +621,98 @@
 					<span class="dn-bench__key" data-trace="seed">{seed.title || 'Seed track'}</span>
 					{#if tuned}<span class="dn-bench__key" data-trace="tuned">{tuned.title}</span>{/if}
 				</p>
-				<QueryBoundary
-					query={similarQuery}
-					what="the tracks that sound like it"
-					isEmpty={(data) => data.tracks.length === 0}
-				>
-					{#snippet children(data)}
-						<TunerScale
-							label="Tracks that sound like {seedDisplayTitle}"
-							stations={data.tracks.map((s) => ({
-								...s,
-								id: s.track_id,
-								name: `${nameOf(s)}, ${WORDS[s.closeness]}`
-							}))}
-							tuned={tuned?.track_id ?? null}
-							ontune={tune}
-							max={BENCH_CUT_OFF}
-						>
-							{#snippet cover(station)}
-								<AlbumImage
-									albumId={station.album_id}
-									artMissing={station.art_missing}
-									alt=""
-									size="xs"
-									rounded="full"
-								/>
-							{/snippet}
-						</TunerScale>
-					{/snippet}
-					{#snippet empty()}
-						<p class="dn-bench__note">Nothing in your library sounds close to this one yet.</p>
-					{/snippet}
-					{#snippet loading()}
-						<div class="dn-bench__tuner-wait"></div>
-					{/snippet}
-					{#snippet failed(error, retry)}
-						{#if error instanceof ApiError && error.status === 404}
-							<p class="dn-bench__note">This track has not been analysed yet.</p>
-						{:else if !soundOff(error)}
-							<ServiceErrorState {error} what="the tracks that sound like it" onretry={retry} />
-						{/if}
-					{/snippet}
-				</QueryBoundary>
+				{#if alchemyTopTags.length > 0}
+					<p class="dn-bench__small">
+						Blend profile: {alchemyTopTags.map(curatedSoundTagLabel).join(' · ')}
+					</p>
+				{/if}
+				{#if useAlchemy}
+					<QueryBoundary
+						query={alchemyQuery}
+						what="the tracks that sound like it"
+						isEmpty={(data) => data.tracks.length === 0}
+					>
+						{#snippet children(data)}
+							<TunerScale
+								label="Tracks that sound like {seedDisplayTitle}"
+								stations={data.tracks.map((s) => ({
+									...s,
+									id: s.track_id,
+									name: `${nameOf(s)}, ${WORDS[s.closeness]}`
+								}))}
+								tuned={tuned?.track_id ?? null}
+								ontune={tune}
+								max={activeCutOff}
+							>
+								{#snippet cover(station)}
+									<AlbumImage
+										albumId={station.album_id}
+										artMissing={station.art_missing}
+										alt=""
+										size="xs"
+										rounded="full"
+									/>
+								{/snippet}
+							</TunerScale>
+						{/snippet}
+						{#snippet empty()}
+							<p class="dn-bench__note">Nothing in your library matches that alchemy blend yet.</p>
+						{/snippet}
+						{#snippet loading()}
+							<div class="dn-bench__tuner-wait"></div>
+						{/snippet}
+						{#snippet failed(error, retry)}
+							{#if error instanceof ApiError && error.status === 404}
+								<p class="dn-bench__note">One of these tracks has not been analysed yet.</p>
+							{:else if !soundOff(error)}
+								<ServiceErrorState {error} what="the tracks that sound like it" onretry={retry} />
+							{/if}
+						{/snippet}
+					</QueryBoundary>
+				{:else}
+					<QueryBoundary
+						query={similarQuery}
+						what="the tracks that sound like it"
+						isEmpty={(data) => data.tracks.length === 0}
+					>
+						{#snippet children(data)}
+							<TunerScale
+								label="Tracks that sound like {seedDisplayTitle}"
+								stations={data.tracks.map((s) => ({
+									...s,
+									id: s.track_id,
+									name: `${nameOf(s)}, ${WORDS[s.closeness]}`
+								}))}
+								tuned={tuned?.track_id ?? null}
+								ontune={tune}
+								max={activeCutOff}
+							>
+								{#snippet cover(station)}
+									<AlbumImage
+										albumId={station.album_id}
+										artMissing={station.art_missing}
+										alt=""
+										size="xs"
+										rounded="full"
+									/>
+								{/snippet}
+							</TunerScale>
+						{/snippet}
+						{#snippet empty()}
+							<p class="dn-bench__note">Nothing in your library sounds close to this one yet.</p>
+						{/snippet}
+						{#snippet loading()}
+							<div class="dn-bench__tuner-wait"></div>
+						{/snippet}
+						{#snippet failed(error, retry)}
+							{#if error instanceof ApiError && error.status === 404}
+								<p class="dn-bench__note">This track has not been analysed yet.</p>
+							{:else if !soundOff(error)}
+								<ServiceErrorState {error} what="the tracks that sound like it" onretry={retry} />
+							{/if}
+						{/snippet}
+					</QueryBoundary>
+				{/if}
 			{/if}
 		</div>
 
@@ -423,7 +721,7 @@
 				<div class="dn-bench__dials">
 					<Meter
 						label="{tuned.title}: {SOUNDS[tuned.closeness].toLowerCase()} {seedDisplayTitle}"
-						value={1 - Math.min(1, tuned.distance / BENCH_CUT_OFF)}
+						value={1 - Math.min(1, tuned.distance / activeCutOff)}
 						caption="How close"
 					/>
 					<Knob
@@ -448,15 +746,40 @@
 							rounded="sm"
 							className="dn-bench__tuned-cover"
 						/>
-						<div class="min-w-0">
+						<div class="min-w-0 flex-1">
 							<p class="dn-bench__tuned-title">{tuned.title}</p>
 							<p class="dn-bench__small">{tuned.artist_name}</p>
 						</div>
+						<ContextMenu
+							items={soundHubTrackContextItems(tuned)}
+							size="xs"
+							label="Actions for {tuned.title}"
+						/>
 					</div>
 					<p class="dn-bench__close" aria-live="polite">
 						<AudioWaveform class="dn-bench__close-mark" aria-hidden="true" />
 						<span>{SOUNDS[tuned.closeness]} {seedDisplayTitle}</span>
 					</p>
+					<div class="dn-bench__track-actions">
+						<Button
+							variant="outline"
+							size="xs"
+							icon={Play}
+							disabled={!tuned.playable}
+							onclick={playTunedTrack}
+						>
+							Play track
+						</Button>
+						<Button
+							variant="outline"
+							size="xs"
+							icon={ListPlus}
+							disabled={!tuned.playable}
+							onclick={queueTunedTrack}
+						>
+							Add to queue
+						</Button>
+					</div>
 				</Panel>
 				{#if playing}
 					{#if steerable}
@@ -484,15 +807,28 @@
 						Start radio
 					</Button>
 				{/if}
-				<Button variant="caps-link" size="sm" icon={Route} onclick={openJourneyFromTuned}>
-					Journey from here
-				</Button>
+				<div class="flex flex-wrap items-center gap-x-4 gap-y-1">
+					<Button variant="caps-link" size="sm" icon={Route} onclick={openJourneyFromTuned}>
+						Journey from here
+					</Button>
+					{#if tuned.album_id}
+						<Button variant="caps-link" size="sm" icon={MapIcon} onclick={seeTunedOnMap}>
+							See on Map
+						</Button>
+					{/if}
+				</div>
 			{/if}
 		</div>
 	</Panel>
 {/if}
 
-<Modal bind:open={choosing} title="Change track" size="md" closeButton>
+<Modal
+	open={choosing}
+	onrequestclose={() => (choosingSlot = null)}
+	title={pickerTitle}
+	size="md"
+	closeButton
+>
 	<TextField label="Find one of your tracks" type="search" bind:value={search} />
 	{#if searched.trim().length >= 2}
 		<QueryBoundary query={searchQuery} what="your tracks">
@@ -671,10 +1007,60 @@
 		margin-top: 0.125rem;
 		color: var(--color-secondary);
 	}
-	.dn-bench__steer {
+	.dn-bench__steer,
+	.dn-bench__track-actions {
 		display: grid;
 		grid-template-columns: 1fr 1fr;
 		gap: 0.5rem;
+	}
+	.dn-bench__slots {
+		display: flex;
+		flex-direction: column;
+		gap: 0.625rem;
+		width: 100%;
+	}
+	.dn-bench__slot {
+		display: flex;
+		flex-direction: column;
+		gap: 0.25rem;
+		padding: 0.5rem;
+		border: 1px solid var(--dn-line);
+		border-radius: var(--radius-field);
+		background-color: var(--color-base-200);
+	}
+	.dn-bench__slot-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.375rem;
+	}
+	.dn-bench__slot-name {
+		margin: 0;
+		font-size: 0.8125rem;
+		font-weight: 600;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.dn-bench__weight {
+		display: flex;
+		flex-direction: column;
+		gap: 0.125rem;
+		margin-top: 0.25rem;
+		font-family: var(--font-mono);
+		font-size: 0.6875rem;
+		color: var(--color-muted);
+	}
+	.dn-bench__weight input {
+		width: 100%;
+		accent-color: var(--color-secondary);
+	}
+	.dn-bench__novelty {
+		display: flex;
+		flex-direction: column;
+		gap: 0.375rem;
+		width: 100%;
+		margin-top: 0.25rem;
 	}
 
 	.dn-bench__tuner-wait {

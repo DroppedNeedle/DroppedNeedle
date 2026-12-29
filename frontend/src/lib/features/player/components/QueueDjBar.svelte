@@ -1,35 +1,55 @@
 <!--
 	Compact Queue DJ bar ("Tape Personalities") mounted lazily inside the Queue
 	tab when Sound Analysis is enabled. Lets the listener pick one personality
-	(Off, Bridge, Freeze, Deep Cut, Lineage, Scout), see honest live status in a
-	fixed-height row with zero layout jump, undo the last DJ insertion, and toggle
-	30s previews when Scout is active.
+	(Off, Bridge, Freeze, Deep Cut, Lineage, Arc, Timepiece, Scout), steer Drift
+	and Familiarity, swap the next DJ pick in one click, see honest live status
+	in a fixed-height row with zero layout jump, and undo the last DJ insertion.
 -->
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { AudioWaveform, Undo2 } from 'lucide-svelte';
+	import { AudioWaveform, RefreshCw, Undo2 } from 'lucide-svelte';
 	import Button from '$lib/ui/Button.svelte';
+	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import ToggleRow from '$lib/ui/ToggleRow.svelte';
-	import { QUEUE_DJ_MODES, queueDj } from '$lib/features/player/state/queueDj.svelte';
+	import {
+		DJ_ARC_DIRECTION_OPTIONS,
+		DJ_DRIFT_OPTIONS,
+		DJ_FAMILIARITY_OPTIONS,
+		QUEUE_DJ_MODES,
+		queueDj
+	} from '$lib/features/player/state/queueDj.svelte';
 
 	onMount(() => {
 		queueDj.ensureRunning();
 	});
 
 	const isActive = $derived(queueDj.mode !== 'off');
+	const isPaused = $derived(
+		queueDj.jamPaused || queueDj.radioPaused || queueDj.repeatOnePaused || queueDj.repeatQueuePaused
+	);
 </script>
 
 <section class="dn-dj-bar border-b border-line px-4 py-2.5" aria-label="Queue DJ">
 	<div class="flex min-h-6 items-center gap-2">
 		<AudioWaveform class="size-3.5 shrink-0 text-secondary" aria-hidden="true" />
 		<span class="dn-dj-bar__heading">Queue DJ</span>
-		{#if isActive}
-			<StatusChip tone="sound" size="xs">
-				{queueDj.jamPaused ? 'Paused' : queueDj.activeLabel}
-			</StatusChip>
+		{#if isPaused}
+			<StatusChip tone="sound" size="xs">Paused</StatusChip>
 		{/if}
 		<span class="flex-1"></span>
+		{#if queueDj.hasUpcomingDjPick && !queueDj.jamPaused}
+			<Button
+				variant="ghost"
+				size="xs"
+				icon={RefreshCw}
+				loading={queueDj.swappingEntryId !== null}
+				title="Swap next DJ pick"
+				onclick={() => void queueDj.swapNextPick()}
+			>
+				Swap next
+			</Button>
+		{/if}
 		{#if queueDj.canUndo && !queueDj.jamPaused}
 			<Button
 				variant="ghost"
@@ -43,26 +63,56 @@
 		{/if}
 	</div>
 
-	<div class="dn-dj-bar__pills" role="group" aria-label="Queue DJ mode">
-		{#each QUEUE_DJ_MODES as option (option.id)}
-			{@const selected = queueDj.mode === option.id}
-			<Button
-				variant="neutral"
-				size="xs"
-				pill
-				active={selected}
-				aria-pressed={selected}
-				title={option.hint}
-				class="dn-dj-pill shrink-0 {option.id !== 'off' ? 'dn-dj-pill--sound' : ''}"
-				onclick={() => queueDj.setMode(option.id)}
-			>
-				{option.label}
-			</Button>
-		{/each}
+	<div class="dn-dj-bar__pills-wrap">
+		<div class="dn-dj-bar__pills" role="group" aria-label="Queue DJ mode">
+			{#each QUEUE_DJ_MODES as option (option.id)}
+				{@const selected = queueDj.mode === option.id}
+				<Button
+					variant="neutral"
+					size="xs"
+					pill
+					active={selected}
+					aria-pressed={selected}
+					title={option.hint}
+					class="dn-dj-pill shrink-0 {option.id !== 'off' ? 'dn-dj-pill--sound' : ''}"
+					onclick={() => queueDj.setMode(option.id)}
+				>
+					{option.label}
+				</Button>
+			{/each}
+		</div>
 	</div>
 
+	{#if isActive && !queueDj.jamPaused}
+		<div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+			{#if queueDj.mode === 'arc'}
+				<SegmentedChoice
+					label="Arc direction"
+					size="xs"
+					options={DJ_ARC_DIRECTION_OPTIONS}
+					value={queueDj.arcDirection}
+					onchange={(next) => queueDj.setArcDirection(next)}
+				/>
+			{/if}
+			<SegmentedChoice
+				label="Acoustic drift"
+				size="xs"
+				options={DJ_DRIFT_OPTIONS}
+				value={queueDj.drift}
+				onchange={(next) => queueDj.setDrift(next)}
+			/>
+			<SegmentedChoice
+				label="Track familiarity"
+				size="xs"
+				options={DJ_FAMILIARITY_OPTIONS}
+				value={queueDj.familiarity}
+				onchange={(next) => queueDj.setFamiliarity(next)}
+			/>
+		</div>
+	{/if}
+
 	<div class="mt-1.5 flex h-5 items-center gap-2 text-xs text-muted" role="status">
-		<span class="min-w-0 truncate" title={queueDj.statusLine}>{queueDj.statusLine}</span>
+		<span class="min-w-0 flex-1 truncate" title={queueDj.statusLine}>{queueDj.statusLine}</span>
 		{#if queueDj.canRelockFreeze}
 			<Button variant="caps-link" size="xs" class="shrink-0" onclick={() => queueDj.relockFreeze()}>
 				Re-lock
@@ -94,14 +144,26 @@
 		color: var(--dn-muted);
 	}
 
+	.dn-dj-bar__pills-wrap {
+		position: relative;
+		margin-top: 0.5rem;
+	}
+
 	.dn-dj-bar__pills {
 		display: flex;
 		flex-wrap: nowrap;
 		gap: 0.375rem;
-		margin-top: 0.5rem;
 		overflow-x: auto;
 		scrollbar-width: none;
 		padding-block: 0.125rem;
+		padding-inline-end: 1.25rem;
+		mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 1.5rem), transparent 100%);
+		-webkit-mask-image: linear-gradient(
+			to right,
+			#000 0%,
+			#000 calc(100% - 1.5rem),
+			transparent 100%
+		);
 	}
 	.dn-dj-bar__pills::-webkit-scrollbar {
 		display: none;
@@ -110,6 +172,9 @@
 		.dn-dj-bar__pills {
 			flex-wrap: wrap;
 			overflow-x: visible;
+			padding-inline-end: 0;
+			mask-image: none;
+			-webkit-mask-image: none;
 		}
 	}
 
@@ -140,7 +205,7 @@
 			min-height: 2.75rem;
 			align-items: center;
 			padding-block: 0.5rem;
-			margin-block: 0.125rem -0.375rem;
+			margin-block: -0.375rem;
 		}
 		.dn-dj-bar :global(.dn-dj-pill::before) {
 			position: absolute;

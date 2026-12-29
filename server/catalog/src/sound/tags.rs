@@ -7,11 +7,13 @@ use droppedneedle_auth::Principal;
 use droppedneedle_library::sound::{CuratedSoundTag, SoundViewScope};
 
 use super::map::hydrate_tracks;
+use super::mastering::prefer_best_mastered_copies_where;
 use super::models::{
     SoundTagSummary, SoundTagTracksQuery, SoundTagTracksResponse, SoundTaggedTrackItem,
     SoundTagsQuery, SoundTagsResponse,
 };
 use super::{SoundApiError, SoundDeps};
+use crate::discover::feedback::Feedback;
 use crate::discover::skips::SkipProfile;
 
 /// Parse a CSV list of unique [`CuratedSoundTag`] slugs enforcing `min..=max`.
@@ -137,19 +139,57 @@ pub(super) async fn tags_tracks(
     let scope = query.view.unwrap_or(SoundViewScope::Mine);
     deps.require_enabled()?;
 
-    let skips = SkipProfile::load(&deps.db, caller.user_id(), deps.clock.now_ms()).await?;
+    let now_ms = deps.clock.now_ms();
+    let skips = SkipProfile::load(&deps.db, caller.user_id(), now_ms).await?;
+    let feedback = Feedback::load(&deps.db, caller.user_id(), now_ms).await?;
+
+    let selected_owned = selected.clone();
+    let fetch_limit = (limit * 2).min(200);
+    let skips_for_cpu = skips.clone();
+    let feedback_for_cpu = feedback.clone();
+
     let hits = deps
         .sound_search
-        .tags_tracks(caller, scope, selected.clone(), skips.rested, limit)
+        .query_index_for(caller, scope, move |index, allow| {
+            let raw_hits =
+                index.track_tags_query(&selected_owned, allow, &skips_for_cpu.rested, fetch_limit);
+            raw_hits
+                .into_iter()
+                .filter(|hit| {
+                    let Some(track) = index.track(&hit.track_id) else {
+                        return false;
+                    };
+                    let album = index.album(track.album_idx);
+                    let artist_mbid = index
+                        .track_artist_mbid(track)
+                        .or_else(|| index.artist(album.artist_idx).mbid.as_deref());
+                    !feedback_for_cpu.hides_album(album.release_group_mbid.as_deref(), artist_mbid)
+                })
+                .take(limit)
+                .collect::<Vec<_>>()
+        })
         .await?
         .ok_or(SoundApiError::SoundOff)?;
 
     let hit_ids: Vec<String> = hits.iter().map(|h| h.track_id.clone()).collect();
-    let mut hydrated = hydrate_tracks(deps, caller, scope, &hit_ids).await?;
+    let upgraded_ids = prefer_best_mastered_copies_where(
+        &deps.db,
+        caller,
+        scope,
+        now_ms,
+        hit_ids,
+        false,
+        |cand| {
+            !skips.is_rested(cand.candidate_track_id)
+                && !feedback.hides_album(cand.release_group_mbid, cand.artist_mbid)
+        },
+    )
+    .await?;
+    let mut hydrated = hydrate_tracks(deps, caller, scope, &upgraded_ids).await?;
 
     let mut tracks = Vec::with_capacity(hits.len());
-    for hit in hits {
-        let Some(item) = hydrated.remove(&hit.track_id) else {
+    for (hit, chosen_id) in hits.into_iter().zip(upgraded_ids) {
+        let Some(item) = hydrated.remove(&chosen_id) else {
             continue;
         };
         tracks.push(SoundTaggedTrackItem {

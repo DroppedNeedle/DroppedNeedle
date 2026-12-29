@@ -344,6 +344,48 @@ impl CompatLibrary {
         Ok((artists, total))
     }
 
+    /// Hydrate curated sound tag labels (`library_track_sound_tags`) for a
+    /// page of tracks in one batched SQLite read. Returns an empty map with
+    /// zero DB work when sound analysis is disabled or `track_ids` is empty.
+    pub async fn track_sound_tags(
+        &self,
+        track_ids: &[String],
+    ) -> Result<HashMap<String, Vec<String>>, CompatError> {
+        if track_ids.is_empty() || !self.sound.is_enabled() {
+            return Ok(HashMap::new());
+        }
+        let ids_json = serde_json::to_string(track_ids)
+            .map_err(|err| CompatError::Internal(err.to_string()))?;
+        let rows = self
+            .sound
+            .db()
+            .read("compat.track_sound_tags", move |conn| {
+                let version = droppedneedle_library::sound::serving_version_on(conn)?;
+                let mut stmt = conn.prepare_cached(sql::TRACK_SOUND_TAGS.text())?;
+                let rows = stmt
+                    .query_map(
+                        rusqlite::params![version, ids_json],
+                        sql::TrackSoundTagRow::read,
+                    )?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok::<_, DbError>(rows)
+            })
+            .await?;
+        let mut out: HashMap<String, Vec<String>> = HashMap::new();
+        for row in rows {
+            let entry = out.entry(row.local_track_id).or_default();
+            if entry.len() >= 5 {
+                continue;
+            }
+            let label = droppedneedle_library::sound::CuratedSoundTag::from_slug(&row.tag_slug)
+                .map_or(row.tag_slug, |tag| tag.label().to_owned());
+            if !entry.contains(&label) {
+                entry.push(label);
+            }
+        }
+        Ok(out)
+    }
+
     /// The library tracks a sound search grows from for `seed`: a track
     /// itself, an album's tracks, an artist's first [`ARTIST_SEED_TRACKS`]
     /// in album order of those `view` keeps.

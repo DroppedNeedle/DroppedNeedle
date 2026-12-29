@@ -20,6 +20,7 @@ The list is worked out from what the server already knows. It never calls an out
 ## Worth a look
 
 - **Jobs failed today.** Queued jobs that failed for good in the last 24 hours, by kind.
+- **Audio health needs attention.** Counts tracks flagged by Audio Health forensics (corrupt FLAC MD5 checksums, unreadable files, suspect transcodes, or 30-day playback failures), linking directly to **Library Management > Audio health**. Admins can group findings by album, re-measure individual files, or dismiss accepted findings so resolved issues clear from the alert count.
 - **A download client is on but not set up.**
 - **A disk is running low.** Free space on one of the folders the server writes (data, config, temp, imports, library, recycle bin, downloads or the import folder) has dropped below its threshold. The row shows the folder path, free and total space and the filesystem kind. The temp disk is `TMPDIR` (default `/tmp`), used for stream transcode spools and SQLite temporary files; in containers it often sits on a small `tmpfs` or the container layer, and can be moved by setting `TMPDIR`. See [Disk space](troubleshooting.md#disk-space) and [Environment variables](configuration.md#environment-variables).
 - **No nightly backup for two days** while nightly backups are on.

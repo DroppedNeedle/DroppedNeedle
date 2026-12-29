@@ -126,6 +126,7 @@ impl LandingService {
             origin: intake::Origin::Download {
                 task_id: task.id.clone(),
                 upgrade,
+                picked_by_person: target.picked_by_person,
                 staging: None,
                 downloads_folders: Some(landing.downloads_folders.clone()),
                 held_dir: None,
@@ -202,7 +203,7 @@ impl LandingService {
                     code: *reason,
                     detail: detail.clone(),
                     evidence: evidence.clone(),
-                    forensics: *forensics,
+                    forensics: forensics.clone(),
                 }),
                 _ => None,
             })
@@ -422,7 +423,7 @@ impl LandingService {
                     item.code,
                     &item.detail,
                     item.evidence.as_ref(),
-                    item.forensics,
+                    item.forensics.clone(),
                 )
             })
             .collect();

@@ -186,6 +186,13 @@ pub async fn get_similar_tracks(
             return Ok::<_, SoundError>(None);
         };
         let allow = search.allow_for_principal(&caller, scope, &index)?;
+        if scope == SoundViewScope::Mine
+            && !index
+                .track(&track_id)
+                .is_some_and(|t| allow.allows(t.album_idx))
+        {
+            return Ok(Some((index.analysis_version(), None)));
+        }
         let hydrated = match index.similar_in(&track_id, &allow, limit, &|_| false) {
             Some(found) => {
                 let mut ids: Vec<String> = Vec::with_capacity(found.len() + 1);

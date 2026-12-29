@@ -56,6 +56,7 @@ function entry(id: number, reason: 'no_better_than_yours' | 'no_album_match'): H
 		created_at: 1,
 		expires_at: null,
 		is_loose_unit: false,
+		bulk_importable: reason === 'no_better_than_yours',
 		files: [file(id, reason)]
 	};
 }
@@ -438,5 +439,25 @@ describe('the held list in bulk', () => {
 		} finally {
 			showSpy.mockRestore();
 		}
+	});
+
+	it('never promises bulk import on forensic holds marked bulk_importable: false', async () => {
+		const forensicEntry: HeldEntry = {
+			...entry(10, 'no_better_than_yours'),
+			bulk_importable: false,
+			files: [
+				{
+					...file(10, 'no_better_than_yours'),
+					reason: 'suspect_transcode',
+					reason_text: 'Sharp high-frequency cutoff detected.',
+					actions: ['import']
+				}
+			]
+		};
+		await renderWithQuery(HeldSection, {
+			entries: [forensicEntry, entry(11, 'no_album_match')]
+		});
+		await page.getByRole('checkbox', { name: 'Select Album 10', exact: true }).click();
+		await expect.element(page.getByRole('button', { name: 'Import', exact: true })).toBeDisabled();
 	});
 });

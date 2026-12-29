@@ -23,7 +23,7 @@ droppedneedle_kernel::sql! {
              evidence_artist, evidence_score, source, source_task_id, reason, reason_detail, \
              created_at, file_size, file_modified_at, sample_rate, bit_depth, bit_rate, \
              forensic_dr_score, forensic_existing_dr_score, forensic_cutoff_hz, \
-             forensic_confidence, forensic_md5_mismatch \
+             forensic_confidence, forensic_md5_mismatch, spectral_profile \
              FROM acquire_held_files";
     /// The open entry of user `?1` (NULL for no user's) under key `?2`, with
     /// its current state (`held` or `placing`) and expiry timestamp.
@@ -60,10 +60,10 @@ droppedneedle_kernel::sql! {
              source, source_task_id, reason, reason_detail, state, created_at, file_size, \
              file_modified_at, sample_rate, bit_depth, bit_rate, \
              forensic_dr_score, forensic_existing_dr_score, forensic_cutoff_hz, \
-             forensic_confidence, forensic_md5_mismatch) \
+             forensic_confidence, forensic_md5_mismatch, spectral_profile) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
              ?17, ?18, ?19, ?20, 'held', ?21, ?22, ?23, ?24, ?25, ?26, \
-             ?27, ?28, ?29, ?30, ?31)";
+             ?27, ?28, ?29, ?30, ?31, ?32)";
     /// Open entries of owner `?1` (NULL for everyone), album `?2` and
     /// download `?3` (each NULL for any), newest first; with `?4`, an
     /// admin's view, entries of no user too.
@@ -121,7 +121,7 @@ droppedneedle_kernel::sql! {
     pub(super) SET_FORENSICS = "UPDATE acquire_held_files \
              SET forensic_dr_score = ?2, forensic_existing_dr_score = ?3, \
                  forensic_cutoff_hz = ?4, forensic_confidence = ?5, \
-                 forensic_md5_mismatch = ?6 \
+                 forensic_md5_mismatch = ?6, spectral_profile = ?7 \
              WHERE id = ?1 AND state = 'held'";
     /// Pair held file `?1` with a release track.
     pub(super) PAIR_FILE = "UPDATE acquire_held_files SET release_mbid = ?2, \

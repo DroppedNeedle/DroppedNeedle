@@ -10,7 +10,9 @@
 use std::collections::{HashMap, HashSet};
 
 use droppedneedle_library::sound::search::title_key;
-use droppedneedle_library::sound::{AlbumAllow, EMBEDDING, MapLabelTag, SoundIndex, SoundTrack};
+use droppedneedle_library::sound::{
+    AlbumAllow, EMBEDDING, MapLabelTag, SoundIndex, SoundTrack, TagStats, dot200,
+};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
@@ -113,6 +115,17 @@ pub(crate) struct AnalyzedClock {
     pub history_candidates: [Vec<(String, f64)>; 4],
 }
 
+/// Sublinear repeat dampening (`1 + ln(w)` for `w > 1`) so one track played
+/// dozens of times on repeat cannot hijack a circadian or seasonal centroid.
+#[inline]
+pub(super) fn dampen_weight(raw: f64) -> f64 {
+    if raw <= 1.0 {
+        raw.max(0.0)
+    } else {
+        1.0 + raw.ln()
+    }
+}
+
 /// Analyze a user's 365-day plays through `tz` against `index` (filtered by
 /// `allow`), producing the 24-hour wheel, 3-state `ClockStatus`, shift summary,
 /// and per-slot candidate pools.
@@ -131,11 +144,11 @@ pub(crate) fn analyze(
     let mut slot_vecs: [Vec<f64>; 4] = std::array::from_fn(|_| vec![0.0; EMBEDDING]);
     let mut slot_weight_sum = [0.0f64; 4];
     let mut slot_tag_sum = [[0.0f64; MapLabelTag::ALL.len()]; 4];
-    let mut slot_track_weights: [HashMap<&str, f64>; 4] = std::array::from_fn(|_| HashMap::new());
+    let mut slot_raw_weights: [HashMap<&str, f64>; 4] = std::array::from_fn(|_| HashMap::new());
     let mut hard_track_weights: [HashMap<&str, f64>; 4] = std::array::from_fn(|_| HashMap::new());
 
     let mut overall_vec = vec![0.0f64; EMBEDDING];
-    let mut overall_weights: HashMap<&str, f64> = HashMap::new();
+    let mut overall_raw_weights: HashMap<&str, f64> = HashMap::new();
     let window_start = now_ms.saturating_sub(super::CLOCK_PLAYS_WINDOW_MS);
 
     for (track_id, played_at_ms) in plays {
@@ -145,10 +158,6 @@ pub(crate) fn analyze(
         let Ok(ts) = Timestamp::from_millisecond(*played_at_ms) else {
             continue;
         };
-        let zoned = ts.to_zoned(tz.clone());
-        let hour = u8::try_from(zoned.hour()).unwrap_or(0).min(23);
-        hourly_plays[usize::from(hour)] = hourly_plays[usize::from(hour)].saturating_add(1);
-
         let Some(index) = index else {
             continue;
         };
@@ -158,12 +167,13 @@ pub(crate) fn analyze(
         if !allow.allows(track.album_idx) {
             continue;
         }
-        let Some(vec) = index.track_vector(track_id) else {
+        if index.track_vector(track_id).is_none() || index.track_raw_tags(track_id).is_none() {
             continue;
-        };
-        let Some(raw_tags) = index.track_raw_tags(track_id) else {
-            continue;
-        };
+        }
+
+        let zoned = ts.to_zoned(tz.clone());
+        let hour = u8::try_from(zoned.hour()).unwrap_or(0).min(23);
+        hourly_plays[usize::from(hour)] = hourly_plays[usize::from(hour)].saturating_add(1);
 
         total_analysed_plays = total_analysed_plays.saturating_add(1);
         let hard_slot = slot_of_hour(hour);
@@ -174,10 +184,7 @@ pub(crate) fn analyze(
         let age_days = ((now_ms.saturating_sub(*played_at_ms)).max(0) as f64) / MS_PER_DAY_F64;
         let recency = 0.5_f64.powf(age_days / RECENCY_HALF_LIFE_DAYS);
 
-        for (sum, &val) in overall_vec.iter_mut().zip(vec.iter()) {
-            *sum += recency * f64::from(val);
-        }
-        *overall_weights.entry(track_id.as_str()).or_default() += recency;
+        *overall_raw_weights.entry(track_id.as_str()).or_default() += recency;
         *hard_track_weights[hard_idx]
             .entry(track_id.as_str())
             .or_default() += recency;
@@ -190,16 +197,42 @@ pub(crate) fn analyze(
             let center = center_hour(slot) * std::f64::consts::TAU / 24.0;
             let vm = (KAPPA * (theta - center).cos()).exp();
             let w = vm * recency;
-            slot_weight_sum[s_idx] += w;
-            for (sum, &val) in slot_vecs[s_idx].iter_mut().zip(vec.iter()) {
-                *sum += w * f64::from(val);
-            }
-            for (t_idx, &tag) in MapLabelTag::ALL.iter().enumerate() {
-                slot_tag_sum[s_idx][t_idx] += w * f64::from(tag.raw_score(raw_tags));
-            }
-            *slot_track_weights[s_idx]
+            *slot_raw_weights[s_idx]
                 .entry(track_id.as_str())
                 .or_default() += w;
+        }
+    }
+
+    // Aggregate per-track centroids and tag profiles using sublinear repeat
+    // dampening (`1 + ln(w)`) so binge-repeating one track never dominates a slot.
+    let mut overall_weights: HashMap<&str, f64> = HashMap::with_capacity(overall_raw_weights.len());
+    let mut slot_track_weights: [HashMap<&str, f64>; 4] = std::array::from_fn(|_| HashMap::new());
+    if let Some(index) = index {
+        for (&track_id, &raw_w) in &overall_raw_weights {
+            let w = dampen_weight(raw_w);
+            overall_weights.insert(track_id, w);
+            if let Some(vec) = index.track_vector(track_id) {
+                for (sum, &val) in overall_vec.iter_mut().zip(vec.iter()) {
+                    *sum += w * f64::from(val);
+                }
+            }
+        }
+        for s_idx in 0..4 {
+            for (&track_id, &raw_w) in &slot_raw_weights[s_idx] {
+                let w = dampen_weight(raw_w);
+                slot_track_weights[s_idx].insert(track_id, w);
+                slot_weight_sum[s_idx] += w;
+                if let Some(vec) = index.track_vector(track_id) {
+                    for (sum, &val) in slot_vecs[s_idx].iter_mut().zip(vec.iter()) {
+                        *sum += w * f64::from(val);
+                    }
+                }
+                if let Some(raw_tags) = index.track_raw_tags(track_id) {
+                    for (t_idx, &tag) in MapLabelTag::ALL.iter().enumerate() {
+                        slot_tag_sum[s_idx][t_idx] += w * f64::from(tag.raw_score(raw_tags));
+                    }
+                }
+            }
         }
     }
 
@@ -214,6 +247,7 @@ pub(crate) fn analyze(
 
     let overall_unit = normalize(&overall_vec);
     let slot_units: [Option<Vec<f32>>; 4] = std::array::from_fn(|i| normalize(&slot_vecs[i]));
+    let tag_stats = index.map(SoundIndex::tag_stats);
 
     let mut active_slots = Vec::new();
     let mut slot_top_tags: [Vec<String>; 4] = std::array::from_fn(|_| Vec::new());
@@ -225,7 +259,7 @@ pub(crate) fn analyze(
             active_slots.push(slot);
         }
         if slot_weight_sum[i] > 0.0 && slot_raw_plays[i] > 0 {
-            slot_top_tags[i] = top_slot_tags(&slot_tag_sum[i], slot_weight_sum[i]);
+            slot_top_tags[i] = top_slot_tags(&slot_tag_sum[i], slot_weight_sum[i], tag_stats);
         }
     }
 
@@ -305,6 +339,7 @@ pub(crate) fn analyze(
                     &slot_units,
                     &slot_tag_sum,
                     &slot_weight_sum,
+                    tag_stats,
                 );
                 ClockStatus::Ready { shift_summary }
             }
@@ -388,45 +423,59 @@ pub(crate) fn select_candidates(
                 .unwrap_or_default();
 
             // History anchors: played in this discrete slot, not rested,
-            // demoted tracks down-weighted, top window shuffled for the day.
-            let mut history: Vec<(String, f64)> = analyzed.history_candidates[idx]
+            // clean tracks shuffled in the top window while skip-demoted tracks
+            // stay strictly after clean tracks so shuffling never wipes penalties.
+            let (mut clean_history, mut demoted_history): (Vec<_>, Vec<_>) = analyzed
+                .history_candidates[idx]
                 .iter()
                 .filter(|(id, _)| !skips.is_rested(id))
                 .map(|(id, w)| (id.clone(), *w * skips.weight_factor(id)))
-                .collect();
-            history.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-            let h_window = (HISTORY_TARGET * WINDOW).min(history.len());
+                .partition(|(id, _)| skips.penalty(id) <= 0.0);
+            clean_history.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            demoted_history.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            let h_window = (HISTORY_TARGET * WINDOW).min(clean_history.len());
             daily_shuffler(day, &[user_id, slot.as_str(), "time-history"])
-                .shuffle(&mut history[..h_window]);
-            let history_ids: Vec<String> = history
+                .shuffle(&mut clean_history[..h_window]);
+            clean_history.extend(demoted_history);
+            let history_ids: Vec<String> = clean_history
                 .into_iter()
                 .take(TIME_MIX_TRACKS * 2)
                 .map(|(id, _)| id)
                 .collect();
 
             // Sound neighbours via `SoundIndex::near_in`, excluding rested and
-            // hidden artists, then re-ranked by `distance + skip_penalty`.
+            // hidden artists; partition clean vs skip-demoted so shuffling only
+            // touches non-demoted tracks and never promotes skipped tracks.
             let skip_fn = |track: &SoundTrack| {
                 skips.is_rested(&track.track_id)
                     || feedback.hides_artist(index.track_artist_mbid(track))
             };
-            let mut neighbours = index
+            let neighbours = index
                 .near_in(
                     &analyzed.slot_members[idx],
                     allow,
-                    TIME_MIX_TRACKS * 3,
+                    TIME_MIX_TRACKS * 4,
                     &skip_fn,
                 )
                 .unwrap_or_default();
-            neighbours.sort_by(|a, b| {
+            let (mut clean_neighbours, mut demoted_neighbours): (Vec<_>, Vec<_>) = neighbours
+                .into_iter()
+                .partition(|n| skips.penalty(&n.track_id) <= 0.0);
+            clean_neighbours.sort_by(|a, b| {
+                a.distance
+                    .total_cmp(&b.distance)
+                    .then_with(|| a.track_id.cmp(&b.track_id))
+            });
+            demoted_neighbours.sort_by(|a, b| {
                 let da = a.distance + skips.penalty(&a.track_id);
                 let db = b.distance + skips.penalty(&b.track_id);
                 da.total_cmp(&db).then_with(|| a.track_id.cmp(&b.track_id))
             });
-            let s_window = (TIME_MIX_TRACKS * WINDOW).min(neighbours.len());
+            let s_window = (TIME_MIX_TRACKS * WINDOW).min(clean_neighbours.len());
             daily_shuffler(day, &[user_id, slot.as_str(), "time-sound"])
-                .shuffle(&mut neighbours[..s_window]);
-            let sound_ids: Vec<String> = neighbours
+                .shuffle(&mut clean_neighbours[..s_window]);
+            clean_neighbours.extend(demoted_neighbours);
+            let sound_ids: Vec<String> = clean_neighbours
                 .into_iter()
                 .take(TIME_MIX_TRACKS * 2)
                 .map(|n| n.track_id)
@@ -575,7 +624,7 @@ pub(in crate::discover) fn assemble_slot_mix(
     })
 }
 
-fn normalize(vec: &[f64]) -> Option<Vec<f32>> {
+pub(super) fn normalize(vec: &[f64]) -> Option<Vec<f32>> {
     let norm = vec.iter().map(|v| v * v).sum::<f64>().sqrt();
     if !norm.is_normal() || norm <= 0.0 {
         return None;
@@ -584,8 +633,7 @@ fn normalize(vec: &[f64]) -> Option<Vec<f32>> {
 }
 
 fn cosine_dist(a: &[f32], b: &[f32]) -> f32 {
-    let dot: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
-    (1.0 - dot).max(0.0)
+    (1.0 - dot200(a, b)).max(0.0)
 }
 
 fn top_neighbour_ids(
@@ -610,21 +658,45 @@ fn jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f32 {
     (inter as f32) / (union as f32)
 }
 
-fn top_slot_tags(sums: &[f64; MapLabelTag::ALL.len()], weight_sum: f64) -> Vec<String> {
-    let mut scored: Vec<(f64, MapLabelTag)> = MapLabelTag::ALL
+pub(super) fn top_slot_tags(
+    sums: &[f64; MapLabelTag::ALL.len()],
+    weight_sum: f64,
+    tag_stats: Option<&TagStats>,
+) -> Vec<String> {
+    if weight_sum <= 0.0 {
+        return Vec::new();
+    }
+    let mut scored: Vec<(f64, f64, MapLabelTag)> = MapLabelTag::ALL
         .iter()
         .enumerate()
-        .map(|(i, &tag)| (sums[i] / weight_sum, tag))
-        .filter(|(mean, _)| *mean > 0.0)
+        .filter(|(_, tag)| !tag.is_vocal_gender())
+        .filter_map(|(i, &tag)| {
+            let mean = sums[i] / weight_sum;
+            if mean <= 0.0 {
+                return None;
+            }
+            let prominence = match tag_stats {
+                Some(stats) if stats.calibrated => {
+                    let z = f64::from(tag.z_score(mean as f32, stats));
+                    if mean < f64::from(tag.min_label_score()) * 0.35 && z <= 0.0 {
+                        return None;
+                    }
+                    z + 0.25 * (mean / f64::from(tag.min_label_score()))
+                }
+                _ => mean,
+            };
+            Some((prominence, mean, tag))
+        })
         .collect();
     scored.sort_by(|a, b| {
         b.0.total_cmp(&a.0)
-            .then_with(|| a.1.index().cmp(&b.1.index()))
+            .then_with(|| b.1.total_cmp(&a.1))
+            .then_with(|| a.2.index().cmp(&b.2.index()))
     });
     scored
         .into_iter()
         .take(SLOT_TOP_TAGS)
-        .map(|(_, tag)| tag.label().to_owned())
+        .map(|(_, _, tag)| tag.label().to_owned())
         .collect()
 }
 
@@ -633,6 +705,7 @@ fn compute_shift_summary(
     slot_units: &[Option<Vec<f32>>; 4],
     slot_tag_sum: &[[f64; MapLabelTag::ALL.len()]; 4],
     slot_weight_sum: &[f64; 4],
+    tag_stats: Option<&TagStats>,
 ) -> Option<String> {
     let mut best_pair: Option<(TimeSlot, TimeSlot, f32)> = None;
     for a in 0..distinct_slots.len() {
@@ -668,13 +741,20 @@ fn compute_shift_summary(
     let mut pos: Vec<(f64, MapLabelTag)> = Vec::new();
     let mut neg: Vec<(f64, MapLabelTag)> = Vec::new();
     for (i, &tag) in MapLabelTag::ALL.iter().enumerate() {
+        if tag.is_vocal_gender() {
+            continue;
+        }
         let mean_a = slot_tag_sum[ia][i] / wa;
         let mean_b = slot_tag_sum[ib][i] / wb;
         let delta = mean_a - mean_b;
+        let norm_delta = match tag_stats {
+            Some(stats) if stats.calibrated => delta / f64::from(stats.stds[i].max(8.0)),
+            _ => delta,
+        };
         if delta >= SHIFT_TAG_MIN_DELTA {
-            pos.push((delta, tag));
+            pos.push((norm_delta, tag));
         } else if -delta >= SHIFT_TAG_MIN_DELTA {
-            neg.push((-delta, tag));
+            neg.push((-norm_delta, tag));
         }
     }
     pos.sort_by(|a, b| {

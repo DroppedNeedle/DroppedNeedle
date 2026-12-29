@@ -32,6 +32,11 @@
 
 	const albums = $derived(query.data?.albums ?? []);
 	const mapHref = $derived(withBasePath(`/sound?tab=map&album=${encodeURIComponent(albumId)}`));
+	const CLOSENESS_LABEL = {
+		very_close: 'Very close',
+		close: 'Close',
+		further: 'Nearby'
+	} as const;
 </script>
 
 {#if integrations.current.sound_analysis && albums.length > 0}
@@ -67,7 +72,7 @@
 							<span class="flex min-w-0 items-baseline">
 								<span class="min-w-0 truncate">{item.artist_name}</span>
 								<span class="shrink-0" aria-hidden="true">&nbsp;·&nbsp;</span>
-								<span class="shrink-0 tabular-nums">{item.match_pct}%</span>
+								<span class="shrink-0 text-secondary">{CLOSENESS_LABEL[item.closeness]}</span>
 							</span>
 						{/snippet}
 					</MediaTile>

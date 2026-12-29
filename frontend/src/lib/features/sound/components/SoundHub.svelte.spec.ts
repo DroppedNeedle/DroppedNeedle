@@ -41,6 +41,10 @@ const MAP_DATA: MapData = {
 	curated_masks: [1 | (1 << 9), 1 << 9, 1 << 11, 1 << 2, 1],
 	artist_groups: [0, 1, 2, 1, 0],
 	track_counts: [10, 8, 12, 9, 11],
+	release_years: [2018, 2020, 2022, 1998, 2024],
+	album_dr_scores: [11.2, 8.4, 6.1, 12.5, null],
+	user_play_counts: [12, 3, 0, 5, 0],
+	user_last_played_at: [1_700_000_000_000, 1_690_000_000_000, null, 1_680_000_000_000, null],
 	tag_labels: [
 		'Mellow',
 		'Chill',
@@ -217,7 +221,7 @@ describe('SoundHub', () => {
 		const warmUp = await renderWithQuery(SoundHub, {});
 		await expect.element(page.getByText('Listening to your library')).toBeVisible();
 		await expect.element(page.getByRole('progressbar', { name: 'Tracks analysed' })).toBeVisible();
-		await expect.element(page.getByRole('tab', { name: 'Sound Map' })).not.toBeInTheDocument();
+		await expect.element(page.getByRole('link', { name: 'Sound Map' })).not.toBeInTheDocument();
 		warmUp.unmount();
 
 		fakeApi({
@@ -232,6 +236,7 @@ describe('SoundHub', () => {
 				albums_mapped: 3,
 				model_label: 'MSD MusiCNN'
 			},
+			'GET /api/v3/sound/map': MAP_DATA,
 			'GET /api/v3/sound/tags': ({ query }) => tagsResponse(query.get('selected'))
 		});
 		await renderWithQuery(SoundHub, {});
@@ -239,7 +244,7 @@ describe('SoundHub', () => {
 		await expect.element(page.getByText(/Yields to scans and playback/i)).toBeVisible();
 		// Map tab below 5-album floor shows calm unlock note while Sound Tags works live.
 		await expect.element(page.getByText(/at least 5 albums/i)).toBeVisible();
-		await page.getByRole('tab', { name: 'Sound Tags' }).click();
+		await page.getByRole('link', { name: 'Sound Tags' }).click();
 		await expect
 			.element(
 				page
@@ -350,6 +355,10 @@ describe('SoundHub', () => {
 				};
 			},
 			'GET /api/v3/sound/clock': CLOCK_DATA,
+			'GET /api/v3/sound/clock/drift': {
+				eras: [],
+				timezone: 'Europe/London'
+			},
 			'GET /api/v3/sound/tags': ({ query }) => {
 				seenTagViews.push(query.get('view') ?? 'mine');
 				return tagsResponse(query.get('selected'));
@@ -396,20 +405,24 @@ describe('SoundHub', () => {
 		expect(testPage.url.searchParams.get('show')).toBe('server');
 		await expect.poll(() => seenTagViews.includes('server')).toBe(true);
 
-		// Switch across Listening Clock, Journeys, By Ear Bench, and Sound Map.
-		await page.getByRole('tab', { name: 'Listening Clock' }).click();
+		// Switch across Listening Clock, Journeys, Alchemy Bench, and Sound Map.
+		// Verify tab-specific URL params (tag=) do not leak across tabs!
+		await page.getByRole('link', { name: 'Listening Clock' }).click();
 		expect(testPage.url.searchParams.get('tab')).toBe('clock');
+		expect(testPage.url.searchParams.get('tag')).toBeNull();
 		await expect.element(page.getByText('Evening Mix')).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Play for Right Now' })).toBeVisible();
 		await expect.element(page.getByText(/Skip learning is resting 2/i)).toBeVisible();
 
-		await page.getByRole('tab', { name: 'Journeys' }).click();
+		await page.getByRole('link', { name: 'Journeys' }).click();
 		expect(testPage.url.searchParams.get('tab')).toBe('journey');
 		await expect.element(page.getByText('Start track (A)')).toBeVisible();
 		const suggestedRegion = page.getByRole('region', { name: 'Suggested sonic journeys' });
 		await expect.element(suggestedRegion).toBeVisible();
+		await expect.element(suggestedRegion.getByRole('button', { name: 'Shuffle trips' })).toBeVisible();
 
 		// Launch a suggested trip and verify sparkline ARIA group + roving tabindex keyboard navigation.
-		await suggestedRegion.getByRole('button').first().click();
+		await suggestedRegion.getByRole('button', { name: /Album al-/i }).first().click();
 		const sparkGroup = page.getByRole('group', { name: 'Jump to journey transition' });
 		await expect.element(sparkGroup).toBeVisible();
 		const hop1 = sparkGroup.getByRole('button', { name: /Jump to hop 1/i });
@@ -421,11 +434,12 @@ describe('SoundHub', () => {
 		await expect.element(hop2).toHaveAttribute('tabindex', '0');
 		await expect.element(hop1).toHaveAttribute('tabindex', '-1');
 
-		await page.getByRole('tab', { name: 'By Ear Bench' }).click();
+		await page.getByRole('link', { name: 'Alchemy Bench' }).click();
 		expect(testPage.url.searchParams.get('tab')).toBe('bench');
+		expect(testPage.url.searchParams.get('from')).toBeNull();
 		await expect.element(page.getByRole('heading', { name: 'By ear' })).toBeVisible();
 
-		await page.getByRole('tab', { name: 'Sound Map' }).click();
+		await page.getByRole('link', { name: 'Sound Map' }).click();
 		expect(testPage.url.searchParams.get('tab')).toBeNull();
 		await expect.poll(() => seenMapViews.includes('server')).toBe(true);
 		await expect.element(page.getByRole('application', { name: /2D Sound Map/i })).toBeVisible();
@@ -436,6 +450,10 @@ describe('SoundHub', () => {
 		fakeApi({
 			'GET /api/v3/sound/status': READY_STATUS,
 			'GET /api/v3/sound/clock': CLOCK_DATA,
+			'GET /api/v3/sound/clock/drift': {
+				eras: [],
+				timezone: 'Europe/London'
+			},
 			'GET /api/v3/me/scrobble-preferences': {
 				scrobble_to_lastfm: false,
 				scrobble_to_listenbrainz: false,

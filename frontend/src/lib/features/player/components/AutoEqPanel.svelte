@@ -92,10 +92,14 @@
 		}
 		apoError = null;
 		apoWarnings = parsed.warnings;
+		const effectivePreamp =
+			!parsed.hasExplicitPreamp && parsed.suggestedPreampDb < 0
+				? parsed.suggestedPreampDb
+				: parsed.preampDb;
 		autoEqStore.applyProfile({
 			name: apoName.trim() || 'Custom EqualizerAPO',
 			source: 'EqualizerAPO',
-			preampDb: parsed.preampDb,
+			preampDb: effectivePreamp,
 			filters: parsed.filters
 		});
 		showApo = false;

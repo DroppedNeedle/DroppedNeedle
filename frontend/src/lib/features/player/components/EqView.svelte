@@ -31,6 +31,7 @@
 	import { CircleAlert, RotateCcw } from 'lucide-svelte';
 	import AutoEqPanel from '$lib/features/player/components/AutoEqPanel.svelte';
 	import CrossfeedControl from '$lib/features/player/components/CrossfeedControl.svelte';
+	import DspStudioRack from '$lib/features/player/components/DspStudioRack.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Knob from '$lib/ui/Knob.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
@@ -192,6 +193,7 @@
 					AutoEQ, BS2B crossfeed, and the 10-band equalizer are bypassed during 30s previews.
 				</p>
 			{/if}
+			<DspStudioRack bypassed={eqBypassed} />
 			<AutoEqPanel bypassed={eqBypassed} />
 			<CrossfeedControl bypassed={eqBypassed} />
 		</section>

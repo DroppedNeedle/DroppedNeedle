@@ -367,10 +367,12 @@ describe('LyricsView sing-along stage', () => {
 			currentTime: 6.5,
 			onseek
 		});
-		const allButtons = await page.getByRole('button').all();
-		expect(allButtons.length).toBe(2);
-		for (const btn of allButtons) {
-			expect(btn.element().textContent?.trim().length).toBeGreaterThan(0);
+		const allLineButtons = document.querySelectorAll('.dn-lyric[type="button"]');
+		expect(allLineButtons.length).toBe(2);
+		for (const btn of await page.getByRole('button').all()) {
+			const accessible =
+				btn.element().textContent?.trim() || btn.element().getAttribute('aria-label') || '';
+			expect(accessible.length).toBeGreaterThan(0);
 		}
 		const blankSpacer = document.querySelector<HTMLElement>('[data-line="1"]');
 		expect(blankSpacer?.tagName).toBe('DIV');
@@ -426,5 +428,94 @@ describe('LyricsView sing-along stage', () => {
 		});
 		await page.getByText('two', { exact: true }).click();
 		expect(onseek).not.toHaveBeenCalled();
+	});
+
+	it('renders instrumental interlude dots, overlapping duet lines, RTL dir=auto, and +-50ms sync nudge', async () => {
+		const duetAndGapLines: LyricLine[] = [
+			{
+				text: 'مرحبا بالعالم 🎵',
+				start_seconds: 5.0,
+				end_seconds: 10.0,
+				cue_lines: [
+					{
+						agent: 0,
+						text: 'مرحبا بالعالم 🎵',
+						words: [{ text: 'مرحبا بالعالم 🎵', start_seconds: 5.0, end_seconds: 10.0 }]
+					}
+				]
+			},
+			{
+				text: 'Overlap harmony',
+				start_seconds: 8.0,
+				end_seconds: 11.0,
+				cue_lines: [
+					{
+						agent: 1,
+						text: 'Overlap harmony',
+						words: [{ text: 'Overlap harmony', start_seconds: 8.0, end_seconds: 11.0 }]
+					}
+				]
+			},
+			{
+				text: 'After solo',
+				start_seconds: 20.0,
+				end_seconds: 24.0
+			}
+		];
+
+		// Pre-song lead-in before 5.0s -> interlude dots visible.
+		const screen = await renderWithQuery(LyricsView, {
+			lyricsText: 'مرحبا بالعالم 🎵\nOverlap harmony\nAfter solo',
+			lines: duetAndGapLines,
+			agents: AGENTS,
+			layers: [],
+			isSynced: true,
+			isPlaying: true,
+			isSeekable: true,
+			currentTime: 1.5,
+			trackKey: 99,
+			onseek: vi.fn()
+		});
+		await expect.element(page.getByTestId('lyrics-interlude')).toBeVisible();
+
+		// Overlapping duet at 9.0s -> BOTH line 0 (5..10s) and line 1 (8..11s) stay active!
+		await screen.rerender({
+			lyricsText: 'مرحبا بالعالم 🎵\nOverlap harmony\nAfter solo',
+			lines: duetAndGapLines,
+			agents: AGENTS,
+			layers: [],
+			isSynced: true,
+			isPlaying: false,
+			isSeekable: true,
+			currentTime: 9.0,
+			trackKey: 99,
+			onseek: vi.fn()
+		});
+		const line0 = page.getByRole('button', { name: /مرحبا بالعالم/ });
+		const line1 = page.getByRole('button', { name: /Overlap harmony/ });
+		await expect.element(line0).toHaveAttribute('aria-current', 'true');
+		await expect.element(line1).toHaveAttribute('aria-current', 'true');
+		expect(line0.element().querySelector('[dir="auto"]')).not.toBeNull();
+
+		// Mid-song instrumental gap (between 11.0s and 20.0s) -> interlude indicator appears.
+		await screen.rerender({
+			lyricsText: 'مرحبا بالعالم 🎵\nOverlap harmony\nAfter solo',
+			lines: duetAndGapLines,
+			agents: AGENTS,
+			layers: [],
+			isSynced: true,
+			isPlaying: true,
+			isSeekable: true,
+			currentTime: 14.0,
+			trackKey: 99,
+			onseek: vi.fn()
+		});
+		await expect.element(page.getByTestId('lyrics-interlude')).toBeVisible();
+
+		// Sync nudge buttons adjust timing by +-50ms.
+		await page.getByRole('button', { name: /Advance lyrics/i }).click();
+		await expect.element(page.getByText('+50 ms')).toBeVisible();
+		await page.getByRole('button', { name: /Delay lyrics/i }).click();
+		await expect.element(page.getByText('0 ms')).toBeVisible();
 	});
 });

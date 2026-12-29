@@ -25,11 +25,13 @@
 		value: LibraryView | undefined;
 		/** Show the admin-only "In nobody's library" option (default true). */
 		showNobody?: boolean;
+		/** Visual size of the segmented control (default `'sm'`). */
+		size?: 'xs' | 'sm';
 		/** The `show` value to put in the address; null for the caller's library. */
 		onchange: (show: LibraryView | null) => void;
 	}
 
-	let { value, showNobody = true, onchange }: Props = $props();
+	let { value, showNobody = true, size = 'sm', onchange }: Props = $props();
 
 	const options = $derived([
 		{ value: 'mine' as const, label: 'My library' },
@@ -42,7 +44,7 @@
 
 <SegmentedChoice
 	label="Show"
-	size="sm"
+	{size}
 	{options}
 	value={value ?? 'mine'}
 	onchange={(next) => onchange(next === 'mine' ? null : next)}

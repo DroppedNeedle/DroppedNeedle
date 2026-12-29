@@ -145,23 +145,30 @@ describe('AudioEngine', () => {
 			expect(mockCtx.createBiquadFilter).toHaveBeenCalledTimes(10);
 			expect(mockFilters).toHaveLength(10);
 			expect(mockFilters[8].connect).toHaveBeenCalledWith(mockFilters[9]);
-			// Master out connects to destination and main analyser (deckBus, autoEqOut, bs2bIn, masterOut -> index 3)
-			const masterOut = mockGains[3];
-			expect(masterOut.connect).toHaveBeenCalledWith(mockCtx.destination);
+			// Master out taps analyser BEFORE post-meter volumeGain -> destination
+			// (deckBus=0, dspWetIn=1, dspDryBypass=2, autoEqOut=3, bs2bIn=4, masterOut=5, volumeGain=6)
+			const masterOut = mockGains[5];
+			const volumeGain = mockGains[6];
 			expect(masterOut.connect).toHaveBeenCalledWith(mockAnalysers[0]);
+			expect(masterOut.connect).toHaveBeenCalledWith(volumeGain);
+			expect(volumeGain.connect).toHaveBeenCalledWith(mockCtx.destination);
 			expect(engine.sampleRate).toBe(48000);
 			expect(engine.supportsCrossfeed).toBe(true);
 
-			// Enabling AutoEQ lazily installs its 10 parametric filters before graphic EQ.
+			// Enabling AutoEQ lazily installs exact RBJ IIRFilterNode for shelf bands + biquads for peaking.
 			engine.setAutoEq(
 				{
 					enabled: true,
 					preampDb: -6.1,
-					filters: [{ type: 'lowshelf', frequency: 105, gain: 6.4, q: 0.7 }]
+					filters: [
+						{ type: 'lowshelf', frequency: 105, gain: 6.4, q: 0.7 },
+						{ type: 'peaking', frequency: 1200, gain: -2.0, q: 1.8 }
+					]
 				},
 				AutoEqStage
 			);
-			expect(mockCtx.createBiquadFilter).toHaveBeenCalledTimes(20);
+			expect(mockCtx.createIIRFilter).toHaveBeenCalledTimes(1);
+			expect(mockCtx.createBiquadFilter).toHaveBeenCalledTimes(11);
 
 			engine.connect([{ src: 'other' } as unknown as HTMLAudioElement]);
 
@@ -263,14 +270,13 @@ describe('AudioEngine', () => {
 		});
 	});
 
-	describe('AutoEQ running-context mute-mutate-restore guard', () => {
-		it('cancels stale swap timers and applies only the latest profile after 18 ms', () => {
+	describe('AutoEQ double-buffered wet slot crossfade', () => {
+		it('crossfades wet slots directly without spiking dryGain, retires outgoing slots after 50 ms, and uses IIRFilterNode for shelf Q', () => {
 			vi.useFakeTimers();
 			mockCtx.state = 'running';
 			engine.connect([mockAudio]);
 
 			const gainsBeforeAutoEq = mockGains.length;
-			const filtersBeforeAutoEq = mockFilters.length;
 
 			engine.setAutoEq(
 				{
@@ -280,17 +286,17 @@ describe('AudioEngine', () => {
 				},
 				AutoEqStage
 			);
-			// AutoEqStage allocates: input (+0), dryGain (+1), output (+2), preamp (+3), wetGain (+4).
+			// AutoEqStage allocates: input (+0), dryGain (+1), output (+2), slot1.preamp (+3), slot1.wetGain (+4).
 			const dryGain = mockGains[gainsBeforeAutoEq + 1];
-			const wetGain = mockGains[gainsBeforeAutoEq + 4];
-			const firstBand = mockFilters[filtersBeforeAutoEq];
+			const wetGain1 = mockGains[gainsBeforeAutoEq + 4];
 
-			expect(firstBand.type).toBe('lowshelf');
-			expect(firstBand.frequency.value).toBe(105);
+			expect(mockCtx.createIIRFilter).toHaveBeenCalledTimes(1);
 			expect(dryGain.gain.linearRampToValueAtTime).toHaveBeenCalledWith(0, 0.025);
-			expect(wetGain.gain.linearRampToValueAtTime).toHaveBeenCalledWith(1, 0.025);
+			expect(wetGain1.gain.linearRampToValueAtTime).toHaveBeenCalledWith(1, 0.025);
 
-			// Rapid swap A -> B -> C before the 18 ms mutate delay elapses.
+			dryGain.gain.linearRampToValueAtTime.mockClear();
+
+			// Rapid swap A -> B -> C builds fresh wet slots and retires outgoing slots cleanly.
 			engine.setAutoEq(
 				{
 					enabled: true,
@@ -299,7 +305,7 @@ describe('AudioEngine', () => {
 				},
 				AutoEqStage
 			);
-			vi.advanceTimersByTime(10);
+			const wetGain2 = mockGains[gainsBeforeAutoEq + 6];
 			engine.setAutoEq(
 				{
 					enabled: true,
@@ -308,19 +314,30 @@ describe('AudioEngine', () => {
 				},
 				AutoEqStage
 			);
+			const wetGain3 = mockGains[gainsBeforeAutoEq + 8];
 
-			// Still muted at 10 ms after C (20 ms total since B); B's timer must have been cancelled.
-			vi.advanceTimersByTime(10);
-			expect(firstBand.type).toBe('lowshelf');
-			expect(firstBand.frequency.value).toBe(105);
+			// Shelf C also used exact RBJ IIRFilterNode (2 total: lowshelf A + highshelf C).
+			expect(mockCtx.createIIRFilter).toHaveBeenCalledTimes(2);
+			// dryGain NEVER spiked back to 1.0 during active profile swaps.
+			const dryTargets = dryGain.gain.linearRampToValueAtTime.mock.calls.map((c) => c[0]);
+			expect(dryTargets.every((v) => v === 0)).toBe(true);
 
-			// At 18 ms after C, filter mutates directly to C and restores wet over 15 ms.
-			vi.advanceTimersByTime(8);
-			expect(firstBand.type).toBe('highshelf');
-			expect(firstBand.frequency.value).toBe(8000);
-			expect(firstBand.gain.value).toBe(3.5);
-			expect(firstBand.Q.value).toBe(0.71);
-			expect(wetGain.gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(1, 0.015);
+			// Outgoing slots ramp to 0 and disconnect after the 50 ms retire timer.
+			expect(wetGain1.gain.linearRampToValueAtTime).toHaveBeenCalledWith(0, 0.025);
+			expect(wetGain2.gain.linearRampToValueAtTime).toHaveBeenCalledWith(0, 0.025);
+			expect(wetGain3.gain.linearRampToValueAtTime).toHaveBeenCalledWith(1, 0.025);
+			expect(wetGain1.disconnect).not.toHaveBeenCalled();
+
+			vi.advanceTimersByTime(50);
+			expect(wetGain1.disconnect).toHaveBeenCalledTimes(1);
+			expect(wetGain2.disconnect).toHaveBeenCalledTimes(1);
+			expect(wetGain3.disconnect).not.toHaveBeenCalled();
+
+			// Turning off ramps dryGain back to 1 and retires slot 3 cleanly.
+			engine.setAutoEq({ enabled: false, preampDb: 0, filters: [] }, AutoEqStage);
+			expect(dryGain.gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(1, 0.025);
+			engine.destroy();
+			expect(wetGain3.disconnect).toHaveBeenCalledTimes(1);
 		});
 	});
 

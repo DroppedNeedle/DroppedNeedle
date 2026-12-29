@@ -5,7 +5,7 @@
 	quick-jump album search, Print Inspection Slip, Lasso SelectionBar, and plotted journeys.
 -->
 <script lang="ts">
-	import { ListPlus, Play, Radio, Route, Search, X } from 'lucide-svelte';
+	import { Compass, Headphones, Play, Route, Search, Square, X } from 'lucide-svelte';
 	import { untrack, type Component } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
 	import { readonlyMap, readonlySet } from '$lib/utils/collections';
@@ -16,13 +16,15 @@
 		isCuratedSoundTag
 	} from '$lib/features/library/state/rules/types';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
+	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
+	import IconButton from '$lib/ui/IconButton.svelte';
 	import Input from '$lib/ui/Input.svelte';
+	import Modal from '$lib/ui/Modal.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
-	import SelectionBar from '$lib/ui/SelectionBar.svelte';
 	import { toastStore } from '$lib/stores/toast';
 	import { withBasePath } from '$lib/utils/basePath';
 	import {
@@ -31,21 +33,28 @@
 		createInspectSoundMapMutation,
 		createSaveSoundPlaylistMutation,
 		getSoundAlbumSearchQuery,
+		getSoundMapAlbumTracksQuery,
 		getSoundMapQuery,
+		getSoundTasteDriftQuery,
 		soundTrackToQueueItem,
 		type CuratedSoundTag,
 		type JourneyResponse,
 		type SoundMapAlbumDetail,
-		type SoundViewScope
+		type SoundMapAlbumTrackPoint,
+		type SoundViewScope,
+		type TasteDriftEra
 	} from '../queries/soundQueries.svelte';
+	import { soundNeedleDrop } from '../state/needleDrop.svelte';
 	import type { MapInteractionMode } from './SoundMapCanvas.svelte';
-	import { surveyorCoord } from './soundMapAtlas';
+	import { surveyorCoord, type MapLens } from './soundMapAtlas';
 	import SoundMapInspector from './SoundMapInspector.svelte';
+	import SoundMapLassoBar from './SoundMapLassoBar.svelte';
 
 	type MapCanvasComponent = Component<{
 		map: import('../queries/soundQueries.svelte').SoundMapResponse;
 		albumIndexById?: ReadonlyMap<string, number>;
 		mode: MapInteractionMode;
+		lens?: MapLens;
 		selectedAlbumId: string | null;
 		spotlightTags: readonly CuratedSoundTag[];
 		spotlightArtistGroup: number | null;
@@ -53,9 +62,18 @@
 		pinAAlbumId: string | null;
 		pinBAlbumId: string | null;
 		journeyAlbumIds: readonly string[];
+		driftEras?: readonly TasteDriftEra[];
+		explodedAlbumId?: string | null;
+		explodedTracks?: readonly SoundMapAlbumTrackPoint[];
+		auditioningTrackId?: string | null;
+		auditioningTitle?: string | null;
+		auditionProgress?: number;
 		detailByAlbumId: ReadonlyMap<string, SoundMapAlbumDetail>;
 		focusAlbumRequest: { albumId: string; seq: number } | null;
 		onselectalbum: (albumId: string) => void;
+		onselectexplodedtrack?: (track: SoundMapAlbumTrackPoint) => void;
+		onneedledropstart?: (target: { albumId: string; track?: SoundMapAlbumTrackPoint }) => void;
+		onneedledropstop?: () => void;
 		onpinclick: (albumId: string) => void;
 		onlassoselect: (albumIds: string[], totalTracks: number) => void;
 		onrequestlabels: (albumIds: string[]) => void;
@@ -68,6 +86,7 @@
 		spotlightTags: CuratedSoundTag[];
 		initialAlbumId: string;
 		initialTrackId?: string;
+		initialShowDrift?: boolean;
 		journeyFromId: string;
 		journeyToId: string;
 		journeySteps: number;
@@ -88,6 +107,7 @@
 		spotlightTags,
 		initialAlbumId,
 		initialTrackId = '',
+		initialShowDrift = false,
 		journeyFromId,
 		journeyToId,
 		journeySteps,
@@ -103,6 +123,13 @@
 		{ value: 'pan', label: 'Pan' },
 		{ value: 'lasso', label: 'Lasso' },
 		{ value: 'pin', label: 'Pin A-B' }
+	];
+
+	const LENS_OPTIONS: { value: MapLens; label: string }[] = [
+		{ value: 'terrain', label: 'Terrain' },
+		{ value: 'footprint', label: 'My Footprint' },
+		{ value: 'dr', label: 'Mastering DR' },
+		{ value: 'era', label: 'Decades' }
 	];
 
 	const TAG_FILTER_OPTIONS = [
@@ -140,17 +167,56 @@
 	});
 
 	let mode = $state<MapInteractionMode>('pan');
+	let lens = $state<MapLens>('terrain');
+	let showDriftTrail = $state(false);
 	let selectedAlbumId = $state<string | null>(null);
+	let explodedAlbumId = $state<string | null>(null);
 	let highlightedTrackId = $state<string | null>(null);
 	let spotlightArtistGroup = $state<number | null>(null);
 	let lassoIds = $state.raw<string[]>([]);
 	let lassoTrackCount = $state(0);
+	let showLassoManifest = $state(false);
+	let mobileSheetOpen = $state(false);
 	let pinA = $state<{ albumId: string; trackId: string } | null>(null);
 	let pinB = $state<{ albumId: string; trackId: string } | null>(null);
 	let plottedJourney = $state.raw<JourneyResponse | null>(null);
 	let focusSeq = $state(0);
 	let focusAlbumRequest = $state<{ albumId: string; seq: number } | null>(null);
 	let inspectorWrapEl = $state<HTMLDivElement | null>(null);
+
+	// Honor deep-link `?drift=1` from Listening Clock "View trail on Atlas".
+	$effect(() => {
+		if (initialShowDrift) {
+			showDriftTrail = true;
+		}
+	});
+
+	// Stop needle-drop audition if the Sound Map tab becomes hidden or unmounts.
+	$effect(() => {
+		if (!enabled) {
+			soundNeedleDrop.stop();
+		}
+		return () => {
+			soundNeedleDrop.stop();
+		};
+	});
+
+	const driftQuery = getSoundTasteDriftQuery(
+		() => null,
+		() => enabled && showDriftTrail
+	);
+	const driftEras = $derived(showDriftTrail ? (driftQuery.data?.eras ?? []) : []);
+
+	const explodedTracksQuery = getSoundMapAlbumTracksQuery(
+		() => explodedAlbumId ?? '',
+		() => view,
+		() => enabled && Boolean(explodedAlbumId)
+	);
+	const explodedTracks = $derived(
+		explodedAlbumId && explodedTracksQuery.data?.album_id === explodedAlbumId
+			? explodedTracksQuery.data.tracks
+			: []
+	);
 
 	// Client-side inspection cache (cleared when view changes).
 	const detailCache = new SvelteMap<string, SoundMapAlbumDetail>();
@@ -212,7 +278,10 @@
 				detailCache.clear();
 				lassoIds = [];
 				lassoTrackCount = 0;
+				showLassoManifest = false;
+				explodedAlbumId = null;
 				spotlightArtistGroup = null;
+				soundNeedleDrop.stop();
 				if (!journeyFromId && !journeyToId) {
 					plottedJourney = null;
 					pinA = null;
@@ -275,6 +344,9 @@
 			highlightedTrackId = targetTrackId;
 		} else if (!sameAlbum) {
 			highlightedTrackId = null;
+		}
+		if (!sameAlbum && explodedAlbumId && explodedAlbumId !== albumId) {
+			explodedAlbumId = null;
 		}
 		handledInitialKey = `${albumId}|${highlightedTrackId ?? ''}`;
 		onalbumchange(albumId);
@@ -520,6 +592,97 @@
 		}
 		lassoIds = ids;
 		lassoTrackCount = tracks;
+		showLassoManifest = false;
+		if (ids.length > 0) {
+			void ensureInspected(ids.slice(0, 20));
+		}
+	}
+
+	function removeLassoAlbum(albumId: string) {
+		const mapData = mapQuery.data;
+		const next = lassoIds.filter((id) => id !== albumId);
+		lassoIds = next;
+		if (mapData) {
+			let tracks = 0;
+			for (const id of next) {
+				const idx = albumIndexById.get(id);
+				if (idx !== undefined) tracks += mapData.track_counts[idx] ?? 0;
+			}
+			lassoTrackCount = tracks;
+		}
+		if (next.length === 0) {
+			showLassoManifest = false;
+		}
+	}
+
+	function toggleExplodeAlbum(album: SoundMapAlbumDetail) {
+		if (explodedAlbumId === album.album_id) {
+			explodedAlbumId = null;
+		} else {
+			explodedAlbumId = album.album_id;
+			focusSeq += 1;
+			focusAlbumRequest = { albumId: album.album_id, seq: focusSeq };
+		}
+	}
+
+	function playExplodedTrack(track: SoundMapAlbumTrackPoint) {
+		if (!track.playable) return;
+		const playable = explodedTracks.filter((t) => t.playable);
+		const startIdx = Math.max(
+			0,
+			playable.findIndex((t) => t.track_id === track.track_id)
+		);
+		playerStore.playQueue(playable.map(soundTrackToQueueItem), startIdx, false);
+	}
+
+	async function startNeedleDrop(target: { albumId: string; track?: SoundMapAlbumTrackPoint }) {
+		if (target.track) {
+			if (!target.track.playable) return;
+			soundNeedleDrop.start({
+				trackId: target.track.track_id,
+				title: target.track.title,
+				artistName: target.track.artist_name,
+				albumId: target.track.album_id,
+				durationSeconds: target.track.duration_seconds
+			});
+			return;
+		}
+		const [detail] = await ensureInspected([target.albumId]);
+		if (!detail?.playable || !detail.sample_track_id) return;
+		soundNeedleDrop.start({
+			trackId: detail.sample_track_id,
+			title: detail.title,
+			artistName: detail.artist_name,
+			albumId: detail.album_id
+		});
+	}
+
+	function toggleNeedleDropFromInspector(target: {
+		album: SoundMapAlbumDetail;
+		track?: SoundMapAlbumTrackPoint;
+	}) {
+		const targetTrackId = target.track?.track_id ?? target.album.sample_track_id;
+		if (!targetTrackId) return;
+		if (soundNeedleDrop.active?.trackId === targetTrackId) {
+			soundNeedleDrop.stop();
+			return;
+		}
+		if (target.track) {
+			soundNeedleDrop.start({
+				trackId: target.track.track_id,
+				title: target.track.title,
+				artistName: target.track.artist_name,
+				albumId: target.track.album_id,
+				durationSeconds: target.track.duration_seconds
+			});
+			return;
+		}
+		soundNeedleDrop.start({
+			trackId: targetTrackId,
+			title: target.album.title,
+			artistName: target.album.artist_name,
+			albumId: target.album.album_id
+		});
 	}
 
 	function focusInspector() {
@@ -623,6 +786,28 @@
 		{/if}
 	</div>
 
+	<!-- Living Atlas Lens switcher + private Taste-Drift Trail overlay -->
+	<div class="dn-map-lensbar" role="region" aria-label="Living Atlas lenses">
+		<SegmentedChoice
+			label="Map lens"
+			size="xs"
+			options={LENS_OPTIONS}
+			value={lens}
+			onchange={(next) => (lens = next)}
+		/>
+		<Button
+			variant="outline"
+			size="xs"
+			icon={Compass}
+			active={showDriftTrail}
+			aria-pressed={showDriftTrail}
+			loading={showDriftTrail && driftQuery.isPending}
+			onclick={() => (showDriftTrail = !showDriftTrail)}
+		>
+			{showDriftTrail ? 'Hide Taste-Drift trail' : 'Taste-Drift trail'}
+		</Button>
+	</div>
+
 	<QueryBoundary
 		query={mapQuery}
 		what="the 2D Sound Map"
@@ -630,40 +815,23 @@
 	>
 		{#snippet children(mapData)}
 			{#if lassoIds.length > 0}
-				<SelectionBar
-					count={lassoIds.length}
-					statusText="{lassoIds.length.toLocaleString()} {lassoIds.length === 1
-						? 'album'
-						: 'albums'} · {lassoTrackCount.toLocaleString()} {lassoTrackCount === 1
-						? 'track'
-						: 'tracks'}"
-					label="Lassoed albums"
+				<SoundMapLassoBar
+					{lassoIds}
+					{lassoTrackCount}
+					showManifest={showLassoManifest}
+					{detailCache}
+					playBusy={tracksMutation.isPending}
+					saveBusy={savePlaylistMutation.isPending}
+					ontogglemanifest={() => (showLassoManifest = !showLassoManifest)}
+					onplayradio={() => void playLassoRadio()}
+					onsaveplaylist={() => void saveLassoPlaylist()}
+					onremovealbum={removeLassoAlbum}
 					onclear={() => {
 						lassoIds = [];
 						lassoTrackCount = 0;
+						showLassoManifest = false;
 					}}
-				>
-					{#snippet actions()}
-						<Button
-							variant="primary"
-							size="sm"
-							icon={Radio}
-							loading={tracksMutation.isPending}
-							onclick={() => void playLassoRadio()}
-						>
-							Play radio
-						</Button>
-						<Button
-							variant="outline"
-							size="sm"
-							icon={ListPlus}
-							loading={savePlaylistMutation.isPending}
-							onclick={() => void saveLassoPlaylist()}
-						>
-							Save playlist
-						</Button>
-					{/snippet}
-				</SelectionBar>
+				/>
 			{/if}
 
 			{#if plottedJourney && plottedJourney.steps.length > 0}
@@ -706,6 +874,7 @@
 							map={mapData}
 							{albumIndexById}
 							{mode}
+							{lens}
 							{selectedAlbumId}
 							{spotlightTags}
 							{spotlightArtistGroup}
@@ -713,9 +882,18 @@
 							pinAAlbumId={pinA?.albumId ?? null}
 							pinBAlbumId={pinB?.albumId ?? null}
 							{journeyAlbumIds}
+							{driftEras}
+							{explodedAlbumId}
+							{explodedTracks}
+							auditioningTrackId={soundNeedleDrop.active?.trackId ?? null}
+							auditioningTitle={soundNeedleDrop.active?.title ?? null}
+							auditionProgress={soundNeedleDrop.progress}
 							detailByAlbumId={detailCache}
 							{focusAlbumRequest}
 							onselectalbum={(id) => void selectAlbum(id, false)}
+							onselectexplodedtrack={playExplodedTrack}
+							onneedledropstart={(target) => void startNeedleDrop(target)}
+							onneedledropstop={() => soundNeedleDrop.stop()}
 							onpinclick={(id) => void handlePinClick(id)}
 							onlassoselect={handleLassoSelect}
 							onrequestlabels={(ids) => void ensureInspected(ids)}
@@ -760,7 +938,58 @@
 					{/if}
 				</div>
 
-				<div class="min-w-0" bind:this={inspectorWrapEl}>
+				<!-- Mobile floating peek slip (390px phone): keeps canvas usable with 1-tap sheet expand -->
+				{#if inspectedAlbum}
+					<div class="dn-map-mobile-peek lg:hidden" role="region" aria-label="Selected album peek">
+						<div class="size-11 shrink-0 overflow-hidden border border-paper-border">
+							<AlbumImage
+								albumId={inspectedAlbum.album_id}
+								artMissing={inspectedAlbum.art_missing}
+								alt={inspectedAlbum.title}
+								size="xs"
+								rounded="none"
+								className="h-full w-full"
+							/>
+						</div>
+						<div class="min-w-0 flex-1">
+							<p class="truncate text-sm font-bold">{inspectedAlbum.title}</p>
+							<p class="truncate text-xs text-muted">{inspectedAlbum.artist_name}</p>
+						</div>
+						<div class="flex shrink-0 items-center gap-1.5">
+							{#if inspectedAlbum.playable && inspectedAlbum.sample_track_id}
+								{@const peekingAudition =
+									soundNeedleDrop.active?.trackId === inspectedAlbum.sample_track_id}
+								<IconButton
+									variant="ghost"
+									size="sm"
+									icon={peekingAudition ? Square : Headphones}
+									label={peekingAudition ? 'Stop preview' : '10s preview'}
+									active={peekingAudition}
+									onclick={() => toggleNeedleDropFromInspector({ album: inspectedAlbum })}
+								/>
+							{/if}
+							<Button
+								variant={hasBannerPrimary ? 'outline' : 'primary'}
+								size="xs"
+								icon={Play}
+								disabled={!inspectedAlbum.playable}
+								loading={tracksMutation.isPending}
+								onclick={() => void playAlbumFromInspector(inspectedAlbum)}
+							>
+								Play
+							</Button>
+							<Button
+								variant="outline"
+								size="xs"
+								onclick={() => (mobileSheetOpen = true)}
+							>
+								Inspect
+							</Button>
+						</div>
+					</div>
+				{/if}
+
+				<div class="hidden min-w-0 lg:block" bind:this={inspectorWrapEl}>
 					<SoundMapInspector
 						album={inspectedAlbum}
 						loading={inspectMutation.isPending && Boolean(selectedAlbumId)}
@@ -775,15 +1004,67 @@
 						artistSpreadActive={selectedArtistSpreadActive}
 						playingBusy={tracksMutation.isPending}
 						demotePlay={hasBannerPrimary}
+						tracksExploded={Boolean(inspectedAlbum && explodedAlbumId === inspectedAlbum.album_id)}
+						{explodedTracks}
+						explodedTracksLoading={explodedTracksQuery.isPending}
+						auditioningTrackId={soundNeedleDrop.active?.trackId ?? null}
 						onplay={(album) => void playAlbumFromInspector(album)}
 						onpina={(album) => pinFromInspector('a', album)}
 						onpinb={(album) => pinFromInspector('b', album)}
 						ontoggleartistspread={toggleArtistSpread}
+						ontoggleexplode={toggleExplodeAlbum}
+						onauditiontoggle={toggleNeedleDropFromInspector}
 						ontoggletag={toggleInspectorTag}
 						ontunebyear={tuneAlbumInByEar}
 					/>
 				</div>
 			</div>
+
+			<Modal
+				bind:open={mobileSheetOpen}
+				title={inspectedAlbum?.title ?? 'Album inspection'}
+				size="sheet"
+			>
+				<SoundMapInspector
+					album={inspectedAlbum}
+					loading={inspectMutation.isPending && Boolean(selectedAlbumId)}
+					coordinate={selectedCoordinate}
+					{spotlightTags}
+					{highlightedTrackId}
+					playingAlbumId={playerStore.currentQueueItem?.localAlbumId ||
+						playerStore.currentQueueItem?.albumId ||
+						null}
+					pinAAlbumId={pinA?.albumId ?? null}
+					pinBAlbumId={pinB?.albumId ?? null}
+					artistSpreadActive={selectedArtistSpreadActive}
+					playingBusy={tracksMutation.isPending}
+					demotePlay={hasBannerPrimary}
+					tracksExploded={Boolean(inspectedAlbum && explodedAlbumId === inspectedAlbum.album_id)}
+					{explodedTracks}
+					explodedTracksLoading={explodedTracksQuery.isPending}
+					auditioningTrackId={soundNeedleDrop.active?.trackId ?? null}
+					onplay={(album) => {
+						mobileSheetOpen = false;
+						void playAlbumFromInspector(album);
+					}}
+					onpina={(album) => {
+						mobileSheetOpen = false;
+						pinFromInspector('a', album);
+					}}
+					onpinb={(album) => {
+						mobileSheetOpen = false;
+						pinFromInspector('b', album);
+					}}
+					ontoggleartistspread={toggleArtistSpread}
+					ontoggleexplode={toggleExplodeAlbum}
+					onauditiontoggle={toggleNeedleDropFromInspector}
+					ontoggletag={toggleInspectorTag}
+					ontunebyear={(album) => {
+						mobileSheetOpen = false;
+						tuneAlbumInByEar(album);
+					}}
+				/>
+			</Modal>
 		{/snippet}
 		{#snippet empty()}
 			<Card variant="note" padding="md">
@@ -802,6 +1083,25 @@
 		flex-wrap: wrap;
 		align-items: center;
 		gap: 0.625rem;
+	}
+	.dn-map-lensbar {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem;
+	}
+	.dn-map-mobile-peek {
+		position: sticky;
+		bottom: calc(var(--ms-player-clearance, 0px) + var(--ms-bottom-nav-offset, 0px) + 0.5rem);
+		z-index: 15;
+		display: flex;
+		align-items: center;
+		gap: 0.625rem;
+		padding: 0.5rem 0.625rem;
+		border: 1px solid var(--dn-edge);
+		border-radius: var(--radius-box);
+		background-color: var(--color-base-100);
 	}
 	.dn-map-grid {
 		display: grid;

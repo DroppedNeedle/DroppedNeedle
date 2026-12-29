@@ -15,8 +15,10 @@ use serde::Serialize;
 
 use super::sql::{self, CURRENT_ARTISTS, ResolvedArtist, TrackMatch, TrackSeedProbe};
 use super::{
-    MS_PER_DAY, MembershipOperator, NumberRangeOperator, RatingOperator, RecencyOperator,
-    RuleMatch, TrackRule, TrackRuleGroup, WindowOperator,
+    AudioHealthRuleValue, DR_UNBOUNDED_MAX, DR_UNBOUNDED_MIN, LRA_UNBOUNDED_MAX, LRA_UNBOUNDED_MIN,
+    MS_PER_DAY, MembershipOperator, NumberRangeOperator, PLR_UNBOUNDED_MAX, PLR_UNBOUNDED_MIN,
+    RatingOperator, RecencyOperator, RuleMatch, TRUE_PEAK_UNBOUNDED_MAX, TRUE_PEAK_UNBOUNDED_MIN,
+    TrackRule, TrackRuleGroup, WindowOperator,
 };
 use crate::local::store::{rows, scalar, unsigned};
 
@@ -45,6 +47,13 @@ pub enum SeedArm {
     Added { cutoff_ms: i64 },
     AlbumArtist(String),
     SoundTag { version: i64, slug: String },
+    DynamicRange { low_x10: i64, high_x10: i64 },
+    LoudnessRange { low_x10: i64, high_x10: i64 },
+    TruePeak { low_x10: i64, high_x10: i64 },
+    Plr { low_x10: i64, high_x10: i64 },
+    CorruptMd5,
+    SuspectTranscode,
+    PaddedBitDepth,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -59,6 +68,13 @@ pub struct SeedBinds {
     pub added: Vec<i64>,
     pub album_artists: Vec<String>,
     pub sound_tags: Vec<SoundTagJson>,
+    pub dr: Vec<RangeJson>,
+    pub lra: Vec<RangeJson>,
+    pub true_peak: Vec<RangeJson>,
+    pub plr: Vec<RangeJson>,
+    pub corrupt_md5: bool,
+    pub suspect_transcode: bool,
+    pub padded_bit_depth: bool,
 }
 
 impl SeedBinds {
@@ -123,6 +139,45 @@ impl SeedBinds {
                     self.sound_tags.push(item);
                 }
             }
+            SeedArm::DynamicRange { low_x10, high_x10 } => {
+                let item = RangeJson {
+                    n1: low_x10,
+                    n2: high_x10,
+                };
+                if !self.dr.contains(&item) {
+                    self.dr.push(item);
+                }
+            }
+            SeedArm::LoudnessRange { low_x10, high_x10 } => {
+                let item = RangeJson {
+                    n1: low_x10,
+                    n2: high_x10,
+                };
+                if !self.lra.contains(&item) {
+                    self.lra.push(item);
+                }
+            }
+            SeedArm::TruePeak { low_x10, high_x10 } => {
+                let item = RangeJson {
+                    n1: low_x10,
+                    n2: high_x10,
+                };
+                if !self.true_peak.contains(&item) {
+                    self.true_peak.push(item);
+                }
+            }
+            SeedArm::Plr { low_x10, high_x10 } => {
+                let item = RangeJson {
+                    n1: low_x10,
+                    n2: high_x10,
+                };
+                if !self.plr.contains(&item) {
+                    self.plr.push(item);
+                }
+            }
+            SeedArm::CorruptMd5 => self.corrupt_md5 = true,
+            SeedArm::SuspectTranscode => self.suspect_transcode = true,
+            SeedArm::PaddedBitDepth => self.padded_bit_depth = true,
         }
     }
 }
@@ -190,6 +245,11 @@ enum CompiledRule {
     Duration(i64, i64),
     Lossless(bool),
     SoundTag(bool, String, i64),
+    DynamicRange(i64, i64),
+    LoudnessRange(i64, i64),
+    TruePeak(i64, i64),
+    Plr(i64, i64),
+    AudioHealth(AudioHealthRuleValue),
 }
 
 impl CompiledRule {
@@ -227,6 +287,29 @@ impl CompiledRule {
                 version: 0,
                 slug: slug.clone(),
             }),
+            Self::DynamicRange(low_x10, high_x10) => Some(SeedArm::DynamicRange {
+                low_x10: *low_x10,
+                high_x10: *high_x10,
+            }),
+            Self::LoudnessRange(low_x10, high_x10) => Some(SeedArm::LoudnessRange {
+                low_x10: *low_x10,
+                high_x10: *high_x10,
+            }),
+            Self::TruePeak(low_x10, high_x10) => Some(SeedArm::TruePeak {
+                low_x10: *low_x10,
+                high_x10: *high_x10,
+            }),
+            Self::Plr(low_x10, high_x10) => Some(SeedArm::Plr {
+                low_x10: *low_x10,
+                high_x10: *high_x10,
+            }),
+            Self::AudioHealth(AudioHealthRuleValue::CorruptMd5) => Some(SeedArm::CorruptMd5),
+            Self::AudioHealth(AudioHealthRuleValue::SuspectTranscode) => {
+                Some(SeedArm::SuspectTranscode)
+            }
+            Self::AudioHealth(AudioHealthRuleValue::PaddedBitDepth) => {
+                Some(SeedArm::PaddedBitDepth)
+            }
             Self::RatingUnrated
             | Self::Favorite(false)
             | Self::Artist(false, _)
@@ -238,7 +321,10 @@ impl CompiledRule {
             | Self::DateAddedNotInLast(_)
             | Self::Duration(_, _)
             | Self::Lossless(_)
-            | Self::SoundTag(false, _, _) => None,
+            | Self::SoundTag(false, _, _)
+            | Self::AudioHealth(
+                AudioHealthRuleValue::VerifiedLossless | AudioHealthRuleValue::Clean,
+            ) => None,
         }
     }
 
@@ -327,6 +413,19 @@ impl CompiledRule {
             Self::SoundTag(m, slug, ver) => {
                 ResidualRuleJson::new(g, "sound_tag", "is", i64::from(*m), *ver, slug.clone())
             }
+            Self::DynamicRange(lo, hi) => {
+                ResidualRuleJson::new(g, "dynamic_range", "range", *lo, *hi, String::new())
+            }
+            Self::LoudnessRange(lo, hi) => {
+                ResidualRuleJson::new(g, "loudness_range", "range", *lo, *hi, String::new())
+            }
+            Self::TruePeak(lo, hi) => {
+                ResidualRuleJson::new(g, "true_peak", "range", *lo, *hi, String::new())
+            }
+            Self::Plr(lo, hi) => ResidualRuleJson::new(g, "plr", "range", *lo, *hi, String::new()),
+            Self::AudioHealth(value) => {
+                ResidualRuleJson::new(g, "audio_health", "is", 0, 0, value.as_str().to_owned())
+            }
         }
     }
 }
@@ -336,13 +435,17 @@ pub enum SmartPlan {
     Empty,
     Seeded {
         mode: TrackMatch,
-        seed: SeedBinds,
+        seed: Box<SeedBinds>,
         residual_json: String,
     },
     Catalog {
         mode: TrackMatch,
         residual_json: String,
         complement: Option<SeedArm>,
+        /// Single `SoundTag` rule `(is_match, serving_version, tag_slug)` when
+        /// the plan fell into `Catalog` so summary counts can still use the
+        /// `idx_library_track_sound_tags_lookup` covering index fast-path.
+        sound_tag: Option<(bool, i64, String)>,
     },
 }
 
@@ -537,6 +640,88 @@ fn compile_rule(
             value.slug().to_owned(),
             serving_version,
         ),
+        TrackRule::DynamicRange {
+            op,
+            value,
+            min,
+            max,
+        } => {
+            let (lo, hi) =
+                compile_tenths_range(*op, *value, *min, *max, DR_UNBOUNDED_MIN, DR_UNBOUNDED_MAX);
+            CompiledRule::DynamicRange(lo, hi)
+        }
+        TrackRule::LoudnessRange {
+            op,
+            value,
+            min,
+            max,
+        } => {
+            let (lo, hi) = compile_tenths_range(
+                *op,
+                *value,
+                *min,
+                *max,
+                LRA_UNBOUNDED_MIN,
+                LRA_UNBOUNDED_MAX,
+            );
+            CompiledRule::LoudnessRange(lo, hi)
+        }
+        TrackRule::TruePeak {
+            op,
+            value,
+            min,
+            max,
+        } => {
+            let (lo, hi) = compile_tenths_range(
+                *op,
+                *value,
+                *min,
+                *max,
+                TRUE_PEAK_UNBOUNDED_MIN,
+                TRUE_PEAK_UNBOUNDED_MAX,
+            );
+            CompiledRule::TruePeak(lo, hi)
+        }
+        TrackRule::Plr {
+            op,
+            value,
+            min,
+            max,
+        } => {
+            let (lo, hi) = compile_tenths_range(
+                *op,
+                *value,
+                *min,
+                *max,
+                PLR_UNBOUNDED_MIN,
+                PLR_UNBOUNDED_MAX,
+            );
+            CompiledRule::Plr(lo, hi)
+        }
+        TrackRule::AudioHealth { value } => CompiledRule::AudioHealth(*value),
+    }
+}
+
+/// Convert integer mastering rule bounds into tenths (`* 10`) for index-native
+/// range scans (`Is(v)` covers `[v - 0.5, v + 0.5]`, i.e. values rounding to `v`).
+fn compile_tenths_range(
+    op: NumberRangeOperator,
+    value: Option<i64>,
+    min: Option<i64>,
+    max: Option<i64>,
+    min_bound: i64,
+    max_bound: i64,
+) -> (i64, i64) {
+    match op {
+        NumberRangeOperator::Is => {
+            let v = value.unwrap_or(min_bound);
+            (v * 10 - 5, v * 10 + 5)
+        }
+        NumberRangeOperator::AtLeast => (value.unwrap_or(min_bound) * 10, max_bound * 10),
+        NumberRangeOperator::AtMost => (min_bound * 10, value.unwrap_or(max_bound) * 10),
+        NumberRangeOperator::Between => {
+            (min.unwrap_or(min_bound) * 10, max.unwrap_or(max_bound) * 10)
+        }
     }
 }
 
@@ -612,6 +797,34 @@ pub fn probe_arm(conn: &Connection, user_id: &str, arm: &SeedArm) -> rusqlite::R
         SeedArm::SoundTag { version, slug } => (
             sql::track_seed_probe(TrackSeedProbe::SoundTag),
             vec![Value::Integer(*version), Value::Text(slug.clone())],
+        ),
+        SeedArm::DynamicRange { low_x10, high_x10 } => (
+            sql::track_seed_probe(TrackSeedProbe::DynamicRange),
+            vec![Value::Integer(*low_x10), Value::Integer(*high_x10)],
+        ),
+        SeedArm::LoudnessRange { low_x10, high_x10 } => (
+            sql::track_seed_probe(TrackSeedProbe::LoudnessRange),
+            vec![Value::Integer(*low_x10), Value::Integer(*high_x10)],
+        ),
+        SeedArm::TruePeak { low_x10, high_x10 } => (
+            sql::track_seed_probe(TrackSeedProbe::TruePeak),
+            vec![Value::Integer(*low_x10), Value::Integer(*high_x10)],
+        ),
+        SeedArm::Plr { low_x10, high_x10 } => (
+            sql::track_seed_probe(TrackSeedProbe::Plr),
+            vec![Value::Integer(*low_x10), Value::Integer(*high_x10)],
+        ),
+        SeedArm::CorruptMd5 => (
+            sql::track_seed_probe(TrackSeedProbe::CorruptMd5),
+            Vec::new(),
+        ),
+        SeedArm::SuspectTranscode => (
+            sql::track_seed_probe(TrackSeedProbe::SuspectTranscode),
+            Vec::new(),
+        ),
+        SeedArm::PaddedBitDepth => (
+            sql::track_seed_probe(TrackSeedProbe::PaddedBitDepth),
+            Vec::new(),
         ),
     };
     scalar::<i64>(conn, &sql_text, &binds).map(unsigned)
@@ -719,6 +932,16 @@ fn plan_all(
             arms: vec![SeedArm::Favorite],
         });
     }
+    let single_sound_tag = if !effective_favorites && clauses.len() == 1 && clauses[0].len() == 1 {
+        match &clauses[0][0] {
+            CompiledRule::SoundTag(is_match, slug, ver) if *ver > 0 => {
+                Some((*is_match, *ver, slug.clone()))
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
     if candidates.is_empty() {
         let complement = (clauses.len() == 1 && clauses[0].len() == 1 && !effective_favorites)
             .then(|| clauses[0][0].complement_arm())
@@ -727,6 +950,7 @@ fn plan_all(
             mode: track_match(RuleMatch::All, &clauses),
             residual_json: encode_residual_clauses(&clauses),
             complement,
+            sound_tag: single_sound_tag,
         });
     }
     let mut best: Option<(u64, usize)> = None;
@@ -755,6 +979,7 @@ fn plan_all(
             mode: track_match(RuleMatch::All, &clauses),
             residual_json: encode_residual_clauses(&clauses),
             complement: None,
+            sound_tag: single_sound_tag,
         });
     };
     let chosen = &candidates[candidate_idx];
@@ -776,7 +1001,7 @@ fn plan_all(
     }
     Ok(SmartPlan::Seeded {
         mode: track_match(RuleMatch::All, &residuals),
-        seed,
+        seed: Box::new(seed),
         residual_json: encode_residual_clauses(&residuals),
     })
 }
@@ -798,7 +1023,7 @@ fn plan_any(
         if fav_n <= SEED_CAP {
             return Ok(SmartPlan::Seeded {
                 mode,
-                seed: SeedBinds::from_arm(SeedArm::Favorite),
+                seed: Box::new(SeedBinds::from_arm(SeedArm::Favorite)),
                 residual_json,
             });
         }
@@ -806,8 +1031,19 @@ fn plan_any(
             mode,
             residual_json,
             complement: None,
+            sound_tag: None,
         });
     }
+    let single_sound_tag = if clauses.len() == 1 && clauses[0].len() == 1 {
+        match &clauses[0][0] {
+            CompiledRule::SoundTag(is_match, slug, ver) if *ver > 0 => {
+                Some((*is_match, *ver, slug.clone()))
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
     let mut kept: Vec<(usize, SeedArm)> = Vec::new();
     let mut sum = 0_u64;
     for (index, clause) in clauses.iter().enumerate() {
@@ -820,6 +1056,7 @@ fn plan_any(
                 mode: track_match(RuleMatch::Any, &clauses),
                 residual_json: encode_residual_clauses(&clauses),
                 complement: None,
+                sound_tag: single_sound_tag,
             });
         }
         let mut chosen: Option<(SeedArm, u64)> = None;
@@ -845,6 +1082,7 @@ fn plan_any(
                 mode: track_match(RuleMatch::Any, &clauses),
                 residual_json: encode_residual_clauses(&clauses),
                 complement: None,
+                sound_tag: single_sound_tag,
             });
         }
         kept.push((index, arm));
@@ -867,7 +1105,7 @@ fn plan_any(
         } else {
             TrackMatch::AnyOfAll
         },
-        seed,
+        seed: Box::new(seed),
         residual_json: if exact {
             "[]".to_owned()
         } else {

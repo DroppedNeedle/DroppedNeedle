@@ -15,7 +15,8 @@ use crate::sound::models::{
     decode_unit_into, title_key_hash,
 };
 use crate::sound::sql;
-use crate::sound::tags::{self, CuratedSoundTag};
+use crate::sound::tags::{self, CuratedSoundTag, TagStats};
+use crate::sound::vectors::{CslsStats, CsrIndex, SlabbedVectors};
 
 /// The indexes of the [`TOP_TAGS`] highest scores, highest first.
 fn top_tags(scores: &[u8]) -> [u8; TOP_TAGS] {
@@ -205,7 +206,7 @@ impl SoundIndex {
         };
         Self {
             analysis_version,
-            vectors: Vec::with_capacity(capacity * EMBEDDING),
+            vectors: SlabbedVectors::with_track_capacity(capacity),
             raw_tags: Vec::with_capacity(capacity * TAG_COUNT),
             tracks: Vec::with_capacity(capacity),
             at: HashMap::with_capacity(capacity),
@@ -223,6 +224,11 @@ impl SoundIndex {
             album_mean_tags: Vec::with_capacity(album_cap * TAG_COUNT),
             album_tag_hits: Vec::with_capacity(album_cap),
             album_curated_masks: Vec::with_capacity(album_cap),
+            album_tracks: CsrIndex::default(),
+            artist_tracks: CsrIndex::default(),
+            artist_albums: CsrIndex::default(),
+            csls: CslsStats::default(),
+            tag_stats: TagStats::default(),
         }
     }
 
@@ -326,6 +332,7 @@ impl SoundIndex {
         title: String,
         artist_idx: u32,
         release_group_mbid: Option<String>,
+        year: Option<i16>,
         is_various_artists: bool,
         total_tracks: u32,
         art_missing: bool,
@@ -338,6 +345,9 @@ impl SoundIndex {
             if album.release_group_mbid.is_none() && release_group_mbid.is_some() {
                 album.release_group_mbid = release_group_mbid;
             }
+            if album.year.is_none() && year.is_some() {
+                album.year = year;
+            }
             return idx;
         }
         let idx = self.albums.len() as u32;
@@ -347,6 +357,7 @@ impl SoundIndex {
             title,
             artist_idx,
             release_group_mbid,
+            year,
             is_various_artists,
             analysed_count: 0,
             total_tracks,
@@ -490,11 +501,16 @@ impl SoundIndex {
                     .then_some(track_token_ids);
                 (idx, override_ids)
             };
+        let album_year = row
+            .album_year
+            .filter(|&y| (1000..=3000).contains(&y))
+            .and_then(|y| i16::try_from(y).ok());
         let album_idx = self.intern_album(
             row.album_id,
             row.album_title,
             album_artist_idx,
             row.release_group_mbid.as_deref().and_then(normalize_mbid),
+            album_year,
             row.is_various_artists,
             u32::try_from(row.album_total_tracks.max(0)).unwrap_or(u32::MAX),
             row.art_missing,
@@ -518,7 +534,6 @@ impl SoundIndex {
         let (pos, overwrote) = if let Some(&pos) = self.at.get(&*track.track_id) {
             let old_album_idx = self.tracks[pos].album_idx;
             let old_mask = self.tracks[pos].curated_mask;
-            let old_vec_start = pos * EMBEDDING;
             let old_tag_start = pos * TAG_COUNT;
             let old_slot = state.dirty_sum_slot(
                 old_album_idx,
@@ -527,7 +542,7 @@ impl SoundIndex {
             );
             for (acc, &old_v) in state.dirty_sums_buf[old_slot..old_slot + EMBEDDING]
                 .iter_mut()
-                .zip(&self.vectors[old_vec_start..old_vec_start + EMBEDDING])
+                .zip(self.vectors.get(pos).iter())
             {
                 *acc -= f64::from(old_v);
             }
@@ -555,12 +570,12 @@ impl SoundIndex {
                 state.stale_sample_albums.insert(old_album_idx);
             }
 
-            self.vectors[old_vec_start..old_vec_start + EMBEDDING].copy_from_slice(&state.unit);
+            self.vectors.overwrite_unit(pos, &state.unit);
             self.raw_tags[old_tag_start..old_tag_start + TAG_COUNT].copy_from_slice(&raw_arr);
             self.tracks[pos] = track;
             (pos, true)
         } else {
-            self.vectors.extend_from_slice(&state.unit);
+            self.vectors.push_unit(&state.unit);
             self.raw_tags.extend_from_slice(&raw_arr);
             let pos = self.tracks.len();
             self.at.insert(Arc::clone(&track.track_id), pos);
@@ -675,6 +690,27 @@ impl SoundIndex {
                 }
             }
         }
+
+        // Rebuild CSR adjacency indexes in O(N) counting sort (~1 ms @ 100k tracks).
+        self.album_tracks = CsrIndex::build(self.albums.len(), self.tracks.len(), |i| {
+            self.tracks[i].album_idx
+        });
+        self.artist_tracks = CsrIndex::build(self.artists.len(), self.tracks.len(), |i| {
+            self.tracks[i].artist_idx
+        });
+        self.artist_albums = CsrIndex::build(self.artists.len(), self.albums.len(), |i| {
+            self.albums[i].artist_idx
+        });
+
+        // Recompute mean-centering + CSLS hubness stats and library-wide tag stats.
+        self.csls = CslsStats::compute(
+            &self.vectors,
+            &self.tracks,
+            &self.albums,
+            &self.album_centroids,
+            &self.album_centroid_norms,
+        );
+        self.tag_stats = TagStats::compute((0..self.tracks.len()).map(|i| self.raw_tags_of(i)));
     }
 
     fn compute_album_mask(
@@ -719,6 +755,10 @@ impl SoundIndex {
         self.album_mean_tags.shrink_to_fit();
         self.album_tag_hits.shrink_to_fit();
         self.album_curated_masks.shrink_to_fit();
+        self.album_tracks.shrink_to_fit();
+        self.artist_tracks.shrink_to_fit();
+        self.artist_albums.shrink_to_fit();
+        self.csls.shrink_to_fit();
     }
 
     /// Merge newly analysed rows into this index, updating album centroids,
@@ -727,7 +767,7 @@ impl SoundIndex {
         if rows.is_empty() {
             return;
         }
-        self.vectors.reserve(rows.len() * EMBEDDING);
+        self.vectors.reserve_additional_tracks(rows.len());
         self.raw_tags.reserve(rows.len() * TAG_COUNT);
         self.tracks.reserve(rows.len());
         self.at.reserve(rows.len());

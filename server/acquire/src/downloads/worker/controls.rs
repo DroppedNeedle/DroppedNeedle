@@ -196,6 +196,7 @@ impl DownloadWorker {
                 if !source.release_group_mbid.is_empty() {
                     if source.download_type == "album" {
                         store.delete_quarantine_for_album(&source.release_group_mbid)?;
+                        store.clear_rejected_decisions_for_album(&source.release_group_mbid)?;
                     } else if source.origin != DispatchOrigin::Upgrade {
                         store.delete_refusals_for_album(&source.release_group_mbid)?;
                     }

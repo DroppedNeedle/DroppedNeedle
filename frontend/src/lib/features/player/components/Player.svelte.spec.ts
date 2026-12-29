@@ -209,6 +209,7 @@ describe("the player bar's Repeat", () => {
 		);
 		await playSeekableTrack();
 		fakeApi({
+			'GET /api/v3/library/tracks/{id}/loudness': {},
 			'GET /api/v3/library/tracks/{id}/lyrics': { is_synced: false, lines: [], text: '' },
 			'GET /api/v3/me/section-prefs': { pages: {} },
 			'GET /api/v3/library/tracks': { total: 0, next: null, items: [] },

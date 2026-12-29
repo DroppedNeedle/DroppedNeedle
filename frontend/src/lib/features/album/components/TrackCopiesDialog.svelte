@@ -8,17 +8,22 @@
 	open; `onclose` unmounts it.
 -->
 <script lang="ts">
+	import type { Component } from 'svelte';
 	import { profileHref } from '$lib/features/settings/state/settingsPages';
-	import { Layers } from 'lucide-svelte';
+	import { Activity, Layers, Scale } from 'lucide-svelte';
 	import AsyncButton from '$lib/ui/AsyncButton.svelte';
+	import Button from '$lib/ui/Button.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import RatingStars from '$lib/ui/RatingStars.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import {
+		drBadgeTone,
 		formatDrBadge,
 		trackHealthChip
 	} from '$lib/features/library/components/audioHealthBadges';
+	import type { ComparatorTrack } from '$lib/features/mastering/MasteringComparatorModal.svelte';
+	import type { SpectrogramSource } from '$lib/features/mastering/SpectrogramDrawer.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import {
 		cachedTrackRatings,
@@ -89,6 +94,79 @@
 			? albumCopyHref(track.release_group_mbid, track.album_id)
 			: localAlbumHref(track.album_id);
 	}
+
+	function toComparatorTrack(track: TrackView, label: string): ComparatorTrack {
+		return {
+			label,
+			title: track.title,
+			subtitle: `${track.artist_name} · ${track.album_title}`,
+			source: { kind: 'track', trackId: track.id },
+			format: track.format,
+			bitDepth: track.bit_depth,
+			sampleRate: track.sample_rate,
+			bitRate: track.bit_rate,
+			drScore: track.dr_score,
+			lraLu: track.lra_lu,
+			truePeakDbtp: track.true_peak_dbtp,
+			plrDb: track.plr_db
+		};
+	}
+
+	type SpectrogramDrawerComponent = Component<{
+		open: boolean;
+		source: SpectrogramSource | null;
+		title: string;
+		subtitle?: string | null;
+		codec?: string | null;
+		bitDepth?: number | null;
+		sampleRate?: number | null;
+		onclose: () => void;
+	}>;
+	let spekOpen = $state(false);
+	let SpekDrawer = $state.raw<SpectrogramDrawerComponent | null>(null);
+	let spekTrack = $state.raw<TrackView | null>(null);
+
+	async function inspectSpectrogram(track: TrackView): Promise<void> {
+		spekTrack = track;
+		if (SpekDrawer) {
+			spekOpen = true;
+			return;
+		}
+		try {
+			const mod = await import('$lib/features/mastering/SpectrogramDrawer.svelte');
+			SpekDrawer = mod.default;
+			spekOpen = true;
+		} catch (error) {
+			toastStore.fromError(error, 'Could not load the spectrogram inspector.');
+		}
+	}
+
+	type ComparatorModalComponent = Component<{
+		open: boolean;
+		sideA: ComparatorTrack;
+		sideB: ComparatorTrack;
+		onclose: () => void;
+	}>;
+	let compareOpen = $state(false);
+	let CompareModal = $state.raw<ComparatorModalComponent | null>(null);
+	let compareA = $state.raw<ComparatorTrack | null>(null);
+	let compareB = $state.raw<ComparatorTrack | null>(null);
+
+	async function openCompare(a: TrackView, b: TrackView): Promise<void> {
+		compareA = toComparatorTrack(a, `${a.album_title} (This copy)`);
+		compareB = toComparatorTrack(b, `${b.album_title} (Other copy)`);
+		if (CompareModal) {
+			compareOpen = true;
+			return;
+		}
+		try {
+			const mod = await import('$lib/features/mastering/MasteringComparatorModal.svelte');
+			CompareModal = mod.default;
+			compareOpen = true;
+		} catch (error) {
+			toastStore.fromError(error, 'Could not load the A/B mastering comparator.');
+		}
+	}
 </script>
 
 {#snippet cover(track: TrackView)}
@@ -143,13 +221,21 @@
 							{#if formatDrBadge(mine.dr_score) || trackHealthChip(mine)}
 								{@const mineDr = formatDrBadge(mine.dr_score)}
 								{@const mineHealth = trackHealthChip(mine)}
-								<div class="mt-1 flex flex-wrap gap-1">
+								<div class="mt-1 flex flex-wrap items-center gap-1">
 									{#if mineDr}
-										<StatusChip size="xs" tone="action">{mineDr}</StatusChip>
+										<StatusChip size="xs" tone={drBadgeTone(mine.dr_score)}>{mineDr}</StatusChip>
 									{/if}
 									{#if mineHealth}
 										<StatusChip size="xs" tone={mineHealth.tone}>{mineHealth.label}</StatusChip>
 									{/if}
+									<Button
+										variant="ghost"
+										size="xs"
+										icon={Activity}
+										onclick={() => void inspectSpectrogram(mine)}
+									>
+										Spectrum
+									</Button>
 								</div>
 							{/if}
 						</div>
@@ -193,20 +279,37 @@
 										<p class="mt-0.5 font-mono text-xs text-muted tabular-nums">
 											{formatAudioSpecs(track, { includeFormat: true })}
 										</p>
-										{#if formatDrBadge(track.dr_score) || trackHealthChip(track)}
-											{@const copyDr = formatDrBadge(track.dr_score)}
-											{@const copyHealth = trackHealthChip(track)}
-											<div class="mt-1 flex flex-wrap gap-1">
-												{#if copyDr}
-													<StatusChip size="xs" tone="action">{copyDr}</StatusChip>
-												{/if}
-												{#if copyHealth}
-													<StatusChip size="xs" tone={copyHealth.tone}>
-														{copyHealth.label}
-													</StatusChip>
-												{/if}
-											</div>
-										{/if}
+										<div class="mt-1 flex flex-wrap items-center gap-1">
+											{#if formatDrBadge(track.dr_score)}
+												<StatusChip size="xs" tone={drBadgeTone(track.dr_score)}>
+													{formatDrBadge(track.dr_score)}
+												</StatusChip>
+											{/if}
+											{#if trackHealthChip(track)}
+												{@const copyHealth = trackHealthChip(track)!}
+												<StatusChip size="xs" tone={copyHealth.tone}>
+													{copyHealth.label}
+												</StatusChip>
+											{/if}
+											{#if mine}
+												<Button
+													variant="outline"
+													size="xs"
+													icon={Scale}
+													onclick={() => void openCompare(mine, track)}
+												>
+													Compare A/B
+												</Button>
+											{/if}
+											<Button
+												variant="ghost"
+												size="xs"
+												icon={Activity}
+												onclick={() => void inspectSpectrogram(track)}
+											>
+												Spectrum
+											</Button>
+										</div>
 									</div>
 									<RatingStars
 										readonly
@@ -259,3 +362,25 @@
 		{/snippet}
 	</QueryBoundary>
 </Modal>
+
+{#if SpekDrawer && spekOpen && spekTrack}
+	<SpekDrawer
+		bind:open={spekOpen}
+		source={{ kind: 'track', trackId: spekTrack.id }}
+		title={spekTrack.title}
+		subtitle={`${spekTrack.artist_name} · ${spekTrack.album_title}`}
+		codec={spekTrack.format}
+		bitDepth={spekTrack.bit_depth}
+		sampleRate={spekTrack.sample_rate}
+		onclose={() => (spekOpen = false)}
+	/>
+{/if}
+
+{#if CompareModal && compareOpen && compareA && compareB}
+	<CompareModal
+		bind:open={compareOpen}
+		sideA={compareA}
+		sideB={compareB}
+		onclose={() => (compareOpen = false)}
+	/>
+{/if}

@@ -10,8 +10,8 @@
 </script>
 
 <script lang="ts">
-	import type { Snippet } from 'svelte';
-	import { Check, Disc3, Pause, Play, RotateCcw, Trash2 } from 'lucide-svelte';
+	import type { Component, Snippet } from 'svelte';
+	import { Activity, Check, Disc3, Pause, Play, RotateCcw, Scale, Trash2 } from 'lucide-svelte';
 
 	import { getApiUrl } from '$lib/api/api-utils';
 	import {
@@ -21,12 +21,17 @@
 	} from '$lib/features/downloads/queries/HeldQueries.svelte';
 	import { formatCountdown } from '$lib/features/downloads/queries/downloadStatus';
 	import LibraryFormatBadge from '$lib/features/library/components/LibraryFormatBadge.svelte';
+	import { fetchLocalAlbumTracksV3 } from '$lib/features/library/queries/LocalV3Queries.svelte';
+	import type { ComparatorTrack } from '$lib/features/mastering/MasteringComparatorModal.svelte';
+	import type { SpectrogramSource } from '$lib/features/mastering/SpectrogramDrawer.svelte';
 	import { createFromAlbumMutation } from '$lib/features/requests/queries/RequestMutations.svelte';
 	import type { HeldEntry, HeldFile } from '$lib/features/downloads/queries/types';
+	import { toastStore } from '$lib/stores/toast';
 	import Button from '$lib/ui/Button.svelte';
 	import ConfirmDialog from '$lib/ui/ConfirmDialog.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import { formatAudioSpecs } from '$lib/utils/formatting';
+	import { isLosslessCodec } from '$lib/utils/losslessCodecs';
 
 	import HeldForensicSlip from './HeldForensicSlip.svelte';
 	import { keptUntil } from './heldExpiry';
@@ -185,14 +190,20 @@
 		}
 	};
 
-	// "Use this version" and "Use this file" put this file in place of a better one
-	// you already have, so they ask first.
+	// "Use this version", "Use this file", and forensic overrides (`suspect_transcode`
+	// / `corrupt`) ask for explicit confirmation before importing.
 	let replaceOpen = $state(false);
+	let forensicImportOpen = $state(false);
 	let discardOpen = $state(false);
 	const isForensicReason = $derived(
 		file.reason === 'suspect_transcode' ||
 			file.reason === 'lower_dynamic_range' ||
 			(file.reason === 'corrupt' && file.forensic_md5_mismatch === true)
+	);
+	const requiresForensicConfirm = $derived(
+		file.reason === 'suspect_transcode' ||
+			file.reason === 'corrupt' ||
+			file.reason === 'lower_dynamic_range'
 	);
 	const replaceLabel = $derived(
 		offers.has('use_this_version')
@@ -217,6 +228,119 @@
 	async function replaceYours(): Promise<void> {
 		const result = await importMut.mutateAsync(input);
 		if (result.still_held === 0) done = true;
+	}
+
+	const canCompareRowAb = $derived(
+		Boolean(
+			entry.check_album_id &&
+			(file.reason === 'lower_dynamic_range' ||
+				offers.has('use_this_file') ||
+				offers.has('use_this_version'))
+		)
+	);
+	const showStandaloneSpek = $derived(!isForensicReason && isLosslessCodec(file.file_format));
+
+	type SpectrogramDrawerComponent = Component<{
+		open: boolean;
+		source: SpectrogramSource | null;
+		title: string;
+		subtitle?: string | null;
+		codec?: string | null;
+		bitDepth?: number | null;
+		sampleRate?: number | null;
+		onclose: () => void;
+	}>;
+	let spekOpen = $state(false);
+	let spekLoading = $state(false);
+	let SpekDrawer = $state.raw<SpectrogramDrawerComponent | null>(null);
+
+	async function openSpectrogram(): Promise<void> {
+		if (SpekDrawer) {
+			spekOpen = true;
+			return;
+		}
+		spekLoading = true;
+		try {
+			const mod = await import('$lib/features/mastering/SpectrogramDrawer.svelte');
+			SpekDrawer = mod.default;
+			spekOpen = true;
+		} finally {
+			spekLoading = false;
+		}
+	}
+
+	type ComparatorModalComponent = Component<{
+		open: boolean;
+		sideA: ComparatorTrack;
+		sideB: ComparatorTrack;
+		chooseALabel?: string;
+		chooseBLabel?: string;
+		onchoose?: (winner: 'A' | 'B') => void;
+		onclose: () => void;
+	}>;
+	let compareOpen = $state(false);
+	let compareLoading = $state(false);
+	let CompareModal = $state.raw<ComparatorModalComponent | null>(null);
+	let compareSideA = $state.raw<ComparatorTrack | null>(null);
+	let compareSideB = $state.raw<ComparatorTrack | null>(null);
+
+	async function openRowComparator(): Promise<void> {
+		if (!entry.check_album_id) return;
+		compareLoading = true;
+		try {
+			const [albumTracks, mod] = await Promise.all([
+				fetchLocalAlbumTracksV3(entry.check_album_id),
+				CompareModal
+					? Promise.resolve({ default: CompareModal })
+					: import('$lib/features/mastering/MasteringComparatorModal.svelte')
+			]);
+			const match =
+				albumTracks.items.find(
+					(t) =>
+						(file.recording_mbid && t.recording_mbid === file.recording_mbid) ||
+						(file.track_number != null &&
+							t.track_number === file.track_number &&
+							(file.disc_number ?? 1) === t.disc_number)
+				) ?? albumTracks.items[0];
+			if (!match) {
+				toastStore.show({
+					message: 'Could not find a matching library track to compare against.',
+					type: 'info'
+				});
+				return;
+			}
+			compareSideA = {
+				label: 'Yours (Library)',
+				title: match.title,
+				subtitle: `${match.artist_name} · ${match.album_title}`,
+				source: { kind: 'track', trackId: match.id },
+				format: match.format,
+				bitDepth: match.bit_depth,
+				sampleRate: match.sample_rate,
+				bitRate: match.bit_rate,
+				drScore: match.dr_score ?? file.forensic_existing_dr_score ?? null,
+				lraLu: match.lra_lu,
+				truePeakDbtp: match.true_peak_dbtp,
+				plrDb: match.plr_db
+			};
+			compareSideB = {
+				label: 'Incoming (Held)',
+				title,
+				subtitle: file.original_name,
+				source: { kind: 'held', fileId: file.id },
+				format: file.file_format,
+				bitDepth: file.bit_depth,
+				sampleRate: file.sample_rate,
+				bitRate: file.bit_rate,
+				drScore: file.forensic_dr_score ?? null
+			};
+			CompareModal = mod.default;
+			compareOpen = true;
+		} catch (err) {
+			toastStore.fromError(err, 'Could not open the A/B mastering comparator.');
+		} finally {
+			compareLoading = false;
+		}
 	}
 </script>
 
@@ -255,7 +379,11 @@
 	{#if meta}
 		<p class="text-xs tabular-nums text-muted">{meta}</p>
 	{/if}
-	<HeldForensicSlip {file} embedded={embeddedInPaper} />
+	<HeldForensicSlip
+		{file}
+		embedded={embeddedInPaper}
+		onCompareAb={canCompareRowAb ? () => void openRowComparator() : undefined}
+	/>
 
 	<div class="flex items-center gap-2">
 		<IconButton
@@ -308,10 +436,37 @@
 				variant={!suppressPrimary && primaryAction === 'import' ? 'primary' : 'outline'}
 				size="xs"
 				icon={Check}
-				onclick={() => importMut.mutate(input, settleIfGone)}
+				onclick={() =>
+					requiresForensicConfirm
+						? (forensicImportOpen = true)
+						: importMut.mutate(input, settleIfGone)}
 				disabled={busy}
 			>
 				{importLabel}
+			</Button>
+		{/if}
+		{#if showStandaloneSpek}
+			<Button
+				variant="ghost"
+				size="xs"
+				icon={Activity}
+				loading={spekLoading}
+				onclick={() => void openSpectrogram()}
+				disabled={busy}
+			>
+				Spectrogram
+			</Button>
+		{/if}
+		{#if canCompareRowAb && !isForensicReason}
+			<Button
+				variant="outline"
+				size="xs"
+				icon={Scale}
+				loading={compareLoading}
+				onclick={() => void openRowComparator()}
+				disabled={busy}
+			>
+				Compare A/B
 			</Button>
 		{/if}
 		{#if offers.has('retry')}
@@ -397,3 +552,54 @@
 	pending={importMut.isPending}
 	onconfirm={replaceYours}
 />
+
+<ConfirmDialog
+	bind:open={forensicImportOpen}
+	title={file.reason === 'corrupt'
+		? 'Import file with failed FLAC MD5 anyway?'
+		: 'Import flagged file anyway?'}
+	message={file.reason === 'corrupt'
+		? 'FLAC checksum verification failed on this file. Importing places a potentially damaged file into your library.'
+		: 'Audio verification flagged this file. Importing overrides the check and places it into your library.'}
+	confirmLabel="Use anyway"
+	tone="warning"
+	paper
+	focusTitle
+	pending={importMut.isPending}
+	onconfirm={replaceYours}
+/>
+
+{#if SpekDrawer && spekOpen}
+	<SpekDrawer
+		bind:open={spekOpen}
+		source={{ kind: 'held', fileId: file.id }}
+		{title}
+		subtitle={file.original_name}
+		codec={file.file_format}
+		bitDepth={file.bit_depth}
+		sampleRate={file.sample_rate}
+		onclose={() => (spekOpen = false)}
+	/>
+{/if}
+
+{#if compareOpen && CompareModal && compareSideA && compareSideB}
+	<CompareModal
+		bind:open={compareOpen}
+		sideA={compareSideA}
+		sideB={compareSideB}
+		chooseALabel="Keep library copy & discard held"
+		chooseBLabel="Use incoming copy"
+		onchoose={(winner) => {
+			compareOpen = false;
+			if (winner === 'A') {
+				if (entry.origin === 'import_folder') discardOpen = true;
+				else discardMut.mutate(input, settle);
+			} else if (offers.has('use_this_version') || offers.has('use_this_file')) {
+				replaceOpen = true;
+			} else if (offers.has('import')) {
+				forensicImportOpen = true;
+			}
+		}}
+		onclose={() => (compareOpen = false)}
+	/>
+{/if}

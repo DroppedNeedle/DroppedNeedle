@@ -2,6 +2,7 @@
 	Indexing state for /sound:
 	- `compact={false}` (`analysed_count === 0`): full warm-up StatRow + flat real-fraction progress card.
 	- `compact={true}` (`analysed_count > 0 && remaining_count > 0`): slim flat bordered strip above live working tabs.
+	Only animates "Analysing" when genuinely actively indexing (never pulses on an empty or idle library).
 -->
 <script lang="ts">
 	import Card from '$lib/ui/Card.svelte';
@@ -23,6 +24,9 @@
 	const pct = $derived(
 		total > 0 ? Math.min(100, Math.round((status.analysed_count / total) * 100)) : 0
 	);
+	const activelyIndexing = $derived(
+		status.is_indexing && !status.paused && status.remaining_count > 0 && total > 0
+	);
 
 	const stats = $derived<Stat[]>([
 		{ label: 'Analysed', value: status.analysed_count.toLocaleString(), accent: true },
@@ -38,8 +42,10 @@
 				<div class="flex flex-wrap items-center gap-2.5">
 					{#if status.paused}
 						<StatusChip tone="warning" size="sm">Paused</StatusChip>
-					{:else}
+					{:else if activelyIndexing}
 						<LiveUpdatingBadge label="Analysing" />
+					{:else}
+						<StatusChip tone="neutral" size="sm">Waiting</StatusChip>
 					{/if}
 					<span class="font-mono text-xs font-semibold tabular-nums text-base-content">
 						{status.analysed_count.toLocaleString()} of {total.toLocaleString()} analysed
@@ -59,17 +65,28 @@
 		<div class="space-y-5">
 			<div class="flex flex-wrap items-center justify-between gap-3">
 				<div class="space-y-1">
-					<h2 class="text-xl text-base-content">Listening to your library</h2>
+					<h2 class="text-xl text-base-content">
+						{total === 0 ? 'Waiting for library tracks' : 'Listening to your library'}
+					</h2>
 					<p class="text-sm text-muted">
-						Analysing your local files. Tabs unlock automatically as tracks finish - By Ear and
-						Sound Tags after your first track, Journeys after two, and the Sound Map after five
-						albums.
+						{#if total === 0}
+							Scan a local music folder to start analysing tracks. Sound Map, Journeys, Alchemy,
+							Clock, and Tags unlock automatically as tracks finish.
+						{:else}
+							Analysing your local files. Tabs unlock automatically as tracks finish - Sound Alchemy
+							and Sound Tags after your first track, Journeys after two, and the Sound Map after
+							five albums.
+						{/if}
 					</p>
 				</div>
 				{#if status.paused}
 					<StatusChip tone="warning" size="sm">Paused</StatusChip>
-				{:else}
+				{:else if activelyIndexing}
 					<LiveUpdatingBadge label="Analysing" />
+				{:else}
+					<StatusChip tone="neutral" size="sm">
+						{total === 0 ? 'No tracks yet' : 'Idle'}
+					</StatusChip>
 				{/if}
 			</div>
 

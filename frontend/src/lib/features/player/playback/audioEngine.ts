@@ -13,10 +13,13 @@ export type Bs2bStageCtor = new (context: AudioContext, ramps: ParamRamps) => Bs
 const DEFAULT_Q = 1.4;
 // Small FFT keeps per-frame visualiser reads cheap; 128 yields 64 bins.
 const ANALYSER_FFT_SIZE = 128;
-// 256 samples (~5.3 ms at 48 kHz) gives crisp stereo RMS + peak meter reads.
-const STEREO_FFT_SIZE = 256;
-// Smooth graphic EQ transitions prevent audible clicks when dragging or toggling.
+// 1024 samples (~21.3 ms at 48 kHz) covers a full 60 fps frame with zero missed peaks
+// and yields smooth stereo phase / Lissajous goniometer traces.
+const STEREO_FFT_SIZE = 1024;
+// Smooth graphic EQ and DSP bypass transitions prevent audible clicks.
 const EQ_RAMP_S = 0.02;
+const BYPASS_RAMP_S = 0.02;
+const VOLUME_RAMP_S = 0.015;
 const FLOOR_DB = -120;
 
 export interface StereoLevels {
@@ -41,6 +44,7 @@ interface DeckNodes {
 
 // Safari's DOM audio session, which TypeScript's DOM types do not have yet.
 type AudioSessionNavigator = Navigator & { audioSession?: { type: string } };
+type AudioContextWithLatency = AudioContext & { baseLatency?: number; outputLatency?: number };
 
 /**
  * iOS keeps a context running with the screen locked only under a playback
@@ -54,6 +58,18 @@ export function claimPlaybackSession(): void {
 	} catch {
 		// WebKit throws InvalidStateError once the page has gone; the song still plays.
 	}
+}
+
+/**
+ * Converts a 0..100 UI volume slider to a smooth logarithmic/perceptual linear
+ * gain (`0` -> silent, `100` -> unity 1.0, `50` -> ~0.25 / -12 dB).
+ */
+export function volumePercentToGain(level: number): number {
+	const clamped = Math.max(0, Math.min(100, level));
+	if (clamped <= 0) return 0;
+	if (clamped >= 100) return 1;
+	const norm = clamped / 100;
+	return norm * norm;
 }
 
 function measureChannel(buf: Float32Array<ArrayBuffer>): { rmsDb: number; peak: number } {
@@ -70,17 +86,28 @@ function measureChannel(buf: Float32Array<ArrayBuffer>): { rmsDb: number; peak: 
 	return { rmsDb, peak };
 }
 
+function hasActiveAutoEq(config: AutoEqConfig | null): boolean {
+	if (!config) return false;
+	const hasProfile = config.enabled && config.filters.length > 0;
+	const hasTilt = Math.abs(config.warmthDb ?? 0) > 0.05 || Math.abs(config.airDb ?? 0) > 0.05;
+	const hasPreamp = Math.abs(config.preampDb) > 0.01;
+	return hasProfile || hasTilt || hasPreamp;
+}
+
 /**
  * Both decks, each through its own level and fade gains, into one deck bus,
- * lazy-installed headphone AutoEQ, 10-band graphic equalizer, lazy-installed
- * native BS2B crossfeed, and master output (destination, spectrum analyser,
- * and lazy refcounted stereo meter tap).
+ * click-free DSP bypass split (`dspDry` vs `dspWet` -> lazy-installed headphone
+ * AutoEQ/tilt -> 10-band graphic EQ -> lazy-installed BS2B crossfeed), into
+ * `masterOut` (pre-volume spectrum analyser and lazy refcounted stereo meter
+ * tap), and finally a post-meter logarithmic `volumeGain` -> destination.
  */
 export class AudioEngine {
 	private context: AudioContext | null = null;
 	private readonly ramps = new ParamRamps(() => this.context);
 	private decks: DeckNodes[] = [];
 	private deckBus: GainNode | null = null;
+	private dspWetIn: GainNode | null = null;
+	private dspDryBypass: GainNode | null = null;
 	private autoEqOut: GainNode | null = null;
 	private autoEq: AutoEqStage | null = null;
 	private autoEqCtor: AutoEqStageCtor | null = null;
@@ -89,6 +116,7 @@ export class AudioEngine {
 	private bs2b: Bs2bStage | null = null;
 	private bs2bCtor: Bs2bStageCtor | null = null;
 	private masterOut: GainNode | null = null;
+	private volumeGain: GainNode | null = null;
 	private analyser: AnalyserNode | null = null;
 	private freqData: Uint8Array<ArrayBuffer> | null = null;
 	private stereoMeterRefs = 0;
@@ -102,6 +130,12 @@ export class AudioEngine {
 	private lastAutoEq: AutoEqConfig | null = null;
 	private lastCrossfeed: Bs2bPreset = 'off';
 	private lastMonoBypass = false;
+	private lastMasterVolume = 100;
+	private dspBypassed = false;
+	private eqActive = false;
+	private graphGen = 0;
+	private autoEqLoadGen = 0;
+	private bs2bLoadGen = 0;
 
 	connect(elements: readonly HTMLAudioElement[]): void {
 		if (
@@ -123,10 +157,13 @@ export class AudioEngine {
 	}
 
 	private build(elements: readonly HTMLAudioElement[]): void {
+		this.graphGen++;
 		const context = new AudioContext();
 		this.context = context;
 
 		const deckBus = context.createGain();
+		const dspWetIn = context.createGain();
+		const dspDryBypass = context.createGain();
 		const autoEqOut = context.createGain();
 		const filters = EQ_FREQUENCIES.map((freq) => {
 			const filter = context.createBiquadFilter();
@@ -138,12 +175,16 @@ export class AudioEngine {
 		});
 		const bs2bIn = context.createGain();
 		const masterOut = context.createGain();
+		const volumeGain = context.createGain();
 
 		this.deckBus = deckBus;
+		this.dspWetIn = dspWetIn;
+		this.dspDryBypass = dspDryBypass;
 		this.autoEqOut = autoEqOut;
 		this.filters = filters;
 		this.bs2bIn = bs2bIn;
 		this.masterOut = masterOut;
+		this.volumeGain = volumeGain;
 
 		for (const element of elements) {
 			const source = context.createMediaElementSource(element);
@@ -157,17 +198,27 @@ export class AudioEngine {
 			fade.connect(deckBus);
 		}
 
-		// Bypass wires sit in place until AutoEQ / BS2B stages are lazily installed.
-		deckBus.connect(autoEqOut);
+		// DSP wet path and click-free A/B dry bypass path merge into pre-volume masterOut.
+		this.ramps.hold(dspWetIn.gain, this.dspBypassed ? 0 : 1);
+		this.ramps.hold(dspDryBypass.gain, this.dspBypassed ? 1 : 0);
+		deckBus.connect(dspDryBypass);
+		dspDryBypass.connect(masterOut);
+
+		deckBus.connect(dspWetIn);
+		dspWetIn.connect(autoEqOut);
 		autoEqOut.connect(filters[0]);
 		for (let i = 1; i < filters.length; i++) {
 			filters[i - 1].connect(filters[i]);
 		}
 		filters[filters.length - 1].connect(bs2bIn);
 		bs2bIn.connect(masterOut);
-		masterOut.connect(context.destination);
 
-		// Analyser is a terminal sink (not connected onward), so it never alters the audio.
+		// Post-meter logarithmic master volume stage keeps VU/phase metering volume-independent.
+		this.ramps.hold(volumeGain.gain, volumePercentToGain(this.lastMasterVolume));
+		masterOut.connect(volumeGain);
+		volumeGain.connect(context.destination);
+
+		// Analyser taps pre-volume masterOut as a terminal sink (never alters audio).
 		if (typeof context.createAnalyser === 'function') {
 			this.analyser = context.createAnalyser();
 			this.analyser.fftSize = ANALYSER_FFT_SIZE;
@@ -175,9 +226,9 @@ export class AudioEngine {
 			masterOut.connect(this.analyser);
 		}
 
-		if (this.autoEqCtor && this.lastAutoEq?.enabled && this.lastAutoEq.filters.length > 0) {
+		if (this.autoEqCtor && hasActiveAutoEq(this.lastAutoEq)) {
 			this.installAutoEq(this.autoEqCtor);
-			this.autoEq?.apply(this.lastAutoEq);
+			if (this.lastAutoEq) this.autoEq?.apply(this.lastAutoEq);
 		}
 		if (this.bs2bCtor && this.lastCrossfeed !== 'off' && !this.lastMonoBypass) {
 			this.installBs2b(this.bs2bCtor);
@@ -195,13 +246,13 @@ export class AudioEngine {
 
 	private installAutoEq(Ctor: AutoEqStageCtor): void {
 		this.autoEqCtor = Ctor;
-		if (this.autoEq || !this.context || !this.deckBus || !this.autoEqOut) return;
+		if (this.autoEq || !this.context || !this.dspWetIn || !this.autoEqOut) return;
 		const stage = new Ctor(this.context, this.ramps);
 		// Stage starts dry=1, wet=0; connect it before dropping the bypass wire for click-free swap.
-		this.deckBus.connect(stage.input);
+		this.dspWetIn.connect(stage.input);
 		stage.output.connect(this.autoEqOut);
 		try {
-			this.deckBus.disconnect(this.autoEqOut);
+			this.dspWetIn.disconnect(this.autoEqOut);
 		} catch {
 			// Already disconnected.
 		}
@@ -288,22 +339,31 @@ export class AudioEngine {
 		};
 	}
 
-	/**
-	 * Instantaneous stereo RMS (dBFS) and linear peak (0..1+) read from the
-	 * preallocated time-domain buffers, or null while the stereo tap is inactive.
-	 */
-	getStereoLevels(): StereoLevels | null {
-		if (!this.analyserL || !this.analyserR || !this.stereoBufL || !this.stereoBufR) return null;
+	/** Reused preallocated stereo time-domain buffers, or null while inactive. */
+	getStereoBuffers(): { left: Float32Array<ArrayBuffer>; right: Float32Array<ArrayBuffer> } | null {
 		if (
-			typeof this.analyserL.getFloatTimeDomainData !== 'function' ||
-			typeof this.analyserR.getFloatTimeDomainData !== 'function'
+			!this.analyserL ||
+			!this.analyserR ||
+			!this.stereoBufL ||
+			!this.stereoBufR ||
+			typeof this.analyserL.getFloatTimeDomainData !== 'function'
 		) {
 			return null;
 		}
 		this.analyserL.getFloatTimeDomainData(this.stereoBufL);
 		this.analyserR.getFloatTimeDomainData(this.stereoBufR);
-		const left = measureChannel(this.stereoBufL);
-		const right = measureChannel(this.stereoBufR);
+		return { left: this.stereoBufL, right: this.stereoBufR };
+	}
+
+	/**
+	 * Instantaneous stereo RMS (dBFS) and linear peak (0..1+) read from the
+	 * preallocated 1024-sample time-domain buffers, or null while inactive.
+	 */
+	getStereoLevels(): StereoLevels | null {
+		const bufs = this.getStereoBuffers();
+		if (!bufs) return null;
+		const left = measureChannel(bufs.left);
+		const right = measureChannel(bufs.right);
 		return {
 			leftRmsDb: left.rmsDb,
 			rightRmsDb: right.rmsDb,
@@ -325,15 +385,44 @@ export class AudioEngine {
 		return this.freqData;
 	}
 
+	/** Post-meter logarithmic master volume (0..100). */
+	setMasterVolume(level: number): void {
+		const clamped = Math.max(0, Math.min(100, level));
+		this.lastMasterVolume = clamped;
+		if (!this.volumeGain) return;
+		this.ramps.ramp(this.volumeGain.gain, volumePercentToGain(clamped), VOLUME_RAMP_S, 'linear');
+	}
+
+	get masterVolume(): number {
+		return this.lastMasterVolume;
+	}
+
+	/** Instant click-free dry/wet A/B bypass across the entire Web Audio DSP chain. */
+	setDspBypass(bypassed: boolean): void {
+		this.dspBypassed = bypassed;
+		if (!this.dspWetIn || !this.dspDryBypass) return;
+		this.ramps.ramp(this.dspWetIn.gain, bypassed ? 0 : 1, BYPASS_RAMP_S, 'linear');
+		this.ramps.ramp(this.dspDryBypass.gain, bypassed ? 1 : 0, BYPASS_RAMP_S, 'linear');
+	}
+
+	get isDspBypassed(): boolean {
+		return this.dspBypassed;
+	}
+
 	setAutoEq(config: AutoEqConfig, StageCtor?: AutoEqStageCtor): void {
 		this.lastAutoEq = config;
+		const loadGen = ++this.autoEqLoadGen;
+		const currentGraph = this.graphGen;
 		if (StageCtor) this.autoEqCtor = StageCtor;
-		if (!this.autoEq && config.enabled && config.filters.length > 0) {
+		if (!this.autoEq && hasActiveAutoEq(config)) {
 			if (this.autoEqCtor) {
 				this.installAutoEq(this.autoEqCtor);
 			} else {
 				void import('./dspStages')
 					.then(({ AutoEqStage }) => {
+						// Guard against late-resolving import after DSP turned off or graph rebuilt.
+						if (loadGen !== this.autoEqLoadGen || currentGraph !== this.graphGen) return;
+						if (!hasActiveAutoEq(this.lastAutoEq)) return;
 						this.installAutoEq(AutoEqStage);
 						if (this.lastAutoEq) this.autoEq?.apply(this.lastAutoEq);
 					})
@@ -348,6 +437,8 @@ export class AudioEngine {
 
 	setCrossfeed(preset: Bs2bPreset, StageCtor?: Bs2bStageCtor): void {
 		this.lastCrossfeed = preset;
+		const loadGen = ++this.bs2bLoadGen;
+		const currentGraph = this.graphGen;
 		if (StageCtor) this.bs2bCtor = StageCtor;
 		if (!this.bs2b && preset !== 'off' && !this.lastMonoBypass) {
 			if (this.bs2bCtor) {
@@ -355,6 +446,9 @@ export class AudioEngine {
 			} else {
 				void import('./dspStages')
 					.then(({ Bs2bStage }) => {
+						// Guard against late-resolving import after crossfeed turned off or track went mono.
+						if (loadGen !== this.bs2bLoadGen || currentGraph !== this.graphGen) return;
+						if (this.lastCrossfeed === 'off' || this.lastMonoBypass) return;
 						this.installBs2b(Bs2bStage);
 						this.bs2b?.setPreset(this.lastCrossfeed);
 					})
@@ -369,6 +463,8 @@ export class AudioEngine {
 
 	setMonoBypass(isMono: boolean): void {
 		this.lastMonoBypass = isMono;
+		// Invalidate any in-flight BS2B lazy import when switching to mono.
+		if (isMono) this.bs2bLoadGen++;
 		if (!isMono && !this.bs2b && this.lastCrossfeed !== 'off') {
 			this.setCrossfeed(this.lastCrossfeed);
 			return;
@@ -379,11 +475,13 @@ export class AudioEngine {
 	setBandGain(index: number, dB: number): void {
 		const filter = this.filters[index];
 		if (index < 0 || index >= EQ_BAND_COUNT || !filter) return;
+		this.eqActive = true;
 		const clamped = Math.max(EQ_MIN_GAIN, Math.min(EQ_MAX_GAIN, dB));
 		this.ramps.ramp(filter.gain, clamped, EQ_RAMP_S, 'linear');
 	}
 
 	setAllGains(gains: readonly number[]): void {
+		this.eqActive = true;
 		for (let i = 0; i < EQ_BAND_COUNT; i++) {
 			const filter = this.filters[i];
 			if (filter) {
@@ -394,6 +492,7 @@ export class AudioEngine {
 	}
 
 	setEnabled(enabled: boolean, storedGains: readonly number[]): void {
+		this.eqActive = enabled;
 		if (enabled) {
 			this.setAllGains(storedGains);
 		} else {
@@ -403,12 +502,25 @@ export class AudioEngine {
 		}
 	}
 
+	/** DAC + AudioContext pipeline latency in seconds for lyrics sync compensation. */
+	getOutputLatencySeconds(): number {
+		const ctx = this.context as AudioContextWithLatency | null;
+		if (!ctx) return 0;
+		const sum = (ctx.baseLatency ?? 0) + (ctx.outputLatency ?? 0);
+		return Number.isFinite(sum) ? Math.max(0, Math.min(1.5, sum)) : 0;
+	}
+
 	getFrequencies(): readonly number[] {
 		return EQ_FREQUENCIES;
 	}
 
 	isConnected(): boolean {
 		return this.connected.length > 0;
+	}
+
+	/** True when any DSP stage or bypass state has been touched on the live graph. */
+	hasActiveDsp(): boolean {
+		return this.eqActive || this.autoEq !== null || this.bs2b !== null || this.dspBypassed;
 	}
 
 	/** Whether the context is playing, so a fade scheduled now is heard. */
@@ -480,6 +592,9 @@ export class AudioEngine {
 	}
 
 	private destroyGraph(): void {
+		this.graphGen++;
+		this.autoEqLoadGen++;
+		this.bs2bLoadGen++;
 		this.detachStereoMeter();
 		this.autoEq?.destroy();
 		this.bs2b?.destroy();
@@ -492,21 +607,27 @@ export class AudioEngine {
 			nodes.fade.disconnect();
 		}
 		this.deckBus?.disconnect();
+		this.dspWetIn?.disconnect();
+		this.dspDryBypass?.disconnect();
 		this.autoEqOut?.disconnect();
 		this.bs2bIn?.disconnect();
 		this.masterOut?.disconnect();
+		this.volumeGain?.disconnect();
 		this.analyser?.disconnect();
 		this.ramps.clear();
 		if (this.context && this.context.state !== 'closed') {
 			void this.context.close();
 		}
 		this.deckBus = null;
+		this.dspWetIn = null;
+		this.dspDryBypass = null;
 		this.autoEqOut = null;
 		this.autoEq = null;
 		this.filters = [];
 		this.bs2bIn = null;
 		this.bs2b = null;
 		this.masterOut = null;
+		this.volumeGain = null;
 		this.decks = [];
 		this.analyser = null;
 		this.freqData = null;

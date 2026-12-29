@@ -66,10 +66,11 @@ droppedneedle_kernel::sql! {
     /// track, with `?2` as not better than the library's copy, and with
     /// `?3`/`?4`/`?5` for active forensic/DR policies (`suspect_transcode`,
     /// `lower_dynamic_range`, `corrupt`), covering both permanent rejections
-    /// and held batches whose files were all discarded by the user (none
-    /// imported or still held). Each as the handle of the attempt that
-    /// fetched it.
-    pub(super) ALBUM_REJECTED_COPIES = "SELECT DISTINCT a.handle_json, d.reason_code \
+    /// and held batches where at least one file was discarded and none remain
+    /// held. Each as the handle of the attempt that fetched it, its reason,
+    /// and detail text for threshold checks.
+    pub(super) ALBUM_REJECTED_COPIES = "SELECT DISTINCT a.handle_json, d.reason_code, \
+             COALESCE(d.detail, '') AS detail \
              FROM download_tasks t \
              JOIN download_import_decisions d ON d.task_id = t.id \
              JOIN download_attempts a ON a.id = d.attempt_id \
@@ -94,7 +95,7 @@ droppedneedle_kernel::sql! {
                           SELECT 1 FROM acquire_held_files f \
                           WHERE f.source_task_id IS NOT NULL \
                             AND f.source_task_id = t.id \
-                            AND f.state IN ('imported', 'held'))))";
+                            AND f.state = 'held')))";
     /// Soulseek copies a landing turned down as the wrong album for album
     /// `?1` (any case), each as the handle of the attempt that fetched it.
     pub(super) ALBUM_WRONG_ALBUM_COPIES = "SELECT DISTINCT a.handle_json \
@@ -160,6 +161,7 @@ droppedneedle_kernel::sql! {
     pub(super) row RejectedCopyRow for [ALBUM_REJECTED_COPIES] {
         handle_json: String,
         reason_code: String,
+        detail: String,
     }
     /// Any live task, album or track, in release group `?1` (lowercase).
     pub(super) LIVE_IN_GROUP = "SELECT id FROM download_tasks \
@@ -992,6 +994,19 @@ droppedneedle_kernel::sql! {
     /// Delete one rejected import decision by primary key (`?1`) when its
     /// matching quarantine blocklist entry is cleared.
     pub(super) DELETE_IMPORT_DECISION_BY_ID = "DELETE FROM download_import_decisions WHERE id = ?1";
+    /// Decision ids for album `?1` / `?2` / `?3` (exact, lowercase, uppercase)
+    /// that feed `ALBUM_REJECTED_COPIES`, cleared on explicit manual Retry so
+    /// previously refused sources can be reconsidered. Never deletes
+    /// `download_tasks`.
+    pub(super) RETRY_CLEARABLE_DECISIONS_FOR_ALBUM = "SELECT d.id \
+             FROM download_tasks t \
+             CROSS JOIN download_import_decisions d ON d.task_id = t.id \
+             WHERE t.release_group_mbid IN (?1, ?2, ?3) \
+               AND ((d.outcome = 'rejected' \
+                     AND d.reason_code IN ('wrong_track', 'not_an_upgrade', 'wrong_album', \
+                                           'suspect_transcode', 'lower_dynamic_range', 'corrupt')) \
+                    OR (d.outcome = 'held' \
+                        AND d.reason_code IN ('suspect_transcode', 'lower_dynamic_range', 'corrupt')))";
 }
 
 /// Tasks in any of `statuses` statuses.

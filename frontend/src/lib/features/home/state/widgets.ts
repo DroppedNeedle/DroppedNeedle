@@ -52,7 +52,8 @@ export const BUILTIN_RULES: Record<BuiltinHomeWidget, WidgetRule> = {
 	library_artists: shelf('Library Artists'),
 	library_albums: shelf('Library Albums'),
 	latest_releases: shelf('Latest Releases'),
-	anniversaries: shelf('Milestone Anniversaries')
+	anniversaries: shelf('Milestone Anniversaries'),
+	listening_clock: card('Listening Clock', ['half', 'three_quarter', 'full'])
 };
 
 export const CUSTOM_RULES: Record<CustomWidgetKind, WidgetRule & { defaultWidth: BoardWidth }> = {
@@ -311,7 +312,9 @@ export function defaultHomeDocument(): ResolvedPageLayoutDocument {
 						? 'three_quarter'
 						: widget === 'import_card'
 							? 'quarter'
-							: 'full',
+							: widget === 'listening_clock'
+								? 'half'
+								: 'full',
 				rows: widget === 'genre_list' ? 2 : null,
 				available: true,
 				unavailable_reason: null

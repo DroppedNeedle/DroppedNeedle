@@ -105,7 +105,7 @@ fn query_plan_lines(connection: &Connection, sql: &str) -> Vec<String> {
 fn fresh_migrate_marks_version_and_seeds() {
     let connection = migrated();
     assert_eq!(scalar(&connection, "PRAGMA user_version"), latest_version());
-    assert_eq!(table_names(&connection).len(), 243);
+    assert_eq!(table_names(&connection).len(), 244);
     assert_eq!(
         scalar(
             &connection,
@@ -484,6 +484,8 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("library_artist_reconciliation_dismissals", "right_artist_id", "local_artists", "RESTRICT"),
     ("library_artist_reconciliation_state", "local_album_id", "local_albums", "CASCADE"),
     ("library_audio_fingerprint_outcomes", "local_track_id", "local_tracks", "RESTRICT"),
+    ("library_audio_health_dismissals", "local_album_id", "local_albums", "CASCADE"),
+    ("library_audio_health_dismissals", "local_track_id", "local_tracks", "CASCADE"),
     ("library_automatic_edition_undo", "job_id", "library_operation_jobs", "SET NULL"),
     ("library_automatic_edition_undo", "local_album_id", "local_albums", "CASCADE"),
     ("library_catalog_actions", "actor_user_id", "auth_users", "SET NULL"),

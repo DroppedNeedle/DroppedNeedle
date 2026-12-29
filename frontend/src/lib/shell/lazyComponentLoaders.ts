@@ -5,6 +5,7 @@ import type { PlaylistModalHandle } from '$lib/features/playlists/state/playlist
 import type SearchDialog from '$lib/features/search/components/SearchDialog.svelte';
 import type MoreNavSheet from '$lib/shell/MoreNavSheet.svelte';
 import type ShortcutCheatSheetModal from '$lib/shell/ShortcutCheatSheetModal.svelte';
+import type VersionOverlays from '$lib/shell/VersionOverlays.svelte';
 import type WhatsNewModal from '$lib/shell/WhatsNewModal.svelte';
 
 export async function loadAuthenticatedAppShell(): Promise<Component<{ children: Snippet }>> {
@@ -63,6 +64,10 @@ export async function loadBatchDownloadIndicator(): Promise<Component> {
 export async function loadLibraryActivityStrip(): Promise<typeof LibraryActivityStrip> {
 	return (await import('$lib/features/library-management/components/LibraryActivityStrip.svelte'))
 		.default;
+}
+
+export async function loadVersionOverlays(): Promise<typeof VersionOverlays> {
+	return (await import('$lib/shell/VersionOverlays.svelte')).default;
 }
 
 export function loadLockScreen() {

@@ -14,6 +14,7 @@ pub mod bit_depth;
 pub mod dynamics;
 pub mod md5;
 pub mod spectral;
+pub mod spectrogram;
 pub mod waveform;
 
 #[cfg(test)]
@@ -33,11 +34,13 @@ use self::spectral::SpectralSink;
 use self::waveform::WaveformSink;
 use super::fingerprint::{Fingerprint, StreamingFingerprinter};
 use super::loudness::Unanalysed;
-use super::probe::{StreamMeta, decode_stream_raw};
+use super::probe::{StreamMeta, decode_stream_raw_opts};
 use super::{TagsError, TrackFile, format_for_path};
 
-pub use self::spectral::{AlbumTranscodeConsensus, SpectralResult, album_transcode_consensus};
-pub use self::waveform::WAVEFORM_BINS;
+pub use self::spectral::{
+    AlbumTranscodeConsensus, SPECTRAL_PROFILE_BANDS, SpectralResult, album_transcode_consensus,
+};
+pub use self::waveform::{WAVEFORM_BINS, WAVEFORM_DUAL_LEN, split_waveform};
 
 /// Stored FLAC `STREAMINFO` MD5 verification verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
@@ -108,27 +111,6 @@ spelled!(AlbumIntegrityStatus {
     Verified => "verified",
 });
 
-/// Shared SQL `CASE` expression computing an album's compact mastering
-/// integrity status over indexed tracks alias `t` joined to
-/// `library_loudness_measurements lm`.
-///
-/// Requires ALL indexed tracks on the album to be lossless and v3-verified
-/// (never returning `'verified'` for mixed lossless + lossy albums).
-#[macro_export]
-macro_rules! album_integrity_sql {
-    () => {
-        "CASE \
-         WHEN MAX(CASE WHEN lm.outcome = 'unmeasurable' OR (lm.measure_version >= 3 AND lm.flac_md5_status = 'fail') THEN 1 ELSE 0 END) = 1 THEN 'corrupt' \
-         WHEN MAX(CASE WHEN lm.measure_version >= 3 AND lm.transcode_verdict = 'suspect' THEN 1 ELSE 0 END) = 1 THEN 'suspect' \
-         WHEN MAX(CASE WHEN lm.measure_version >= 3 AND lm.bit_depth_padded = 1 THEN 1 ELSE 0 END) = 1 THEN 'padded' \
-         WHEN COUNT(*) > 0 \
-         AND COUNT(*) = SUM(CASE WHEN (t.file_format = 'flac' AND lm.measure_version >= 3 AND lm.outcome = 'measured' AND lm.flac_md5_status = 'pass') \
-         OR ((t.file_format = 'wav' OR (t.file_format = 'm4a' AND t.bit_depth IS NOT NULL)) AND lm.measure_version >= 3 AND lm.outcome = 'measured') \
-         THEN 1 ELSE 0 END) THEN 'verified' \
-         ELSE NULL END"
-    };
-}
-
 /// Full mastering & forensic measurements captured for one decoded track.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrackForensics {
@@ -142,6 +124,7 @@ pub struct TrackForensics {
     pub transcode_confidence: Option<f64>,
     pub spectral_cliff_drop_db: Option<f64>,
     pub spectral_pre_cliff_db: Option<f64>,
+    pub spectral_profile: Vec<u8>,
     pub bit_depth_padded: Option<bool>,
     pub effective_bit_depth: Option<u8>,
     pub waveform: Vec<u8>,
@@ -157,6 +140,7 @@ impl TrackForensics {
             confidence: self.transcode_confidence,
             cliff_drop_db: self.spectral_cliff_drop_db,
             pre_cliff_db: self.spectral_pre_cliff_db,
+            spectral_profile: self.spectral_profile.clone(),
         }
     }
 }
@@ -257,6 +241,7 @@ impl ForensicsCollector {
             transcode_confidence: spectral.confidence,
             spectral_cliff_drop_db: spectral.cliff_drop_db,
             spectral_pre_cliff_db: spectral.pre_cliff_db,
+            spectral_profile: spectral.spectral_profile,
             bit_depth_padded,
             effective_bit_depth,
             waveform,
@@ -340,9 +325,11 @@ pub fn analyse_for_landing(
     let mut reshaped = false;
     let mut packets = 0u32;
 
-    let decoded = decode_stream_raw(
+    let need_planar_f32 = options.check_transcode || options.measure_dr || options.fingerprint;
+    let decoded = decode_stream_raw_opts(
         at,
         format,
+        need_planar_f32,
         |meta| LandingState {
             meta: meta.clone(),
             collector: None,
@@ -373,8 +360,7 @@ pub fn analyse_for_landing(
                 reshaped = true;
                 return false;
             }
-            let frames = planar.first().map_or(0, Vec::len);
-            state.total_frames = state.total_frames.saturating_add(frames as u64);
+            state.total_frames = state.total_frames.saturating_add(raw.frames() as u64);
 
             if let Some(c) = &mut state.collector {
                 c.feed(raw, planar);

@@ -540,10 +540,28 @@ fn format_single(item: &DecodedOutboxItem) -> (String, String, NotificationEvent
             } else {
                 plural_word(n, "file", "files")
             };
-            (
-                "Import held for review".to_owned(),
-                format!("{what} held in Downloads."),
-            )
+            let reason_label = match p.reason.as_deref() {
+                Some("suspect_transcode") => Some("suspect lossy transcode"),
+                Some("lower_dynamic_range") => Some("lower dynamic range"),
+                Some("corrupt") => Some("corrupt audio / MD5 mismatch"),
+                Some("fingerprint_mismatch") => Some("fingerprint mismatch"),
+                Some("fingerprint_unconfirmed") => Some("fingerprint unconfirmed"),
+                Some("no_better_than_yours") => Some("no better than existing copy"),
+                Some("version_lower_quality") => Some("lower quality than existing copy"),
+                Some("tag_mismatch") => Some("tag mismatch"),
+                Some("weak_match") => Some("weak album match"),
+                _ => None,
+            };
+            let detail = p.detail.as_deref().map(str::trim).filter(|d| !d.is_empty());
+            let body = match (reason_label, detail) {
+                (Some(reason), Some(detail)) => {
+                    format!("{what} held in Downloads ({reason}: {detail}).")
+                }
+                (Some(reason), None) => format!("{what} held in Downloads ({reason})."),
+                (None, Some(detail)) => format!("{what} held in Downloads ({detail})."),
+                (None, None) => format!("{what} held in Downloads."),
+            };
+            ("Import held for review".to_owned(), body)
         }
         NotificationEventKind::AlbumUpgraded => {
             let quality = p

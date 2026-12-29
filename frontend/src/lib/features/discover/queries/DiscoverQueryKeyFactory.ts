@@ -77,9 +77,21 @@ export const DiscoverQueryKeyFactory = {
 			[...root(userId), 'track-preview', artist, track] as const,
 		youtubeTrackSearch: (userId: DiscoverV3UserId, artist: string, track: string) =>
 			[...root(userId), 'youtube-track-search', artist, track] as const,
-		// The sound bench: the tracks that sound like one, and one track's measures.
-		soundSimilar: (userId: DiscoverV3UserId, trackId: string) =>
-			[...root(userId), 'sound', 'similar', trackId] as const,
+		// The sound bench: similar tracks, 3-slot alchemy blend, and one track's measures.
+		soundSimilar: (userId: DiscoverV3UserId, trackId: string, view: string = 'mine') =>
+			[...root(userId), 'sound', 'similar', trackId, view] as const,
+		soundAlchemy: (
+			userId: DiscoverV3UserId,
+			params: {
+				seedA: string;
+				seedB: string | null;
+				seedBWeight: number;
+				avoidC: string | null;
+				avoidCWeight: number;
+				novelty: string;
+				view: string;
+			}
+		) => [...root(userId), 'sound', 'alchemy', params] as const,
 		soundMeasures: (userId: DiscoverV3UserId, trackId: string, version: number) =>
 			[...root(userId), 'sound', 'measures', trackId, version] as const
 	}

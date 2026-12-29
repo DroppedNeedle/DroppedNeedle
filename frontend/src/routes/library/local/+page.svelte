@@ -1,10 +1,13 @@
 <script lang="ts">
 	import { settingsPath } from '$lib/features/settings/state/settingsPages';
-	import { onMount, onDestroy } from 'svelte';
+	import { onMount, onDestroy, type Component } from 'svelte';
 	import { browser } from '$app/environment';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
+	import { getLyricsQuery } from '$lib/features/player/queries/lyrics.svelte';
+	import type { LyricAgent, LyricLayer, LyricLine } from '$lib/features/player/queries/types';
+	import { navidromeFolderScope } from '$lib/features/remote-library/queries/RemoteQueries.svelte';
 	import { queueMenuItems } from '$lib/features/player/state/queueMenu';
 	import { soundTrackMenuItems } from '$lib/features/sound/state/soundMenu';
 	import { toastStore } from '$lib/stores/toast';
@@ -28,6 +31,7 @@
 	import HorizontalCarousel from '$lib/ui/HorizontalCarousel.svelte';
 	import EmptyState from '$lib/ui/EmptyState.svelte';
 	import SectionHead from '$lib/ui/SectionHead.svelte';
+	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
 	import ServiceErrorState from '$lib/ui/ServiceErrorState.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
@@ -51,7 +55,7 @@
 		suggestionToCrateTrack,
 		type SpinAlbum
 	} from '$lib/features/library/queries/LocalV3Adapters';
-	import { ChevronDown, Play } from 'lucide-svelte';
+	import { ChevronDown, LoaderCircle, Play } from 'lucide-svelte';
 	import LocalFilesIcon from '$lib/media/icons/LocalFilesIcon.svelte';
 
 	let reducedMotion = $state(false);
@@ -186,6 +190,43 @@
 
 	const upcomingCount = $derived(playerStore.upcomingQueueLength);
 
+	// Listening Room right-column theater switcher: Crate | Lyrics (lazy-loaded).
+	let rightTab = $state<'crate' | 'lyrics'>('crate');
+	const RIGHT_TAB_OPTIONS: { value: 'crate' | 'lyrics'; label: string }[] = [
+		{ value: 'crate', label: 'Crate' },
+		{ value: 'lyrics', label: 'Lyrics' }
+	];
+	type LyricsViewComponent = Component<{
+		lyricsText: string;
+		lines?: LyricLine[];
+		agents?: LyricAgent[];
+		layers?: LyricLayer[];
+		isSynced?: boolean;
+		isLoading?: boolean;
+		hasError?: boolean;
+		currentTime?: number;
+		isPlaying?: boolean;
+		isSeekable?: boolean;
+		onseek?: (seconds: number) => void;
+		getPlaybackTime?: () => number;
+		trackKey?: string | number;
+		trackName?: string;
+		artistName?: string;
+	}>;
+	let RoomLyricsView = $state.raw<LyricsViewComponent | null>(null);
+	const roomLyricsQuery = getLyricsQuery(
+		() => (rightTab === 'lyrics' ? playerStore.nowPlaying : null),
+		() => authStore.user?.id,
+		() => navidromeFolderScope(authStore.user?.id)
+	);
+	$effect(() => {
+		if (rightTab === 'lyrics' && !RoomLyricsView) {
+			void import('$lib/features/player/components/LyricsView.svelte').then((mod) => {
+				RoomLyricsView = mod.default;
+			});
+		}
+	});
+
 	// measured because the deck is content-sized, so a fixed rem value can't track it
 	let deckHeight = $state(0);
 
@@ -204,6 +245,9 @@
 			sourceType: 'local',
 			format: (t.format ?? '').toLowerCase(),
 			bitDepth: t.bit_depth ?? null,
+			bitRate: t.bit_rate ?? null,
+			sampleRate: t.sample_rate ?? null,
+			audioChannels: t.channels ?? null,
 			duration: t.duration_seconds ?? undefined,
 			playedFrom: { kind: 'library' },
 			localAlbumId: t.album_id,
@@ -216,9 +260,31 @@
 	}
 
 	function playCrateTrack(t: CrateTrack) {
+		const prevSeed = crateSeedTrackId;
+		const prevDecade = eraDecade;
 		rememberEra(t);
 		playerStore.playQueue([crateToQueueItem(t)], 0, false);
-		void suggestionsQuery.refetch();
+		// Avoid double-fetching by_ear_suggestions when changing the seed track or
+		// decade already switches the TanStack Query key and triggers a fetch.
+		const seedChanged = soundAnalysisEnabled && prevSeed !== t.track_file_id;
+		const decadeChanged = eraDecade !== prevDecade;
+		if (!seedChanged && !decadeChanged) {
+			void suggestionsQuery.refetch();
+		}
+	}
+
+	function searchTrackMenu(t: CrateTrack) {
+		return [
+			...queueMenuItems(() => [crateToQueueItem(t)], { nextFirst: true, library: true }),
+			...soundTrackMenuItems(t.track_file_id, integrations.current.sound_analysis, {
+				title: t.title,
+				artist_name: t.artist_name,
+				album_id: t.album_id,
+				album_title: t.album_name || null,
+				art_missing: !crateCoverUrl(t),
+				duration_seconds: t.duration_seconds ?? null
+			})
+		];
 	}
 
 	function queueCrateTrack(t: CrateTrack) {
@@ -420,22 +486,71 @@
 			class="flex flex-col gap-4 lg:h-[var(--deck-h)]"
 			style:--deck-h={deckHeight ? `${deckHeight}px` : '44rem'}
 		>
-			<div class="h-[30rem] min-h-0 lg:h-auto lg:flex-[5]">
-				<Crate
-					tracks={crateTracks}
-					isLoading={suggestionsQuery.isLoading || suggestionsQuery.isFetching}
-					{reducedMotion}
-					countdownPaused={cratePaused}
-					refreshNonce={crateAnsweredAt}
-					refreshIntervalMs={CRATE_REFRESH_MS}
-					{upcomingCount}
-					tunedTo={crateTunedTo}
-					onRefresh={() => suggestionsQuery.refetch()}
-					onPlay={playCrateTrack}
-					onQueue={queueCrateTrack}
-					queueMenu={crateQueueMenu}
-					onQueueAlbum={queueAlbum}
-				/>
+			<div class="flex h-[30rem] min-h-0 flex-col gap-2 lg:h-auto lg:flex-[5]">
+				<div class="flex items-center justify-between gap-2">
+					<SegmentedChoice
+						label="Listening Room side panel"
+						size="xs"
+						options={RIGHT_TAB_OPTIONS}
+						bind:value={rightTab}
+					/>
+				</div>
+				{#if rightTab === 'crate'}
+					<div class="min-h-0 flex-1">
+						<Crate
+							tracks={crateTracks}
+							isLoading={suggestionsQuery.isLoading || suggestionsQuery.isFetching}
+							{reducedMotion}
+							countdownPaused={cratePaused}
+							refreshNonce={crateAnsweredAt}
+							refreshIntervalMs={CRATE_REFRESH_MS}
+							{upcomingCount}
+							tunedTo={crateTunedTo}
+							onRefresh={() => suggestionsQuery.refetch()}
+							onPlay={playCrateTrack}
+							onQueue={queueCrateTrack}
+							queueMenu={crateQueueMenu}
+							onQueueAlbum={queueAlbum}
+						/>
+					</div>
+				{:else}
+					<section
+						class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-box border border-line bg-base-200"
+						aria-label="Listening Room lyrics"
+						data-testid="listening-room-lyrics"
+					>
+						{#if !playerStore.nowPlaying}
+							<p class="m-auto p-6 text-center text-sm text-muted">
+								Play a track on the turntable to follow lyrics here.
+							</p>
+						{:else if RoomLyricsView}
+							<RoomLyricsView
+								lyricsText={roomLyricsQuery.data?.text ?? ''}
+								lines={roomLyricsQuery.data?.lines ?? []}
+								agents={roomLyricsQuery.data?.agents ?? []}
+								layers={roomLyricsQuery.data?.layers ?? []}
+								isSynced={roomLyricsQuery.data?.is_synced ?? false}
+								isLoading={roomLyricsQuery.isLoading}
+								hasError={roomLyricsQuery.isError}
+								currentTime={playerStore.progress}
+								isPlaying={playerStore.isPlaying}
+								isSeekable={playerStore.isSeekable && !playerStore.shared?.locked}
+								onseek={(seconds) => playerStore.seekTo(seconds)}
+								getPlaybackTime={() => playerStore.currentPosition()}
+								trackKey={playerStore.playId}
+								trackName={playerStore.nowPlaying.trackName ?? ''}
+								artistName={playerStore.nowPlaying.artistName ?? ''}
+							/>
+						{:else}
+							<div class="flex flex-1 items-center justify-center p-6">
+								<LoaderCircle
+									class="motion-keep size-5 animate-spin text-primary"
+									aria-hidden="true"
+								/>
+							</div>
+						{/if}
+					</section>
+				{/if}
 			</div>
 			<div class="h-[22rem] min-h-0 lg:h-auto lg:flex-[4]">
 				<SearchCard
@@ -444,6 +559,7 @@
 					onQueueTrack={searchQueueTrack}
 					onPlayAlbum={(a) => playAlbum(a)}
 					onQueueAlbum={queueAlbum}
+					trackMenu={searchTrackMenu}
 				/>
 			</div>
 		</div>

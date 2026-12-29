@@ -2291,3 +2291,354 @@ async fn single_pass_forensics_reuses_chromaprint_only_when_acoustid_configured(
         "precomputed files must never be re-decoded via fingerprints_detailed"
     );
 }
+
+/// 12. Mastering Lab v2 acquire hardening:
+/// - `picked_by_person == true` caps `Reject` mode to `Hold` (never silently discards).
+/// - `Gate::PersonChoseAlbum` (Curator Match) enforces MD5 & transcode in `Hold` mode.
+/// - Truncated incoming FLAC fails closed even when `flac_md5_check == Off` and leaves
+///   `forensic_md5_mismatch == None`.
+/// - Corrupt-MD5 owned FLAC allows equal-tier lossless replacement by a clean FLAC.
+/// - `HeldEntryResponse` exposes `bulk_importable` and album `forensic_summary` with
+///   real 68-band `spectral_profile`, and `clear_rejected_decisions_for_album` clears
+///   blocklist rows on manual retry.
+#[tokio::test]
+async fn mastering_v2_picked_by_person_curator_match_truncation_and_corrupt_replacement() {
+    let release = build_release(1, 12_000);
+    let rig = ForensicsRig::new(release.clone()).await;
+    let viewer = HeldViewer {
+        user_id: "u-ada".to_owned(),
+        admin: true,
+    };
+
+    // Case A: `picked_by_person = true` caps `Reject` to `Hold` and populates
+    // `HeldEntryResponse::bulk_importable == false` + `forensic_summary` with `spectral_profile`.
+    rig.save_download_policy(DownloadPolicy {
+        lossless_transcode_check: ForensicGateMode::Reject,
+        ..DownloadPolicy::default()
+    });
+    let dl_picked = rig.downloads.join("picked-fake");
+    std::fs::create_dir_all(&dl_picked).expect("dl_picked");
+    let fake_path = dl_picked.join("01 - Track 1.flac");
+    write_fake_lossless_16k_flac(&fake_path);
+    tag_track(
+        &fake_path,
+        "Test Artist",
+        "Forensics Album",
+        "Track 1",
+        1,
+        1,
+        &release.tracks[0].recording_id,
+        &release.tracks[0].id,
+    );
+    let pinned_handle = serde_json::to_string(&SourceHandle {
+        username: "peer-picked".to_owned(),
+        filenames: vec!["Picked\\01 - Track 1.flac".to_owned()],
+        release_identity: "slsk:peer-picked:Picked".to_owned(),
+        pinned: true,
+        ..SourceHandle::new(SourceTag::Soulseek)
+    })
+    .expect("serialize pinned handle");
+    let mut task_picked = rig
+        .create_task(
+            "t-picked-fake",
+            "user",
+            Some(("att-picked", &pinned_handle)),
+        )
+        .await;
+    task_picked.picked_by_person = true;
+    let rep_picked = rig
+        .acquire
+        .landing
+        .land(
+            &task_picked,
+            Some("att-picked"),
+            rig.landed(vec![fake_path]),
+            false,
+        )
+        .await;
+    assert!(
+        matches!(
+            rep_picked.result,
+            LandingResult::Held {
+                code: Reason::SuspectTranscode,
+                ..
+            }
+        ),
+        "picked_by_person must cap Reject to Hold, got {rep_picked:?}"
+    );
+    let entries = rig
+        .acquire
+        .held
+        .list(&viewer, None, Some("t-picked-fake".to_owned()), false)
+        .await
+        .expect("list picked held");
+    let resp = HeldEntryResponse::from(entries[0].clone());
+    assert!(!resp.bulk_importable);
+    let summary = resp
+        .forensic_summary
+        .as_ref()
+        .expect("forensic_summary populated for suspect transcode hold");
+    assert_eq!(summary.flagged_count, 1);
+    assert!(summary.median_cutoff_hz.is_some());
+    assert!(
+        summary
+            .spectral_profile
+            .as_ref()
+            .is_some_and(|p| p.len() == 68),
+        "forensic_summary should carry 68-band measured spectral_profile: {summary:?}"
+    );
+    rig.acquire
+        .held
+        .discard(&viewer, entries[0].id, None)
+        .await
+        .expect("discard Case A held entry");
+
+    // Case B: Curator Match (`PersonChoseAlbum`) enforces MD5 in `Hold` mode (never bypasses).
+    rig.save_download_policy(DownloadPolicy {
+        flac_md5_check: ForensicGateMode::Reject,
+        ..DownloadPolicy::default()
+    });
+    let held_root = rig.acquire.held.folders().held.clone();
+    std::fs::create_dir_all(&held_root).expect("held_root");
+    let match_corrupt = plant_flac_copy(&held_root, "match-corrupt-md5.flac");
+    tag_track(
+        &match_corrupt,
+        "Test Artist",
+        "Forensics Album",
+        "Track 1",
+        1,
+        1,
+        &release.tracks[0].recording_id,
+        &release.tracks[0].id,
+    );
+    corrupt_flac_streaminfo_md5(&match_corrupt);
+    let match_entry_id = rig
+        .db
+        .write_background("test.insert_match_corrupt", move |tx| {
+            use droppedneedle_acquire::held::store::{
+                EntryOrigin, GroupKey, HeldRoot, HeldRows, NewEntry, NewFile,
+            };
+            let rows = HeldRows::new(tx);
+            let entry = NewEntry {
+                user_id: Some("u-ada".to_owned()),
+                origin: EntryOrigin::Download,
+                key: GroupKey::Album(RG_ID.to_owned()),
+                release_group_mbid: Some(RG_ID.to_owned()),
+                recording_mbid: None,
+                drop_item_id: None,
+                artist_name: Some("Test Artist".to_owned()),
+                album_title: Some("Forensics Album".to_owned()),
+            };
+            let mut file = NewFile::new(
+                HeldRoot::Held,
+                "match-corrupt-md5.flac",
+                Reason::NoAlbumMatch,
+                "soulseek",
+            );
+            file.source_task_id = Some("t-match-md5".to_owned());
+            let (id, _) = rows.hold(&entry, &[file], 1_700_000_000_000)?;
+            Ok::<_, DbError>(id)
+        })
+        .await
+        .expect("insert unmatched corrupt");
+    let matched = rig
+        .acquire
+        .held
+        .match_album(&viewer, match_entry_id, RG_ID, None, "u-ada")
+        .await
+        .expect("match_album corrupt");
+    assert_eq!(matched.imported, 0);
+    assert_eq!(matched.held, vec![Reason::Corrupt]);
+    rig.acquire
+        .held
+        .discard(&viewer, match_entry_id, None)
+        .await
+        .expect("discard Case B held entry");
+
+    // Case C: Truncated incoming FLAC fails closed when `flac_md5_check == Off`
+    // and `lossless_transcode_check == Hold`, leaving `md5_mismatch == None`.
+    rig.save_download_policy(DownloadPolicy {
+        flac_md5_check: ForensicGateMode::Off,
+        lossless_transcode_check: ForensicGateMode::Hold,
+        ..DownloadPolicy::default()
+    });
+    let dl_trunc = rig.downloads.join("trunc-md5-off");
+    std::fs::create_dir_all(&dl_trunc).expect("dl_trunc");
+    let trunc_path = dl_trunc.join("01 - Track 1.flac");
+    write_dynamic_flac(&trunc_path);
+    tag_track(
+        &trunc_path,
+        "Test Artist",
+        "Forensics Album",
+        "Track 1",
+        1,
+        1,
+        &release.tracks[0].recording_id,
+        &release.tracks[0].id,
+    );
+    let mut raw = std::fs::read(&trunc_path).expect("read trunc flac");
+    let cut = raw.len().saturating_sub(2_048);
+    raw.truncate(cut);
+    std::fs::write(&trunc_path, raw).expect("write truncated flac");
+    let task_trunc = rig.create_task("t-trunc-off", "user", None).await;
+    let rep_trunc = rig
+        .acquire
+        .landing
+        .land(&task_trunc, None, rig.landed(vec![trunc_path]), false)
+        .await;
+    assert!(
+        matches!(
+            rep_trunc.result,
+            LandingResult::Held {
+                code: Reason::Corrupt,
+                ..
+            }
+        ),
+        "truncated FLAC must fail closed even with md5 Off, got {rep_trunc:?}"
+    );
+    let trunc_entries = rig
+        .acquire
+        .held
+        .list(&viewer, None, Some("t-trunc-off".to_owned()), false)
+        .await
+        .expect("list trunc held");
+    assert_eq!(
+        trunc_entries[0].files[0].forensics.md5_mismatch, None,
+        "truncated file must not falsely claim md5_mismatch = Some(true)"
+    );
+
+    // Case D: Equal-tier lossless replacement succeeds when owned FLAC has
+    // `flac_md5_status = 'fail'`.
+    rig.save_download_policy(DownloadPolicy::default());
+    let dl_seed = rig.downloads.join("seed-corrupt-owned");
+    std::fs::create_dir_all(&dl_seed).expect("dl_seed");
+    let seed_p = dl_seed.join("01 - Track 1.flac");
+    write_dynamic_flac_with_amp(&seed_p, 0.85);
+    tag_track(
+        &seed_p,
+        "Test Artist",
+        "Forensics Album",
+        "Track 1",
+        1,
+        1,
+        &release.tracks[0].recording_id,
+        &release.tracks[0].id,
+    );
+    let seed_task = rig.create_task("t-seed-corrupt", "user", None).await;
+    let seed_rep = rig
+        .acquire
+        .landing
+        .land(&seed_task, None, rig.landed(vec![seed_p]), false)
+        .await;
+    assert_eq!(seed_rep.files_imported, 1);
+    let owned_id = rig.owned_tracks()[0].0.clone();
+    rig.db
+        .db()
+        .write_blocking(Lane::Background, "test.mark_owned_md5_fail", move |tx| {
+            let rev: String = tx.query_row(
+                "SELECT stat_revision FROM local_tracks WHERE id = ?1",
+                [&owned_id],
+                |row| row.get(0),
+            )?;
+            tx.execute(
+                "INSERT OR REPLACE INTO library_loudness_measurements \
+                 (local_track_id, stat_revision, outcome, peak, blocks, measure_version, \
+                  measured_at, flac_md5_status) \
+                 VALUES (?1, ?2, 'measured', 0.8, X'01', 3, 1700000000000, 'fail')",
+                rusqlite::params![owned_id, rev],
+            )?;
+            Ok::<_, DbError>(())
+        })
+        .expect("mark owned corrupt md5");
+
+    let dl_clean = rig.downloads.join("clean-replacement");
+    std::fs::create_dir_all(&dl_clean).expect("dl_clean");
+    let clean_p = dl_clean.join("01 - Track 1.flac");
+    write_dynamic_flac_with_amp(&clean_p, 0.92);
+    tag_track(
+        &clean_p,
+        "Test Artist",
+        "Forensics Album",
+        "Track 1",
+        1,
+        1,
+        &release.tracks[0].recording_id,
+        &release.tracks[0].id,
+    );
+    let rep_task = rig.create_task("t-replace-corrupt", "upgrade", None).await;
+    let rep_clean = rig
+        .acquire
+        .landing
+        .land(&rep_task, None, rig.landed(vec![clean_p]), false)
+        .await;
+    assert!(
+        matches!(rep_clean.result, LandingResult::Imported { complete: true }),
+        "clean equal-tier FLAC must replace corrupt-MD5 owned FLAC, got {rep_clean:?}"
+    );
+    assert_eq!(rep_clean.files_imported, 1);
+
+    // Case E: Held spectrogram refuses symlinks (404 NotFound) even when the
+    // LRU cache already contains an entry for the target file's `(len, mtime)`.
+    #[cfg(unix)]
+    {
+        use droppedneedle_acquire::held::service::HeldError;
+        use std::os::unix::fs::symlink;
+
+        let held_dir = rig.acquire.held.folders().held.clone();
+        std::fs::create_dir_all(&held_dir).expect("held_dir");
+        let real_held = plant_flac_copy(&held_dir, "spec-symlink-test.flac");
+        let file_id: i64 = rig
+            .db
+            .write_background("test.insert_spec_file", move |tx| {
+                use droppedneedle_acquire::held::store::{
+                    EntryOrigin, GroupKey, HeldRoot, HeldRows, NewEntry, NewFile,
+                };
+                let rows = HeldRows::new(tx);
+                let entry = NewEntry {
+                    user_id: Some("u-ada".to_owned()),
+                    origin: EntryOrigin::Download,
+                    key: GroupKey::for_download("album", None, None, "t-spec-symlink"),
+                    release_group_mbid: None,
+                    recording_mbid: None,
+                    drop_item_id: None,
+                    artist_name: Some("Test Artist".to_owned()),
+                    album_title: Some("Spec Album".to_owned()),
+                };
+                let file = NewFile::new(
+                    HeldRoot::Held,
+                    "spec-symlink-test.flac",
+                    Reason::NoAlbumMatch,
+                    "soulseek",
+                );
+                let (_, ids) = rows.hold(&entry, &[file], 1_700_000_000_000)?;
+                Ok::<_, DbError>(ids[0].expect("inserted held file id"))
+            })
+            .await
+            .expect("insert spec held file");
+
+        // Warm the LRU cache with the real confined file.
+        let warmed = rig
+            .acquire
+            .held
+            .spectrogram(&viewer, file_id, 120, 64)
+            .await
+            .expect("real held file spectrogram succeeds");
+        assert!(warmed.width > 0);
+
+        // Move the real file outside `held_dir` (preserving its exact len & mtime!)
+        // and replace the held path with a symlink to it.
+        let external = rig.dir.join("external-target.flac");
+        std::fs::rename(&real_held, &external).expect("move held file outside root");
+        symlink(&external, &real_held).expect("create symlink in held root");
+
+        let res = rig
+            .acquire
+            .held
+            .spectrogram(&viewer, file_id, 120, 64)
+            .await;
+        assert!(
+            matches!(res, Err(HeldError::NotFound(_))),
+            "symlinked held file must fail closed with NotFound even on matching cached (len, mtime), got {res:?}"
+        );
+    }
+}

@@ -1491,7 +1491,7 @@ impl LibraryServices {
             ),
             reconcile: Reconcile::new(setup.db.clone(), setup.clock.clone()),
             duplicates: Duplicates::new(setup.db.clone()),
-            audio_health: AudioHealth::new(setup.db.clone()),
+            audio_health: AudioHealth::with_clock(setup.db.clone(), setup.clock.clone()),
             management: Management::new(setup),
             mutations: Mutations::new(setup),
             contrib: setup.contrib.clone(),

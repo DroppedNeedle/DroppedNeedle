@@ -60,7 +60,12 @@
 	import FavoriteHeart from '$lib/features/library/components/FavoriteHeart.svelte';
 	import AlbumPlaceActions from './AlbumPlaceActions.svelte';
 	import PlaceMark from './PlaceMark.svelte';
-	import { albumIntegrityChip } from '$lib/features/library/components/audioHealthBadges';
+	import {
+		albumIntegrityChip,
+		drBadgeTone
+	} from '$lib/features/library/components/audioHealthBadges';
+	import { buildDrLogText } from '$lib/features/mastering/drLog';
+	import { Copy } from 'lucide-svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import { mayPlay } from '$lib/features/library/state/place';
 	import { createSetFavoriteMutation } from '$lib/features/library/queries/FavoriteMutations.svelte';
@@ -578,6 +583,7 @@
 					</div>
 					{#if techReceiptParts.length > 0 || albumIntegrityChip(loadedAlbum.integrity_status)}
 						{@const integrityChip = albumIntegrityChip(loadedAlbum.integrity_status)}
+						{@const hasMeasuredDr = tracks.some((t) => t.dr_score != null)}
 						<div class="flex flex-wrap items-center gap-2">
 							{#if techReceiptParts.length > 0}
 								<p class="dn-tech-receipt" aria-label="Audio specifications">
@@ -588,8 +594,42 @@
 									{/each}
 								</p>
 							{/if}
+							{#if loadedAlbum.dr_score != null}
+								<StatusChip size="xs" tone={drBadgeTone(loadedAlbum.dr_score)}>
+									DR{Math.round(loadedAlbum.dr_score)}
+								</StatusChip>
+							{/if}
 							{#if integrityChip}
 								<StatusChip size="xs" tone={integrityChip.tone}>{integrityChip.label}</StatusChip>
+							{/if}
+							{#if hasMeasuredDr}
+								<Button
+									variant="ghost"
+									size="xs"
+									icon={Copy}
+									onclick={async () => {
+										const text = buildDrLogText(loadedAlbum, tracks);
+										const writeText = navigator.clipboard?.writeText;
+										if (!writeText) {
+											toastStore.show({
+												message: 'Clipboard unavailable in this browser.',
+												type: 'error'
+											});
+											return;
+										}
+										try {
+											await writeText.call(navigator.clipboard, text);
+											toastStore.show({
+												message: 'Copied DR.txt log to clipboard.',
+												type: 'success'
+											});
+										} catch (err) {
+											toastStore.fromError(err, 'Could not copy DR.txt log.');
+										}
+									}}
+								>
+									Copy DR.txt
+								</Button>
 							{/if}
 						</div>
 					{/if}

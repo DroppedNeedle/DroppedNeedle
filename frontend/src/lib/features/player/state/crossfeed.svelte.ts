@@ -6,6 +6,7 @@
 import { tryGetAudioEngine } from '$lib/features/player/playback/audioElement';
 import type { Bs2bPreset } from '$lib/features/player/playback/bs2b';
 import { createUserChoice } from '$lib/stores/userChoice.svelte';
+import { dspActiveHint } from './dspActiveHint.svelte';
 import { playbackTelemetry } from './playbackTelemetry.svelte';
 
 const VALID_PRESETS = new Set<Bs2bPreset>(['off', 'default', 'cmoy', 'jmeier']);
@@ -30,6 +31,9 @@ const choice = createUserChoice<Bs2bPreset>({
 });
 
 function pushToEngine(preset: Bs2bPreset): void {
+	dspActiveHint.sync({
+		crossfeed: preset !== 'off' && !playbackTelemetry.monoSource && crossfeedStore.supported
+	});
 	const engine = tryGetAudioEngine();
 	if (!engine) return;
 	engine.setMonoBypass(playbackTelemetry.monoSource);
@@ -66,6 +70,7 @@ export const crossfeedStore = {
 	setMonoBypass(isMono: boolean): void {
 		playbackTelemetry.setMonoSource(isMono);
 		tryGetAudioEngine()?.setMonoBypass(isMono);
+		dspActiveHint.sync({ crossfeed: crossfeedStore.active });
 	},
 
 	replayToEngine(): void {

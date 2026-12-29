@@ -1,8 +1,20 @@
 import { goto } from '$app/navigation';
-import { AudioWaveform, Map as MapIcon, Route } from 'lucide-svelte';
+import {
+	AudioWaveform,
+	Disc3,
+	ListEnd,
+	ListMusic,
+	ListPlus,
+	Map as MapIcon,
+	Route
+} from 'lucide-svelte';
 import { readIntegrationStatus } from '$lib/features/home/queries/home.svelte';
+import { playerStore } from '$lib/features/player/state/player.svelte';
+import { openGlobalPlaylistModal } from '$lib/features/playlists/state/playlistModal.svelte';
 import type { MenuItem } from '$lib/ui/ContextMenu.svelte';
 import { withBasePath } from '$lib/utils/basePath';
+import { localAlbumHref } from '$lib/utils/entityRoutes';
+import { soundTrackToQueueItem, type SoundPlayableTrack } from '../queries/soundQueries.svelte';
 
 export interface SoundSeedTrack {
 	id: string;
@@ -22,7 +34,7 @@ export interface SoundSeedTrack {
 /**
  * Sound Hub context-menu actions for any playable local library track.
  * Passes optional track metadata in SvelteKit navigation state for instant
- * frame-1 hydration on By Ear Bench and Sonic Journeys, plus a one-shot
+ * frame-1 hydration on Sound Alchemy and Sonic Journeys, plus a one-shot
  * Sound Map jump when the owning local album id is present.
  * Shown only while sound analysis is enabled on the server.
  */
@@ -60,6 +72,56 @@ export function soundTrackMenuItems(
 					{ state }
 				)
 		});
+	}
+	return items;
+}
+
+/**
+ * Full standard track context menu shared by Sound Hub lists
+ * (Journeys, Tags, Clock, Map Inspector, and Sound Alchemy).
+ */
+export function soundHubTrackContextItems(
+	track: SoundPlayableTrack & { playable?: boolean },
+	options: { hideMapJump?: boolean } = {}
+): MenuItem[] {
+	const items: MenuItem[] = [];
+	if (track.playable !== false) {
+		const queueItem = soundTrackToQueueItem(track);
+		items.push(
+			{
+				label: 'Play next',
+				icon: ListMusic,
+				onclick: () => playerStore.playMultipleNext([queueItem])
+			},
+			{
+				label: 'Add to queue',
+				icon: ListEnd,
+				onclick: () => playerStore.addMultipleToQueue([queueItem])
+			},
+			{
+				label: 'Add to playlist',
+				icon: ListPlus,
+				onclick: () => openGlobalPlaylistModal([queueItem])
+			}
+		);
+	}
+	if (track.album_id) {
+		items.push({
+			label: 'Go to album',
+			icon: Disc3,
+			onclick: () => void goto(localAlbumHref(track.album_id))
+		});
+	}
+	const soundItems = soundTrackMenuItems(track.track_id, true, {
+		title: track.title,
+		artist_name: track.artist_name,
+		album_id: options.hideMapJump ? '' : track.album_id,
+		album_title: track.album_title,
+		art_missing: track.art_missing,
+		duration_seconds: track.duration_seconds
+	});
+	if (soundItems.length > 0) {
+		items.push(...soundItems);
 	}
 	return items;
 }

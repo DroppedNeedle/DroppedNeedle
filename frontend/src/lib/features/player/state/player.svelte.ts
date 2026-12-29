@@ -20,6 +20,7 @@ import {
 } from '$lib/features/player/playback/playbackSession';
 import type { TranscodeFormat } from '$lib/features/player/playback/transcodeTarget';
 import { createTransition, type Preload } from '$lib/features/player/playback/transition';
+import { followsOnAlbum } from '$lib/features/player/playback/albumOrder';
 import { edgesOf } from '$lib/features/player/playback/fadeWindow';
 import { playEndFrom } from '$lib/features/player/playback/playEnd';
 import {
@@ -57,6 +58,7 @@ import {
 	type RecoveryPhase
 } from './recovery';
 import { subscribePlaybackSource } from './sourceEvents';
+import { audioFocus } from './audioFocus.svelte';
 
 export { REPEAT_LABELS } from './repeat.svelte';
 export type { UnplayableReason };
@@ -99,6 +101,9 @@ function createPlayerStore() {
 	// The listener paused this song and has not played it since: a reload
 	// after a failure waits for them to press play.
 	let listenerPaused = false;
+	// Monotonic counter bumped on every pausePlaying() so an async source-module
+	// load cannot clobber a pause requested while the module was loading.
+	let pauseRevision = 0;
 	// Where the load under way starts playing, until it is there; until then
 	// the source's own position is not the listener's.
 	let landAt: number | null = null;
@@ -139,6 +144,7 @@ function createPlayerStore() {
 
 	function playOn(): void {
 		listenerPaused = false;
+		audioFocus.interrupt();
 		if (serverWait.held) serverWait.now();
 		else if (hasQueue && !recovery.skipTimer && ['idle', 'failed'].includes(recovery.phase)) {
 			// Nothing is loaded yet, or nothing skips on from this one and it is tried again.
@@ -150,6 +156,7 @@ function createPlayerStore() {
 
 	function pausePlaying(): void {
 		listenerPaused = true;
+		pauseRevision += 1;
 		if (serverWait.waiting) serverWait.rest();
 		currentSource?.pause();
 		// The browser says nothing when a song that ended, or is not loaded yet, is paused.
@@ -159,12 +166,22 @@ function createPlayerStore() {
 		persist();
 	}
 
+	function syncFadeContext(): void {
+		const cur = queue[currentIndex];
+		const step = order.atEnd();
+		const nextItem = step !== null ? queue[step.index] : null;
+		const hasNext = Boolean(cur && nextItem && nextItem !== cur);
+		const onAlbum = Boolean(cur && nextItem && followsOnAlbum(cur, nextItem));
+		playbackTelemetry.setFadeContext(hasNext, onAlbum);
+	}
+
 	const readQueue = (): QueueState => ({ queue, currentIndex, shuffleEnabled, shuffleOrder });
 	function setQueue(next: Partial<QueueState>): void {
 		if (next.queue) queue = next.queue;
 		if (next.currentIndex !== undefined) currentIndex = next.currentIndex;
 		if (next.shuffleEnabled !== undefined) shuffleEnabled = next.shuffleEnabled;
 		if (next.shuffleOrder) shuffleOrder = next.shuffleOrder;
+		syncFadeContext();
 	}
 
 	// Whoever still loads songs for the queue in the player. Aborted once it has another,
@@ -434,6 +451,8 @@ function createPlayerStore() {
 			recovery.directFailed = false;
 			recovery.fellBack = kind === 'fallback';
 		}
+		const pausesAtStart = pauseRevision;
+		const focusAtStart = audioFocus.claimSeq;
 		if (item.sourceType === 'youtube' || item.sourceType === 'preview') {
 			await ensureSourceModule(item.sourceType);
 			if (!isCurrent(gen)) return;
@@ -447,7 +466,12 @@ function createPlayerStore() {
 		if (kind === 'fresh') {
 			// A song its keeper ends was not skipped by whoever listens here.
 			newPlay(playEndFrom(playbackState, sharing.locked ? 'stopped' : 'skipped'), outgoingProgress);
-			listenerPaused = recovery.restored = false;
+			recovery.restored = false;
+			if (pauseRevision === pausesAtStart && audioFocus.claimSeq === focusAtStart) {
+				listenerPaused = false;
+			} else {
+				listenerPaused = true;
+			}
 			progress = at;
 			duration = 0;
 			playbackTelemetry.clearTrack();
@@ -492,6 +516,7 @@ function createPlayerStore() {
 		currentSource = source;
 		nowPlaying = buildNowPlayingMetadata(item);
 		syncMono(nowPlaying.audioChannels);
+		syncFadeContext();
 		if (item.duration && item.duration > 0) playbackTelemetry.setDuration(item.duration);
 		if (kind !== 'resume') persist();
 		transition.follow({ source, item, transcoded: built.format !== null });
@@ -516,7 +541,10 @@ function createPlayerStore() {
 			levels.set(source, decision);
 			playbackTelemetry.setReplayGain(levels.started(playId, source));
 			const deferredPlay = item.sourceType === 'youtube' || item.sourceType === 'preview';
-			if (!deferredPlay && !listenerPaused) source.play();
+			if (!deferredPlay && !listenerPaused) {
+				audioFocus.interrupt();
+				source.play();
+			}
 			await loadPromise;
 			if (!isLive(gen)) return;
 			const spot = landAt ?? built.start;
@@ -524,7 +552,10 @@ function createPlayerStore() {
 			if (spot !== built.start) source.seekTo(spot);
 			progress = spot;
 			if (listenerPaused) playbackState = 'paused';
-			else if (deferredPlay) source.play();
+			else if (deferredPlay) {
+				audioFocus.interrupt();
+				source.play();
+			}
 		} catch (e) {
 			handleTrackError(
 				gen,
@@ -547,6 +578,7 @@ function createPlayerStore() {
 		currentIndex = step.index;
 		nowPlaying = buildNowPlayingMetadata(next.item);
 		syncMono(nowPlaying.audioChannels);
+		syncFadeContext();
 		playbackState = 'playing';
 		progress = 0;
 		duration = next.source.getDuration();
@@ -659,6 +691,7 @@ function createPlayerStore() {
 		recovery.failed = [];
 		nowPlaying = shown;
 		syncMono(shown.audioChannels);
+		syncFadeContext();
 		progress = seconds;
 		duration = queue[currentIndex]?.duration ?? 0;
 		playbackTelemetry.clearTrack();

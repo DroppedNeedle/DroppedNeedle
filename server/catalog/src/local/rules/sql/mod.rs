@@ -13,6 +13,11 @@
 //! `Catalog` page answers its keys alone, since most leads sort every row
 //! they read; the caller reads the page's tracks by id.
 
+mod predicates;
+
+use predicates::track_rule_pred;
+pub use predicates::track_seed_probe;
+
 use droppedneedle_kernel::db::statement::ListLen;
 use rusqlite::types::Value;
 
@@ -20,7 +25,7 @@ use crate::collections::sql::preferred_album_cover_expr;
 use crate::local::sql::{
     FAVORITE_TRACKS, LETTER_BUCKET, LIVE_TRACK_WALK, OrderKey, SHUFFLE_SEED, TRACK_COLUMNS,
     TRACK_LIKE, TRACK_LOOKUPS, TRACK_SCOPE, TRACK_TEXT_LIKE, after, key_at, key_columns,
-    live_track_words, order_by, track_codec, track_keys, track_play_sort_join, track_words,
+    live_track_words, order_by, track_keys, track_play_sort_join, track_words,
 };
 use crate::local::stores::TrackSort;
 use crate::local::view::sql::{MineRule, ViewLead, ViewRule, hydrate_track_page};
@@ -56,6 +61,13 @@ droppedneedle_kernel::sql_choice! {
         Added,
         AlbumArtist,
         SoundTag,
+        DynamicRange,
+        LoudnessRange,
+        TruePeak,
+        Plr,
+        CorruptMd5,
+        SuspectTranscode,
+        PaddedBitDepth,
     }
 }
 
@@ -92,6 +104,7 @@ droppedneedle_kernel::sql_choice! {
         Plays,
         Rating,
         LastPlayed,
+        DynamicRange,
     }
 }
 
@@ -105,13 +118,14 @@ impl SummarySort {
             Self::Plays => SmartSort::Plays,
             Self::Rating => SmartSort::Rating,
             Self::LastPlayed => SmartSort::LastPlayed,
+            Self::DynamicRange => SmartSort::DynamicRange,
         }
     }
 }
 
 droppedneedle_kernel::sql_choice! {
     /// Orders a rule-filtered track page takes: every library track order plus
-    /// the caller's own plays, stars and last play.
+    /// the caller's own plays, stars, last play, and dynamic range.
     pub enum SmartSort {
         ServerPlays,
         Title,
@@ -123,11 +137,12 @@ droppedneedle_kernel::sql_choice! {
         Plays,
         Rating,
         LastPlayed,
+        DynamicRange,
     }
 }
 
 impl SmartSort {
-    /// The base library order, or `None` for a personal order.
+    /// The base library order, or `None` for a personal or mastering order.
     pub const fn base(self) -> Option<TrackSort> {
         match self {
             Self::ServerPlays => Some(TrackSort::ServerPlays),
@@ -137,7 +152,7 @@ impl SmartSort {
             Self::Album => Some(TrackSort::Album),
             Self::Random => Some(TrackSort::Random),
             Self::Favorited => Some(TrackSort::Favorited),
-            Self::Plays | Self::Rating | Self::LastPlayed => None,
+            Self::Plays | Self::Rating | Self::LastPlayed | Self::DynamicRange => None,
         }
     }
 }
@@ -280,6 +295,64 @@ droppedneedle_kernel::sql! {
             CROSS JOIN local_tracks st_t \
                 ON st_t.id = st.local_track_id \
                AND st_t.stat_revision = st.stat_revision \
+            UNION \
+            SELECT lm_dr.local_track_id \
+            FROM json_each(?) dr_j \
+            CROSS JOIN library_loudness_measurements lm_dr INDEXED BY idx_loudness_dr \
+                ON lm_dr.measure_version >= 3 AND lm_dr.outcome = 'measured' \
+               AND lm_dr.dr_score IS NOT NULL \
+               AND lm_dr.dr_score BETWEEN (CAST(json_extract(dr_j.value, '$.n1') AS REAL) / 10.0) \
+                                      AND (CAST(json_extract(dr_j.value, '$.n2') AS REAL) / 10.0) \
+            CROSS JOIN local_tracks dr_t \
+                ON dr_t.id = lm_dr.local_track_id AND dr_t.stat_revision = lm_dr.stat_revision \
+            UNION \
+            SELECT lm_lra.local_track_id \
+            FROM json_each(?) lra_j \
+            CROSS JOIN library_loudness_measurements lm_lra INDEXED BY idx_loudness_lra \
+                ON lm_lra.measure_version >= 3 AND lm_lra.outcome = 'measured' \
+               AND lm_lra.lra_lu IS NOT NULL \
+               AND lm_lra.lra_lu BETWEEN (CAST(json_extract(lra_j.value, '$.n1') AS REAL) / 10.0) \
+                                     AND (CAST(json_extract(lra_j.value, '$.n2') AS REAL) / 10.0) \
+            CROSS JOIN local_tracks lra_t \
+                ON lra_t.id = lm_lra.local_track_id AND lra_t.stat_revision = lm_lra.stat_revision \
+            UNION \
+            SELECT lm_tp.local_track_id \
+            FROM json_each(?) tp_j \
+            CROSS JOIN library_loudness_measurements lm_tp INDEXED BY idx_loudness_true_peak \
+                ON lm_tp.measure_version >= 3 AND lm_tp.outcome = 'measured' \
+               AND lm_tp.true_peak_dbtp IS NOT NULL \
+               AND lm_tp.true_peak_dbtp BETWEEN (CAST(json_extract(tp_j.value, '$.n1') AS REAL) / 10.0) \
+                                            AND (CAST(json_extract(tp_j.value, '$.n2') AS REAL) / 10.0) \
+            CROSS JOIN local_tracks tp_t \
+                ON tp_t.id = lm_tp.local_track_id AND tp_t.stat_revision = lm_tp.stat_revision \
+            UNION \
+            SELECT lm_plr.local_track_id \
+            FROM json_each(?) plr_j \
+            CROSS JOIN library_loudness_measurements lm_plr INDEXED BY idx_loudness_plr \
+                ON lm_plr.measure_version >= 3 AND lm_plr.outcome = 'measured' \
+               AND lm_plr.plr_db IS NOT NULL \
+               AND lm_plr.plr_db BETWEEN (CAST(json_extract(plr_j.value, '$.n1') AS REAL) / 10.0) \
+                                     AND (CAST(json_extract(plr_j.value, '$.n2') AS REAL) / 10.0) \
+            CROSS JOIN local_tracks plr_t \
+                ON plr_t.id = lm_plr.local_track_id AND plr_t.stat_revision = lm_plr.stat_revision \
+            UNION \
+            SELECT lm_c.local_track_id \
+            FROM library_loudness_measurements lm_c INDEXED BY idx_loudness_issues_corrupt_md5 \
+            CROSS JOIN local_tracks c_t \
+                ON c_t.id = lm_c.local_track_id AND c_t.stat_revision = lm_c.stat_revision \
+            WHERE ? = 1 AND lm_c.flac_md5_status = 'fail' \
+            UNION \
+            SELECT lm_tr.local_track_id \
+            FROM library_loudness_measurements lm_tr INDEXED BY idx_loudness_issues_transcode \
+            CROSS JOIN local_tracks tr_t \
+                ON tr_t.id = lm_tr.local_track_id AND tr_t.stat_revision = lm_tr.stat_revision \
+            WHERE ? = 1 AND lm_tr.transcode_verdict = 'suspect' \
+            UNION \
+            SELECT lm_p.local_track_id \
+            FROM library_loudness_measurements lm_p INDEXED BY idx_loudness_issues_padded \
+            CROSS JOIN local_tracks p_t \
+                ON p_t.id = lm_p.local_track_id AND p_t.stat_revision = lm_p.stat_revision \
+            WHERE ? = 1 AND lm_p.bit_depth_padded = 1 \
         ), \
         residual_rules(g, k, op, n1, n2, s) AS MATERIALIZED ( \
             SELECT \
@@ -360,8 +433,12 @@ droppedneedle_kernel::sql! {
     /// Streaming track count and duration for a `Catalog` saved smart playlist.
     family SMART_PLAYLIST_CATALOG_COUNT = smart_playlist_catalog_count;
 
-    /// Row returned by [`SMART_PLAYLIST_CATALOG_COUNT`].
-    pub row SmartPlaylistCount for family [smart_playlist_catalog_count] {
+    /// Direct covering-index track count and duration for a single `sound_tag`
+    /// saved smart playlist summary.
+    family SMART_PLAYLIST_SOUND_TAG_COUNT = smart_playlist_sound_tag_count;
+
+    /// Row returned by [`SMART_PLAYLIST_CATALOG_COUNT`] and [`SMART_PLAYLIST_SOUND_TAG_COUNT`].
+    pub row SmartPlaylistCount for family [smart_playlist_catalog_count, smart_playlist_sound_tag_count] {
         track_count: i64,
         seconds: i64,
     }
@@ -388,178 +465,6 @@ droppedneedle_kernel::sql! {
         letter: i64,
         counted: i64,
     }
-}
-
-/// Capped (`LIMIT 5001`) covering-index probe for one positive track seed arm.
-pub fn track_seed_probe(probe: TrackSeedProbe) -> String {
-    match probe {
-        TrackSeedProbe::Favorite => "SELECT COUNT(*) FROM ( \
-            SELECT fav.item_id \
-            FROM catalog_user_favorites fav \
-            WHERE fav.user_id = ? AND fav.item_kind = 'track' \
-            LIMIT 5001 \
-        )"
-        .to_owned(),
-        TrackSeedProbe::Rating => "SELECT COUNT(*) FROM ( \
-            SELECT ur.item_id \
-            FROM catalog_user_ratings ur INDEXED BY idx_catalog_user_ratings_user_kind_rating \
-            WHERE ur.user_id = ? AND ur.item_kind = 'track' \
-              AND ur.rating BETWEEN ? AND ? \
-            LIMIT 5001 \
-        )"
-        .to_owned(),
-        TrackSeedProbe::Artist => "SELECT COUNT(*) FROM ( \
-            SELECT ta.local_track_id \
-            FROM local_track_artists ta INDEXED BY idx_local_track_artists_reverse \
-            WHERE ta.local_artist_id = ? \
-            LIMIT 5001 \
-        )"
-        .to_owned(),
-        TrackSeedProbe::Genre => "SELECT COUNT(*) FROM ( \
-            SELECT g.local_track_id \
-            FROM local_track_genres g INDEXED BY idx_local_track_genres_folded \
-            WHERE g.folded_name = ? \
-            LIMIT 5001 \
-        )"
-        .to_owned(),
-        TrackSeedProbe::Year => "SELECT COUNT(*) FROM ( \
-            SELECT ty.id \
-            FROM local_tracks ty INDEXED BY idx_local_tracks_year_id \
-            WHERE ty.availability = 'indexed' \
-              AND ty.year BETWEEN ? AND ? \
-            LIMIT 5001 \
-        )"
-        .to_owned(),
-        TrackSeedProbe::Plays => "SELECT COUNT(*) FROM ( \
-            SELECT h.local_track_id \
-            FROM library_play_history h INDEXED BY idx_play_history_user_track \
-            WHERE h.user_id = ? AND h.local_track_id >= '' \
-            GROUP BY h.local_track_id \
-            HAVING COUNT(*) BETWEEN ? AND ? \
-            LIMIT 5001 \
-        )"
-        .to_owned(),
-        TrackSeedProbe::Recent => "SELECT COUNT(*) FROM ( \
-            SELECT DISTINCT h.local_track_id \
-            FROM library_play_history h INDEXED BY idx_play_history_user_played_track \
-            WHERE h.user_id = ? AND h.played_at >= ? AND h.local_track_id IS NOT NULL \
-            LIMIT 5001 \
-        )"
-        .to_owned(),
-        TrackSeedProbe::Added => "SELECT COUNT(*) FROM ( \
-            SELECT tn.id \
-            FROM local_tracks tn INDEXED BY idx_local_tracks_recent \
-            WHERE tn.availability = 'indexed' AND tn.imported_at >= ? \
-            LIMIT 5001 \
-        )"
-        .to_owned(),
-        TrackSeedProbe::AlbumArtist => "SELECT COUNT(*) FROM ( \
-            SELECT tb.id \
-            FROM local_albums la2 INDEXED BY idx_local_albums_artist_id \
-            CROSS JOIN local_tracks tb INDEXED BY idx_local_tracks_album_order \
-                ON tb.local_album_id = la2.id \
-            WHERE la2.album_artist_id = ? \
-            UNION \
-            SELECT tc.id \
-            FROM local_album_artists lb2 INDEXED BY idx_local_album_artists_reverse \
-            CROSS JOIN local_tracks tc INDEXED BY idx_local_tracks_album_order \
-                ON tc.local_album_id = lb2.local_album_id \
-            WHERE lb2.local_artist_id = ? \
-            LIMIT 5001 \
-        )"
-        .to_owned(),
-        TrackSeedProbe::SoundTag => "SELECT COUNT(*) FROM ( \
-            SELECT st.local_track_id \
-            FROM library_track_sound_tags st INDEXED BY idx_library_track_sound_tags_lookup \
-            WHERE st.analysis_version = ? AND st.tag_slug = ? \
-            LIMIT 5001 \
-        )"
-        .to_owned(),
-    }
-}
-
-/// Residual single-rule predicate over `t` (`local_tracks`) and `r`
-/// (`residual_rules`). Binds `user_id` eight times (rating unrated, rating
-/// range, favorite, play_count zero, play_count range, last_played never,
-/// last_played in_last, last_played not_in_last).
-fn track_rule_pred() -> &'static str {
-    concat!(
-        "CASE r.k \
-        WHEN 'rating' THEN CASE \
-            WHEN r.op = 'is_unrated' THEN NOT EXISTS ( \
-                SELECT 1 FROM catalog_user_ratings ur \
-                WHERE ur.user_id = ? AND ur.item_kind = 'track' AND ur.item_id = t.id \
-            ) \
-            ELSE EXISTS ( \
-                SELECT 1 FROM catalog_user_ratings ur \
-                WHERE ur.user_id = ? AND ur.item_kind = 'track' AND ur.item_id = t.id \
-                  AND ur.rating BETWEEN r.n1 AND r.n2 \
-            ) \
-        END \
-        WHEN 'favorite' THEN (EXISTS ( \
-            SELECT 1 FROM catalog_user_favorites fav_r \
-            WHERE fav_r.user_id = ? AND fav_r.item_kind = 'track' AND fav_r.item_id = t.id \
-        ) = r.n1) \
-        WHEN 'artist' THEN (EXISTS ( \
-            SELECT 1 FROM local_track_artists ta_r \
-            WHERE ta_r.local_track_id = t.id AND ta_r.local_artist_id = r.s \
-        ) = r.n1) \
-        WHEN 'album_artist' THEN ((EXISTS ( \
-            SELECT 1 FROM local_albums aa_r \
-            WHERE aa_r.id = t.local_album_id AND aa_r.album_artist_id = r.s \
-        ) OR EXISTS ( \
-            SELECT 1 FROM local_album_artists laa_r \
-            WHERE laa_r.local_album_id = t.local_album_id AND laa_r.local_artist_id = r.s \
-        )) = r.n1) \
-        WHEN 'genre' THEN (EXISTS ( \
-            SELECT 1 FROM local_track_genres g_r \
-            WHERE g_r.local_track_id = t.id AND g_r.folded_name = r.s \
-        ) = r.n1) \
-        WHEN 'year' THEN (t.year IS NOT NULL AND t.year BETWEEN r.n1 AND r.n2) \
-        WHEN 'duration' THEN (t.duration_seconds IS NOT NULL \
-            AND t.duration_seconds BETWEEN r.n1 AND r.n2) \
-        WHEN 'date_added' THEN CASE \
-            WHEN r.op = 'in_last' THEN t.imported_at >= r.n1 \
-            ELSE t.imported_at < r.n1 \
-        END \
-        WHEN 'play_count' THEN CASE \
-            WHEN r.n1 = 0 AND r.n2 = 0 THEN NOT EXISTS ( \
-                SELECT 1 FROM library_play_history h INDEXED BY idx_play_history_user_track \
-                WHERE h.user_id = ? AND h.local_track_id = t.id \
-            ) \
-            ELSE (( \
-                SELECT COUNT(*) FROM library_play_history h INDEXED BY idx_play_history_user_track \
-                WHERE h.user_id = ? AND h.local_track_id = t.id \
-            ) BETWEEN r.n1 AND r.n2) \
-        END \
-        WHEN 'last_played' THEN CASE \
-            WHEN r.op = 'never' THEN NOT EXISTS ( \
-                SELECT 1 FROM library_play_history h INDEXED BY idx_play_history_user_track \
-                WHERE h.user_id = ? AND h.local_track_id = t.id \
-            ) \
-            WHEN r.op = 'in_last' THEN EXISTS ( \
-                SELECT 1 FROM library_play_history h INDEXED BY idx_play_history_user_track \
-                WHERE h.user_id = ? AND h.local_track_id = t.id AND h.played_at >= r.n1 \
-            ) \
-            WHEN r.op = 'not_in_last' THEN NOT EXISTS ( \
-                SELECT 1 FROM library_play_history h INDEXED BY idx_play_history_user_track \
-                WHERE h.user_id = ? AND h.local_track_id = t.id AND h.played_at >= r.n1 \
-            ) \
-            ELSE 0 \
-        END \
-        WHEN 'lossless' THEN ((instr(r.s, ',' || LOWER(",
-        track_codec!("t"),
-        ") || ',') > 0) = r.n1) \
-        WHEN 'sound_tag' THEN (r.n2 > 0 AND (EXISTS ( \
-            SELECT 1 FROM library_track_sound_tags st_r \
-            WHERE st_r.local_track_id = t.id \
-              AND st_r.analysis_version = r.n2 \
-              AND st_r.tag_slug = r.s \
-              AND st_r.stat_revision = t.stat_revision \
-        ) = r.n1)) \
-        ELSE 0 \
-    END"
-    )
 }
 
 fn residual_clause(mode: TrackMatch) -> String {
@@ -608,16 +513,25 @@ fn rating_sort_join() -> &'static str {
         ON ur_s.user_id = ? AND ur_s.item_kind = 'track' AND ur_s.item_id = t.id"
 }
 
-/// The join a personal or base track order needs, in the slot after the seed row.
+fn dr_sort_join() -> &'static str {
+    " LEFT JOIN library_loudness_measurements lm_s \
+        ON lm_s.local_track_id = t.id \
+       AND lm_s.stat_revision = t.stat_revision \
+       AND lm_s.measure_version >= 3 \
+       AND lm_s.outcome = 'measured'"
+}
+
+/// The join a personal, mastering, or base track order needs, in the slot after the seed row.
 pub fn smart_sort_join(sort: SmartSort, seeded: bool) -> &'static str {
     match sort {
         SmartSort::Plays | SmartSort::LastPlayed => plays_sort_join(seeded),
         SmartSort::Rating => rating_sort_join(),
+        SmartSort::DynamicRange => dr_sort_join(),
         _ => sort.base().map(track_play_sort_join).unwrap_or_default(),
     }
 }
 
-/// The keys of one smart order. Personal orders break ties by title then id.
+/// The keys of one smart order. Personal and mastering orders break ties by title then id.
 pub fn smart_sort_keys(sort: SmartSort, descending: bool) -> Vec<OrderKey> {
     match sort {
         SmartSort::Plays => vec![
@@ -632,6 +546,12 @@ pub fn smart_sort_keys(sort: SmartSort, descending: bool) -> Vec<OrderKey> {
         ],
         SmartSort::Rating => vec![
             ("COALESCE(ur_s.rating, 0)", descending),
+            ("t.title_folded", false),
+            ("t.id", false),
+        ],
+        SmartSort::DynamicRange => vec![
+            ("CASE WHEN lm_s.dr_score IS NULL THEN 1 ELSE 0 END", false),
+            ("COALESCE(lm_s.dr_score, 0.0)", descending),
             ("t.title_folded", false),
             ("t.id", false),
         ],
@@ -1090,6 +1010,26 @@ pub fn smart_playlist_catalog_count(mode: TrackMatch, rule: MineRule) -> String 
         "{TRACK_CATALOG_WITH}SELECT COUNT(*) AS track_count, \
             COALESCE(SUM(CAST(ROUND(t.duration_seconds) AS INTEGER)), 0) AS seconds \
          FROM local_tracks t WHERE {LIVE_TRACK_WALK}{residual}{kept}"
+    )
+}
+
+/// Covering-index track count and duration total for a single `sound_tag`
+/// saved smart playlist summary. Binds: `analysis_version`, `tag_slug`.
+pub fn smart_playlist_sound_tag_count(rule: MineRule) -> String {
+    let kept = rule.on("t", "local_album_id");
+    format!(
+        "SELECT COUNT(*) AS track_count, \
+            COALESCE(SUM(CAST(ROUND(t.duration_seconds) AS INTEGER)), 0) AS seconds \
+         FROM library_track_sound_tags st INDEXED BY idx_library_track_sound_tags_lookup \
+         CROSS JOIN local_tracks t ON t.id = st.local_track_id \
+           AND t.stat_revision = st.stat_revision \
+           AND +t.availability = 'indexed' \
+         WHERE st.analysis_version = ? AND st.tag_slug = ? \
+           AND (NOT EXISTS (SELECT 1 FROM local_albums ra \
+                CROSS JOIN local_tracks rt ON rt.local_album_id = ra.id \
+                AND rt.availability = 'indexed' WHERE ra.retired_into_album_id >= '') \
+             OR NOT EXISTS (SELECT 1 FROM local_albums ra \
+                WHERE ra.id = t.local_album_id AND +ra.retired_into_album_id IS NOT NULL)){kept}"
     )
 }
 

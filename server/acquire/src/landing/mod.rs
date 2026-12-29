@@ -523,10 +523,14 @@ impl LandingService {
             quality_max: settings.quality_max.clone(),
             quality_recipe: settings.quality_recipe.clone(),
             held_tier: None,
+            has_corrupt_owned: false,
         };
         if target.origin == "upgrade" && !target.release_group_mbid.is_empty() {
             policy.held_tier = library
                 .held_tier(&target.release_group_mbid, target.planned_album_id())
+                .await;
+            policy.has_corrupt_owned = library
+                .has_corrupt_owned(&target.release_group_mbid, target.planned_album_id())
                 .await;
         }
         let (checks, early) = check_files(&target, &landing, &policy);

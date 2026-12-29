@@ -149,24 +149,162 @@ pub struct Pairing {
 
 /// Forensic measurements persisted on a held file so review screens never
 /// touch disk.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ForensicEvidence {
     pub dr_score: Option<f64>,
     pub existing_dr_score: Option<f64>,
     pub cutoff_hz: Option<i64>,
     pub confidence: Option<f64>,
     pub md5_mismatch: Option<bool>,
+    /// Quantized 68-band 85th-percentile measured spectral profile (`-120..=0 dBFS` -> `0..=255`).
+    pub spectral_profile: Option<Vec<u8>>,
 }
 
 impl ForensicEvidence {
     /// True when no forensic measurement is attached.
     #[must_use]
-    pub const fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.dr_score.is_none()
             && self.existing_dr_score.is_none()
             && self.cutoff_hz.is_none()
             && self.confidence.is_none()
             && self.md5_mismatch.is_none()
+            && self
+                .spectral_profile
+                .as_deref()
+                .is_none_or(<[u8]>::is_empty)
+    }
+}
+
+/// Album-level forensic rollup across a held entry's files so UI review slips
+/// never rely on `files[0]` (which may be an inconclusive intro track).
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct HeldForensicSummary {
+    pub median_dr_existing: Option<f64>,
+    pub median_dr_incoming: Option<f64>,
+    pub flagged_count: u64,
+    pub decided_count: u64,
+    pub median_cutoff_hz: Option<i64>,
+    pub median_confidence: Option<f64>,
+    /// Representative 68-band measured spectral profile from the highest-confidence
+    /// flagged track (falling back to the first file with a stored profile).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spectral_profile: Option<Vec<u8>>,
+}
+
+impl HeldForensicSummary {
+    /// Aggregate forensic evidence across `files`. Returns `None` when none of
+    /// the entry's files were held for a forensic/DR reason or carry evidence.
+    #[must_use]
+    pub fn from_files(files: &[HeldFile]) -> Option<Self> {
+        let has_forensic = files.iter().any(|f| {
+            matches!(
+                f.reason,
+                Reason::SuspectTranscode | Reason::LowerDynamicRange | Reason::Corrupt
+            ) || !f.forensics.is_empty()
+        });
+        if !has_forensic {
+            return None;
+        }
+        let mut existing_drs: Vec<f64> = Vec::new();
+        let mut incoming_drs: Vec<f64> = Vec::new();
+        let mut cutoffs: Vec<i64> = Vec::new();
+        let mut confidences: Vec<f64> = Vec::new();
+        let mut flagged_count = 0u64;
+        let mut decided_count = 0u64;
+        let mut best_flagged_profile: Option<(f64, Vec<u8>)> = None;
+        let mut fallback_profile: Option<Vec<u8>> = None;
+
+        for file in files {
+            if let Some(dr) = file.forensics.existing_dr_score {
+                existing_drs.push(dr);
+            }
+            if let Some(dr) = file.forensics.dr_score {
+                incoming_drs.push(dr);
+            }
+            let is_flagged = file.forensics.cutoff_hz.is_some()
+                || file.forensics.md5_mismatch == Some(true)
+                || file
+                    .forensics
+                    .dr_score
+                    .zip(file.forensics.existing_dr_score)
+                    .is_some_and(|(inc, old)| old > inc);
+            if is_flagged {
+                flagged_count += 1;
+            }
+            if is_flagged
+                || file.forensics.md5_mismatch == Some(false)
+                || file
+                    .forensics
+                    .spectral_profile
+                    .as_deref()
+                    .is_some_and(|p| !p.is_empty())
+                || file.forensics.dr_score.is_some()
+            {
+                decided_count += 1;
+            }
+            if let Some(hz) = file.forensics.cutoff_hz {
+                cutoffs.push(hz);
+            }
+            if let Some(conf) = file.forensics.confidence {
+                confidences.push(conf);
+            }
+            if let Some(profile) = file
+                .forensics
+                .spectral_profile
+                .as_ref()
+                .filter(|p| !p.is_empty())
+            {
+                if fallback_profile.is_none() {
+                    fallback_profile = Some(profile.clone());
+                }
+                if is_flagged {
+                    let score = file.forensics.confidence.unwrap_or(0.0);
+                    if best_flagged_profile
+                        .as_ref()
+                        .is_none_or(|(best, _)| score > *best)
+                    {
+                        best_flagged_profile = Some((score, profile.clone()));
+                    }
+                }
+            }
+        }
+
+        let median_f64 = |mut values: Vec<f64>| -> Option<f64> {
+            if values.is_empty() {
+                return None;
+            }
+            values.sort_by(f64::total_cmp);
+            let mid = values.len() / 2;
+            let raw = if values.len() % 2 == 1 {
+                values[mid]
+            } else {
+                (values[mid - 1] + values[mid]) / 2.0
+            };
+            Some((raw * 100.0).round() / 100.0)
+        };
+        let median_i64 = |mut values: Vec<i64>| -> Option<i64> {
+            if values.is_empty() {
+                return None;
+            }
+            values.sort_unstable();
+            let mid = values.len() / 2;
+            Some(if values.len() % 2 == 1 {
+                values[mid]
+            } else {
+                (values[mid - 1] + values[mid]) / 2
+            })
+        };
+
+        Some(Self {
+            median_dr_existing: median_f64(existing_drs),
+            median_dr_incoming: median_f64(incoming_drs),
+            flagged_count,
+            decided_count,
+            median_cutoff_hz: median_i64(cutoffs),
+            median_confidence: median_f64(confidences),
+            spectral_profile: best_flagged_profile.map(|(_, p)| p).or(fallback_profile),
+        })
     }
 }
 
@@ -239,6 +377,7 @@ impl HeldFile {
                 cutoff_hz: row.get(29)?,
                 confidence: row.get(30)?,
                 md5_mismatch: row.get::<_, Option<i64>>(31)?.map(|v| v != 0),
+                spectral_profile: row.get(32)?,
             },
         })
     }

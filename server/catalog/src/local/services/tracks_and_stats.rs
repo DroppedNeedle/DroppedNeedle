@@ -362,6 +362,14 @@ async fn by_ear_suggestions(
                 return Vec::new();
             }
         };
+    let feedback =
+        match crate::discover::feedback::Feedback::load(deps.catalog.db(), user_id, now_ms).await {
+            Ok(feedback) => feedback,
+            Err(error) => {
+                tracing::warn!(%error, "by_ear suggestions skipped: feedback read failed");
+                return Vec::new();
+            }
+        };
     let scope = if view.kind() == crate::local::models::LibraryViewKind::Server {
         droppedneedle_library::sound::SoundViewScope::Server
     } else {
@@ -369,6 +377,7 @@ async fn by_ear_suggestions(
     };
     let seed_owned = seed.to_owned();
     let want = cap.min(BY_EAR_SUGGESTIONS);
+    let feedback_for_cpu = feedback.clone();
     let picked_ids = match deps
         .sound
         .query_index_for_user(user_id, scope, move |index, allow| {
@@ -376,9 +385,18 @@ async fn by_ear_suggestions(
                 return Vec::new();
             };
             let seed_album_idx = seed_track.album_idx;
+            // Close `Keep::Mine` seed-visibility leak: never query neighbours of an album
+            // hidden from the caller's own library view.
+            if scope == droppedneedle_library::sound::SoundViewScope::Mine
+                && !allow.allows(seed_album_idx)
+            {
+                return Vec::new();
+            }
             index
-                .similar_in(&seed_owned, allow, want, &|track| {
-                    track.album_idx == seed_album_idx || skips.is_rested(&track.track_id)
+                .similar_in(&seed_owned, allow, want * 3, &|track| {
+                    track.album_idx == seed_album_idx
+                        || skips.is_rested(&track.track_id)
+                        || feedback_for_cpu.hides_artist(index.track_artist_mbid(track))
                 })
                 .unwrap_or_default()
                 .into_iter()
@@ -406,7 +424,15 @@ async fn by_ear_suggestions(
     };
     picked_ids
         .into_iter()
-        .filter_map(|id| by_id.remove(&id).map(|t| (t, SuggestionReason::ByEar)))
+        .filter_map(|id| by_id.remove(&id))
+        .filter(|track| {
+            !feedback.hides_album(
+                track.release_group_mbid.as_deref(),
+                track.artist_mbid.as_deref(),
+            )
+        })
+        .take(want)
+        .map(|track| (track, SuggestionReason::ByEar))
         .collect()
 }
 
@@ -705,7 +731,7 @@ async fn held_tracks(
 }
 
 /// Lossless containers/codecs by canonical label.
-pub(crate) const LOSSLESS_FORMATS: [&str; 5] = ["flac", "alac", "wav", "ape", "wv"];
+pub(crate) const LOSSLESS_FORMATS: [&str; 7] = ["flac", "alac", "wav", "aiff", "aif", "ape", "wv"];
 
 /// MP4-family containers: lossless only with bit-depth evidence (ALAC),
 /// otherwise lossy AAC on the bitrate bands.

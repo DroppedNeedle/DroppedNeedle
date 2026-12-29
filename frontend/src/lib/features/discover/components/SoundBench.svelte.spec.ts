@@ -188,6 +188,46 @@ describe('the sound bench', () => {
 			.not.toBeInTheDocument();
 	});
 
+	it('switches to 3-slot Sound Alchemy when Novelty changes and posts to /api/v3/sound/alchemy', async () => {
+		const api = fakeApi({
+			'GET /api/v3/library/tracks/{id}/similar': SIMILAR,
+			'GET /api/v3/library/tracks/{id}/sound': measures(0),
+			'POST /api/v3/sound/alchemy': {
+				top_tags: ['mellow', 'acoustic'],
+				tracks: [
+					{
+						track_id: 'alch-1',
+						title: 'Deep Blend Cut',
+						artist_name: 'Low',
+						artist_id: 'ar-low',
+						album_id: 'al-low',
+						album_title: 'Things We Lost in the Fire',
+						art_missing: true,
+						disc_number: 1,
+						track_number: 1,
+						duration_seconds: 240,
+						format: 'flac',
+						place: 'yours',
+						playable: true,
+						distance: 0.032,
+						closeness: 'very_close',
+						shared_tags: ['mellow']
+					}
+				]
+			}
+		});
+		await renderWithQuery(SoundBench, { bench: BENCH });
+		await expect.element(page.getByText('Sounds very close to Supernatural')).toBeVisible();
+
+		await page.getByRole('radio', { name: 'Deep cuts' }).click();
+		await expect.poll(() => api.calls('POST /api/v3/sound/alchemy').length).toBeGreaterThan(0);
+		expect(api.calls('POST /api/v3/sound/alchemy')[0].body).toMatchObject({
+			seed_a_track_id: 'seed',
+			novelty: 'deep_cuts'
+		});
+		await expect.element(page.getByText('Deep Blend Cut by Low')).toBeVisible();
+	});
+
 	it('is not drawn while sound analysis is off', async () => {
 		fakeApi({
 			'GET /api/v3/library/tracks/{id}/similar': apiError(409, 'SOUND_ANALYSIS_OFF'),

@@ -1,16 +1,20 @@
 //! SQLite store for `app_page_layouts` and `app_shared_page_layouts`.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
+use droppedneedle_auth::Principal;
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::time::Millis;
 use droppedneedle_kernel::db::{Db, DbError, Lane};
 use droppedneedle_kernel::layouts::PageKey;
 use droppedneedle_kernel::runtime_config::sections::CodeCardsPolicy;
+use droppedneedle_library::sound::RawSoundLayoutStats;
 use rusqlite::{OptionalExtension as _, params};
 
-use super::models::{BoardItem, CustomWidgetConfig, PageLayoutDocument, WidgetWidth};
+use super::models::{
+    BoardItem, CustomWidgetConfig, LayoutStatMetricsResponse, PageLayoutDocument, WidgetWidth,
+};
 use super::service::LayoutError;
 use super::sql::{
     self, CardMetaRow, EffectiveRow, LiveCardRow, LiveSourceRow, SharedWithCountRow,
@@ -146,17 +150,73 @@ pub struct LiveSources {
     pub cards: HashMap<String, ResolvedCardMeta>,
 }
 
+type GlobalStatMetricsCache = Arc<Mutex<Option<(u64, bool, RawSoundLayoutStats)>>>;
+
 /// Persistence layer over `app_page_layouts` and `app_shared_page_layouts`.
 #[derive(Clone)]
 pub struct LayoutStore {
     db: Db,
+    commits: tokio::sync::watch::Receiver<u64>,
+    global_stats_cache: GlobalStatMetricsCache,
     clock: Arc<dyn Clock>,
 }
 
 impl LayoutStore {
     /// Build over the shared database and kernel clock.
     pub fn new(db: Db, clock: Arc<dyn Clock>) -> Self {
-        Self { db, clock }
+        let commits = db.commits();
+        Self {
+            db,
+            commits,
+            global_stats_cache: Arc::default(),
+            clock,
+        }
+    }
+
+    /// View-scoped sound and mastering figures for Home `stat_ticket` metrics,
+    /// executed directly on the long-read pool with commit-generation caching
+    /// of server-wide aggregates so 100k-track libraries never re-scan on every
+    /// Home load.
+    pub async fn stat_metrics(
+        &self,
+        caller: &Principal,
+        sound_enabled: bool,
+    ) -> Result<LayoutStatMetricsResponse, LayoutError> {
+        let gen_before = *self.commits.borrow();
+        let cached_global = self
+            .global_stats_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .filter(|(g, enabled, _)| *g == gen_before && *enabled == sound_enabled)
+            .map(|(_, _, stats)| stats);
+        let caller = caller.clone();
+        let (stats, fresh_global) = self
+            .db
+            .read_long_async("layouts.stat_metrics", move |conn| {
+                droppedneedle_library::sound::stat_metrics_for_principal_with_global_on(
+                    conn,
+                    &caller,
+                    sound_enabled,
+                    cached_global,
+                )
+                .map_err(DbError::from)
+            })
+            .await?;
+        if let Some(global) = fresh_global {
+            let mut guard = self
+                .global_stats_cache
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if guard.is_none_or(|(g, _, _)| gen_before >= g) {
+                *guard = Some((gen_before, sound_enabled, global));
+            }
+        }
+        Ok(LayoutStatMetricsResponse {
+            verified_lossless: stats.verified_lossless,
+            mean_dr: stats.mean_dr,
+            sound_analysed: stats.sound_analysed,
+            audio_health_issues: stats.audio_health_issues,
+        })
     }
 
     /// Read caller's personal row, the shared house row, and ListenBrainz link

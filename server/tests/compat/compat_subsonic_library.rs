@@ -899,6 +899,63 @@ async fn sound_answers_similar_songs_and_the_sonic_endpoints() {
         let xml = id.replace_all(&xml, "<id>");
         assert_golden("subsonic_sonic_match_xml.json", &json!({ "xml": xml }));
     }
+
+    // OpenSubsonic `moods` hydration from `library_track_sound_tags` + `CompatSound` `SkipProfile`.
+    rig.app
+        .seed(
+            "INSERT INTO library_track_sound_tags \
+             (local_track_id, analysis_version, tag_slug, score, stat_revision) \
+             SELECT id, (SELECT MAX(analysis_version) FROM library_sound_analyses), 'chill', 200, stat_revision \
+             FROM local_tracks WHERE title = 'Airbag' \
+             UNION ALL \
+             SELECT id, (SELECT MAX(analysis_version) FROM library_sound_analyses), 'electronic', 180, stat_revision \
+             FROM local_tracks WHERE title = 'Airbag'",
+        )
+        .await;
+    let song = client.ok("getSong", &[("id", airbag.as_str())]).await;
+    assert_eq!(
+        song["song"]["moods"],
+        json!(["Chill", "Electronic"]),
+        "OpenSubsonic getSong must hydrate curated sound tags into moods: {song}"
+    );
+
+    let now_ms = rig.app.state().catalog.sound.clock.now_ms();
+    rig.app
+        .seed(format!(
+            "INSERT INTO media_playback_events \
+             (id, user_id, local_track_id, track_name, artist_name, source, client, \
+              started_at, ended_at, listened_ms, duration_ms, ended_by, came_from, counted) \
+             SELECT 'compat-sk-1-' || u.id, u.id, t.id, t.title, 'Massive Attack', 'local', 'subsonic', \
+                    {}, {}, 12000, 200000, 'skipped', 'library', 0 \
+             FROM auth_users u, local_tracks t \
+             WHERE t.title = 'Teardrop' \
+             UNION ALL \
+             SELECT 'compat-sk-2-' || u.id, u.id, t.id, t.title, 'Massive Attack', 'local', 'subsonic', \
+                    {}, {}, 12000, 200000, 'skipped', 'library', 0 \
+             FROM auth_users u, local_tracks t \
+             WHERE t.title = 'Teardrop'",
+            now_ms - 75_000,
+            now_ms - 60_000,
+            now_ms - 135_000,
+            now_ms - 120_000,
+        ))
+        .await;
+    let after_skip = client
+        .ok(
+            "getSonicSimilarTracks",
+            &[("id", airbag.as_str()), ("count", "4")],
+        )
+        .await;
+    let after_titles: Vec<&str> = after_skip["sonicMatch"]
+        .as_array()
+        .expect("sonicMatch")
+        .iter()
+        .map(|m| m["entry"]["title"].as_str().expect("title"))
+        .collect();
+    assert!(
+        !after_titles.contains(&"Teardrop"),
+        "CompatSound must respect user's SkipProfile and exclude rested Teardrop: {after_titles:?}"
+    );
     rig.stop().await;
 }
 

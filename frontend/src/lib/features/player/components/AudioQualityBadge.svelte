@@ -8,6 +8,7 @@
 <script lang="ts">
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import { formatSampleRate } from '$lib/utils/formatting';
+	import { isLosslessCodec } from '$lib/utils/losslessCodecs';
 
 	interface Props {
 		codec?: string | null;
@@ -31,9 +32,7 @@
 		converted = false
 	}: Props = $props();
 
-	const LOSSLESS_CODECS = ['flac', 'alac', 'wav', 'aiff', 'dsd', 'ape', 'wv', 'pcm'];
-
-	const isLossless = $derived(codec ? LOSSLESS_CODECS.includes(codec.toLowerCase()) : false);
+	const isLossless = $derived(isLosslessCodec(codec));
 
 	const bitDepthLabel = $derived(bitDepth && bitDepth > 0 ? `${bitDepth}-bit` : '');
 
@@ -47,7 +46,9 @@
 		if (!audioChannels || audioChannels <= 0) return '';
 		if (audioChannels === 1) return 'Mono';
 		if (audioChannels === 2) return 'Stereo';
-		return `${audioChannels}.${audioChannels > 6 ? '1' : '0'}`;
+		if (audioChannels === 6) return '5.1';
+		if (audioChannels === 8) return '7.1';
+		return `${audioChannels}ch`;
 	});
 
 	const sampleRateLabel = $derived(formatSampleRate(sampleRate));

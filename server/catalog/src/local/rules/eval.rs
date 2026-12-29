@@ -164,7 +164,7 @@ pub fn by_genre(
     }
     let seeded = SmartPlan::Seeded {
         mode: *mode,
-        seed: SeedBinds::from_arm(arm),
+        seed: Box::new(SeedBinds::from_arm(arm)),
         residual_json: residual_json.clone(),
     };
     Ok((seeded, lead))
@@ -241,6 +241,7 @@ impl Counted {
                 mode,
                 residual_json,
                 complement,
+                sound_tag: _,
             } => {
                 if lead == ViewLead::Everything && self.toolbar.is_empty() && self.short.is_none() {
                     // No rule and no filter: the maintained count of every track.

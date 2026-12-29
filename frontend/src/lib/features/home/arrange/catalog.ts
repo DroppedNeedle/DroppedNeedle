@@ -49,7 +49,11 @@ export const BUILTIN_GALLERY: Record<BuiltinHomeWidget, { group: GalleryGroup; l
 		group: 'library',
 		line: 'Albums in your library, newest original release first.'
 	},
-	anniversaries: { group: 'library', line: 'Library albums turning 10, 20, 30 and on this year.' }
+	anniversaries: { group: 'library', line: 'Library albums turning 10, 20, 30 and on this year.' },
+	listening_clock: {
+		group: 'for_you',
+		line: 'Your current time-of-day sound shift and one-click circadian radio.'
+	}
 };
 
 export const CUSTOM_GALLERY: Record<CustomWidgetKind, string> = {

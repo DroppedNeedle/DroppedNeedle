@@ -18,7 +18,7 @@ use droppedneedle_library::identify::sources::{
 use droppedneedle_library::loudness::{LoudnessError, LoudnessOutcome, MeasuredTrackSummary};
 use droppedneedle_library::matching::Release;
 use droppedneedle_library::tags::forensics::{
-    LandingAnalysis, LandingAnalysisOptions, analyse_for_landing,
+    FlacMd5Status, LandingAnalysis, LandingAnalysisOptions, analyse_for_landing,
 };
 use droppedneedle_library::tags::loudness::Unanalysed;
 use droppedneedle_library::tags::{Fingerprint, TrackFile};
@@ -69,6 +69,8 @@ pub struct OwnedCopy {
     pub dr_score: Option<f64>,
     /// Current-revision loudness outcome, if already measured or unmeasurable.
     pub loudness_outcome: Option<LoudnessOutcome>,
+    /// Current-revision FLAC STREAMINFO MD5 verification status, when measured.
+    pub flac_md5_status: Option<FlacMd5Status>,
     /// True when the stored measurement row is already at v3+ for this revision.
     pub has_v3_forensics: bool,
 }
@@ -99,6 +101,8 @@ pub struct VersionRow {
     pub dr_score: Option<f64>,
     /// Current-revision loudness outcome, if already measured or unmeasurable.
     pub loudness_outcome: Option<LoudnessOutcome>,
+    /// Current-revision FLAC STREAMINFO MD5 verification status, when measured.
+    pub flac_md5_status: Option<FlacMd5Status>,
     /// True when the stored measurement row is already at v3+ for this revision.
     pub has_v3_forensics: bool,
 }
@@ -293,6 +297,18 @@ pub trait LandingLibrary: Send + Sync {
         release_group_mbid: &'a str,
         album: Option<&'a str>,
     ) -> BoxFuture<'a, Option<String>>;
+
+    /// True when any indexed track the library holds for `release_group_mbid`
+    /// (scoped to `album` when given) has a failed FLAC MD5 or unmeasurable
+    /// current-revision measurement, allowing an equal-tier clean lossless
+    /// replacement to pass the upgrade floor.
+    fn has_corrupt_owned<'a>(
+        &'a self,
+        _release_group_mbid: &'a str,
+        _album: Option<&'a str>,
+    ) -> BoxFuture<'a, bool> {
+        Box::pin(async { false })
+    }
 
     /// The copies an upgrade of one release track would replace: in the
     /// local album of `release_mbid` only (with `album`, in that album

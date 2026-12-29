@@ -17,7 +17,9 @@ use crate::reason::Reason;
 use droppedneedle_kernel::runtime_config::sections::tier_rank;
 use droppedneedle_library::identify::sources::{AcoustIdUnavailable, HeardAudio};
 use droppedneedle_library::import::ImportJoin;
+use droppedneedle_library::loudness::LoudnessOutcome;
 use droppedneedle_library::tags::Fingerprint;
+use droppedneedle_library::tags::forensics::FlacMd5Status;
 use droppedneedle_providers::RequestPriority;
 use droppedneedle_providers::acoustid::AcoustIdEvidence;
 
@@ -618,15 +620,27 @@ async fn plan(
             planned.hold(file, Some(track), Reason::OwnedOnAlbum, String::new());
             continue;
         }
+        // `NoBetterThanYours` already confirmed replacing a same/higher tier;
+        // `LowerDynamicRange` only confirmed replacing a same/lower tier, so
+        // re-check if the library copy was upgraded to a strictly better tier
+        // while the file sat in Held.
         let chosen = gate == Gate::PersonChoseFile
-            && matches!(
-                held_for(file),
-                Some(Reason::NoBetterThanYours | Reason::LowerDynamicRange)
-            );
+            && match held_for(file) {
+                Some(Reason::NoBetterThanYours) => true,
+                Some(Reason::LowerDynamicRange) => !copies
+                    .iter()
+                    .any(|copy| quality::beats(copy.tier, tier(file))),
+                _ => false,
+            };
+        let replaces_corrupt = |copy: &crate::landing::ports::OwnedCopy| {
+            tier(file) == copy.tier
+                && (copy.flac_md5_status == Some(FlacMd5Status::Fail)
+                    || copy.loudness_outcome == Some(LoudnessOutcome::Unmeasurable))
+        };
         if chosen
             || copies
                 .iter()
-                .all(|copy| quality::beats(tier(file), copy.tier))
+                .all(|copy| quality::beats(tier(file), copy.tier) || replaces_corrupt(copy))
         {
             if gate != Gate::PersonChoseFile && copies.iter().any(|copy| copy.replace_refused) {
                 planned.hold(file, Some(track), Reason::AlbumNeedsCheck, String::new());

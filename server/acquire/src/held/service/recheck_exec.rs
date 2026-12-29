@@ -252,12 +252,12 @@ impl HeldService {
                 } => {
                     // A file the person chose to replace yours stays chosen
                     // when your copy could not be taken away: once it can,
-                    // the same button tries again.
+                    // the same button tries again. Preserve `UpgradeBlocked`
+                    // on `LowerDynamicRange` overrides so the real recycle-bin
+                    // failure stays visible and automatic retry can recover it.
                     let (reason, detail) = match (file.reason, reason) {
                         (
-                            chosen @ (Reason::NoBetterThanYours
-                            | Reason::VersionLowerQuality
-                            | Reason::LowerDynamicRange),
+                            chosen @ (Reason::NoBetterThanYours | Reason::VersionLowerQuality),
                             Reason::UpgradeBlocked,
                         ) => (chosen, detail.clone()),
                         _ => (*reason, detail.clone()),
@@ -269,7 +269,7 @@ impl HeldService {
                         detail,
                         "held file stays held"
                     );
-                    reheld.push((file.id, reason, detail, evidence.clone(), *forensics));
+                    reheld.push((file.id, reason, detail, evidence.clone(), forensics.clone()));
                     acted.held.push(reason);
                 }
                 // A person's import is never dropped as owned; the file
@@ -369,6 +369,7 @@ impl HeldService {
                     .clone()
                     .unwrap_or_else(|| staging_name(entry)),
                 upgrade: task.is_some_and(|task| task.origin == DispatchOrigin::Upgrade),
+                picked_by_person: task.is_some_and(|task| task.picked_by_person),
                 staging: Some(staging_name(entry)),
                 downloads_folders: None,
                 held_dir: self.folders.dir(file.root).map(Path::to_path_buf),
@@ -599,6 +600,9 @@ impl HeldService {
                     }
                     refused(deferred.reason)
                 })?;
+            if let Some(rejection) = placement.rejected {
+                return Err(refused(rejection.code));
+            }
             let by_path = |path: &Path| {
                 files.iter().find(|file| {
                     self.folders
@@ -653,7 +657,7 @@ impl HeldService {
                                 detail.clone(),
                                 pairing,
                                 evidence.clone(),
-                                *forensics,
+                                forensics.clone(),
                             )),
                         ));
                     }

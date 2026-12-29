@@ -6,18 +6,18 @@ use std::sync::Arc;
 
 use droppedneedle_auth::Principal;
 use droppedneedle_kernel::db::DbError;
-use droppedneedle_library::sound::{SoundIndex, SoundViewScope};
+use droppedneedle_library::sound::SoundSearch;
 use rusqlite::params;
 
 use super::dj::{
-    BOUNDED_CANDIDATE_POOL, clip_trace, local_pick_kind, rated_below, short_label, skit_penalty,
-    unit_distance,
+    BOUNDED_CANDIDATE_POOL, DjCtx, apply_familiarity_and_rating, clip_trace, drift_scale,
+    guard_swapped_ratings, local_pick_kind, short_label, skit_penalty, unit_distance,
 };
 use super::map::hydrate_tracks;
+use super::mastering::{is_restricted_unplayable, prefer_best_mastered_copies_where};
 use super::models::{DjPick, DjPicksRequest, DjPicksResponse, QueueDjMode};
 use super::{SoundApiError, SoundDeps, sql};
 use crate::discover::listening::band_links::{BandLinkKind, LinkDirection};
-use crate::discover::skips::SkipProfile;
 
 /// Cosine-distance ceiling for `Lineage` DJ picks so unrelated tracks never slip in.
 const LINEAGE_MAX_DIST: f32 = 0.25;
@@ -287,27 +287,25 @@ async fn read_band_links(
 
 /// Lineage DJ: follow 1-hop and bounded 2-hop MusicBrainz band links inside
 /// the caller's library, falling back to `catalog_artist_neighbours`.
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn lineage_picks(
     deps: &SoundDeps,
     caller: &Principal,
     req: &DjPicksRequest,
-    scope: SoundViewScope,
-    cur_id: &str,
-    index: Arc<SoundIndex>,
-    skips: &SkipProfile,
-    exclude: &HashSet<String>,
+    ctx: &DjCtx,
 ) -> Result<DjPicksResponse, SoundApiError> {
-    let Some(cur_track) = index.track(cur_id) else {
+    let Some(cur_track) = ctx.index.track(&ctx.cur_id) else {
         return Ok(DjPicksResponse {
             mode: QueueDjMode::Lineage,
             picks: Vec::new(),
             status_note: Some("Current track has not been analysed yet".to_owned()),
         });
     };
-    let album_artist = index.artist(index.album(cur_track.album_idx).artist_idx);
-    let track_artist = index.artist(cur_track.artist_idx);
-    let Some(seed_mbid) = index
+    let album_artist = ctx
+        .index
+        .artist(ctx.index.album(cur_track.album_idx).artist_idx);
+    let track_artist = ctx.index.artist(cur_track.artist_idx);
+    let Some(seed_mbid) = ctx
+        .index
         .track_artist_mbid(cur_track)
         .or(album_artist.mbid.as_deref())
         .map(str::to_owned)
@@ -339,10 +337,8 @@ pub(super) async fn lineage_picks(
         deps,
         caller,
         req.min_rating,
-        scope,
-        cur_id,
-        skips,
-        exclude,
+        req.play_unrated,
+        ctx,
         &linked,
         limit,
     )
@@ -381,10 +377,8 @@ pub(super) async fn lineage_picks(
                 deps,
                 caller,
                 req.min_rating,
-                scope,
-                cur_id,
-                skips,
-                exclude,
+                req.play_unrated,
+                ctx,
                 &fallback_map,
                 limit,
             )
@@ -402,78 +396,103 @@ pub(super) async fn lineage_picks(
     })
 }
 
-/// Intersect `artists` (by lowercased MBID) against `SoundIndex` under `scope`,
-/// ranking by acoustic distance + ended penalty + skip penalty, max 1 per linked artist.
-#[allow(clippy::too_many_arguments)]
+/// Intersect `artists` (by lowercased MBID) against `SoundIndex` in O(k) via
+/// CSR `artist_track_indices` / `artist_album_indices`, enforcing `Feedback`,
+/// `may_play_on` before truncation, `play_unrated`, `drift`, `familiarity`,
+/// and Mastering-Aware copy preference.
 async fn intersect_lineage_artists(
     deps: &SoundDeps,
     caller: &Principal,
     min_rating: Option<u8>,
-    scope: SoundViewScope,
-    cur_id: &str,
-    skips: &SkipProfile,
-    exclude: &HashSet<String>,
+    play_unrated: Option<bool>,
+    ctx: &DjCtx,
     artists: &HashMap<String, LineageArtist>,
     limit: usize,
 ) -> Result<Vec<DjPick>, SoundApiError> {
     if artists.is_empty() {
         return Ok(Vec::new());
     }
-    let cur_owned = cur_id.to_owned();
-    let excl = exclude.clone();
-    let skips_clone = skips.clone();
+    let idx = Arc::clone(&ctx.index);
+    let allow = ctx.allow.clone();
+    let own_allow = ctx.own_allow.clone();
+    let extra_playable = ctx.extra_playable.clone();
+    let cur_owned = ctx.cur_id.clone();
+    let excl = ctx.exclude.clone();
+    let skips_clone = ctx.skips.clone();
+    let fb = ctx.feedback.clone();
     let artist_map = artists.clone();
+    let max_dist = LINEAGE_MAX_DIST * drift_scale(ctx.drift);
 
-    let (index, candidates) = deps
-        .sound_search
-        .query_index_for(caller, scope, move |idx, allow| {
-            let (Some(cur_vec), Some(cur_track)) =
-                (idx.track_vector(&cur_owned), idx.track(&cur_owned))
-            else {
-                return (Arc::clone(idx), Vec::new());
+    let candidates: Vec<(String, f32, u32, usize, String, String)> =
+        SoundSearch::run_cpu(move || {
+            let Some(cur_pos) = idx.track_index(&cur_owned) else {
+                return Vec::new();
             };
-            // Pre-map linked MBIDs onto interned `artist_idx` (~3k entries)
-            // before scanning tracks to avoid 300k string hash lookups.
+            let cur_track = &idx.tracks()[cur_pos];
+            let Some(cur_vec) = idx.vector_at(cur_pos) else {
+                return Vec::new();
+            };
+
+            // Pre-map linked MBIDs onto interned `artist_idx`, then visit ONLY
+            // their CSR tracks & albums in O(k) (< 0.05 ms instead of 100k scan!).
             let mut linked_by_artist: HashMap<u32, (&str, &LineageArtist)> = HashMap::new();
             for (artist_idx, artist) in idx.artists().iter().enumerate() {
                 if let Some(mbid) = artist.mbid.as_deref()
                     && let Some(link) = artist_map.get(mbid)
+                    && !fb.hides_artist(Some(mbid))
                 {
                     linked_by_artist.insert(artist_idx as u32, (mbid, link));
                 }
             }
             if linked_by_artist.is_empty() {
-                return (Arc::clone(idx), Vec::new());
+                return Vec::new();
             }
 
+            let tracks = idx.tracks();
+            let mut visited_pos: HashSet<usize> = HashSet::new();
             let mut scored: Vec<(f32, u8, String, String, usize)> = Vec::new();
-            for (pos, track) in idx.tracks().iter().enumerate() {
+
+            let mut inspect_pos = |pos: usize, matched_mbid: &str, link: &LineageArtist| {
+                if !visited_pos.insert(pos) {
+                    return;
+                }
+                let track = &tracks[pos];
                 if !allow.allows(track.album_idx)
                     || excl.contains(&*track.track_id)
                     || skips_clone.is_rested(&track.track_id)
                     || track.same_song(cur_track)
                 {
-                    continue;
+                    return;
                 }
-                let matched = linked_by_artist
-                    .get(&track.artist_idx)
-                    .or_else(|| linked_by_artist.get(&idx.album(track.album_idx).artist_idx));
-                let Some(&(matched_mbid, link)) = matched else {
-                    continue;
-                };
+                if is_restricted_unplayable(
+                    own_allow.as_ref(),
+                    extra_playable.as_ref(),
+                    track.album_idx,
+                    &track.track_id,
+                ) {
+                    return;
+                }
+                let album = idx.album(track.album_idx);
+                let artist_mbid = idx
+                    .track_artist_mbid(track)
+                    .or_else(|| idx.artist(album.artist_idx).mbid.as_deref());
+                if fb.hides_album(album.release_group_mbid.as_deref(), artist_mbid) {
+                    return;
+                }
                 let Some(cand_vec) = idx.vector_at(pos) else {
-                    continue;
+                    return;
                 };
                 let dist = unit_distance(cur_vec, cand_vec);
-                if dist > LINEAGE_MAX_DIST {
-                    continue;
+                if dist > max_dist {
+                    return;
                 }
                 let ended_pen = if link.ended {
                     LINEAGE_ENDED_PENALTY
                 } else {
                     0.0
                 };
-                let score = dist
+                let rank_dist = idx.csls_track_rank_distance(cur_pos, pos);
+                let score = rank_dist
                     + ended_pen
                     + link.rank_penalty
                     + skit_penalty(track.duration_s)
@@ -485,65 +504,133 @@ async fn intersect_lineage_artists(
                     link.trace.clone(),
                     pos,
                 ));
+            };
+
+            // Pass 1: tracks directly credited to linked artists (CSR `artist_tracks`).
+            for (&artist_idx, &(mbid, link)) in &linked_by_artist {
+                for &pos_u32 in idx.artist_track_indices(artist_idx) {
+                    inspect_pos(pos_u32 as usize, mbid, link);
+                }
             }
+            // Pass 2: tracks on albums led by linked album artists (CSR `artist_albums` -> `album_tracks`).
+            for (&artist_idx, &(mbid, link)) in &linked_by_artist {
+                for &album_idx in idx.artist_album_indices(artist_idx) {
+                    if !allow.allows(album_idx) {
+                        continue;
+                    }
+                    for &pos_u32 in idx.album_track_indices(album_idx) {
+                        inspect_pos(pos_u32 as usize, mbid, link);
+                    }
+                }
+            }
+
             let cmp = |a: &(f32, u8, String, String, usize),
                        b: &(f32, u8, String, String, usize)| {
                 a.0.total_cmp(&b.0)
                     .then_with(|| a.1.cmp(&b.1))
-                    .then_with(|| idx.tracks()[a.4].track_id.cmp(&idx.tracks()[b.4].track_id))
+                    .then_with(|| tracks[a.4].track_id.cmp(&tracks[b.4].track_id))
             };
             if scored.len() > BOUNDED_CANDIDATE_POOL {
                 scored.select_nth_unstable_by(BOUNDED_CANDIDATE_POOL, cmp);
                 scored.truncate(BOUNDED_CANDIDATE_POOL);
             }
             scored.sort_by(cmp);
-            let out = scored
+            scored
                 .into_iter()
-                .map(|(_, _, mbid, trace, pos)| {
-                    (idx.tracks()[pos].track_id.to_string(), mbid, trace, pos)
+                .map(|(score, _, mbid, trace, pos)| {
+                    let t = &tracks[pos];
+                    (
+                        t.track_id.to_string(),
+                        score,
+                        t.artist_idx,
+                        pos,
+                        mbid,
+                        trace,
+                    )
                 })
-                .collect();
-            (Arc::clone(idx), out)
+                .collect()
         })
-        .await?
-        .ok_or(SoundApiError::SoundOff)?;
+        .await?;
 
     if candidates.is_empty() {
         return Ok(Vec::new());
     }
-    let cand_ids: Vec<String> = candidates.iter().map(|(id, ..)| id.clone()).collect();
-    let below = rated_below(deps, caller.user_id(), min_rating, &cand_ids).await?;
+    let meta_by_id: HashMap<String, (String, String)> = candidates
+        .iter()
+        .map(|(id, _, _, _, mbid, trace)| (id.clone(), (mbid.clone(), trace.clone())))
+        .collect();
+    let base_cands: Vec<(String, f32, u32, usize)> = candidates
+        .into_iter()
+        .map(|(id, score, artist_idx, pos, _, _)| (id, score, artist_idx, pos))
+        .collect();
+    let filtered = apply_familiarity_and_rating(
+        deps,
+        caller.user_id(),
+        min_rating,
+        play_unrated,
+        ctx.familiarity,
+        base_cands,
+    )
+    .await?;
 
     let mut picked: Vec<(String, String)> = Vec::with_capacity(limit);
     let mut picked_positions: Vec<usize> = Vec::with_capacity(limit);
     let mut seen_mbids: HashSet<String> = HashSet::new();
-    for (track_id, mbid, trace, pos) in candidates {
+    for (track_id, _, _, pos) in filtered {
         if picked.len() >= limit {
             break;
         }
-        if below.contains(&track_id) || seen_mbids.contains(&mbid) {
+        let Some((mbid, trace)) = meta_by_id.get(&track_id) else {
+            continue;
+        };
+        if seen_mbids.contains(mbid) {
             continue;
         }
-        let cand = &index.tracks()[pos];
+        let cand = &ctx.index.tracks()[pos];
         if picked_positions
             .iter()
-            .any(|&other| cand.same_song(&index.tracks()[other]))
+            .any(|&other| cand.same_song(&ctx.index.tracks()[other]))
         {
             continue;
         }
-        seen_mbids.insert(mbid);
+        seen_mbids.insert(mbid.clone());
         picked_positions.push(pos);
-        picked.push((track_id, trace));
+        picked.push((track_id, trace.clone()));
     }
     if picked.is_empty() {
         return Ok(Vec::new());
     }
 
     let ids: Vec<String> = picked.iter().map(|(id, _)| id.clone()).collect();
-    let mut hydrated = hydrate_tracks(deps, caller, scope, &ids).await?;
+    let upgraded_ids = prefer_best_mastered_copies_where(
+        &deps.db,
+        caller,
+        ctx.scope,
+        ctx.now_ms,
+        ids.clone(),
+        false,
+        |cand| {
+            !ctx.exclude.contains(cand.candidate_track_id)
+                && !ctx.skips.is_rested(cand.candidate_track_id)
+                && !ctx
+                    .feedback
+                    .hides_album(cand.release_group_mbid, cand.artist_mbid)
+        },
+    )
+    .await?;
+    let upgraded_ids = guard_swapped_ratings(
+        deps,
+        caller.user_id(),
+        min_rating,
+        play_unrated,
+        &ids,
+        upgraded_ids,
+    )
+    .await?;
+    let mut hydrated = hydrate_tracks(deps, caller, ctx.scope, &upgraded_ids).await?;
     let mut out = Vec::with_capacity(picked.len());
-    for (track_id, trace) in picked {
-        let Some(item) = hydrated.remove(&track_id) else {
+    for ((_, trace), chosen_id) in picked.into_iter().zip(upgraded_ids) {
+        let Some(item) = hydrated.remove(&chosen_id) else {
             continue;
         };
         out.push(DjPick {

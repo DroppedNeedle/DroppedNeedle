@@ -164,6 +164,8 @@ pub struct TrackView {
     pub album_image_tag: Option<String>,
     /// The track's file carries lyrics (a `.lrc` beside it or a tag).
     pub has_lyrics: bool,
+    /// Curated acoustic sound tags hydrated from `library_track_sound_tags` when sound analysis is on.
+    pub tags: Vec<String>,
 }
 
 /// One track's lyrics, as the lyrics address answers them.

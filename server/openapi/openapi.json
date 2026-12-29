@@ -13151,6 +13151,108 @@
         ]
       }
     },
+    "/api/v3/held/files/{file_id}/spectrogram": {
+      "get": {
+        "tags": [
+          "held"
+        ],
+        "summary": "On-demand pure-Rust time-frequency spectrogram for a held audio file.\n`GET /api/v3/held/files/{file_id}/spectrogram`.",
+        "operationId": "spectrogram_handler",
+        "parameters": [
+          {
+            "name": "file_id",
+            "in": "path",
+            "description": "Held file id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "width",
+            "in": "query",
+            "description": "Time columns (`64..=480`, default `240`).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "height",
+            "in": "query",
+            "description": "Linear frequency rows (`32..=192`, default `96`).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Time-frequency spectrogram matrix",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpectrogramView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Curator or admin required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown held file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Held spectrogram worker pool busy or timed out",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "curator"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/held/recheck": {
       "post": {
         "tags": [
@@ -21820,6 +21922,169 @@
         ]
       }
     },
+    "/api/v3/library/audio-health/dismissals": {
+      "post": {
+        "tags": [
+          "library management"
+        ],
+        "summary": "Dismiss a track or album Audio Health finding (known lo-fi / accepted\nmaster) or clear recorded playback failures up to now.",
+        "operationId": "create_audio_health_dismissal",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AudioHealthDismissalRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Dismissal recorded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AudioHealthDismissalResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Must provide exactly one of track_id or album_id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Track or album not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "library management"
+        ],
+        "summary": "Restore a previously dismissed track or album Audio Health finding.",
+        "operationId": "delete_audio_health_dismissal",
+        "parameters": [
+          {
+            "name": "track_id",
+            "in": "query",
+            "description": "Local track id whose dismissal to remove (mutually exclusive with `album_id`).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "album_id",
+            "in": "query",
+            "description": "Local album id whose dismissal to remove (mutually exclusive with `track_id`).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "description": "Finding category whose dismissal to remove.",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/AudioHealthDismissalCategory"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Dismissal removal result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AudioHealthDismissalDeleteResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Must provide exactly one of track_id or album_id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin role required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/library/contributions/musicbrainz/callback": {
       "get": {
         "tags": [
@@ -24124,7 +24389,7 @@
         "tags": [
           "library management"
         ],
-        "summary": "Read-only admin Audio Health report: v3 measurement backfill progress,\ncategory counts, and keyset-paged track findings.",
+        "summary": "Read-only admin Audio Health report: v3 measurement backfill progress,\ndistinct category counts, and keyset-paged track findings (or album groups).",
         "operationId": "get_audio_health",
         "parameters": [
           {
@@ -24134,6 +24399,15 @@
             "required": false,
             "schema": {
               "$ref": "#/components/schemas/AudioHealthCategory"
+            }
+          },
+          {
+            "name": "group_by",
+            "in": "query",
+            "description": "Optional grouping (`track` by default, or `album`).",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/AudioHealthGroupBy"
             }
           },
           {
@@ -31530,6 +31804,97 @@
         ]
       }
     },
+    "/api/v3/library/tracks/{id}/spectrogram": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "summary": "On-demand pure-Rust time-frequency spectrogram for an indexed library track.",
+        "operationId": "get_track_spectrogram",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Local track id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "width",
+            "in": "query",
+            "description": "Time columns (`64..=480`, default `240`).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "height",
+            "in": "query",
+            "description": "Linear frequency rows (`32..=192`, default `96`).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Time-frequency spectrogram matrix",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpectrogramView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown track, or unavailable to this user",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Track file temporarily unreadable or timed out",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/library/unconfirmed": {
       "get": {
         "tags": [
@@ -33333,6 +33698,44 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/UserResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/me/layouts/stat-metrics": {
+      "get": {
+        "tags": [
+          "layouts"
+        ],
+        "summary": "Sound and mastering figures for Home board `stat_ticket` metrics, scoped to caller's view.",
+        "operationId": "get_layout_stat_metrics",
+        "responses": {
+          "200": {
+            "description": "Sound and audio health stat ticket metrics",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LayoutStatMetricsResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server busy (`SERVER_BUSY`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -49408,6 +49811,84 @@
         ]
       }
     },
+    "/api/v3/sound/alchemy": {
+      "post": {
+        "tags": [
+          "sound"
+        ],
+        "summary": "3-slot Sound Alchemy vector mixer (`A + w_b*B - w_c*C`) with novelty steering.",
+        "operationId": "post_sound_alchemy",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlchemyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Ranked tracks matching the blended Sound Alchemy vector",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlchemyResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid seed ids, weights, or limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Seed track not found or not analysed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "SOUND_ANALYSIS_OFF or SOUND_ANALYSIS_UNREADABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/sound/clock": {
       "get": {
         "tags": [
@@ -49459,6 +49940,143 @@
           },
           "409": {
             "description": "SOUND_ANALYSIS_UNREADABLE: settings could not be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/sound/clock/drift": {
+      "get": {
+        "tags": [
+          "sound"
+        ],
+        "summary": "Strictly private quarterly taste-drift eras projected onto the caller's 2D Sound Map.",
+        "operationId": "get_sound_clock_drift",
+        "parameters": [
+          {
+            "name": "tz",
+            "in": "query",
+            "description": "Optional IANA timezone override (e.g. `America/New_York`).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Private quarterly taste-drift eras on the 2D Sound Map",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TasteDriftResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid IANA timezone",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "SOUND_ANALYSIS_OFF or SOUND_ANALYSIS_UNREADABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/sound/clock/right-now": {
+      "post": {
+        "tags": [
+          "sound"
+        ],
+        "summary": "Continuous \"Play for Right Now\" circadian radio centered on the caller's exact current local hour.",
+        "operationId": "post_sound_clock_right_now",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClockRightNowRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Private current-hour circadian radio mix",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClockRightNowResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid timezone or limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "SOUND_ANALYSIS_OFF or SOUND_ANALYSIS_UNREADABLE",
             "content": {
               "application/json": {
                 "schema": {
@@ -49623,6 +50241,84 @@
         ]
       }
     },
+    "/api/v3/sound/journey/reroll-hop": {
+      "post": {
+        "tags": [
+          "sound"
+        ],
+        "summary": "Instant single-hop reroll finding the best alternative bridge between two neighbouring steps.",
+        "operationId": "reroll_sound_journey_hop",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RerollHopRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Alternative bridge track between prev and next steps",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RerollHopResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid track ids or banned list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Neighbour track not found or not analysed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "SOUND_ANALYSIS_OFF or SOUND_ANALYSIS_UNREADABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/sound/map": {
       "get": {
         "tags": [
@@ -49664,6 +50360,94 @@
           },
           "401": {
             "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "SOUND_ANALYSIS_OFF or SOUND_ANALYSIS_UNREADABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/sound/map/album/{id}/tracks": {
+      "get": {
+        "tags": [
+          "sound"
+        ],
+        "summary": "Expand one album's tracks in local 2D acoustic space around its sleeve for Needle-Drop audition.",
+        "operationId": "get_sound_map_album_tracks",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Local album id or alias",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "description": "`mine` (default: caller's own library) or `server` (whole server).",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/SoundViewScope"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tracks expanded around an album centroid on the 2D Sound Map",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SoundMapAlbumTracksResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad query string",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown album or not visible in caller scope",
             "content": {
               "application/json": {
                 "schema": {
@@ -54724,6 +55508,22 @@
             "format": "double",
             "description": "Import time, unix seconds."
           },
+          "dr_max": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Maximum track DR14 score across v3-measured indexed tracks."
+          },
+          "dr_min": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Minimum track DR14 score across v3-measured indexed tracks."
+          },
           "dr_score": {
             "type": [
               "number",
@@ -54855,6 +55655,147 @@
             "description": "Release year, when known."
           }
         }
+      },
+      "AlchemyNovelty": {
+        "type": "string",
+        "description": "Novelty steering for the 3-slot Sound Alchemy vector mixer.",
+        "enum": [
+          "familiar",
+          "balanced",
+          "deep_cuts"
+        ]
+      },
+      "AlchemyRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v3/sound/alchemy`.",
+        "required": [
+          "seed_a_track_id"
+        ],
+        "properties": {
+          "avoid_c_track_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional subtraction local track id (`-C`)."
+          },
+          "avoid_c_weight": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float",
+            "description": "Subtraction weight for `C` (`0.0..=1.5`, default `0.6`)."
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Maximum tracks returned (`1..=50`, default `20`).",
+            "minimum": 0
+          },
+          "novelty": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AlchemyNovelty"
+              }
+            ],
+            "description": "Familiarity/novelty bias (`familiar`, `balanced`, or `deep_cuts`)."
+          },
+          "seed_a_track_id": {
+            "type": "string",
+            "description": "Primary anchor local track id (`A`, weight `1.0`)."
+          },
+          "seed_b_track_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional blend local track id (`+B`)."
+          },
+          "seed_b_weight": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float",
+            "description": "Blend weight for `B` (`0.0..=2.0`, default `0.7`)."
+          },
+          "view": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SoundViewScope"
+              }
+            ],
+            "description": "Library scope (`mine` default, or `server`)."
+          }
+        }
+      },
+      "AlchemyResponse": {
+        "type": "object",
+        "description": "Response for `POST /api/v3/sound/alchemy`.",
+        "required": [
+          "tracks",
+          "top_tags"
+        ],
+        "properties": {
+          "top_tags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CuratedSoundTag"
+            },
+            "description": "Top curated sound tags characterizing the resulting blend."
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AlchemyTrackItem"
+            },
+            "description": "Ranked tracks matching `A + w_b*B - w_c*C`."
+          }
+        }
+      },
+      "AlchemyTrackItem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/SoundTrackItem",
+            "description": "Hydrated playable library track metadata."
+          },
+          {
+            "type": "object",
+            "required": [
+              "distance",
+              "closeness",
+              "shared_tags"
+            ],
+            "properties": {
+              "closeness": {
+                "$ref": "#/components/schemas/Closeness",
+                "description": "Acoustic closeness word."
+              },
+              "distance": {
+                "type": "number",
+                "format": "float",
+                "description": "Raw cosine distance to the blended Alchemy vector."
+              },
+              "shared_tags": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Strong tags shared with `seed_a`."
+              }
+            }
+          }
+        ],
+        "description": "One ranked track returned by `POST /api/v3/sound/alchemy`."
       },
       "AlignmentClassification": {
         "type": "string",
@@ -55873,6 +56814,14 @@
             "description": "The review's `row_revision` when it was read."
           }
         }
+      },
+      "ArcDirection": {
+        "type": "string",
+        "description": "Energy/loudness ramp direction for `QueueDjMode::Arc`.",
+        "enum": [
+          "rise",
+          "wind_down"
+        ]
       },
       "ArchiveCandidateStatusView": {
         "type": "string",
@@ -57672,6 +58621,63 @@
           "opus"
         ]
       },
+      "AudioHealthAlbumGroup": {
+        "type": "object",
+        "description": "Album-grouped summary of Audio Health findings (`group_by=album`).",
+        "required": [
+          "album_id",
+          "album_title",
+          "artist_name",
+          "category",
+          "track_count",
+          "latest_event_at",
+          "tracks"
+        ],
+        "properties": {
+          "album_id": {
+            "type": "string"
+          },
+          "album_title": {
+            "type": "string"
+          },
+          "artist_name": {
+            "type": "string"
+          },
+          "category": {
+            "$ref": "#/components/schemas/AudioHealthCategory",
+            "description": "Highest-severity category present on this album."
+          },
+          "latest_event_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "median_confidence": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "median_cutoff_hz": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "track_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AudioHealthItem"
+            }
+          }
+        }
+      },
       "AudioHealthCategory": {
         "type": "string",
         "description": "Filter category for the admin Audio Health list.",
@@ -57681,7 +58687,8 @@
           "unmeasurable",
           "playback_failed",
           "suspect_transcode",
-          "padded_bit_depth"
+          "padded_bit_depth",
+          "upsampled_hires"
         ]
       },
       "AudioHealthCounts": {
@@ -57693,13 +58700,15 @@
           "playback_failed",
           "suspect_transcode",
           "padded_bit_depth",
-          "attention_count"
+          "upsampled_hires",
+          "attention_count",
+          "total_findings"
         ],
         "properties": {
           "attention_count": {
             "type": "integer",
             "format": "int64",
-            "description": "Quiet badge total: `corrupt_md5 + unmeasurable + playback_failed`.",
+            "description": "Distinct track count requiring attention (`corrupt_md5 ∪ unmeasurable ∪ playback_failed`).",
             "minimum": 0
           },
           "corrupt_md5": {
@@ -57722,10 +58731,223 @@
             "format": "int64",
             "minimum": 0
           },
+          "total_findings": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Distinct track count across all active non-dismissed findings.",
+            "minimum": 0
+          },
           "unmeasurable": {
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "upsampled_hires": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Informational count of upsampled hi-res tracks (never increments `attention_count`).",
+            "minimum": 0
+          }
+        }
+      },
+      "AudioHealthDismissalCategory": {
+        "type": "string",
+        "description": "Categories an administrator may dismiss (\"Known lo-fi / accepted master\")\nor clear (`playback_failed` clears failures recorded before `dismissed_at`).",
+        "enum": [
+          "suspect_transcode",
+          "padded_bit_depth",
+          "upsampled_hires",
+          "playback_failed"
+        ]
+      },
+      "AudioHealthDismissalDeleteResponse": {
+        "type": "object",
+        "description": "Response body for `DELETE /api/v3/library/audio-health/dismissals`.",
+        "required": [
+          "removed"
+        ],
+        "properties": {
+          "removed": {
+            "type": "boolean",
+            "description": "True when an existing dismissal was removed."
+          }
+        }
+      },
+      "AudioHealthDismissalRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v3/library/audio-health/dismissals`.",
+        "required": [
+          "category"
+        ],
+        "properties": {
+          "album_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Local album id to dismiss (mutually exclusive with `track_id`)."
+          },
+          "category": {
+            "$ref": "#/components/schemas/AudioHealthDismissalCategory",
+            "description": "Finding category to dismiss or clear."
+          },
+          "track_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Local track id to dismiss (mutually exclusive with `album_id`)."
+          }
+        }
+      },
+      "AudioHealthDismissalResponse": {
+        "type": "object",
+        "description": "Response body for `POST /api/v3/library/audio-health/dismissals`.",
+        "required": [
+          "dismissed_at"
+        ],
+        "properties": {
+          "dismissed_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix milliseconds when the dismissal was recorded."
+          }
+        }
+      },
+      "AudioHealthGroupBy": {
+        "type": "string",
+        "description": "Grouping mode for `GET /api/v3/library/management/audio-health`.",
+        "enum": [
+          "track",
+          "album"
+        ]
+      },
+      "AudioHealthItem": {
+        "type": "object",
+        "description": "One track finding shown in the admin Audio Health list.",
+        "required": [
+          "category",
+          "track_id",
+          "album_id",
+          "track_title",
+          "album_title",
+          "artist_name",
+          "relative_path",
+          "event_at"
+        ],
+        "properties": {
+          "album_id": {
+            "type": "string"
+          },
+          "album_title": {
+            "type": "string"
+          },
+          "artist_name": {
+            "type": "string"
+          },
+          "bit_depth": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "category": {
+            "$ref": "#/components/schemas/AudioHealthCategory"
+          },
+          "dr_score": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "effective_bit_depth": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "event_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Timestamp (ms for measurements; playback event timestamp for failures)."
+          },
+          "file_format": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "flac_md5_status": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/FlacMd5Status"
+              }
+            ]
+          },
+          "playback_fail_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "relative_path": {
+            "type": "string"
+          },
+          "sample_rate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "spectral_cutoff_hz": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "track_id": {
+            "type": "string"
+          },
+          "track_title": {
+            "type": "string"
+          },
+          "transcode_confidence": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "transcode_verdict": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TranscodeVerdict"
+              }
+            ]
+          },
+          "unmeasurable_reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/UnmeasurableReason"
+              }
+            ]
           }
         }
       },
@@ -57767,6 +58989,16 @@
               "counts"
             ],
             "properties": {
+              "albums": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "$ref": "#/components/schemas/AudioHealthAlbumGroup"
+                },
+                "description": "Album-grouped view when `group_by=album`."
+              },
               "counts": {
                 "$ref": "#/components/schemas/AudioHealthCounts"
               },
@@ -57777,6 +59009,17 @@
           }
         ],
         "description": "One page of Audio Health findings plus backfill progress and category counts."
+      },
+      "AudioHealthRuleValue": {
+        "type": "string",
+        "description": "Audio health classification for mastering smart playlist rules.",
+        "enum": [
+          "verified_lossless",
+          "clean",
+          "suspect_transcode",
+          "corrupt_md5",
+          "padded_bit_depth"
+        ]
       },
       "AuthProvidersBody": {
         "type": "object",
@@ -58833,11 +60076,12 @@
       },
       "BuiltinHomeWidget": {
         "type": "string",
-        "description": "Built-in Home board widgets (4 entry cards and 13 catalog shelves).\n\n`year_in_review_card` is a seasonal header ticket controlled by\n[`PageLayoutDocument::show_year_in_review`] rather than a board tile.",
+        "description": "Built-in Home board widgets (5 entry cards and 13 catalog shelves).\n\n`year_in_review_card` is a seasonal header ticket controlled by\n[`PageLayoutDocument::show_year_in_review`] rather than a board tile.",
         "enum": [
           "your_music_card",
           "import_card",
           "now_playing_card",
+          "listening_clock",
           "popular_albums",
           "trending_artists",
           "discover_preview_card",
@@ -61102,6 +62346,68 @@
           }
         ],
         "description": "One hydrated track inside a Time-of-Day mix on `GET /api/v3/sound/clock`."
+      },
+      "ClockRightNowRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v3/sound/clock/right-now`.",
+        "properties": {
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Maximum tracks to return (`10..=50`, default `25`).",
+            "minimum": 0
+          },
+          "tz": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional IANA timezone override (e.g. `America/New_York`)."
+          }
+        }
+      },
+      "ClockRightNowResponse": {
+        "type": "object",
+        "description": "Response for `POST /api/v3/sound/clock/right-now`: continuous von Mises\ncircadian mix centered on the caller's exact current local hour (`S2-5`).",
+        "required": [
+          "timezone",
+          "local_hour",
+          "current_slot",
+          "top_tags",
+          "tracks"
+        ],
+        "properties": {
+          "current_slot": {
+            "$ref": "#/components/schemas/TimeSlot",
+            "description": "Current discrete circadian slot."
+          },
+          "local_hour": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Current local hour (`0..24`).",
+            "minimum": 0
+          },
+          "timezone": {
+            "type": "string",
+            "description": "Effective IANA timezone name."
+          },
+          "top_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Top descriptive sound tags for this exact time of day."
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ClockMixTrackView"
+            },
+            "description": "Playable tracks anchored on the caller's current-hour centroid."
+          }
+        }
       },
       "ClockStatus": {
         "oneOf": [
@@ -65320,6 +66626,24 @@
           }
         }
       },
+      "DjDrift": {
+        "type": "string",
+        "description": "Acoustic radius dial for Steerable Queue DJs.",
+        "enum": [
+          "tight",
+          "balanced",
+          "adventurous"
+        ]
+      },
+      "DjFamiliarity": {
+        "type": "string",
+        "description": "Familiarity steering for Steerable Queue DJs.",
+        "enum": [
+          "favorites",
+          "mixed",
+          "deep_cuts"
+        ]
+      },
       "DjPick": {
         "type": "object",
         "description": "One Queue DJ pick with its evidence-backed trace.",
@@ -65385,9 +66709,31 @@
             ],
             "description": "Optional locked anchor track id for `freeze`."
           },
+          "arc_direction": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ArcDirection"
+              }
+            ],
+            "description": "Optional ramp direction for `arc` mode (`rise` default, or `wind_down`)."
+          },
           "current_track_id": {
             "type": "string",
             "description": "Local track id currently playing (or tail before the album boundary)."
+          },
+          "drift": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DjDrift"
+              }
+            ],
+            "description": "Optional acoustic exploration radius (`tight`, `balanced`, `adventurous`)."
           },
           "exclude_track_ids": {
             "type": "array",
@@ -65395,6 +66741,17 @@
               "type": "string"
             },
             "description": "Track or release-group ids already played/queued to exclude (`<= 200`)."
+          },
+          "familiarity": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DjFamiliarity"
+              }
+            ],
+            "description": "Optional familiarity bias (`favorites`, `mixed`, `deep_cuts`)."
           },
           "include_previews": {
             "type": [
@@ -65408,7 +66765,7 @@
               "integer",
               "null"
             ],
-            "description": "Maximum picks to return (`1..=4`, default `2`; `bridge` chooses 0..=3 adaptively unless capped).",
+            "description": "Maximum picks to return (`1..=5`, default `2`; `bridge` chooses 0..=3 adaptively unless capped).",
             "minimum": 0
           },
           "min_rating": {
@@ -65430,6 +66787,13 @@
               "null"
             ],
             "description": "Optional upcoming track id across the album boundary for `bridge`."
+          },
+          "play_unrated": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether unrated tracks may be picked when `min_rating` is set (default `true`)."
           },
           "view": {
             "oneOf": [
@@ -66751,13 +68115,29 @@
             "type": "boolean",
             "description": "Its match is a guess its files contradict."
           },
+          "dr_max": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Maximum track DR14 score across v3-measured tracks (`null` on `recordings`)."
+          },
+          "dr_min": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Minimum track DR14 score across v3-measured tracks (`null` on `recordings`)."
+          },
           "dr_score": {
             "type": [
               "number",
               "null"
             ],
             "format": "double",
-            "description": "Mean DR14 dynamic range score across v3-measured tracks."
+            "description": "Mean DR14 dynamic range score across v3-measured tracks (or the recording's own DR on `recordings`)."
           },
           "evidence": {
             "$ref": "#/components/schemas/DuplicateEvidence",
@@ -71034,6 +72414,7 @@
           "state",
           "created_at",
           "is_loose_unit",
+          "bulk_importable",
           "files"
         ],
         "properties": {
@@ -71048,6 +72429,10 @@
               "string",
               "null"
             ]
+          },
+          "bulk_importable": {
+            "type": "boolean",
+            "description": "True when at least one file in this entry is eligible for bulk Import\n(matches `imports_in_bulk`; forensic/DR holds require explicit review)."
           },
           "check_album_id": {
             "type": [
@@ -71082,6 +72467,17 @@
             "items": {
               "$ref": "#/components/schemas/HeldFileResponse"
             }
+          },
+          "forensic_summary": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/HeldForensicSummary"
+              }
+            ],
+            "description": "Album-level forensic rollup across the entry's files, when any file\ncarries forensic/DR holds or evidence."
           },
           "id": {
             "type": "integer",
@@ -71266,6 +72662,18 @@
             ],
             "description": "True when FLAC STREAMINFO MD5 verification failed on this file."
           },
+          "forensic_spectral_profile": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "Quantized 68-band 85th-percentile measured frequency profile (`-120..=0 dBFS` -> `0..=255`)."
+          },
           "id": {
             "type": "integer",
             "format": "int64"
@@ -71360,6 +72768,66 @@
               "type": "integer",
               "format": "int64"
             }
+          }
+        }
+      },
+      "HeldForensicSummary": {
+        "type": "object",
+        "description": "Album-level forensic rollup across a held entry's files so UI review slips\nnever rely on `files[0]` (which may be an inconclusive intro track).",
+        "required": [
+          "flagged_count",
+          "decided_count"
+        ],
+        "properties": {
+          "decided_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "flagged_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "median_confidence": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "median_cutoff_hz": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "median_dr_existing": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "median_dr_incoming": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "spectral_profile": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "Representative 68-band measured spectral profile from the highest-confidence\nflagged track (falling back to the first file with a stored profile)."
           }
         }
       },
@@ -73325,6 +74793,16 @@
           }
         }
       },
+      "JourneyBias": {
+        "type": "string",
+        "description": "Directional / novelty bias steering Sculptable Journeys.",
+        "enum": [
+          "smoothest",
+          "unplayed",
+          "energy_rise",
+          "wind_down"
+        ]
+      },
       "JourneyRequest": {
         "type": "object",
         "description": "Request body for `POST /api/v3/sound/journey`.",
@@ -73333,9 +74811,34 @@
           "to_track_id"
         ],
         "properties": {
+          "banned_track_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional track ids excluded from all interior hops (`<= 200`)."
+          },
+          "bias": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/JourneyBias"
+              }
+            ],
+            "description": "Optional journey steering bias (`smoothest`, `unplayed`, `energy_rise`, `wind_down`)."
+          },
           "from_track_id": {
             "type": "string",
             "description": "Starting local track id."
+          },
+          "locked_hops": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LockedJourneyHop"
+            },
+            "description": "Optional pinned interior hops (`index` in `1..steps-1`)."
           },
           "steps": {
             "type": [
@@ -73348,6 +74851,13 @@
           "to_track_id": {
             "type": "string",
             "description": "Destination local track id."
+          },
+          "via_track_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional midpoint track id (`from -> via -> to`)."
           },
           "view": {
             "oneOf": [
@@ -73662,6 +75172,43 @@
           "house",
           "default"
         ]
+      },
+      "LayoutStatMetricsResponse": {
+        "type": "object",
+        "description": "Additional sound and mastering figures backing the Home board `stat_ticket`\nmetrics (`GET /api/v3/me/layouts/stat-metrics`), scoped to caller's view.",
+        "required": [
+          "verified_lossless",
+          "sound_analysed",
+          "audio_health_issues"
+        ],
+        "properties": {
+          "audio_health_issues": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Tracks flagged by audio health checks (corrupt MD5, unmeasurable, suspect transcode, or padded bit depth).",
+            "minimum": 0
+          },
+          "mean_dr": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Mean measured Dynamic Range (DR) score across measured tracks, rounded to 0.1."
+          },
+          "sound_analysed": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Tracks with current-version acoustic embeddings in `library_sound_analyses`.",
+            "minimum": 0
+          },
+          "verified_lossless": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Lossless tracks verified clean (measured, not suspect transcode, not MD5-failed, not bit-depth padded).",
+            "minimum": 0
+          }
+        }
       },
       "LeaveUnmanagedBody": {
         "type": "object",
@@ -76565,6 +78112,25 @@
               "null"
             ],
             "format": "int32"
+          }
+        }
+      },
+      "LockedJourneyHop": {
+        "type": "object",
+        "description": "Pinned interior step for a sculpted sonic journey.",
+        "required": [
+          "index",
+          "track_id"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "description": "Interior step index (`1..steps-1`).",
+            "minimum": 0
+          },
+          "track_id": {
+            "type": "string",
+            "description": "Local track id pinned at `index`."
           }
         }
       },
@@ -83477,6 +85043,7 @@
                 "state",
                 "created_at",
                 "is_loose_unit",
+                "bulk_importable",
                 "files"
               ],
               "properties": {
@@ -83491,6 +85058,10 @@
                     "string",
                     "null"
                   ]
+                },
+                "bulk_importable": {
+                  "type": "boolean",
+                  "description": "True when at least one file in this entry is eligible for bulk Import\n(matches `imports_in_bulk`; forensic/DR holds require explicit review)."
                 },
                 "check_album_id": {
                   "type": [
@@ -83525,6 +85096,17 @@
                   "items": {
                     "$ref": "#/components/schemas/HeldFileResponse"
                   }
+                },
+                "forensic_summary": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/HeldForensicSummary",
+                      "description": "Album-level forensic rollup across the entry's files, when any file\ncarries forensic/DR holds or evidence."
+                    }
+                  ]
                 },
                 "id": {
                   "type": "integer",
@@ -85497,6 +87079,14 @@
                 "place": {
                   "$ref": "#/components/schemas/LibraryPlace",
                   "description": "Where the owning album stands in the caller's library."
+                },
+                "plr_db": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "format": "double",
+                  "description": "Peak-to-Loudness Ratio (`true_peak_dbtp - integrated_lufs`) in dB (v3 measurement)."
                 },
                 "recording_mbid": {
                   "type": [
@@ -89537,6 +91127,7 @@
           "backup_old",
           "database_in_memory",
           "provider_degraded",
+          "audio_health_attention",
           "could_not_check"
         ]
       },
@@ -90159,7 +91750,9 @@
           "freeze",
           "deep_cut",
           "lineage",
-          "scout"
+          "scout",
+          "arc",
+          "timepiece"
         ]
       },
       "QueueStatsResponse": {
@@ -93299,6 +94892,76 @@
         "properties": {
           "status": {
             "$ref": "#/components/schemas/MixRefreshStatus"
+          }
+        }
+      },
+      "RerollHopRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v3/sound/journey/reroll-hop`.",
+        "required": [
+          "prev_track_id",
+          "next_track_id"
+        ],
+        "properties": {
+          "banned_track_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Track ids to exclude (e.g. current hop + rest of journey, `<= 200`)."
+          },
+          "next_track_id": {
+            "type": "string",
+            "description": "Next step's local track id."
+          },
+          "prev_track_id": {
+            "type": "string",
+            "description": "Previous step's local track id."
+          },
+          "view": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SoundViewScope"
+              }
+            ],
+            "description": "Library scope (`mine` default, or `server`)."
+          }
+        }
+      },
+      "RerollHopResponse": {
+        "type": "object",
+        "description": "Response for `POST /api/v3/sound/journey/reroll-hop`.",
+        "properties": {
+          "next_hop_distance": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float",
+            "description": "Cosine distance from the replacement step to `next_track_id`."
+          },
+          "next_smoothness_pct": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Transition smoothness (`5..=100`) from the replacement step to `next_track_id`.",
+            "minimum": 0
+          },
+          "step": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/JourneyStepItem"
+              }
+            ],
+            "description": "Replacement step (`None` when no alternative bridges the two neighbours)."
           }
         }
       },
@@ -97175,6 +98838,30 @@
             ],
             "description": "Library id of the first credited track artist, when credited."
           },
+          "bit_depth": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bit depth for lossless files, when probed."
+          },
+          "bit_rate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bit rate in kbps, when probed."
+          },
+          "channels": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Audio channel count, when probed."
+          },
           "cover_available": {
             "type": "boolean",
             "description": "True when the owning album has artwork."
@@ -97202,6 +98889,14 @@
               "null"
             ],
             "description": "The album's release group, when identified; covers fall back to it."
+          },
+          "sample_rate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sample rate in Hz, when probed."
           },
           "track_number": {
             "type": "integer",
@@ -98701,6 +100396,8 @@
           "library",
           "listening_room",
           "discover",
+          "sound",
+          "audio_health",
           "playlists",
           "following",
           "requests",
@@ -99345,7 +101042,8 @@
           "random",
           "play_count",
           "rating",
-          "last_played"
+          "last_played",
+          "dynamic_range"
         ]
       },
       "SoundAnalysisSettings": {
@@ -99657,6 +101355,55 @@
           }
         }
       },
+      "SoundMapAlbumTrackPoint": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/SoundTrackItem",
+            "description": "Hydrated playable track metadata (for non-destructive Needle-Drop audition)."
+          },
+          {
+            "type": "object",
+            "required": [
+              "dx",
+              "dy"
+            ],
+            "properties": {
+              "dx": {
+                "type": "number",
+                "format": "float",
+                "description": "Local X offset around the album center (`-1.0..=1.0`)."
+              },
+              "dy": {
+                "type": "number",
+                "format": "float",
+                "description": "Local Y offset around the album center (`-1.0..=1.0`)."
+              }
+            }
+          }
+        ],
+        "description": "One track expanded around an album sleeve on the 2D Sound Map."
+      },
+      "SoundMapAlbumTracksResponse": {
+        "type": "object",
+        "description": "Response for `GET /api/v3/sound/map/album/{id}/tracks`.",
+        "required": [
+          "album_id",
+          "tracks"
+        ],
+        "properties": {
+          "album_id": {
+            "type": "string",
+            "description": "Resolved local album id."
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SoundMapAlbumTrackPoint"
+            },
+            "description": "Analysed tracks arranged by local 2D acoustic offset around the album centroid."
+          }
+        }
+      },
       "SoundMapInspectRequest": {
         "type": "object",
         "description": "Request body for `POST /api/v3/sound/map/inspect` (`1..=20` album ids).",
@@ -99741,7 +101488,7 @@
       },
       "SoundMapResponse": {
         "type": "object",
-        "description": "Compact in-memory 2D Sound Map projection (`~160 KB` gzipped @ 10k albums).",
+        "description": "Compact in-memory 2D Sound Map projection (`~160 KB` gzipped @ 10k albums)\nwith columnar Atlas lens overlays (Decade Strata, Mastering DR, and strictly\nprivate caller footprint `S2-5`).",
         "required": [
           "album_ids",
           "xs",
@@ -99750,16 +101497,31 @@
           "curated_masks",
           "artist_groups",
           "track_counts",
+          "release_years",
+          "album_dr_scores",
+          "user_play_counts",
+          "user_last_played_at",
           "tag_labels",
           "regions"
         ],
         "properties": {
+          "album_dr_scores": {
+            "type": "array",
+            "items": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "float"
+            },
+            "description": "Mean measured Dynamic Range score per album (`null` = unmeasured) for Mastering DR lens."
+          },
           "album_ids": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "Local album ids in parallel with `xs`, `ys`, `primary_tags`, `curated_masks`,\n`artist_groups`, and `track_counts`."
+            "description": "Local album ids in parallel with `xs`, `ys`, `primary_tags`, `curated_masks`,\n`artist_groups`, `track_counts`, and lens overlay arrays."
           },
           "artist_groups": {
             "type": "array",
@@ -99795,6 +101557,15 @@
             },
             "description": "Organic collision-culled spatial region labels for caller-visible albums."
           },
+          "release_years": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "Release year per album (`0` = unknown) for Decade Strata lens."
+          },
           "tag_labels": {
             "type": "array",
             "items": {
@@ -99810,6 +101581,26 @@
               "minimum": 0
             },
             "description": "Analysed track count per album."
+          },
+          "user_last_played_at": {
+            "type": "array",
+            "items": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            },
+            "description": "Strictly private caller last-played Unix ms per album (`S2-5`, `null` = unplayed)."
+          },
+          "user_play_counts": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "Strictly private caller play count per album (`S2-5`) for My Footprint lens."
           },
           "xs": {
             "type": "array",
@@ -100356,6 +102147,74 @@
           "error"
         ]
       },
+      "SpectrogramView": {
+        "type": "object",
+        "description": "On-demand time-frequency spectrogram response payload.",
+        "required": [
+          "width",
+          "height",
+          "sample_rate",
+          "duration_ms",
+          "nyquist_hz",
+          "min_db",
+          "max_db",
+          "data_base64"
+        ],
+        "properties": {
+          "cutoff_hz": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Stored or measured spectral cutoff frequency in Hz, when available."
+          },
+          "data_base64": {
+            "type": "string",
+            "description": "Standard base64-encoded `width * height` matrix of quantized `u8` dBFS\nintensities, row-major from 0 Hz (row 0) to `nyquist_hz` (row `height - 1`)."
+          },
+          "duration_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Decoded stream duration in milliseconds.",
+            "minimum": 0
+          },
+          "height": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of linear frequency rows (`height`, row 0 = 0 Hz, row `height - 1` = `nyquist_hz`).",
+            "minimum": 0
+          },
+          "max_db": {
+            "type": "number",
+            "format": "float",
+            "description": "dBFS value corresponding to byte `255` (`0.0`)."
+          },
+          "min_db": {
+            "type": "number",
+            "format": "float",
+            "description": "dBFS value corresponding to byte `0` (`-120.0`)."
+          },
+          "nyquist_hz": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Nyquist frequency (`sample_rate / 2`) in Hz.",
+            "minimum": 0
+          },
+          "sample_rate": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Decoded stream sample rate in Hz.",
+            "minimum": 0
+          },
+          "width": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of time columns (`width`).",
+            "minimum": 0
+          }
+        }
+      },
       "SpotifyAlbumKept": {
         "type": "object",
         "description": "A song put back on the album Spotify lists it on.",
@@ -100706,7 +102565,11 @@
           "tracks",
           "library_size",
           "lossless_tracks",
-          "your_plays"
+          "your_plays",
+          "verified_lossless",
+          "mean_dr",
+          "sound_analysed",
+          "audio_health_issues"
         ]
       },
       "StatedArtist": {
@@ -101833,6 +103696,30 @@
             "type": "string",
             "description": "Track artist display name."
           },
+          "bit_depth": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bit depth for lossless files, when probed."
+          },
+          "bit_rate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bit rate in kbps, when probed."
+          },
+          "channels": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Audio channel count, when probed."
+          },
           "cover_available": {
             "type": "boolean",
             "description": "True when the owning album has a folder image or an embedded picture."
@@ -101867,6 +103754,14 @@
               "null"
             ],
             "description": "Linked release group of the owning album, when identified."
+          },
+          "sample_rate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sample rate in Hz, when probed."
           },
           "title": {
             "type": "string",
@@ -102251,6 +104146,89 @@
           "kind": {
             "$ref": "#/components/schemas/TuningKind",
             "description": "What it is."
+          }
+        }
+      },
+      "TasteDriftEra": {
+        "type": "object",
+        "description": "One quarterly/seasonal private taste-drift era projected onto the 2D Sound Map (`S2-5`).",
+        "required": [
+          "label",
+          "start_ms",
+          "end_ms",
+          "play_count",
+          "x",
+          "y",
+          "top_tags",
+          "sample_tracks"
+        ],
+        "properties": {
+          "end_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Exclusive era end timestamp (Unix ms)."
+          },
+          "label": {
+            "type": "string",
+            "description": "Human-readable era label (e.g. `Q1 2026`, `Spring`, etc.)."
+          },
+          "play_count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Analysed plays recorded in this era.",
+            "minimum": 0
+          },
+          "sample_tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SoundTrackItem"
+            },
+            "description": "Up to 5 representative track ids played during this era."
+          },
+          "start_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Inclusive era start timestamp (Unix ms)."
+          },
+          "top_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Top descriptive non-vocal-gender sound tags for this era."
+          },
+          "x": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Normalized X coordinate (`0..=65535`) on the 2D Sound Map.",
+            "minimum": 0
+          },
+          "y": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Normalized Y coordinate (`0..=65535`) on the 2D Sound Map.",
+            "minimum": 0
+          }
+        }
+      },
+      "TasteDriftResponse": {
+        "type": "object",
+        "description": "Strictly private (`S2-5`) response for `GET /api/v3/sound/clock/drift`.",
+        "required": [
+          "timezone",
+          "eras"
+        ],
+        "properties": {
+          "eras": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TasteDriftEra"
+            },
+            "description": "Chronologically ordered quarterly/seasonal taste eras (oldest to newest)."
+          },
+          "timezone": {
+            "type": "string",
+            "description": "Effective IANA timezone name."
           }
         }
       },
@@ -103246,6 +105224,22 @@
         "type": "object",
         "description": "A track's levelling numbers, sound edges, and v3 mastering telemetry.",
         "properties": {
+          "album_dr_max": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Maximum DR14 score across v3-measured tracks on the same album."
+          },
+          "album_dr_min": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Minimum DR14 score across v3-measured tracks on the same album."
+          },
           "album_dr_score": {
             "type": [
               "number",
@@ -103332,6 +105326,14 @@
             "format": "double",
             "description": "EBU R128 Loudness Range (LRA) in LU."
           },
+          "plr_db": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Peak-to-Loudness Ratio (`true_peak_dbtp - integrated_lufs`) in dB."
+          },
           "sound_end_ms": {
             "type": [
               "integer",
@@ -103355,6 +105357,18 @@
             ],
             "format": "int64",
             "description": "Measured upper spectral cutoff in Hz."
+          },
+          "spectral_profile": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "Quantized 68-band 85th-percentile measured frequency profile (`-120..=0 dBFS` -> `0..=255`)."
           },
           "track_gain_db": {
             "type": [
@@ -103402,6 +105416,18 @@
               "minimum": 0
             },
             "description": "Track-normalized 80-bin peak envelope (`0..=255`) for the waveform seekbar."
+          },
+          "waveform_rms": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "Track-normalized 80-bin perceptual RMS envelope (`0..=255`) paired with `waveform_peaks`."
           }
         }
       },
@@ -103934,6 +105960,209 @@
                 "$ref": "#/components/schemas/CuratedSoundTag"
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "Filter by measured DR14 dynamic range score (`library_loudness_measurements.dr_score`).",
+            "required": [
+              "op",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "dynamic_range"
+                ]
+              },
+              "max": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "maximum": 60,
+                "minimum": 0
+              },
+              "min": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "maximum": 60,
+                "minimum": 0
+              },
+              "op": {
+                "$ref": "#/components/schemas/NumberRangeOperator"
+              },
+              "value": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "maximum": 60,
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Filter by EBU R128 loudness range in LU (`library_loudness_measurements.lra_lu`).",
+            "required": [
+              "op",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "loudness_range"
+                ]
+              },
+              "max": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "maximum": 100,
+                "minimum": 0
+              },
+              "min": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "maximum": 100,
+                "minimum": 0
+              },
+              "op": {
+                "$ref": "#/components/schemas/NumberRangeOperator"
+              },
+              "value": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "maximum": 100,
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Filter by ITU-R BS.1770-4 true peak in dBTP (`library_loudness_measurements.true_peak_dbtp`).",
+            "required": [
+              "op",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "true_peak"
+                ]
+              },
+              "max": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "maximum": 12,
+                "minimum": -60
+              },
+              "min": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "maximum": 12,
+                "minimum": -60
+              },
+              "op": {
+                "$ref": "#/components/schemas/NumberRangeOperator"
+              },
+              "value": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "maximum": 12,
+                "minimum": -60
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Filter by Peak-to-Loudness Ratio in dB (`library_loudness_measurements.plr_db`).",
+            "required": [
+              "op",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "plr"
+                ]
+              },
+              "max": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "maximum": 60,
+                "minimum": 0
+              },
+              "min": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "maximum": 60,
+                "minimum": 0
+              },
+              "op": {
+                "$ref": "#/components/schemas/NumberRangeOperator"
+              },
+              "value": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "maximum": 60,
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Filter by forensic audio health status (`library_loudness_measurements`).",
+            "required": [
+              "value",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "audio_health"
+                ]
+              },
+              "value": {
+                "$ref": "#/components/schemas/AudioHealthRuleValue"
+              }
+            }
           }
         ],
         "description": "One smart filter rule evaluated against a library track."
@@ -104194,6 +106423,14 @@
           "place": {
             "$ref": "#/components/schemas/LibraryPlace",
             "description": "Where the owning album stands in the caller's library."
+          },
+          "plr_db": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Peak-to-Loudness Ratio (`true_peak_dbtp - integrated_lufs`) in dB (v3 measurement)."
           },
           "recording_mbid": {
             "type": [

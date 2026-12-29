@@ -213,6 +213,9 @@ pub struct QualityPolicy {
     /// For an upgrade: the tier the library holds, which the download
     /// must strictly beat.
     pub held_tier: Option<String>,
+    /// True when the owned album has a corrupt FLAC MD5 or unmeasurable track,
+    /// allowing an equal-tier clean copy to pass the upgrade floor.
+    pub has_corrupt_owned: bool,
 }
 
 impl Default for QualityPolicy {
@@ -222,6 +225,7 @@ impl Default for QualityPolicy {
             quality_max: "lossless".to_owned(),
             quality_recipe: recipe_for_range("low", "lossless", &[]),
             held_tier: None,
+            has_corrupt_owned: false,
         }
     }
 }

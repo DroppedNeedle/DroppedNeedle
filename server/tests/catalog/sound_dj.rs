@@ -888,8 +888,10 @@ async fn scout_respects_may_play_and_feedback() {
         "Scout Tier 3 must exclude removed albums for Whole-mode user: {body}"
     );
 
-    // 3d. Scout Tier 2 (YouTube off + include_previews = true + Discover pool):
-    //     returns discover_preview with ZERO outbound HTTP calls!
+    // 3d. Scout Tier 2 (YouTube off + include_previews = true):
+    //     bare `catalog_discover_candidates` album rows without real song titles
+    //     must NEVER fabricate album titles as track titles; Scout falls through
+    //     cleanly to Tier 3 playable server tracks with ZERO outbound HTTP calls!
     let (status, body) = api(
         &app,
         &ada.authorization,
@@ -904,16 +906,15 @@ async fn scout_respects_may_play_and_feedback() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(
-        body["picks"][0]["kind"],
-        json!("discover_preview"),
-        "{body}"
+    assert!(
+        !body["picks"]
+            .as_array()
+            .expect("picks")
+            .iter()
+            .any(|p| p["discover"]["title"] == json!("Fresh Horizon")),
+        "Scout must never fabricate an album title as a track title: {body}"
     );
-    assert_eq!(
-        body["picks"][0]["discover"]["release_group_mbid"],
-        json!(rg_disc_album),
-        "{body}"
-    );
+    assert_eq!(body["picks"][0]["kind"], json!("server_track"), "{body}");
 
     // 4. Bridge: smooth -> 0 picks + note; wide gap -> 1..=3 stepping stones.
     let (status, body) = api(
@@ -1766,24 +1767,36 @@ async fn scout_respects_may_play_and_feedback() {
         "{body}"
     );
 
-    // Route 7: GET /api/v3/library/albums/{id}/similar-by-ear (view=mine excludes asked/unowned/Ada
-    // while returning caller's own matching albums; view=server is fail-closed via is_playable_in_library).
-    for target in ["al_seed", "al_unm1"] {
-        let (status, body) = api(
-            &app,
-            &restricted.authorization,
-            "GET",
-            &format!("/api/v3/library/albums/{target}/similar-by-ear?view=mine&limit=10"),
-            None,
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(
-            body["albums"].as_array().map(Vec::len),
-            Some(0),
-            "restricted similar-by-ear view=mine for {target} leaked unowned album: {body}"
-        );
-    }
+    // Route 7: GET /api/v3/library/albums/{id}/similar-by-ear:
+    // - `view=mine` closes seed-visibility leak (404 for unowned album `al_unm1`, 200 empty for owned `al_seed`).
+    // - `view=server` checks `may_play_on` on sample tracks so playlist-accessible `al_srv_pl` is playable.
+    let (status, body) = api(
+        &app,
+        &restricted.authorization,
+        "GET",
+        "/api/v3/library/albums/al_seed/similar-by-ear?view=mine&limit=10",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["albums"].as_array().map(Vec::len),
+        Some(0),
+        "restricted similar-by-ear view=mine for al_seed leaked unowned album: {body}"
+    );
+    let (status, body) = api(
+        &app,
+        &restricted.authorization,
+        "GET",
+        "/api/v3/library/albums/al_unm1/similar-by-ear?view=mine&limit=10",
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "restricted similar-by-ear view=mine for unowned al_unm1 must return 404 (Keep::Mine seed check): {body}"
+    );
 
     let (status, body) = api(
         &app,
@@ -1793,20 +1806,11 @@ async fn scout_respects_may_play_and_feedback() {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let r_sbe_mine: Vec<&str> = body["albums"]
-        .as_array()
-        .expect("albums")
-        .iter()
-        .filter_map(|a| a["album_id"].as_str())
-        .collect();
     assert_eq!(
-        r_sbe_mine,
-        vec!["al_seed"],
-        "restricted similar-by-ear view=mine for al_smooth must return only al_seed and exclude asked/unowned albums: {body}"
+        status,
+        StatusCode::NOT_FOUND,
+        "restricted similar-by-ear view=mine for unowned al_smooth must return 404 (Keep::Mine seed check): {body}"
     );
-    assert_eq!(body["albums"][0]["place"], json!("yours"), "{body}");
-    assert_eq!(body["albums"][0]["playable"], json!(true), "{body}");
 
     let (status, body) = api(
         &app,
@@ -1844,12 +1848,13 @@ async fn scout_respects_may_play_and_feedback() {
     );
     assert_eq!(
         r_sbe_srv.get("al_srv_pl"),
-        Some(&("on_server", false)),
-        "similar-by-ear view=server must remain fail-closed without sample-track MAY_PLAY: {body}"
+        Some(&("on_server", true)),
+        "similar-by-ear view=server must reflect may_play_on for playlist-playable album: {body}"
     );
 
-    // 12. GET /api/v3/sound/clock is strictly read-only (0 SQLite writes/commits,
-    //     0 discover.mixes jobs enqueued), S2-5 isolated, and does not duplicate tracks in slots[].
+    // 12. GET /api/v3/sound/clock nudges background `discover.mixes` persistence
+    //     when `needs_rebuild == true` (absent stored mixes), skips nudge on explicit `?tz=`,
+    //     enforces S2-5 isolation, and does not duplicate tracks in slots[].
     let (status, _) = api(
         &app,
         &ada.authorization,
@@ -1919,21 +1924,22 @@ async fn scout_respects_may_play_and_feedback() {
     .await
     .expect("seed ready clock plays for ada");
 
-    let commits_before_clock = *app.state().catalog.sound.db.commits().borrow();
-    let (status, ada_clock_default) =
-        api(&app, &ada.authorization, "GET", "/api/v3/sound/clock", None).await;
-    assert_eq!(status, StatusCode::OK, "{ada_clock_default}");
-    assert_eq!(
-        *app.state().catalog.sound.db.commits().borrow(),
-        commits_before_clock,
-        "GET /api/v3/sound/clock must perform ZERO SQLite commits"
-    );
-    let mix_jobs: i64 = app
+    // Explicit `?tz=` preview override must NOT enqueue `discover.mixes`.
+    let (status, _) = api(
+        &app,
+        &ada.authorization,
+        "GET",
+        "/api/v3/sound/clock?tz=America/New_York",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let mix_jobs_after_override: i64 = app
         .state()
         .catalog
         .sound
         .db
-        .read("check_no_clock_mix_jobs", |conn| {
+        .read("check_no_clock_mix_jobs_on_tz_override", |conn| {
             conn.query_row(
                 "SELECT COUNT(*) FROM durable_jobs WHERE kind = 'discover.mixes'",
                 [],
@@ -1944,8 +1950,32 @@ async fn scout_respects_may_play_and_feedback() {
         .await
         .expect("count mix jobs");
     assert_eq!(
-        mix_jobs, 0,
-        "GET /api/v3/sound/clock must not enqueue discover.mixes jobs"
+        mix_jobs_after_override, 0,
+        "GET /api/v3/sound/clock?tz= override must not enqueue discover.mixes"
+    );
+
+    // Default GET /api/v3/sound/clock sees needs_rebuild=true and nudges background `discover.mixes`.
+    let (status, ada_clock_default) =
+        api(&app, &ada.authorization, "GET", "/api/v3/sound/clock", None).await;
+    assert_eq!(status, StatusCode::OK, "{ada_clock_default}");
+    let mix_jobs: i64 = app
+        .state()
+        .catalog
+        .sound
+        .db
+        .read("check_clock_nudged_mix_job", |conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM durable_jobs WHERE kind = 'discover.mixes'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(droppedneedle_kernel::db::DbError::from)
+        })
+        .await
+        .expect("count mix jobs");
+    assert_eq!(
+        mix_jobs, 1,
+        "GET /api/v3/sound/clock must nudge discover.mixes when needs_rebuild is true"
     );
     assert_eq!(
         ada_clock_default["status"]["state"],
@@ -2295,6 +2325,931 @@ async fn scout_respects_may_play_and_feedback() {
     assert_eq!(alac_pick["track"]["bit_rate"], json!(1024));
     assert_eq!(alac_pick["track"]["sample_rate"], json!(48000));
     assert_eq!(alac_pick["track"]["channels"], json!(2));
+
+    // 15. Wave 1 backend elevations:
+    //     - Keep::Mine seed-visibility closure on tracks/{id}/similar, dj/picks, alchemy, by_ear
+    //     - Atlas lens columns (release_years, album_dr_scores, S2-5 user_play_counts) + album track expansion
+    //     - Sculptable journey + reroll-hop + Sound Alchemy (A + B - C)
+    //     - Clock Right Now + Taste-Drift Eras (S2-5 isolated)
+    //     - Steerable DJs (play_unrated: false, Arc, Timepiece)
+    //     - Home Board stat-metrics endpoint
+    let (status, _) = api(
+        &app,
+        &restricted.authorization,
+        "GET",
+        "/api/v3/library/tracks/t_unm1_a/similar?view=mine",
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "restricted tracks/similar view=mine must return 404 for unowned seed"
+    );
+    let (status, body) = api(
+        &app,
+        &restricted.authorization,
+        "POST",
+        "/api/v3/sound/dj/picks",
+        Some(json!({
+            "mode": "freeze",
+            "current_track_id": "t_unm1_a",
+            "view": "mine",
+            "limit": 3
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "restricted dj/picks view=mine must return 404 for unowned seed: {body}"
+    );
+    let (status, _) = api(
+        &app,
+        &restricted.authorization,
+        "POST",
+        "/api/v3/sound/alchemy",
+        Some(json!({
+            "seed_a_track_id": "t_unm1_a",
+            "view": "mine"
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "restricted alchemy view=mine must return 404 for unowned seed"
+    );
+
+    // Atlas lens columns & strict S2-5 user_play_counts isolation + album track expansion.
+    let (status, ada_map) = api(
+        &app,
+        &ada.authorization,
+        "GET",
+        "/api/v3/sound/map?view=server",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{ada_map}");
+    let n_albums = ada_map["album_ids"].as_array().expect("album_ids").len();
+    assert_eq!(
+        ada_map["release_years"].as_array().map(Vec::len),
+        Some(n_albums)
+    );
+    assert_eq!(
+        ada_map["album_dr_scores"].as_array().map(Vec::len),
+        Some(n_albums)
+    );
+    assert_eq!(
+        ada_map["user_play_counts"].as_array().map(Vec::len),
+        Some(n_albums)
+    );
+    assert_eq!(
+        ada_map["user_last_played_at"].as_array().map(Vec::len),
+        Some(n_albums)
+    );
+    let ada_total_map_plays: u64 = ada_map["user_play_counts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_u64())
+        .sum();
+    assert!(
+        ada_total_map_plays > 0,
+        "ada should see her own album plays on Atlas"
+    );
+    let (status, rest_map) = api(
+        &app,
+        &restricted.authorization,
+        "GET",
+        "/api/v3/sound/map?view=server",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rest_map}");
+    let rest_total_map_plays: u64 = rest_map["user_play_counts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_u64())
+        .sum();
+    assert_eq!(
+        rest_total_map_plays, 0,
+        "S2-5: ada's Atlas play footprint must NEVER leak to restricted user"
+    );
+    let (status, expanded) = api(
+        &app,
+        &ada.authorization,
+        "GET",
+        "/api/v3/sound/map/album/al_seed/tracks?view=mine",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{expanded}");
+    assert_eq!(expanded["album_id"], json!("al_seed"));
+    assert!(!expanded["tracks"].as_array().unwrap().is_empty());
+
+    // Sculptable Journey + Reroll Hop + Sound Alchemy.
+    let (status, reroll) = api(
+        &app,
+        &ada.authorization,
+        "POST",
+        "/api/v3/sound/journey/reroll-hop",
+        Some(json!({
+            "prev_track_id": "t_seed",
+            "next_track_id": "t_b3",
+            "banned_track_ids": ["t_b1"],
+            "view": "mine"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reroll}");
+    if let Some(step) = reroll.get("step").filter(|v| !v.is_null()) {
+        assert_ne!(
+            step["track_id"],
+            json!("t_b1"),
+            "reroll must exclude banned track"
+        );
+    }
+    let (status, alch) = api(
+        &app,
+        &ada.authorization,
+        "POST",
+        "/api/v3/sound/alchemy",
+        Some(json!({
+            "seed_a_track_id": "t_seed",
+            "seed_b_track_id": "t_b1",
+            "seed_b_weight": 0.7,
+            "avoid_c_track_id": "t_far",
+            "avoid_c_weight": 0.6,
+            "novelty": "deep_cuts",
+            "limit": 5,
+            "view": "mine"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{alch}");
+    assert!(
+        !alch["tracks"].as_array().unwrap().is_empty(),
+        "alchemy should return ranked blend tracks: {alch}"
+    );
+    assert!(
+        !alch["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["track_id"] == json!("t_rested")),
+        "alchemy must exclude rested tracks: {alch}"
+    );
+
+    // Clock Right Now + Taste-Drift Eras (S2-5 isolated).
+    let (status, right_now) = api(
+        &app,
+        &ada.authorization,
+        "POST",
+        "/api/v3/sound/clock/right-now",
+        Some(json!({ "tz": "UTC", "limit": 15 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{right_now}");
+    assert!(
+        !right_now["tracks"].as_array().unwrap().is_empty(),
+        "ada has >= 20 analysed plays so Right Now must return a playable mix: {right_now}"
+    );
+    let (status, ada_drift) = api(
+        &app,
+        &ada.authorization,
+        "GET",
+        "/api/v3/sound/clock/drift?tz=UTC",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{ada_drift}");
+    assert!(
+        !ada_drift["eras"].as_array().unwrap().is_empty(),
+        "ada's recent plays should form a taste-drift era: {ada_drift}"
+    );
+    let (status, rest_drift) = api(
+        &app,
+        &restricted.authorization,
+        "GET",
+        "/api/v3/sound/clock/drift?tz=UTC",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rest_drift}");
+    assert!(
+        rest_drift["eras"].as_array().unwrap().is_empty(),
+        "S2-5: ada's taste drift must never leak to restricted user: {rest_drift}"
+    );
+
+    // Steerable DJs: `play_unrated: false`, `Arc`, `Timepiece`.
+    let (status, unrated_off) = api(
+        &app,
+        &ada.authorization,
+        "POST",
+        "/api/v3/sound/dj/picks",
+        Some(json!({
+            "mode": "freeze",
+            "current_track_id": "t_seed",
+            "min_rating": 3,
+            "play_unrated": false,
+            "limit": 4
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{unrated_off}");
+    assert!(
+        unrated_off["picks"].as_array().unwrap().is_empty(),
+        "play_unrated=false with min_rating=3 must exclude unrated and 1-star tracks: {unrated_off}"
+    );
+    for extra_mode in ["arc", "timepiece"] {
+        let (status, extra_body) = api(
+            &app,
+            &ada.authorization,
+            "POST",
+            "/api/v3/sound/dj/picks",
+            Some(json!({
+                "mode": extra_mode,
+                "current_track_id": "t_seed",
+                "drift": "balanced",
+                "familiarity": "mixed",
+                "limit": 3
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "mode={extra_mode}: {extra_body}");
+        assert_eq!(extra_body["mode"], json!(extra_mode));
+    }
+
+    // Home Board stat-metrics endpoint.
+    let (status, stat_metrics) = api(
+        &app,
+        &ada.authorization,
+        "GET",
+        "/api/v3/me/layouts/stat-metrics",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{stat_metrics}");
+    assert!(
+        stat_metrics["sound_analysed"].as_u64().unwrap_or(0) > 0,
+        "stat-metrics must count caller-visible analysed tracks: {stat_metrics}"
+    );
+
+    // 16. Review Pass 1 regressions:
+    //     - Restricted journey & reroll-hop enforce `may_play_on` under `view=server`
+    //     - Corrupt/unmeasurable FLAC loses to clean MP3; Scout never swaps OnServer -> Yours;
+    //       DeepCut never swaps unplayed -> heavily played
+    //     - `play_unrated: false` works with `min_rating: None`
+    //     - Duplicate or endpoint-matching `locked_hops` return 400
+    //     - Alchemy `Balanced` applies skip penalty and `A - 1.0*A` returns empty
+    //     - `reroll-hop` uses batched candidate LUFS continuity
+    //     - `ReadOnly` API key GET `/api/v3/sound/clock` does NOT write `discover.mixes`
+    //     - `stat-metrics` reports `sound_analysed == 0` when sound analysis is OFF
+    let ada_r1_id = ada.user_id.clone();
+    let rest_r1_id = restricted.user_id.clone();
+    let rec_corrupt = "33333333-0000-4000-8000-000000000001";
+    let rec_scout = "33333333-0000-4000-8000-000000000002";
+    let rec_deep = "33333333-0000-4000-8000-000000000003";
+    app.seed_tx(move |tx| -> Result<(), rusqlite::Error> {
+        // Two acoustically-tied bridge tracks between t_seed (0 deg) and t_b3 (60 deg)
+        // for LUFS continuity on reroll-hop: both at 30 deg, one -14 LUFS (matches endpoints)
+        // and one -2 LUFS (loud outlier).
+        insert_album_track(
+            tx,
+            "ar_lufs_loud",
+            "Loud Outlier",
+            None,
+            "al_lufs_loud",
+            "Loud Outlier Album",
+            None,
+            "t_lufs_loud",
+            "Loud Bridge",
+            1,
+            1,
+            210.0,
+            30.0,
+            &[(28, 200)],
+        )?;
+        insert_album_track(
+            tx,
+            "ar_lufs_even",
+            "Even Bridge Artist",
+            None,
+            "al_lufs_even",
+            "Even Bridge Album",
+            None,
+            "t_lufs_even",
+            "Even Bridge",
+            1,
+            1,
+            210.0,
+            30.0,
+            &[(28, 200)],
+        )?;
+        // Corrupt unmeasurable FLAC vs clean MP3 sharing `rec_corrupt`.
+        insert_album_track(
+            tx,
+            "ar_corr",
+            "Mastering Artist",
+            None,
+            "al_corr_mp3",
+            "Clean MP3 Edition",
+            None,
+            "t_corr_mp3",
+            "Same Recording",
+            1,
+            1,
+            210.0,
+            6.0,
+            &[(28, 200)],
+        )?;
+        insert_album_track(
+            tx,
+            "ar_corr",
+            "Mastering Artist",
+            None,
+            "al_corr_flac",
+            "Corrupt FLAC Edition",
+            None,
+            "t_corr_flac",
+            "Same Recording",
+            1,
+            1,
+            210.0,
+            6.0,
+            &[(28, 200)],
+        )?;
+        tx.execute(
+            "UPDATE local_tracks SET file_format = 'mp3', replaygain_track_gain = -4.0 WHERE id = 't_corr_mp3'",
+            [],
+        )?;
+        tx.execute(
+            "UPDATE local_tracks SET file_format = 'flac', replaygain_track_gain = -4.0 WHERE id = 't_corr_flac'",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO library_track_recordings (local_track_id, recording_mbid) VALUES \
+             ('t_corr_mp3', ?1), ('t_corr_flac', ?1)",
+            rusqlite::params![rec_corrupt],
+        )?;
+        tx.execute(
+            "INSERT INTO library_loudness_measurements \
+             (local_track_id, stat_revision, outcome, dr_score, transcode_verdict, flac_md5_status, bit_depth_padded, measured_at) \
+             VALUES ('t_corr_flac', 'rev1', 'unmeasurable', NULL, NULL, NULL, NULL, ?1)",
+            rusqlite::params![now_ms],
+        )?;
+        // Scout OnServer MP3 (`t_srv_ok`) sharing `rec_scout` with an owned FLAC (`t_yours_flac`)
+        // to prove Scout does NOT upgrade OnServer -> Yours and drop the pick!
+        insert_album_track(
+            tx,
+            "ar_scout_dup",
+            "Scout Dup Artist",
+            None,
+            "al_yours_flac",
+            "Owned FLAC Copy",
+            None,
+            "t_yours_flac",
+            "Owned FLAC",
+            1,
+            1,
+            210.0,
+            40.0,
+            &[(28, 200)],
+        )?;
+        tx.execute(
+            "UPDATE local_tracks SET file_format = 'mp3' WHERE id = 't_srv_ok'",
+            [],
+        )?;
+        tx.execute(
+            "UPDATE local_tracks SET file_format = 'flac' WHERE id = 't_yours_flac'",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO library_track_recordings (local_track_id, recording_mbid) VALUES \
+             ('t_srv_ok', ?1), ('t_yours_flac', ?1)",
+            rusqlite::params![rec_scout],
+        )?;
+        tx.execute(
+            "INSERT INTO library_loudness_measurements \
+             (local_track_id, stat_revision, outcome, peak, blocks, dr_score, transcode_verdict, flac_md5_status, bit_depth_padded, measured_at) \
+             VALUES ('t_yours_flac', 'rev1', 'measured', 0.9, X'00000000', 12.0, 'clean', 'pass', 0, ?1)",
+            rusqlite::params![now_ms],
+        )?;
+        // DeepCut unplayed MP3 (`t_dc_mp3`) sharing `rec_deep` with a heavily-played FLAC (`t_dc_played_flac`).
+        insert_album_track(
+            tx,
+            "ar_dc_dup",
+            "DeepCut Dup Artist",
+            None,
+            "al_dc_mp3",
+            "DeepCut MP3 Album",
+            None,
+            "t_dc_mp3",
+            "DeepCut Song",
+            1,
+            1,
+            210.0,
+            7.0,
+            &[(28, 200)],
+        )?;
+        insert_album_track(
+            tx,
+            "ar_dc_dup",
+            "DeepCut Dup Artist",
+            None,
+            "al_dc_flac",
+            "DeepCut Played FLAC Album",
+            None,
+            "t_dc_played_flac",
+            "DeepCut Song",
+            1,
+            1,
+            210.0,
+            7.0,
+            &[(28, 200)],
+        )?;
+        tx.execute(
+            "UPDATE local_tracks SET file_format = 'mp3' WHERE id = 't_dc_mp3'",
+            [],
+        )?;
+        tx.execute(
+            "UPDATE local_tracks SET file_format = 'flac' WHERE id = 't_dc_played_flac'",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO library_track_recordings (local_track_id, recording_mbid) VALUES \
+             ('t_dc_mp3', ?1), ('t_dc_played_flac', ?1)",
+            rusqlite::params![rec_deep],
+        )?;
+        tx.execute(
+            "INSERT INTO library_loudness_measurements \
+             (local_track_id, stat_revision, outcome, peak, blocks, dr_score, transcode_verdict, flac_md5_status, bit_depth_padded, measured_at) \
+             VALUES ('t_dc_played_flac', 'rev1', 'measured', 0.9, X'00000000', 13.0, 'clean', 'pass', 0, ?1)",
+            rusqlite::params![now_ms],
+        )?;
+        // Mark `t_dc_played_flac` as heavily played recently for ada.
+        for p in 0..5i64 {
+            tx.execute(
+                "INSERT INTO library_play_history \
+                 (id, user_id, local_track_id, local_album_id, local_artist_id, track_name, artist_name, played_at) \
+                 VALUES (?1, ?2, 't_dc_played_flac', 'al_dc_flac', 'ar_dc_dup', 'DeepCut Song', 'DeepCut Dup Artist', ?3)",
+                rusqlite::params![format!("ph_dc_{p}"), &ada_r1_id, now_ms - (p + 1) * 60_000],
+            )?;
+        }
+        // Set replaygain_track_gain -> LUFS = -18 - gain:
+        // gain=-4 => -14 LUFS; gain=-16 => -2 LUFS.
+        tx.execute(
+            "UPDATE local_tracks SET replaygain_track_gain = -4.0 \
+             WHERE id IN ('t_seed', 't_b3', 't_lufs_even')",
+            [],
+        )?;
+        tx.execute(
+            "UPDATE local_tracks SET replaygain_track_gain = -16.0 WHERE id = 't_lufs_loud'",
+            [],
+        )?;
+        // Add new albums to ada's library.
+        for alb in [
+            "al_lufs_loud",
+            "al_lufs_even",
+            "al_corr_mp3",
+            "al_corr_flac",
+            "al_yours_flac",
+            "al_dc_mp3",
+            "al_dc_flac",
+        ] {
+            tx.execute(
+                "INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+                 VALUES (?1, ?2, 'added', 1000)",
+                rusqlite::params![&ada_r1_id, alb],
+            )?;
+        }
+        // Give `restricted` user a second owned album at 60 deg (`al_rest_end`) so we can
+        // ask for a `view=server` journey from `t_seed` (0 deg) -> `t_rest_end` (60 deg)
+        // and verify NO unplayable server tracks (like `t_b1`, `t_b2`, `t_srv_ok`) sneak in!
+        insert_album_track(
+            tx,
+            "ar_rest_end",
+            "Restricted End",
+            None,
+            "al_rest_end",
+            "Restricted End Album",
+            None,
+            "t_rest_end",
+            "Restricted End Track",
+            1,
+            1,
+            210.0,
+            60.0,
+            &[(28, 200)],
+        )?;
+        tx.execute(
+            "INSERT INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+             VALUES (?1, 'al_rest_end', 'added', 1000)",
+            rusqlite::params![&rest_r1_id],
+        )?;
+        // Give ada a 4-star rating on `t_smooth` so `play_unrated: false` with `min_rating: None`
+        // keeps `t_smooth` while excluding all unrated neighbours.
+        tx.execute(
+            "INSERT OR REPLACE INTO catalog_user_ratings \
+             (user_id, item_kind, item_id, rating, rated_at) \
+             VALUES (?1, 'track', 't_smooth', 4, ?2)",
+            rusqlite::params![&ada_r1_id, now_ms],
+        )?;
+        // Demote `t_b1` (20 deg, symmetric with `t_b2` at 45 deg around 32.5 deg midpoint
+        // of `t_seed` + `t_b3`) with 1 early skip (score 1.0: < 1.5 rested, > 0 penalized)
+        // to prove Alchemy Balanced applies `skips.penalty` and flips `t_b2` ahead of `t_b1`.
+        tx.execute(
+            "INSERT INTO media_playback_events \
+             (id, user_id, local_track_id, track_name, artist_name, source, client, \
+              started_at, ended_at, listened_ms, duration_ms, ended_by, came_from, counted) \
+             VALUES ('ev_alch_demote', ?1, 't_b1', 'Step One', 'Bridge Artist 1', \
+                     'local', 'web', ?2, ?2, 5000, 210000, 'skipped', 'album', 0)",
+            rusqlite::params![&ada_r1_id, now_ms - 1000],
+        )?;
+        Ok(())
+    })
+    .await
+    .expect("seed pass 1 regression fixtures");
+
+    // 16a. Blocker 2: restricted user `journey` & `reroll-hop` under `view=server` must
+    //      NEVER pick unplayable `OnServer` interior tracks.
+    let (status, rest_journey) = api(
+        &app,
+        &restricted.authorization,
+        "POST",
+        "/api/v3/sound/journey",
+        Some(json!({
+            "from_track_id": "t_seed",
+            "to_track_id": "t_rest_end",
+            "steps": 5,
+            "view": "server"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rest_journey}");
+    let rj_steps = rest_journey["steps"].as_array().expect("journey steps");
+    for step in rj_steps {
+        assert_eq!(
+            step["playable"],
+            json!(true),
+            "restricted journey view=server must never pick unplayable track: {step}"
+        );
+    }
+    let (status, rest_reroll) = api(
+        &app,
+        &restricted.authorization,
+        "POST",
+        "/api/v3/sound/journey/reroll-hop",
+        Some(json!({
+            "prev_track_id": "t_seed",
+            "next_track_id": "t_rest_end",
+            "view": "server"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rest_reroll}");
+    if let Some(step) = rest_reroll.get("step").filter(|v| !v.is_null()) {
+        assert_eq!(
+            step["playable"],
+            json!(true),
+            "restricted reroll-hop view=server must never pick unplayable track: {step}"
+        );
+    }
+
+    // 16b. Major 1: Corrupt/unmeasurable FLAC must NOT beat clean MP3; Scout must NOT
+    //      upgrade OnServer MP3 -> Yours FLAC; DeepCut must NOT swap unplayed -> played FLAC.
+    let (status, corr_body) = api(
+        &app,
+        &ada.authorization,
+        "POST",
+        "/api/v3/sound/dj/picks",
+        Some(json!({
+            "mode": "freeze",
+            "current_track_id": "t_seed",
+            "exclude_track_ids": ["t_smooth", "t_dc_mp3", "t_dc_played_flac", "t_b1", "t_b2", "t_b3", "t_member", "t_mate", "t_lufs_even", "t_lufs_loud"],
+            "limit": 2
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{corr_body}");
+    let corr_ids: Vec<&str> = corr_body["picks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["track"]["track_id"].as_str())
+        .collect();
+    assert!(
+        corr_ids.contains(&"t_corr_mp3") && !corr_ids.contains(&"t_corr_flac"),
+        "clean MP3 must beat unmeasurable/corrupt FLAC: {corr_body}"
+    );
+
+    let (status, scout_dup) = api(
+        &app,
+        &ada.authorization,
+        "POST",
+        "/api/v3/sound/dj/picks",
+        Some(json!({
+            "mode": "scout",
+            "current_track_id": "t_seed",
+            "exclude_track_ids": ["t_srv_pl"],
+            "include_previews": false,
+            "limit": 2
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{scout_dup}");
+    let scout_dup_ids: Vec<&str> = scout_dup["picks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["track"]["track_id"].as_str())
+        .collect();
+    assert!(
+        scout_dup_ids.contains(&"t_srv_ok"),
+        "Scout Tier 3 must keep OnServer t_srv_ok instead of swapping to Yours t_yours_flac: {scout_dup}"
+    );
+
+    let (status, dc_dup) = api(
+        &app,
+        &ada.authorization,
+        "POST",
+        "/api/v3/sound/dj/picks",
+        Some(json!({
+            "mode": "deep_cut",
+            "current_track_id": "t_seed",
+            "exclude_track_ids": ["t_smooth", "t_corr_mp3", "t_corr_flac", "t_b1", "t_b2", "t_b3", "t_member", "t_mate", "t_lufs_even", "t_lufs_loud"],
+            "limit": 2
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{dc_dup}");
+    let dc_dup_ids: Vec<&str> = dc_dup["picks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["track"]["track_id"].as_str())
+        .collect();
+    assert!(
+        dc_dup_ids.contains(&"t_dc_mp3") && !dc_dup_ids.contains(&"t_dc_played_flac"),
+        "DeepCut must NOT upgrade unplayed MP3 to heavily-played sibling FLAC: {dc_dup}"
+    );
+
+    // 16c. Major 5: HTTP `reroll-hop` uses batched candidate LUFS continuity to choose
+    //      `t_lufs_even` (-14 LUFS) over acoustically-tied `t_lufs_loud` (-2 LUFS).
+    let (status, lufs_reroll) = api(
+        &app,
+        &ada.authorization,
+        "POST",
+        "/api/v3/sound/journey/reroll-hop",
+        Some(json!({
+            "prev_track_id": "t_seed",
+            "next_track_id": "t_b3",
+            "banned_track_ids": ["t_b1", "t_b2", "t_deep_mid", "t_yours_flac"],
+            "view": "mine"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{lufs_reroll}");
+    assert_eq!(
+        lufs_reroll["step"]["track_id"],
+        json!("t_lufs_even"),
+        "HTTP reroll-hop must prefer LUFS-matched t_lufs_even over loud outlier t_lufs_loud: {lufs_reroll}"
+    );
+
+    // 16d. Major 6: `play_unrated: false` WITHOUT `min_rating` excludes unrated tracks;
+    //      duplicate/endpoint `locked_hops` return 400; Alchemy Balanced applies skip penalty
+    //      and `A - 1.0*A` returns empty tracks.
+    let (status, unrated_no_floor) = api(
+        &app,
+        &ada.authorization,
+        "POST",
+        "/api/v3/sound/dj/picks",
+        Some(json!({
+            "mode": "freeze",
+            "current_track_id": "t_seed",
+            "play_unrated": false,
+            "limit": 4
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{unrated_no_floor}");
+    let rated_only_ids: Vec<&str> = unrated_no_floor["picks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["track"]["track_id"].as_str())
+        .collect();
+    assert_eq!(
+        rated_only_ids,
+        vec!["t_smooth", "t_lowrated"],
+        "play_unrated=false with min_rating=None must return only rated tracks (t_smooth, t_lowrated) and exclude all unrated tracks: {unrated_no_floor}"
+    );
+
+    let (status, dup_lock) = api(
+        &app,
+        &ada.authorization,
+        "POST",
+        "/api/v3/sound/journey",
+        Some(json!({
+            "from_track_id": "t_seed",
+            "to_track_id": "t_b3",
+            "steps": 5,
+            "locked_hops": [
+                { "index": 1, "track_id": "t_b1" },
+                { "index": 2, "track_id": "t_b1" }
+            ],
+            "view": "mine"
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "duplicate locked_hops track_id must return 400: {dup_lock}"
+    );
+    let (status, endpoint_lock) = api(
+        &app,
+        &ada.authorization,
+        "POST",
+        "/api/v3/sound/journey",
+        Some(json!({
+            "from_track_id": "t_seed",
+            "to_track_id": "t_b3",
+            "steps": 5,
+            "locked_hops": [
+                { "index": 1, "track_id": "t_seed" }
+            ],
+            "view": "mine"
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "locked_hops matching from_track_id must return 400: {endpoint_lock}"
+    );
+
+    let (status, alch_bal) = api(
+        &app,
+        &ada.authorization,
+        "POST",
+        "/api/v3/sound/alchemy",
+        Some(json!({
+            "seed_a_track_id": "t_seed",
+            "seed_b_track_id": "t_b3",
+            "seed_b_weight": 1.0,
+            "novelty": "balanced",
+            "limit": 10,
+            "view": "mine"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{alch_bal}");
+    let bal_ids: Vec<&str> = alch_bal["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["track_id"].as_str())
+        .collect();
+    let pos_b2 = bal_ids.iter().position(|&id| id == "t_b2");
+    let pos_b1 = bal_ids.iter().position(|&id| id == "t_b1");
+    assert!(
+        pos_b2.is_some() && pos_b1.is_some_and(|p1| pos_b2.unwrap() < p1),
+        "Alchemy Balanced must apply skip penalty pushing demoted t_b1 behind symmetric peer t_b2: {bal_ids:?}"
+    );
+
+    let (status, alch_cancel) = api(
+        &app,
+        &ada.authorization,
+        "POST",
+        "/api/v3/sound/alchemy",
+        Some(json!({
+            "seed_a_track_id": "t_seed",
+            "avoid_c_track_id": "t_seed",
+            "avoid_c_weight": 1.0,
+            "view": "mine"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{alch_cancel}");
+    assert!(
+        alch_cancel["tracks"].as_array().unwrap().is_empty(),
+        "A - 1.0*A cancellation must return empty tracks: {alch_cancel}"
+    );
+
+    // 16e. Major 4: `ReadOnly` API key GET `/api/v3/sound/clock` must NOT enqueue a
+    //      `discover.mixes` write job even when stored mixes are missing.
+    let (status, key_resp) = api(
+        &app,
+        &admin,
+        "POST",
+        "/api/v3/admin/api-keys",
+        Some(json!({
+            "name": "readonly-clock-probe",
+            "scope": "read_only",
+            "expiry": "never"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{key_resp}");
+    let ro_token = key_resp["token"].as_str().expect("api key token");
+    let ro_auth = format!("Bearer {ro_token}");
+    // Mirror ada's Ready clock plays onto the admin user so the ReadOnly API
+    // key actually evaluates a `Ready` clock with `needs_rebuild == true`,
+    // proving the API-key guard suppresses the background SQLite write.
+    let ada_uid = ada.user_id.clone();
+    app.seed_tx(move |tx| -> Result<(), rusqlite::Error> {
+        let admin_id: String =
+            tx.query_row("SELECT id FROM auth_users WHERE role = 'admin' LIMIT 1", [], |r| {
+                r.get(0)
+            })?;
+        tx.execute(
+            "INSERT OR IGNORE INTO library_user_albums (user_id, local_album_id, state, changed_at) \
+             SELECT ?1, local_album_id, 'added', 1000 FROM library_user_albums WHERE user_id = ?2",
+            rusqlite::params![&admin_id, &ada_uid],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO library_play_history \
+             (id, user_id, local_track_id, local_album_id, local_artist_id, track_name, artist_name, played_at) \
+             SELECT 'adm-' || id, ?1, local_track_id, local_album_id, local_artist_id, track_name, artist_name, played_at \
+             FROM library_play_history WHERE user_id = ?2",
+            rusqlite::params![&admin_id, &ada_uid],
+        )?;
+        tx.execute("DELETE FROM durable_jobs WHERE kind = 'discover.mixes'", [])?;
+        tx.execute("DELETE FROM catalog_time_mixes", [])?;
+        Ok(())
+    })
+    .await
+    .expect("seed admin clock plays and clear mixes jobs");
+    let (status, ro_clock) = api(&app, &ro_auth, "GET", "/api/v3/sound/clock", None).await;
+    assert_eq!(status, StatusCode::OK, "{ro_clock}");
+    assert_eq!(
+        ro_clock["status"]["state"],
+        json!("ready"),
+        "admin ReadOnly clock must be Ready to exercise the needs_rebuild guard: {ro_clock}"
+    );
+    let ro_queued: i64 = app
+        .state()
+        .catalog
+        .sound
+        .db
+        .read("count_ro_clock_jobs", |conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM durable_jobs WHERE kind = 'discover.mixes'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(droppedneedle_kernel::db::DbError::from)
+        })
+        .await
+        .expect("count jobs");
+    assert_eq!(
+        ro_queued, 0,
+        "ReadOnly API key GET /api/v3/sound/clock must NOT enqueue discover.mixes SQLite writes"
+    );
+
+    // 16f. Major 2: `GET /api/v3/me/layouts/stat-metrics` must report `sound_analysed == 0`
+    //      when sound analysis is switched OFF (even while `library_sound_analyses` rows remain).
+    let (status, body) = api(
+        &app,
+        &admin,
+        "PUT",
+        "/api/v3/settings/library/sound-analysis",
+        Some(json!({
+            "sound_analysis_enabled": false,
+            "sound_analysis_paused": false
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, stat_off) = api(
+        &app,
+        &ada.authorization,
+        "GET",
+        "/api/v3/me/layouts/stat-metrics",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{stat_off}");
+    assert_eq!(
+        stat_off["sound_analysed"],
+        json!(0),
+        "stat-metrics must report sound_analysed=0 while sound analysis is off: {stat_off}"
+    );
+    let (status, body) = api(
+        &app,
+        &admin,
+        "PUT",
+        "/api/v3/settings/library/sound-analysis",
+        Some(json!({
+            "sound_analysis_enabled": true,
+            "sound_analysis_paused": false
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 
     // Zero outbound HTTP calls across all new DJ assertions too!
     assert_eq!(

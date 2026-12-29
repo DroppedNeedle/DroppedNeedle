@@ -15,7 +15,7 @@ use super::{TAG_COUNT, sql};
 
 /// Materialization version stored in `library_sound_analyses.tags_indexed_version`.
 /// Bump whenever thresholds or conflict rules change to trigger zero-ONNX backfill.
-pub const CURATED_TAG_VERSION: i64 = 2;
+pub const CURATED_TAG_VERSION: i64 = 3;
 
 /// Minimum raw `instrumental` score (`0..=255`) at which sub-strong vocal tags
 /// are suppressed.
@@ -152,23 +152,27 @@ impl CuratedSoundTag {
     }
 
     /// Calibrated `(min_score, strong_score)` gate thresholds in `0..=255`.
+    ///
+    /// Enforces sensible probability minimums (`>= 12`, ~4.7%) across every tag
+    /// so tiny low-prior noise readings (`2-6 / 255`) can never outrank strong
+    /// genre or mood activations via inflated lift ratios.
     #[must_use]
     pub const fn thresholds(self) -> (u8, u8) {
         match self {
-            Self::Mellow => (11, 16),
-            Self::Chill => (20, 34),
-            Self::Ambient => (19, 34),
-            Self::Sad => (4, 6),
-            Self::Happy => (2, 4),
-            Self::Party => (3, 5),
-            Self::Dance => (24, 48),
-            Self::Experimental => (16, 26),
-            Self::Acoustic => (17, 34),
-            Self::Instrumental => (20, 34),
-            Self::Guitar => (8, 12),
+            Self::Mellow => (16, 28),
+            Self::Chill => (22, 38),
+            Self::Ambient => (22, 38),
+            Self::Sad => (14, 24),
+            Self::Happy => (12, 22),
+            Self::Party => (14, 24),
+            Self::Dance => (26, 50),
+            Self::Experimental => (18, 30),
+            Self::Acoustic => (20, 38),
+            Self::Instrumental => (22, 38),
+            Self::Guitar => (16, 28),
             Self::Electronic => (58, 92),
             Self::FemaleVocals => (56, 82),
-            Self::MaleVocals => (5, 7),
+            Self::MaleVocals => (16, 28),
         }
     }
 
@@ -412,6 +416,150 @@ impl MapLabelTag {
         }
         best_idx
     }
+
+    /// Z-score standardized prominence for `score` against library-wide
+    /// [`TagStats`] (falls back to prior-calibrated lift when uncalibrated).
+    #[must_use]
+    pub fn z_score(self, score: f32, stats: &TagStats) -> f32 {
+        let idx = usize::from(self.index());
+        if stats.calibrated {
+            (score - stats.means[idx]) / stats.stds[idx].max(6.0)
+        } else {
+            score / self.min_label_score()
+        }
+    }
+
+    /// Strongest non-vocal-gender map label tag for an album's mean 50-tag
+    /// vector using library-calibrated z-scores when available.
+    #[must_use]
+    pub fn primary_for_raw_calibrated(raw: &[u8; TAG_COUNT], stats: &TagStats) -> u8 {
+        if !stats.calibrated {
+            return Self::primary_for_raw(raw);
+        }
+        let mut best_idx = 255u8;
+        let mut best_score = 0.0f32;
+        for tag in Self::ALL {
+            if tag.is_vocal_gender() {
+                continue;
+            }
+            let score = f32::from(tag.raw_score(raw));
+            let floor = tag.min_label_score() * 0.75;
+            if score < floor {
+                continue;
+            }
+            let z = tag.z_score(score, stats);
+            let combined = z + 0.35 * (score / tag.min_label_score());
+            if combined > best_score {
+                best_score = combined;
+                best_idx = tag.index();
+            }
+        }
+        if best_idx == 255 {
+            Self::primary_for_raw(raw)
+        } else {
+            best_idx
+        }
+    }
+}
+
+/// Library-wide tag score statistics (`MapLabelTag` mean/std + `CuratedSoundTag`
+/// 85th-percentile quantile floors) computed on [`super::SoundIndex`] build.
+#[derive(Debug, Clone)]
+pub struct TagStats {
+    pub means: [f32; MapLabelTag::ALL.len()],
+    pub stds: [f32; MapLabelTag::ALL.len()],
+    pub curated_p85: [u8; CuratedSoundTag::ALL.len()],
+    pub calibrated: bool,
+}
+
+impl Default for TagStats {
+    fn default() -> Self {
+        Self {
+            means: [0.0; MapLabelTag::ALL.len()],
+            stds: [16.0; MapLabelTag::ALL.len()],
+            curated_p85: std::array::from_fn(|i| CuratedSoundTag::ALL[i].thresholds().0),
+            calibrated: false,
+        }
+    }
+}
+
+impl TagStats {
+    /// Compute library-wide tag means, standard deviations, and 85th-percentile
+    /// quantile floors across `raw_slices` in a single O(N * 26) histogram pass.
+    #[must_use]
+    pub fn compute<'a>(raw_slices: impl Iterator<Item = &'a [u8; TAG_COUNT]>) -> Self {
+        let mut count = 0u64;
+        let mut sums = [0.0f64; MapLabelTag::ALL.len()];
+        let mut sq_sums = [0.0f64; MapLabelTag::ALL.len()];
+        let mut hist = [[0u32; 256]; CuratedSoundTag::ALL.len()];
+
+        for raw in raw_slices {
+            count += 1;
+            for tag in MapLabelTag::ALL {
+                let v = tag.raw_score(raw);
+                let vf = f64::from(v);
+                let idx = usize::from(tag.index());
+                sums[idx] += vf;
+                sq_sums[idx] += vf * vf;
+            }
+            for tag in CuratedSoundTag::ALL {
+                let v = tag.raw_score(raw);
+                hist[usize::from(tag.bit_index())][usize::from(v)] =
+                    hist[usize::from(tag.bit_index())][usize::from(v)].saturating_add(1);
+            }
+        }
+
+        if count < 16 {
+            return Self::default();
+        }
+        let inv_n = 1.0 / count as f64;
+        let means: [f32; MapLabelTag::ALL.len()] =
+            std::array::from_fn(|i| (sums[i] * inv_n) as f32);
+        let stds: [f32; MapLabelTag::ALL.len()] = std::array::from_fn(|i| {
+            let m = sums[i] * inv_n;
+            let var = (sq_sums[i] * inv_n - m * m).max(0.0);
+            (var.sqrt() as f32).max(6.0)
+        });
+        let target = ((count as f64) * 0.85).ceil() as u64;
+        let curated_p85: [u8; CuratedSoundTag::ALL.len()] = std::array::from_fn(|i| {
+            let min_floor = CuratedSoundTag::ALL[i].thresholds().0;
+            let mut acc = 0u64;
+            let mut q = min_floor;
+            for (bin, &c) in hist[i].iter().enumerate() {
+                acc += u64::from(c);
+                if acc >= target {
+                    q = bin as u8;
+                    break;
+                }
+            }
+            q.max(min_floor)
+        });
+
+        Self {
+            means,
+            stds,
+            curated_p85,
+            calibrated: true,
+        }
+    }
+}
+
+/// Library-calibrated lift for `tag` on `raw`: uses `max(min_score, p85)` when
+/// library quantile calibration is available so noisy low-prior tags never
+/// outrank strong activations.
+#[must_use]
+pub fn curated_lift_calibrated(
+    tag: CuratedSoundTag,
+    raw: &[u8; TAG_COUNT],
+    stats: &TagStats,
+) -> f32 {
+    let (min_score, _) = tag.thresholds();
+    let floor = if stats.calibrated {
+        min_score.max(stats.curated_p85[usize::from(tag.bit_index())])
+    } else {
+        min_score
+    };
+    f32::from(tag.raw_score(raw)) / f32::from(floor.max(1))
 }
 
 /// Prior-calibrated lift (`score / min_score`) for `tag` on a 50-tag vector.

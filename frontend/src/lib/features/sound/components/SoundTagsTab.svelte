@@ -1,30 +1,35 @@
 <!--
 	Tab 5 of /sound: Sound Tags Explorer.
-	Multi-tag selection (up to 3 of the 14 curated sound tags combined) with
-	live co-occurrence counts, MOOD/TEXTURE/VOCAL micro-category labels,
-	bottom-edge share rule (never a left-edge bar), zero-dead-end disabling,
-	kit NameTag pills, live playing track highlight, and PaperPanel ledger.
+	Record-shop Crate Dividers (MOOD, TEXTURE, VOCAL) with multi-tag selection
+	(up to 3 tags), live narrowing funnel count, verified pair co-occurrence on
+	quick combos, plain-English affinity strength (no raw % numbers), standard
+	track context menus, and PaperPanel ledger.
 -->
 <script lang="ts">
 	import { ListPlus, MapPin, Play, Shuffle, X } from 'lucide-svelte';
+	import { CURATED_SOUND_TAG_BITS } from '$lib/features/library/state/rules/types';
 	import NowPlayingIndicator from '$lib/features/player/components/NowPlayingIndicator.svelte';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
+	import ContextMenu from '$lib/ui/ContextMenu.svelte';
 	import NameTag from '$lib/ui/NameTag.svelte';
 	import PaperPanel from '$lib/ui/PaperPanel.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { formatDurationSec } from '$lib/utils/formatting';
 	import {
+		getSoundMapQuery,
 		getSoundTagsQuery,
 		getSoundTagTracksQuery,
 		soundTrackToQueueItem,
 		type CuratedSoundTag,
 		type SoundTaggedTrackItem,
+		type SoundTagSummary,
 		type SoundViewScope
 	} from '../queries/soundQueries.svelte';
+	import { soundHubTrackContextItems } from '../state/soundMenu';
 
 	interface Props {
 		view: SoundViewScope;
@@ -37,6 +42,13 @@
 	let { view, selectedTags, enabled, ontagschange, onlocateonmap }: Props = $props();
 
 	const MAX_SELECTED = 3;
+
+	type CrateGroup = 'MOOD' | 'TEXTURE' | 'VOCAL';
+	const CRATE_GROUPS: readonly { key: CrateGroup; heading: string; note: string }[] = [
+		{ key: 'MOOD', heading: 'Mood', note: 'Energy & feeling' },
+		{ key: 'TEXTURE', heading: 'Texture', note: 'Instrumentation' },
+		{ key: 'VOCAL', heading: 'Vocal', note: 'Voice presence' }
+	];
 
 	const QUICK_COMBOS: readonly {
 		tags: readonly [CuratedSoundTag, CuratedSoundTag];
@@ -52,7 +64,7 @@
 		{ tags: ['mellow', 'instrumental'], label: 'Mellow + Instrumental' }
 	];
 
-	const TAG_CATEGORY: Record<CuratedSoundTag, 'MOOD' | 'TEXTURE' | 'VOCAL'> = {
+	const TAG_CATEGORY: Record<CuratedSoundTag, CrateGroup> = {
 		mellow: 'MOOD',
 		chill: 'MOOD',
 		ambient: 'MOOD',
@@ -79,12 +91,40 @@
 		() => view,
 		() => enabled && selectedTags.length > 0
 	);
+	// Cached 2D map bitmasks let us verify real pair co-occurrence for quick combos with zero extra requests.
+	const mapQuery = getSoundMapQuery(
+		() => view,
+		() => enabled
+	);
 
 	const currentPlayingTrackId = $derived(
 		playerStore.currentQueueItem?.sourceType === 'local'
 			? playerStore.currentQueueItem.trackSourceId
 			: null
 	);
+
+	function pairHasCoOccurrence(a: CuratedSoundTag, b: CuratedSoundTag): boolean {
+		const masks = mapQuery.data?.curated_masks;
+		if (!masks || masks.length === 0) return true;
+		const required = (CURATED_SOUND_TAG_BITS[a] ?? 0) | (CURATED_SOUND_TAG_BITS[b] ?? 0);
+		if (required === 0) return true;
+		for (let i = 0; i < masks.length; i++) {
+			if ((masks[i] & required) === required) return true;
+		}
+		return false;
+	}
+
+	function affinityLabel(scorePct: number): string {
+		if (scorePct >= 78) return 'Strong';
+		if (scorePct >= 55) return 'Close';
+		return 'Subtle';
+	}
+
+	function affinityBars(scorePct: number): number {
+		if (scorePct >= 78) return 3;
+		if (scorePct >= 55) return 2;
+		return 1;
+	}
 
 	function toggleTag(tag: CuratedSoundTag) {
 		if (selectedTags.includes(tag)) {
@@ -110,69 +150,102 @@
 		playerStore.playQueue(items, safeIndex, shuffle);
 	}
 
-	const smartPlaylistHref = $derived(
-		selectedTags.length > 0
-			? withBasePath(`/playlists?sound_tag=${encodeURIComponent(selectedTags.join(','))}`)
-			: withBasePath('/playlists')
-	);
+	const smartPlaylistHref = $derived.by(() => {
+		const parts: string[] = [];
+		if (selectedTags.length > 0) parts.push(`sound_tag=${encodeURIComponent(selectedTags.join(','))}`);
+		if (view === 'server') parts.push('view=server');
+		return withBasePath(parts.length > 0 ? `/playlists?${parts.join('&')}` : '/playlists');
+	});
 </script>
 
 <div class="space-y-6">
 	<QueryBoundary query={tagsQuery} what="sound tags">
 		{#snippet children(summary)}
-			{@const total = Math.max(1, summary.total_analysed_tracks)}
 			{@const maxTagCount = Math.max(1, ...summary.tags.map((t) => t.count))}
 			{@const labelByTag = new Map(summary.tags.map((item) => [item.tag, item.label]))}
 			{@const countByTag = new Map(summary.tags.map((item) => [item.tag, item.count]))}
 			{@const quickCombos =
 				selectedTags.length === 0
-					? QUICK_COMBOS.filter((combo) =>
-							combo.tags.every((tag) => (countByTag.get(tag) ?? 0) > 0)
+					? QUICK_COMBOS.filter(
+							(combo) =>
+								combo.tags.every((tag) => (countByTag.get(tag) ?? 0) > 0) &&
+								pairHasCoOccurrence(combo.tags[0], combo.tags[1])
 						).slice(0, 4)
 					: []}
-			<div class="space-y-3">
-				<div class="flex flex-wrap items-center justify-between gap-2">
+			{@const tagsByGroup = CRATE_GROUPS.map((group) => ({
+				...group,
+				items: summary.tags.filter((item): item is SoundTagSummary => TAG_CATEGORY[item.tag] === group.key),
+				selectedCount: selectedTags.filter((tag) => TAG_CATEGORY[tag] === group.key).length
+			}))}
+
+			<div class="space-y-4">
+				<!-- Live narrowing funnel bar -->
+				<div class="dn-crate-funnel">
 					<p class="font-mono text-xs uppercase tracking-[0.1em] text-muted">
 						Combine up to {MAX_SELECTED} sound tags
 						<span aria-hidden="true">&nbsp;·&nbsp;</span>
-						<span class="tabular-nums">
-							{summary.matching_tracks.toLocaleString()} matching
-							{summary.matching_tracks === 1 ? 'track' : 'tracks'}
-						</span>
+						{#if selectedTags.length > 0}
+							<span class="tabular-nums text-muted">
+								{summary.total_analysed_tracks.toLocaleString()} analysed
+							</span>
+							<span aria-hidden="true">&nbsp;-&gt;&nbsp;</span>
+							<span class="font-bold tabular-nums text-secondary">
+								{summary.matching_tracks.toLocaleString()} matching
+								{summary.matching_tracks === 1 ? 'track' : 'tracks'}
+							</span>
+						{:else}
+							<span class="tabular-nums">
+								{summary.matching_tracks.toLocaleString()} matching
+								{summary.matching_tracks === 1 ? 'track' : 'tracks'}
+							</span>
+						{/if}
 					</p>
 					{#if selectedTags.length > 0}
 						<Button variant="ghost" size="xs" icon={X} onclick={clearTags}>Clear tags</Button>
 					{/if}
 				</div>
 
-				<div class="dn-tag-grid" role="group" aria-label="Curated sound tags">
-					{#each summary.tags as item (item.tag)}
-						{@const isSelected = selectedTags.includes(item.tag)}
-						{@const atCap = !isSelected && selectedTags.length >= MAX_SELECTED}
-						{@const isDisabled = !isSelected && (item.count === 0 || atCap)}
-						{@const libraryPct = Math.min(100, Math.round((item.count / total) * 100))}
-						{@const histPct =
-							item.count > 0 ? Math.max(6, Math.round((item.count / maxTagCount) * 100)) : 0}
-						<button
-							type="button"
-							class="dn-tag-tile"
-							class:is-selected={isSelected}
-							disabled={isDisabled}
-							aria-pressed={isSelected}
-							title="{item.label} - {item.count.toLocaleString()} {item.count === 1
-								? 'track'
-								: 'tracks'} ({libraryPct}% of library)"
-							onclick={() => toggleTag(item.tag)}
-						>
-							<span class="dn-tag-tile__label">{item.label}</span>
-							<span class="dn-tag-tile__foot">
-								<span class="dn-tag-tile__count">{item.count.toLocaleString()}</span>
-								<span class="dn-tag-tile__cat" aria-hidden="true">{TAG_CATEGORY[item.tag]}</span>
-							</span>
-							<span class="dn-tag-tile__share" aria-hidden="true">
-								<span class="dn-tag-tile__share-fill" style:width="{histPct}%"></span>
-							</span>
-						</button>
+				<!-- 3 Record-shop Crate Dividers (MOOD, TEXTURE, VOCAL) -->
+				<div class="dn-crate-groups" role="group" aria-label="Curated sound tags">
+					{#each tagsByGroup as group (group.key)}
+						<section class="dn-crate-divider" aria-label="{group.heading} sound tags">
+							<div class="dn-crate-tab">
+								<span class="dn-crate-tab__title">{group.heading}</span>
+								<span class="dn-crate-tab__meta">
+									{#if group.selectedCount > 0}
+										<span class="text-secondary">{group.selectedCount} picked</span>
+									{:else}
+										{group.note}
+									{/if}
+								</span>
+							</div>
+							<div class="dn-crate-divider__body">
+								{#each group.items as item (item.tag)}
+									{@const isSelected = selectedTags.includes(item.tag)}
+									{@const atCap = !isSelected && selectedTags.length >= MAX_SELECTED}
+									{@const isDisabled = !isSelected && (item.count === 0 || atCap)}
+									{@const histPct =
+										item.count > 0 ? Math.max(6, Math.round((item.count / maxTagCount) * 100)) : 0}
+									<button
+										type="button"
+										class="dn-tag-tile"
+										class:is-selected={isSelected}
+										disabled={isDisabled}
+										aria-pressed={isSelected}
+										title="{item.label} - {item.count.toLocaleString()} {item.count === 1
+											? 'track'
+											: 'tracks'}"
+										onclick={() => toggleTag(item.tag)}
+									>
+										<span class="dn-tag-tile__label">{item.label}</span>
+										<span class="dn-tag-tile__count">{item.count.toLocaleString()}</span>
+										<span class="dn-tag-tile__share" aria-hidden="true">
+											<span class="dn-tag-tile__share-fill" style:width="{histPct}%"></span>
+										</span>
+									</button>
+								{/each}
+							</div>
+						</section>
 					{/each}
 				</div>
 
@@ -276,10 +349,12 @@
 							<ol class="dn-tags-ledger">
 								{#each result.tracks as track, index (track.track_id)}
 									{@const isCurrentTrack = currentPlayingTrackId === track.track_id}
+									{@const bars = affinityBars(track.score_pct)}
+									{@const word = affinityLabel(track.score_pct)}
 									<li class="dn-tags-row">
 										<button
 											type="button"
-											class="dn-tags-row__btn"
+											class="dn-tags-row__btn min-w-0 flex-1"
 											class:is-playing={isCurrentTrack}
 											disabled={!track.playable}
 											onclick={() => playTracks(result.tracks, track.track_id, false)}
@@ -320,13 +395,27 @@
 													{/if}
 												</span>
 											</span>
-											<span class="dn-tags-row__score">{track.score_pct}%</span>
+											<span class="dn-tags-row__affinity" aria-label="{word} tag affinity">
+												<span class="dn-tags-row__bars" aria-hidden="true">
+													{#each [1, 2, 3] as level (level)}
+														<span class="dn-tags-row__bar" class:is-lit={level <= bars}></span>
+													{/each}
+												</span>
+												<span>{word}</span>
+											</span>
 											{#if track.duration_seconds}
 												<span class="dn-tags-row__time">
 													{formatDurationSec(track.duration_seconds)}
 												</span>
 											{/if}
 										</button>
+										<div class="shrink-0 pr-2">
+											<ContextMenu
+												items={soundHubTrackContextItems(track)}
+												size="xs"
+												label="Actions for {track.title}"
+											/>
+										</div>
 									</li>
 								{/each}
 							</ol>
@@ -346,25 +435,61 @@
 </div>
 
 <style>
-	.dn-tag-grid {
-		display: grid;
-		grid-template-columns: repeat(2, minmax(0, 1fr));
-		gap: 0.625rem;
+	.dn-crate-funnel {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem;
 	}
-	@media (min-width: 640px) {
-		.dn-tag-grid {
-			grid-template-columns: repeat(4, minmax(0, 1fr));
-		}
+	.dn-crate-groups {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: 1rem;
 	}
 	@media (min-width: 1024px) {
-		.dn-tag-grid {
-			grid-template-columns: repeat(5, minmax(0, 1fr));
+		.dn-crate-groups {
+			grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 0.7fr);
 		}
 	}
-	@media (min-width: 1280px) {
-		.dn-tag-grid {
-			grid-template-columns: repeat(7, minmax(0, 1fr));
-		}
+	.dn-crate-divider {
+		display: flex;
+		flex-direction: column;
+		min-width: 0;
+	}
+	.dn-crate-tab {
+		display: inline-flex;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 0.5rem;
+		padding: 0.375rem 0.75rem;
+		border: 1px solid var(--dn-line);
+		border-bottom: 0;
+		border-radius: var(--radius-box) var(--radius-box) 0 0;
+		background-color: var(--color-base-200);
+		font-family: var(--font-mono);
+		font-size: 0.75rem;
+		letter-spacing: 0.1em;
+		text-transform: uppercase;
+	}
+	.dn-crate-tab__title {
+		font-weight: 700;
+		color: var(--color-base-content);
+	}
+	.dn-crate-tab__meta {
+		font-size: 0.6875rem;
+		color: var(--dn-muted);
+	}
+	.dn-crate-divider__body {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(7.25rem, 1fr));
+		gap: 0.5rem;
+		padding: 0.625rem;
+		border: 1px solid var(--dn-line);
+		border-radius: 0 0 var(--radius-box) var(--radius-box);
+		background-color: var(--color-base-100);
+		flex: 1;
+		align-content: start;
 	}
 
 	.dn-tag-tile {
@@ -373,11 +498,11 @@
 		flex-direction: column;
 		align-items: flex-start;
 		justify-content: space-between;
-		gap: 0.375rem;
-		min-height: 4.75rem;
-		padding: 0.625rem 0.75rem 1rem;
+		gap: 0.25rem;
+		min-height: 4rem;
+		padding: 0.5rem 0.625rem 0.875rem;
 		border: 1px solid var(--dn-line);
-		border-radius: var(--radius-box);
+		border-radius: var(--radius-field);
 		background-color: var(--color-base-200);
 		color: var(--color-base-content);
 		text-align: left;
@@ -407,22 +532,6 @@
 		font-weight: 600;
 		line-height: 1.25;
 	}
-	.dn-tag-tile__foot {
-		display: flex;
-		width: 100%;
-		align-items: baseline;
-		justify-content: space-between;
-		gap: 0.375rem;
-	}
-	.dn-tag-tile__cat {
-		flex: none;
-		font-family: var(--font-mono);
-		font-size: 0.75rem;
-		font-weight: 600;
-		letter-spacing: 0.08em;
-		text-transform: uppercase;
-		color: var(--dn-muted);
-	}
 	.dn-tag-tile__count {
 		font-family: var(--font-mono);
 		font-size: 0.75rem;
@@ -433,11 +542,10 @@
 		color: var(--color-secondary);
 		font-weight: 700;
 	}
-	/* 3px inset horizontal sonic-fingerprint histogram bar along the bottom (clear of border-radius, never a left-edge bar). */
 	.dn-tag-tile__share {
 		position: absolute;
-		left: 0.75rem;
-		right: 0.75rem;
+		left: 0.625rem;
+		right: 0.625rem;
 		bottom: 0.375rem;
 		height: 3px;
 		background-color: var(--dn-line);
@@ -465,6 +573,10 @@
 		padding: 0;
 		list-style: none;
 	}
+	.dn-tags-row {
+		display: flex;
+		align-items: center;
+	}
 	.dn-tags-row + .dn-tags-row {
 		border-top: 1px solid var(--dn-paper-border);
 	}
@@ -473,7 +585,7 @@
 		width: 100%;
 		align-items: center;
 		gap: 0.75rem;
-		padding: 0.625rem 1.25rem;
+		padding: 0.625rem 0.5rem 0.625rem 1.25rem;
 		color: inherit;
 		cursor: pointer;
 	}
@@ -488,7 +600,7 @@
 		outline-offset: -2px;
 	}
 	.dn-tags-row__num,
-	.dn-tags-row__score,
+	.dn-tags-row__affinity,
 	.dn-tags-row__time {
 		font-family: var(--font-mono);
 		font-size: 0.75rem;
@@ -517,10 +629,37 @@
 	.dn-tags-row__meta {
 		color: var(--dn-muted);
 	}
-	.dn-tags-row__score {
+	.dn-tags-row__affinity {
+		display: inline-flex;
 		flex: none;
+		align-items: center;
+		gap: 0.375rem;
 		font-weight: 700;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
 		color: var(--color-secondary);
+	}
+	.dn-tags-row__bars {
+		display: inline-flex;
+		align-items: flex-end;
+		gap: 2px;
+		height: 0.75rem;
+	}
+	.dn-tags-row__bar {
+		width: 3px;
+		background-color: var(--dn-paper-border);
+	}
+	.dn-tags-row__bar:nth-child(1) {
+		height: 4px;
+	}
+	.dn-tags-row__bar:nth-child(2) {
+		height: 7px;
+	}
+	.dn-tags-row__bar:nth-child(3) {
+		height: 10px;
+	}
+	.dn-tags-row__bar.is-lit {
+		background-color: var(--color-secondary);
 	}
 	.dn-tags-row__time {
 		flex: none;

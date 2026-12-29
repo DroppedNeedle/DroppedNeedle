@@ -523,6 +523,22 @@ pub struct TaggedTrackHit {
     pub curated_tags: Vec<CuratedSoundTag>,
 }
 
+/// One track returned by [`super::SoundIndex::alchemy_in`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlchemyHit {
+    pub track_id: String,
+    pub distance: f32,
+    pub closeness: Closeness,
+    pub shared_tags: Vec<&'static str>,
+}
+
+/// Ranked results and blended tags returned by [`super::SoundIndex::alchemy_in`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlchemyResult {
+    pub hits: Vec<AlchemyHit>,
+    pub top_tags: Vec<CuratedSoundTag>,
+}
+
 /// Public sound analysis counts free of admin paths and per-user data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SoundStatusCounts {
@@ -562,6 +578,8 @@ pub struct SoundAlbum {
     pub artist_idx: u32,
     /// Linked MusicBrainz release group id, lowercased, when known.
     pub release_group_mbid: Option<String>,
+    /// Release year, when known (`local_albums.release_sort_date` / `year`).
+    pub year: Option<i16>,
     /// True for compilations or `various_artists` album artists.
     pub is_various_artists: bool,
     /// Number of analysed tracks currently aggregated into this album's centroid.

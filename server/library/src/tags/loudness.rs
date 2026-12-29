@@ -11,6 +11,8 @@
 
 use std::time::{Duration, Instant};
 
+use symphonia::core::audio::{ChannelLabel, Channels, Position};
+
 use super::{TrackFile, format_for_path};
 
 /// ReplayGain 2.0 reference loudness.
@@ -340,19 +342,60 @@ fn k_weighting(rate: f64) -> (Biquad, Biquad) {
     (shelf, high_pass)
 }
 
-/// BS.1770 channel weights: surrounds count 1.41, the LFE nothing.
-fn channel_weight(channels: usize, index: usize) -> f64 {
+/// BS.1770-4 channel weight for one explicit speaker position: LFE counts 0,
+/// rear/side surrounds count 1.41, all others count 1.0.
+fn position_weight(pos: Position) -> f64 {
+    if pos.intersects(Position::LFE1 | Position::LFE2) {
+        0.0
+    } else if pos.intersects(
+        Position::REAR_LEFT | Position::REAR_RIGHT | Position::SIDE_LEFT | Position::SIDE_RIGHT,
+    ) {
+        1.41
+    } else {
+        1.0
+    }
+}
+
+/// Fallback BS.1770-4 channel weights when speaker positions are not tagged
+/// (handles 5.1 and 7.1 standard SMPTE/WAVE order: L, R, C, LFE, Ls/Bl, Rs/Br, [Sl, Sr]).
+fn fallback_channel_weight(channels: usize, index: usize) -> f64 {
     match (channels, index) {
-        (6, 3) => 0.0,
-        (6, 4 | 5) => 1.41,
+        (6 | 8, 3) => 0.0,
+        (6, 4 | 5) | (8, 4..=7) => 1.41,
         _ => 1.0,
     }
+}
+
+/// Derive BS.1770-4 channel weights from Symphonia's decoded `Channels` layout.
+fn channel_weights_for(layout: &Channels, channels: usize) -> Vec<f64> {
+    match layout {
+        Channels::Positioned(mask) => {
+            let weights: Vec<f64> = mask.iter().map(position_weight).collect();
+            if weights.len() == channels {
+                return weights;
+            }
+        }
+        Channels::Custom(labels) if labels.len() == channels => {
+            return labels
+                .iter()
+                .map(|label| match label {
+                    ChannelLabel::Positioned(pos) => position_weight(*pos),
+                    _ => 1.0,
+                })
+                .collect();
+        }
+        _ => {}
+    }
+    (0..channels)
+        .map(|i| fallback_channel_weight(channels, i))
+        .collect()
 }
 
 /// Streaming meter for one file.
 struct Meter {
     rate: u32,
     filters: Vec<(Biquad, Biquad)>,
+    weights: Vec<f64>,
     sub_block: usize,
     filled: usize,
     energy: f64,
@@ -361,10 +404,26 @@ struct Meter {
 }
 
 impl Meter {
+    #[cfg(test)]
     fn new(rate: u32, channels: usize) -> Self {
+        Self::with_weights(
+            rate,
+            channels,
+            (0..channels)
+                .map(|i| fallback_channel_weight(channels, i))
+                .collect(),
+        )
+    }
+
+    fn with_layout(rate: u32, channels: usize, layout: &Channels) -> Self {
+        Self::with_weights(rate, channels, channel_weights_for(layout, channels))
+    }
+
+    fn with_weights(rate: u32, channels: usize, weights: Vec<f64>) -> Self {
         Self {
             rate,
             filters: vec![k_weighting(f64::from(rate)); channels],
+            weights,
             sub_block: (rate as usize / 10).max(1),
             filled: 0,
             energy: 0.0,
@@ -383,7 +442,7 @@ impl Meter {
                 self.peak = self.peak.max(value.abs());
                 let (shelf, high_pass) = &mut self.filters[index];
                 let weighted = high_pass.run(shelf.run(value));
-                sum += channel_weight(channels, index) * weighted * weighted;
+                sum += self.weights[index] * weighted * weighted;
             }
             self.energy += sum;
             self.filled += 1;
@@ -411,7 +470,7 @@ impl Meter {
                 let value = f64::from(plane[frame]);
                 self.peak = self.peak.max(value.abs());
                 let weighted = high_pass.run(shelf.run(value));
-                sum += channel_weight(channels, index) * weighted * weighted;
+                sum += self.weights[index] * weighted * weighted;
             }
             self.energy += sum;
             self.filled += 1;
@@ -478,12 +537,14 @@ pub fn analyse_until(
         at,
         format,
         |_| {},
-        |_, rate, channels, _, planar| {
+        |_, rate, channels, raw, planar| {
             if rate == 0 || channels == 0 {
                 ended = Some(Unanalysed::Undecodable);
                 return false;
             }
-            let meter = meter.get_or_insert_with(|| Meter::new(rate, channels as usize));
+            let meter = meter.get_or_insert_with(|| {
+                Meter::with_layout(rate, channels as usize, raw.spec().channels())
+            });
             if meter.filters.len() != channels as usize || meter.rate != rate {
                 // A stream that changes shape mid-file is not measured.
                 reshaped = true;
@@ -542,7 +603,9 @@ pub fn analyse_with_forensics_until(
                 ended = Some(Unanalysed::Undecodable);
                 return false;
             }
-            let meter = meter.get_or_insert_with(|| Meter::new(rate, channels as usize));
+            let meter = meter.get_or_insert_with(|| {
+                Meter::with_layout(rate, channels as usize, raw.spec().channels())
+            });
             if meter.filters.len() != channels as usize || meter.rate != rate {
                 reshaped = true;
                 return false;
@@ -878,6 +941,36 @@ mod tests {
         assert!(measure(&[&plain[..], &id3v1].concat()).is_ok());
         let stale = &plain[before_last..before_last + (last - before_last) / 2];
         assert!(measure(&[&plain[..], stale].concat()).is_ok());
+        // 1-block truncation (at `last` or mid-`last`) MUST NOT be masked as OK.
+        assert_eq!(measure(&plain[..last]), Err(Unanalysed::Truncated));
+        assert_eq!(measure(&plain[..last + 10]), Err(Unanalysed::Truncated));
         assert_eq!(measure(&plain[..before_last]), Err(Unanalysed::Truncated));
+
+        // Large truncated multi-KB frame with non-tag tail bytes must never
+        // false-pass via accidental CRC-16 == 0 collision.
+        let mut fake_tail = plain[..last + 10].to_vec();
+        fake_tail.extend((0u32..16_384).map(|i| ((i.wrapping_mul(2654435761)) >> 24) as u8));
+        assert_eq!(measure(&fake_tail), Err(Unanalysed::Truncated));
+    }
+
+    #[test]
+    fn surround_7_1_channel_weights_honor_lfe_and_surrounds() {
+        let layout_7_1 = Channels::Positioned(
+            Position::FRONT_LEFT
+                | Position::FRONT_RIGHT
+                | Position::FRONT_CENTER
+                | Position::LFE1
+                | Position::REAR_LEFT
+                | Position::REAR_RIGHT
+                | Position::SIDE_LEFT
+                | Position::SIDE_RIGHT,
+        );
+        let weights = channel_weights_for(&layout_7_1, 8);
+        assert_eq!(weights, vec![1.0, 1.0, 1.0, 0.0, 1.41, 1.41, 1.41, 1.41]);
+
+        let fallback = (0..8)
+            .map(|i| fallback_channel_weight(8, i))
+            .collect::<Vec<_>>();
+        assert_eq!(fallback, vec![1.0, 1.0, 1.0, 0.0, 1.41, 1.41, 1.41, 1.41]);
     }
 }

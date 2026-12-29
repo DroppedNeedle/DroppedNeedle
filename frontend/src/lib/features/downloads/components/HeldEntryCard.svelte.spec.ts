@@ -50,6 +50,7 @@ const leftover: HeldEntry = {
 	created_at: 1,
 	expires_at: null,
 	is_loose_unit: false,
+	bulk_importable: false,
 	files: [file(1), file(2)]
 };
 
@@ -115,6 +116,7 @@ describe('held file evidence copy', () => {
 			created_at: 1,
 			expires_at: null,
 			is_loose_unit: false,
+			bulk_importable: false,
 			files: [
 				{
 					...file(6),
@@ -236,6 +238,9 @@ describe('held file audio format and quality specs', () => {
 			created_at: 1,
 			expires_at: null,
 			is_loose_unit: false,
+			bulk_importable: files.some(
+				(f) => f.actions.includes('import') || f.actions.includes('use_this_file')
+			),
 			files
 		};
 	}
@@ -585,5 +590,53 @@ describe('held file audio format and quality specs', () => {
 			.element(page.getByRole('button', { name: 'Use anyway', exact: true }))
 			.toBeVisible();
 		await expect.element(page.getByRole('button', { name: 'Import all' })).not.toBeInTheDocument();
+
+		// Forensic Use anyway on suspect_transcode requires ConfirmDialog before importing.
+		await page.getByRole('button', { name: 'Use anyway', exact: true }).click();
+		const forensicDialog = page.getByRole('dialog');
+		await expect.element(forensicDialog).toBeVisible();
+		await forensicDialog.getByRole('button', { name: 'Cancel' }).click();
+	});
+
+	it('uses album-level forensic_summary instead of an inconclusive first track', async () => {
+		const profileBands = Array.from({ length: 68 }, (_, i) => (i < 48 ? 200 : 12));
+
+		await renderWithQuery(HeldEntryCard, {
+			entry: {
+				...entryWithFiles([
+					{
+						...file(10),
+						track_title: 'Intro (Inconclusive)',
+						reason: 'suspect_transcode',
+						forensic_cutoff_hz: null,
+						forensic_confidence: null,
+						actions: ['import']
+					},
+					{
+						...file(11),
+						track_title: 'Main Track',
+						reason: 'suspect_transcode',
+						forensic_cutoff_hz: 16200,
+						forensic_confidence: 0.91,
+						forensic_spectral_profile: profileBands,
+						actions: ['import']
+					}
+				]),
+				bulk_importable: false,
+				forensic_summary: {
+					decided_count: 1,
+					flagged_count: 1,
+					median_cutoff_hz: 16200,
+					median_confidence: 0.91,
+					spectral_profile: profileBands
+				}
+			}
+		});
+
+		const slip = page.getByTestId('held-forensic-slip');
+		await expect.element(slip).toBeVisible();
+		await expect.element(slip).toHaveTextContent('16.2 kHz');
+		await expect.element(slip).toHaveTextContent('91% confidence');
+		await expect.element(page.getByTestId('spectral-cliff-svg')).toBeVisible();
 	});
 });

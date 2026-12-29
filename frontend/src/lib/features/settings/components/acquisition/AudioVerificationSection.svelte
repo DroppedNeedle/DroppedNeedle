@@ -35,17 +35,19 @@
 
 <div class="flex flex-col gap-4">
 	<p class="text-xs text-muted">
-		Independent checks on incoming downloads and automatic upgrades. Manual overrides from Held
-		always bypass these checks.
+		Independent checks on incoming downloads and automatic upgrades. Hold sends flagged releases to
+		Downloads &gt; To decide for manual review; Reject discards them automatically and tries the
+		next release. Manual picks and overrides from Held always bypass Reject.
 	</p>
 
 	<div class="flex flex-col divide-y divide-line rounded-field border border-line bg-base-100">
-		<div class="flex flex-wrap items-start justify-between gap-3 p-3.5">
+		<div class="flex flex-col gap-3 p-3.5 sm:flex-row sm:items-start sm:justify-between">
 			<div class="min-w-0 flex-1 space-y-0.5">
 				<p class="text-sm font-semibold">Fake-FLAC / transcode check</p>
 				<p class="text-xs text-muted">
-					Catches 128k/192k MP3 transcodes and dead-ceiling upsamples on lossless files. Abstains on
-					dark or acoustic recordings.
+					Catches 128k/192k MP3 transcodes packed into lossless containers and abstains on dark or
+					acoustic recordings. Upsampled hi-res files are flagged as informational in Audio Health
+					rather than auto-rejected.
 				</p>
 				{#if fieldError('lossless_transcode_check', 'Fake-FLAC / transcode check')}
 					<p class="text-xs text-error" role="alert">
@@ -53,15 +55,17 @@
 					</p>
 				{/if}
 			</div>
-			<SegmentedChoice
-				options={MODE_OPTIONS}
-				bind:value={transcodeCheck}
-				label="Fake-FLAC / transcode check"
-				size="sm"
-			/>
+			<div class="shrink-0">
+				<SegmentedChoice
+					options={MODE_OPTIONS}
+					bind:value={transcodeCheck}
+					label="Fake-FLAC / transcode check"
+					size="sm"
+				/>
+			</div>
 		</div>
 
-		<div class="flex flex-wrap items-start justify-between gap-3 p-3.5">
+		<div class="flex flex-col gap-3 p-3.5 sm:flex-row sm:items-start sm:justify-between">
 			<div class="min-w-0 flex-1 space-y-0.5">
 				<p class="text-sm font-semibold">Corrupt FLAC checksum (MD5)</p>
 				<p class="text-xs text-muted">
@@ -74,16 +78,18 @@
 					</p>
 				{/if}
 			</div>
-			<SegmentedChoice
-				options={MODE_OPTIONS}
-				bind:value={flacMd5Check}
-				label="Corrupt FLAC checksum (MD5)"
-				size="sm"
-			/>
+			<div class="shrink-0">
+				<SegmentedChoice
+					options={MODE_OPTIONS}
+					bind:value={flacMd5Check}
+					label="Corrupt FLAC checksum (MD5)"
+					size="sm"
+				/>
+			</div>
 		</div>
 
 		<div class="flex flex-col gap-3 p-3.5">
-			<div class="flex flex-wrap items-start justify-between gap-3">
+			<div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
 				<div class="min-w-0 flex-1 space-y-0.5">
 					<p class="text-sm font-semibold">Protect dynamic range on upgrades</p>
 					<p class="text-xs text-muted">
@@ -96,12 +102,14 @@
 						</p>
 					{/if}
 				</div>
-				<SegmentedChoice
-					options={MODE_OPTIONS}
-					bind:value={protectDynamicRange}
-					label="Protect dynamic range on upgrades"
-					size="sm"
-				/>
+				<div class="shrink-0">
+					<SegmentedChoice
+						options={MODE_OPTIONS}
+						bind:value={protectDynamicRange}
+						label="Protect dynamic range on upgrades"
+						size="sm"
+					/>
+				</div>
 			</div>
 
 			{#if protectDynamicRange !== 'off'}

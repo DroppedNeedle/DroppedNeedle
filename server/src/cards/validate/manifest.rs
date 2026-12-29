@@ -325,7 +325,7 @@ fn validate_raw_manifest(
     let uses_personal_sources = raw
         .reads
         .iter()
-        .any(|read| read.starts_with("smart_playlists."));
+        .any(|read| read.starts_with("smart_playlists.") || read == "sound.clock");
 
     Ok(ParsedCodeManifest {
         name,

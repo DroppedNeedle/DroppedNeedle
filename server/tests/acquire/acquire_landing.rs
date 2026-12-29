@@ -9188,6 +9188,7 @@ impl IntakeCase {
                 intake::Origin::Download {
                     task_id: "t-intake".to_owned(),
                     upgrade: row.upgrade,
+                    picked_by_person: false,
                     staging: None,
                     downloads_folders: None,
                     held_dir: None,

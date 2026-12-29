@@ -267,6 +267,12 @@ export function describeProblem(problem: Problem): ProblemView {
 				detail: null,
 				fixHref: subject === 'musicbrainz' ? settingsPath('musicbrainz-source') : null
 			};
+		case 'audio_health_attention':
+			return {
+				sentence: `${problem.count} ${problem.count === 1 ? 'track needs' : 'tracks need'} an audio health check.`,
+				detail: null,
+				fixHref: '/library/management?tab=audio-health'
+			};
 	}
 }
 

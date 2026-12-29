@@ -94,7 +94,7 @@ export function getGreeting(): string {
 	return 'Good evening';
 }
 
-const LOSSLESS_FORMATS = new Set(['flac', 'alac', 'wav', 'aiff', 'dsd', 'ape', 'wv', 'pcm']);
+import { isLosslessCodec } from '$lib/utils/losslessCodecs';
 
 export function formatSampleRate(hz: number | null | undefined): string {
 	if (hz == null || !Number.isFinite(hz) || hz <= 0) return '';
@@ -122,7 +122,7 @@ export function formatAudioSpecs(
 			? specs.bit_rate
 			: null;
 	const sampleRate = formatSampleRate(specs.sample_rate);
-	const lossless = LOSSLESS_FORMATS.has(normalized) || bitDepth != null;
+	const lossless = isLosslessCodec(normalized) || bitDepth != null;
 
 	let detail = '';
 	if (lossless) {

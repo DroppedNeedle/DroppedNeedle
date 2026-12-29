@@ -791,4 +791,90 @@ async fn clock_and_skips_enforce_s2_5_isolation_and_divergence_gate() {
         synced_sources(&db).await.is_empty(),
         "TimeMix app playlists must be removed when sound analysis is turned OFF"
     );
+
+    // 7. Unassemblable distinct slot must NOT loop `needs_rebuild = true` forever,
+    //    and `Due::nudge_mixes_from_read` enforces its 10-minute per-user cooldown.
+    rig.config
+        .save_blocking(SoundAnalysisSettings {
+            sound_analysis_enabled: true,
+            sound_analysis_paused: false,
+        })
+        .expect("re-enable sound analysis");
+    // Hide all 10 night albums via Feedback so LateNight cannot assemble >= MIN_MIX_TRACKS
+    // while Morning still assembles and persists cleanly.
+    db.write(
+        Lane::Foreground,
+        "hide all night albums for ada",
+        move |tx| {
+            for i in 0..10usize {
+                let rg = format!("22222222-0000-4000-8000-{i:012}");
+                tx.execute(
+                    "INSERT OR REPLACE INTO catalog_discover_feedback \
+                 (user_id, target, target_mbid_lower, kind, created_at) \
+                 VALUES ('ada', 'album', ?1, 'no', ?2)",
+                    rusqlite::params![rg, now_ms],
+                )?;
+            }
+            Ok::<_, DbError>(())
+        },
+    )
+    .await
+    .expect("hide night albums");
+    // Rebuild Ada's persisted mixes so SQLite holds ONLY `{Morning}` for today + tz.
+    deps.mixes
+        .run_once("ada", |_| Ok(()))
+        .await
+        .expect("rebuild mixes with night hidden");
+    let after_hide = read_clock_for_user(
+        &db,
+        &ada_view,
+        ClockSound::Index(Arc::clone(&index)),
+        &utc,
+        None,
+        now_ms,
+    )
+    .await
+    .expect("read clock with unassemblable slot");
+    assert!(
+        !after_hide.needs_rebuild,
+        "unassemblable LateNight slot must NOT set needs_rebuild=true when persisted Morning matches assembled slots"
+    );
+
+    // Cooldown check on `Due::nudge_mixes_from_read`: first call enqueues once;
+    // immediate second call within 10 minutes is suppressed; after 10 minutes it enqueues again.
+    let due_ctrl = due(&rig, true);
+    db.write(Lane::Foreground, "clear mixes queue", |tx| {
+        tx.execute(
+            "DELETE FROM durable_jobs WHERE kind = ?1",
+            [MIXES_KIND.name()],
+        )?;
+        Ok::<_, DbError>(())
+    })
+    .await
+    .expect("clear jobs");
+    due_ctrl.nudge_mixes_from_read("ada").await;
+    assert!(
+        queued(&db, MIXES_KIND.name(), "ada"),
+        "first read nudge must enqueue discover.mixes"
+    );
+    db.write(Lane::Foreground, "clear mixes queue 2", |tx| {
+        tx.execute(
+            "DELETE FROM durable_jobs WHERE kind = ?1",
+            [MIXES_KIND.name()],
+        )?;
+        Ok::<_, DbError>(())
+    })
+    .await
+    .expect("clear jobs 2");
+    due_ctrl.nudge_mixes_from_read("ada").await;
+    assert!(
+        !queued(&db, MIXES_KIND.name(), "ada"),
+        "second read nudge within 10-minute cooldown must NOT re-enqueue"
+    );
+    rig.clock().set(now_ms + 11 * 60 * 1_000);
+    due_ctrl.nudge_mixes_from_read("ada").await;
+    assert!(
+        queued(&db, MIXES_KIND.name(), "ada"),
+        "read nudge after cooldown expiry must enqueue again"
+    );
 }

@@ -260,6 +260,7 @@ fn library_track(
             .filter(|id| !id.is_empty()),
         loudness,
         lean,
+        demoted: skips.penalty(&row.id) > 0.0,
     }
 }
 
@@ -355,7 +356,7 @@ fn by_sound(
                     || feedback.hides_artist(mbid)
             };
             let mut found = index
-                .near_in(&group.centre, allow, SOUND_MOST * WINDOW, &skip)
+                .near_in(&group.centre, allow, SOUND_MOST * WINDOW * 2, &skip)
                 .unwrap_or_default();
             found.sort_by(|a, b| {
                 let da = a.distance + skips.penalty(&a.track_id);

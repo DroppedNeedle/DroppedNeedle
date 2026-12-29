@@ -262,17 +262,24 @@
 		return run;
 	});
 
-	// The files bulk Import takes, as the server picks them: those offering
-	// Import, Retry or "Use this file". A lower-quality version, a single found
-	// only on its album and a file with no track wait for their own button.
+	// Match backend `bulk_importable` (`imports_in_bulk`): forensic/DR holds
+	// require explicit per-entry review and are never eligible for bulk Import.
+	const isForensicHold = (file: HeldFile) =>
+		file.reason === 'suspect_transcode' ||
+		file.reason === 'lower_dynamic_range' ||
+		(file.reason === 'corrupt' && file.forensic_md5_mismatch === true);
 	const takes = (file: HeldFile) =>
+		!isForensicHold(file) &&
 		file.actions.some(
 			(action) => action === 'import' || action === 'retry' || action === 'use_this_file'
 		);
-	const importing = $derived(picked.filter((e) => e.files.some(takes)));
+	const isEntryBulkImportable = (entry: HeldEntry) =>
+		entry.bulk_importable !== false && entry.files.some(takes);
+	const importing = $derived(picked.filter(isEntryBulkImportable));
 	const importFiles = $derived(importing.flatMap((e) => e.files.filter(takes)));
 	const replaces = $derived(importFiles.filter((f) => f.actions.includes('use_this_file')).length);
-	const skipped = $derived(picked.filter((e) => !e.files.some(takes)));
+	const skipped = $derived(picked.filter((e) => !isEntryBulkImportable(e)));
+	const skippedForensicCount = $derived(skipped.filter((e) => e.files.some(isForensicHold)).length);
 	const leftOver = $derived(
 		importing.reduce((n, e) => n + e.files.filter((f) => !takes(f)).length, 0)
 	);
@@ -285,7 +292,11 @@
 	const entriesText = (n: number) => `${n} ${n === 1 ? 'entry' : 'entries'}`;
 	const importLines = $derived(
 		importFiles.length === 0
-			? ["Nothing ticked can be imported in bulk. Use each entry's own buttons."]
+			? [
+					skippedForensicCount > 0
+						? 'Audio verification holds require individual review and cannot be imported in bulk. Open each entry to inspect or override.'
+						: "Nothing ticked can be imported in bulk. Use each entry's own buttons."
+				]
 			: [
 					(importFiles.length === 1
 						? '1 file goes into your library.'
@@ -300,9 +311,13 @@
 										? ` All ${replaces} replace your copies, which go to the recycle bin.`
 										: ` ${replaces} replace your copies, which go to the recycle bin.`),
 					skipped.length === 1
-						? `${nameOf(skipped[0])} has nothing to import and stays held.`
+						? skippedForensicCount === 1
+							? `${nameOf(skipped[0])} was flagged by audio verification and stays held for individual review.`
+							: `${nameOf(skipped[0])} has nothing to import and stays held.`
 						: skipped.length > 1
-							? `${entriesText(skipped.length)} have nothing to import and stay held.`
+							? skippedForensicCount === skipped.length
+								? `${entriesText(skipped.length)} were flagged by audio verification and stay held for individual review.`
+								: `${entriesText(skipped.length)} cannot be imported in bulk and stay held.`
 							: '',
 					leftOver === 1
 						? '1 file needs its own button and stays held.'
@@ -446,7 +461,10 @@
 					size="sm"
 					icon={Check}
 					loading={workingAction === 'import'}
-					disabled={picked.length === 0 || working}
+					disabled={importing.length === 0 || working}
+					title={picked.length > 0 && importing.length === 0
+						? 'Selected entries need individual review before importing'
+						: undefined}
 					onclick={() => (confirming = 'import')}
 				>
 					Import

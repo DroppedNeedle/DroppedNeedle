@@ -138,6 +138,7 @@ fn view_track(track: PlayerTrack, local_first: bool) -> ViewTrack {
         replaygain_track_peak: track.replaygain_track_peak,
         replaygain_album_peak: track.replaygain_album_peak,
         cover_version: Some(version),
+        moods: Vec::new(),
     }
 }
 
@@ -352,11 +353,19 @@ impl SubsonicStore {
                 }
             })
             .collect::<Vec<_>>();
+        let ids = views
+            .iter()
+            .map(|view| view.file_id.clone())
+            .collect::<Vec<_>>();
+        let moods = self.library.track_sound_tags(&ids).await?;
+        if !moods.is_empty() {
+            for view in &mut views {
+                if let Some(tags) = moods.get(&view.file_id) {
+                    view.moods = tags.clone();
+                }
+            }
+        }
         if let Some(user_id) = &self.caller {
-            let ids = views
-                .iter()
-                .map(|view| view.file_id.clone())
-                .collect::<Vec<_>>();
             let starred = self.library.starred(user_id, "track", &ids).await?;
             let rated = self
                 .library

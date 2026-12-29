@@ -46,6 +46,17 @@ pub(crate) struct Loaded {
     last_used: Instant,
 }
 
+/// Cached cold-fallback `ANALYSED_ALBUM_COUNT` keyed by the exact serving
+/// snapshot `(serving_version, catalog_revision, newest_row, full_reloads)`.
+#[derive(Clone, Copy)]
+struct CachedAlbumCount {
+    serving_version: i64,
+    catalog_revision: i64,
+    newest_row: i64,
+    full_reloads: u64,
+    albums_mapped: u64,
+}
+
 /// The search over the analysed tracks: one index, loaded when first asked
 /// for, incrementally extended in place as new analysis rows arrive, and
 /// evicted when idle for [`IDLE_EVICT`].
@@ -65,6 +76,8 @@ pub struct SoundSearch {
     draining_to_version: Arc<AtomicI64>,
     /// Fast in-memory cache slot; never held across database reads.
     pub(crate) loaded: Arc<Mutex<Option<Loaded>>>,
+    /// Cached `ANALYSED_ALBUM_COUNT` for evicted `status_counts()` calls.
+    cached_album_count: Arc<Mutex<Option<CachedAlbumCount>>>,
     /// Serialises cold/incremental rebuilds without blocking cache reads or
     /// eviction on `loaded`.
     load_lock: Arc<Mutex<()>>,
@@ -97,6 +110,7 @@ impl SoundSearch {
             full_reloads,
             draining_to_version,
             loaded: Arc::default(),
+            cached_album_count: Arc::default(),
             load_lock: Arc::default(),
             map_lock: Arc::default(),
             loads: Arc::default(),
@@ -185,17 +199,20 @@ impl SoundSearch {
                 (entry.mark, mapped)
             })
         };
-        let changes = self.changes.load(Ordering::Acquire);
         let full_before = self.full_reloads.load(Ordering::Acquire);
         let full_reloads = Arc::clone(&self.full_reloads);
-        let (row, albums_mapped) = self
+        let changes_ref = Arc::clone(&self.changes);
+        let (row, current_mark) = self
             .db
             .read("library.sound_status_counts", move |conn| {
-                // Track and mapped-album counts at the serving version must agree on one WAL snapshot.
                 let row = conn
                     .prepare_cached(sql::ANALYSED_COUNTS.text())?
                     .query_row([ANALYSIS_VERSION], sql::AnalysedCountsRow::read)?;
+                // Read `changes` and `full_reloads` AFTER the snapshot so a
+                // writer committing before our read and bumping `changes`
+                // afterwards never produces a stale-changes mark.
                 let full_after = full_reloads.load(Ordering::Acquire);
+                let changes = changes_ref.load(Ordering::Acquire);
                 let current_mark = SoundMark {
                     enabled,
                     catalog_revision: row.catalog_revision,
@@ -203,22 +220,71 @@ impl SoundSearch {
                     changes,
                     full_reloads: Self::settle_full_reloads(full_before, full_after),
                 };
-                let albums_mapped = if row.analysed_tracks <= 0 {
-                    0
-                } else if let Some((res_mark, mapped)) = resident
-                    && (current_mark.full_reloads & 1) == 0
-                    && res_mark == current_mark
-                {
-                    mapped
-                } else {
-                    let count: i64 = conn
-                        .prepare_cached(sql::ANALYSED_ALBUM_COUNT.text())?
-                        .query_row([row.serving_version], |r| r.get(0))?;
-                    u64::try_from(count).unwrap_or(0)
-                };
-                Ok::<_, SoundError>((row, albums_mapped))
+                Ok::<_, SoundError>((row, current_mark))
             })
             .await?;
+
+        let albums_mapped = if row.analysed_tracks <= 0 {
+            0
+        } else if let Some((res_mark, mapped)) = resident
+            && (current_mark.full_reloads & 1) == 0
+            && res_mark.enabled == current_mark.enabled
+            && res_mark.catalog_revision == current_mark.catalog_revision
+            && res_mark.newest_row == current_mark.newest_row
+            && res_mark.full_reloads == current_mark.full_reloads
+        {
+            mapped
+        } else {
+            let cached = {
+                let guard = self
+                    .cached_album_count
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                guard
+                    .filter(|c| {
+                        (current_mark.full_reloads & 1) == 0
+                            && c.serving_version == row.serving_version
+                            && c.catalog_revision == row.catalog_revision
+                            && c.newest_row == row.newest_row
+                            && c.full_reloads == current_mark.full_reloads
+                    })
+                    .map(|c| c.albums_mapped)
+            };
+            if let Some(mapped) = cached {
+                mapped
+            } else {
+                // Cold fallback walks all analysed tracks to count distinct
+                // albums, so run it off the short request pool on `read_long`.
+                let db = self.db.clone();
+                let serving_version = row.serving_version;
+                let mapped = Self::run_blocking(move || {
+                    let count: i64 = db.read_long(
+                        "library.sound_status_album_count",
+                        &CancelFlag::never(),
+                        |conn| {
+                            conn.prepare_cached(sql::ANALYSED_ALBUM_COUNT.text())?
+                                .query_row([serving_version], |r| r.get(0))
+                                .map_err(SoundError::from)
+                        },
+                    )?;
+                    Ok(u64::try_from(count).unwrap_or(0))
+                })
+                .await?;
+                if (current_mark.full_reloads & 1) == 0 {
+                    *self
+                        .cached_album_count
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = Some(CachedAlbumCount {
+                        serving_version: row.serving_version,
+                        catalog_revision: row.catalog_revision,
+                        newest_row: row.newest_row,
+                        full_reloads: current_mark.full_reloads,
+                        albums_mapped: mapped,
+                    });
+                }
+                mapped
+            }
+        };
         Ok(SoundStatusCounts {
             enabled,
             serving_version: row.serving_version,
@@ -252,17 +318,18 @@ impl SoundSearch {
 
     /// A cheap mark that changes whenever the analysis can answer differently.
     pub fn mark(&self) -> Result<SoundMark, SoundError> {
-        let changes = self.changes.load(Ordering::Acquire);
         let full_before = self.full_reloads.load(Ordering::Acquire);
         let mark = self.db.read_blocking("library.sound_mark", |conn| {
             conn.prepare_cached(sql::MARK.text())?
                 .query_row([], sql::Mark::read)
                 .map_err(SoundError::from)
         })?;
-        // Read `full_reloads` before and after the DB snapshot (writers arm it
-        // odd before commit and settle it even after) so any straddling read
-        // collapses to an odd stamp that refuses incremental extension.
+        // Read `full_reloads` and `changes` AFTER the DB snapshot: writers arm
+        // `full_reloads` odd before commit and bump `changes` after commit, so
+        // reading `changes` after `MARK` prevents a pure-append writer from
+        // producing a stale `changes` paired with the new `newest_row`.
         let full_after = self.full_reloads.load(Ordering::Acquire);
+        let changes = self.changes.load(Ordering::Acquire);
         let full_reloads = Self::settle_full_reloads(full_before, full_after);
         Ok(SoundMark {
             enabled: self.switch() == Some(true),
@@ -447,9 +514,19 @@ impl SoundSearch {
                     && entry.mark.catalog_revision == mark.catalog_revision
                     && (mark.full_reloads & 1) == 0
                     && entry.mark.full_reloads == mark.full_reloads
-                    && mark.newest_row > entry.mark.newest_row
+                    && mark.newest_row >= entry.mark.newest_row
             });
             if can_extend {
+                if let Some(entry) = loaded.as_mut()
+                    && mark.newest_row == entry.mark.newest_row
+                {
+                    // Zero-delta refresh (e.g. `changes` advanced with identical
+                    // `newest_row`, `catalog_revision`, and `full_reloads`):
+                    // update `entry.mark` in place without evicting `SoundIndex` or `map_2d`.
+                    entry.mark = mark;
+                    entry.last_used = Instant::now();
+                    return Ok(Some(Arc::clone(&entry.index)));
+                }
                 loaded
                     .as_ref()
                     .map(|entry| (entry.mark, Arc::clone(&entry.index), entry.map_2d.clone()))

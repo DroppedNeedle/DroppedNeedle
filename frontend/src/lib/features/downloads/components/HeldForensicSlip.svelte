@@ -1,22 +1,35 @@
 <!--
 	Paper forensic slip for held files flagged by the opt-in audio verification
 	checks (`suspect_transcode`, `lower_dynamic_range`, or MD5-failed `corrupt`).
-	When `embedded` is true, renders inside an existing PaperPanel without
-	nesting a second paper container.
+	Renders the real 68-band quantized measured `spectral_profile` mapped accurately
+	to Nyquist frequency, with on-demand Spectrogram Inspector and A/B comparator
+	launchers. When `embedded` is true, renders inside an existing PaperPanel
+	without nesting a second paper container.
 -->
 <script lang="ts">
-	import { ShieldAlert, TriangleAlert } from 'lucide-svelte';
+	import type { Component } from 'svelte';
+	import { Activity, Scale, ShieldAlert, TriangleAlert } from 'lucide-svelte';
 
+	import type { components } from '$lib/api/v3/openapi';
 	import type { HeldFile } from '$lib/features/downloads/queries/types';
+	import type { SpectrogramSource } from '$lib/features/mastering/SpectrogramDrawer.svelte';
+	import { frequencyAxisTicks } from '$lib/features/mastering/spectrogramData';
+	import Button from '$lib/ui/Button.svelte';
 	import PaperPanel from '$lib/ui/PaperPanel.svelte';
+
+	type HeldForensicSummary = components['schemas']['HeldForensicSummary'];
 
 	interface Props {
 		file: HeldFile;
+		/** Optional album-level forensic rollup from the held entry. */
+		summary?: HeldForensicSummary | null;
 		/** True when already inside a PaperPanel (such as HeldTrackMatchReceipt). */
 		embedded?: boolean;
+		/** Optional callback to open the A/B mastering comparator. */
+		onCompareAb?: () => void;
 	}
 
-	let { file, embedded = false }: Props = $props();
+	let { file, summary = null, embedded = false, onCompareAb }: Props = $props();
 
 	const isSuspect = $derived(file.reason === 'suspect_transcode');
 	const isDrDrop = $derived(file.reason === 'lower_dynamic_range');
@@ -26,34 +39,87 @@
 	const nyquistHz = $derived(
 		file.sample_rate && file.sample_rate > 0 ? file.sample_rate / 2 : 22050
 	);
-	const cutoffHz = $derived(file.forensic_cutoff_hz ?? null);
+	const cutoffHz = $derived(summary?.median_cutoff_hz ?? file.forensic_cutoff_hz ?? null);
 	const cutoffKhz = $derived(cutoffHz != null ? (cutoffHz / 1000).toFixed(1) : null);
-	const nyquistKhz = $derived((nyquistHz / 1000).toFixed(nyquistHz % 1000 === 0 ? 0 : 2));
-	const confidencePct = $derived(
-		file.forensic_confidence != null ? Math.round(file.forensic_confidence * 100) : null
-	);
+	const confidenceRaw = $derived(summary?.median_confidence ?? file.forensic_confidence ?? null);
+	const confidencePct = $derived(confidenceRaw != null ? Math.round(confidenceRaw * 100) : null);
 
-	// 22-bar schematic spectral profile illustrating the measured cutoff relative to Nyquist.
-	const BIN_COUNT = 22;
+	// Real 68-band quantized measured spectrum (0..255 => -120..0 dBFS, 0 Hz..Nyquist).
+	const profile = $derived.by((): readonly number[] | null => {
+		const raw = summary?.spectral_profile ?? file.forensic_spectral_profile;
+		return Array.isArray(raw) && raw.length > 0 ? raw : null;
+	});
+
+	const PLOT_W = 272;
+	const PLOT_H = 56;
 	const cutoffRatio = $derived(
-		cutoffHz != null ? Math.max(0.15, Math.min(0.92, cutoffHz / nyquistHz)) : 0.73
+		cutoffHz != null && nyquistHz > 0 ? Math.max(0.02, Math.min(0.98, cutoffHz / nyquistHz)) : null
 	);
-	const cutoffBinIndex = $derived(Math.round(cutoffRatio * BIN_COUNT));
-	const spectralBins = $derived.by(() =>
-		Array.from({ length: BIN_COUNT }, (_, i) => {
-			const dead = i >= cutoffBinIndex;
-			const heightPct = dead ? Math.max(6, 12 - (i - cutoffBinIndex)) : Math.max(58, 92 - i * 2);
-			return { i, dead, heightPct };
-		})
-	);
+	const axisTicks = $derived(frequencyAxisTicks(nyquistHz));
 
-	const existingDr = $derived(file.forensic_existing_dr_score ?? null);
-	const incomingDr = $derived(file.forensic_dr_score ?? null);
+	const profileBars = $derived.by(() => {
+		if (!profile || profile.length === 0) return [];
+		const n = profile.length;
+		const step = PLOT_W / n;
+		const barW = Math.max(1.5, step * 0.78);
+		return profile.map((rawByte, i) => {
+			const clamped = Math.max(0, Math.min(255, rawByte));
+			const norm = clamped / 255;
+			const height = Math.max(1.5, norm * (PLOT_H - 4));
+			const freqRatio = (i + 0.5) / n;
+			const dead = cutoffRatio != null && freqRatio >= cutoffRatio;
+			return {
+				i,
+				x: i * step + (step - barW) / 2,
+				y: PLOT_H - 2 - height,
+				w: barW,
+				h: height,
+				dead
+			};
+		});
+	});
+
+	const existingDr = $derived(
+		summary?.median_dr_existing ?? file.forensic_existing_dr_score ?? null
+	);
+	const incomingDr = $derived(summary?.median_dr_incoming ?? file.forensic_dr_score ?? null);
 	const drDrop = $derived(
 		existingDr != null && incomingDr != null ? Math.round(existingDr - incomingDr) : null
 	);
 	const drWidthPct = (score: number | null) =>
 		score == null ? 0 : Math.max(8, Math.min(100, Math.round((score / 18) * 100)));
+
+	// Lazy-loaded On-Demand Spectrogram Inspector Drawer
+	type SpectrogramDrawerComponent = Component<{
+		open: boolean;
+		source: SpectrogramSource | null;
+		title: string;
+		subtitle?: string | null;
+		codec?: string | null;
+		bitDepth?: number | null;
+		sampleRate?: number | null;
+		onclose: () => void;
+	}>;
+	let spekOpen = $state(false);
+	let SpekDrawer = $state.raw<SpectrogramDrawerComponent | null>(null);
+	let spekLoading = $state(false);
+
+	async function openSpectrogram(): Promise<void> {
+		if (SpekDrawer) {
+			spekOpen = true;
+			return;
+		}
+		spekLoading = true;
+		try {
+			const mod = await import('$lib/features/mastering/SpectrogramDrawer.svelte');
+			SpekDrawer = mod.default;
+			spekOpen = true;
+		} finally {
+			spekLoading = false;
+		}
+	}
+
+	const fileLabel = $derived(file.track_title || file.display_name || file.original_name);
 </script>
 
 {#snippet body()}
@@ -70,57 +136,89 @@
 						{/if}
 					</span>
 				</p>
-				{#if confidencePct != null}
-					<span class="dn-forensic__muted font-mono text-xs tabular-nums">
-						{confidencePct}% confidence
-					</span>
-				{/if}
-			</div>
-
-			<div class="dn-forensic__plot">
-				<svg
-					viewBox="0 0 220 56"
-					preserveAspectRatio="none"
-					class="block h-14 w-full"
-					aria-hidden="true"
-					data-testid="spectral-cliff-svg"
-				>
-					{#each spectralBins as bin (bin.i)}
-						{@const bh = (bin.heightPct / 100) * 50}
-						<rect
-							x={bin.i * 10 + 1}
-							y={54 - bh}
-							width="8"
-							height={bh}
-							rx="1"
-							class={bin.dead ? 'dn-forensic__bin-dead' : 'dn-forensic__bin-live'}
-						/>
-					{/each}
-					<line
-						x1={cutoffRatio * 220}
-						y1="2"
-						x2={cutoffRatio * 220}
-						y2="54"
-						stroke-width="1.5"
-						stroke-dasharray="3 2"
-						class="dn-forensic__cliff-line"
-					/>
-				</svg>
-				<div class="dn-forensic__axis font-mono text-[0.625rem] tabular-nums">
-					<span>1 kHz</span>
-					<span>6 kHz</span>
-					<span>12 kHz</span>
-					{#if cutoffKhz}
-						<span class="dn-forensic__warn">{cutoffKhz} kHz cliff</span>
+				<div class="flex flex-wrap items-center gap-2">
+					{#if summary && summary.flagged_count > 1}
+						<span class="dn-forensic__muted font-mono text-xs tabular-nums">
+							{summary.flagged_count} of {summary.decided_count} flagged
+						</span>
 					{/if}
-					<span>{nyquistKhz} kHz</span>
+					{#if confidencePct != null}
+						<span class="dn-forensic__muted font-mono text-xs tabular-nums">
+							{confidencePct}% confidence
+						</span>
+					{/if}
 				</div>
 			</div>
 
-			<p class="dn-forensic__muted text-xs">
-				Catches 128k/192k MP3 transcodes and dead-ceiling upsamples. Listen below or use anyway to
-				override.
-			</p>
+			{#if profileBars.length > 0}
+				<div class="dn-forensic__plot">
+					<svg
+						viewBox="0 0 {PLOT_W} {PLOT_H}"
+						preserveAspectRatio="none"
+						class="block h-14 w-full"
+						aria-hidden="true"
+						data-testid="spectral-cliff-svg"
+					>
+						{#each profileBars as bar (bar.i)}
+							<rect
+								x={bar.x}
+								y={bar.y}
+								width={bar.w}
+								height={bar.h}
+								rx="0.5"
+								class={bar.dead ? 'dn-forensic__bin-dead' : 'dn-forensic__bin-live'}
+							/>
+						{/each}
+						{#if cutoffRatio != null}
+							<line
+								x1={cutoffRatio * PLOT_W}
+								y1="2"
+								x2={cutoffRatio * PLOT_W}
+								y2={PLOT_H - 2}
+								stroke-width="1.5"
+								stroke-dasharray="3 2"
+								class="dn-forensic__cliff-line"
+							/>
+						{/if}
+					</svg>
+					<div class="dn-forensic__axis font-mono text-[0.625rem] tabular-nums" aria-hidden="true">
+						{#each axisTicks as tick, idx (tick.hz)}
+							<span
+								class="dn-forensic__tick"
+								class:dn-forensic__tick--first={idx === 0}
+								class:dn-forensic__tick--last={idx === axisTicks.length - 1}
+								style:left="{tick.ratio * 100}%"
+							>
+								{tick.label}
+							</span>
+						{/each}
+					</div>
+				</div>
+			{:else}
+				<p
+					class="dn-forensic__muted rounded-field border border-paper-border px-2.5 py-2 font-mono text-xs"
+				>
+					No 68-band spectral curve was saved for this file. Open the spectrogram inspector to read
+					its full time-frequency spectrum.
+				</p>
+			{/if}
+
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<p class="dn-forensic__muted text-xs">
+					Measured 85th-percentile bands. Catches 128k/192k MP3 transcodes in lossless containers;
+					listen below or use anyway to override.
+				</p>
+				<Button
+					variant="paper"
+					size="xs"
+					icon={Activity}
+					loading={spekLoading}
+					class="max-sm:min-h-11 pointer-coarse:min-h-11"
+					onclick={() => void openSpectrogram()}
+				>
+					Inspect spectrogram
+				</Button>
+			</div>
 		{:else if isDrDrop}
 			<div class="flex flex-wrap items-baseline justify-between gap-2">
 				<p class="dn-forensic__warn flex items-center gap-1.5 text-xs font-semibold">
@@ -168,14 +266,51 @@
 				</div>
 			</div>
 
-			<p class="dn-forensic__muted text-xs">
-				Your existing library copy stays untouched until you decide.
-			</p>
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<p class="dn-forensic__muted text-xs">
+					Your existing library copy stays untouched until you decide.
+				</p>
+				<div class="flex flex-wrap items-center gap-1.5">
+					{#if onCompareAb}
+						<Button
+							variant="paper"
+							size="xs"
+							icon={Scale}
+							class="max-sm:min-h-11 pointer-coarse:min-h-11"
+							onclick={onCompareAb}
+						>
+							Compare A/B
+						</Button>
+					{/if}
+					<Button
+						variant="paper"
+						size="xs"
+						icon={Activity}
+						loading={spekLoading}
+						class="max-sm:min-h-11 pointer-coarse:min-h-11"
+						onclick={() => void openSpectrogram()}
+					>
+						Inspect spectrogram
+					</Button>
+				</div>
+			</div>
 		{:else if isMd5Corrupt}
-			<p class="dn-forensic__err flex items-center gap-1.5 text-xs font-semibold">
-				<ShieldAlert class="size-3.5 shrink-0" aria-hidden="true" />
-				<span>FLAC STREAMINFO MD5 checksum mismatch</span>
-			</p>
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<p class="dn-forensic__err flex items-center gap-1.5 text-xs font-semibold">
+					<ShieldAlert class="size-3.5 shrink-0" aria-hidden="true" />
+					<span>FLAC STREAMINFO MD5 checksum mismatch</span>
+				</p>
+				<Button
+					variant="paper"
+					size="xs"
+					icon={Activity}
+					loading={spekLoading}
+					class="max-sm:min-h-11 pointer-coarse:min-h-11"
+					onclick={() => void openSpectrogram()}
+				>
+					Inspect spectrogram
+				</Button>
+			</div>
 			<p class="dn-forensic__muted text-xs">
 				Decoded audio did not match the MD5 checksum stored in the FLAC header. The download may be
 				truncated or corrupted.
@@ -196,6 +331,19 @@
 			</div>
 		</PaperPanel>
 	{/if}
+{/if}
+
+{#if SpekDrawer && spekOpen}
+	<SpekDrawer
+		bind:open={spekOpen}
+		source={{ kind: 'held', fileId: file.id }}
+		title={fileLabel}
+		subtitle={file.original_name}
+		codec={file.file_format}
+		bitDepth={file.bit_depth}
+		sampleRate={file.sample_rate}
+		onclose={() => (spekOpen = false)}
+	/>
 {/if}
 
 <style>
@@ -252,13 +400,27 @@
 	}
 
 	.dn-forensic__axis {
-		display: flex;
-		flex-wrap: wrap;
-		justify-content: space-between;
-		gap: 0.5rem;
+		position: relative;
+		height: 1.05rem;
 		border-top: 1px solid var(--dn-paper-border);
-		padding-top: 0.25rem;
+		padding-top: 0.2rem;
 		color: var(--dn-muted);
+	}
+
+	.dn-forensic__tick {
+		position: absolute;
+		top: 0.2rem;
+		transform: translateX(-50%);
+		line-height: 1;
+		white-space: nowrap;
+	}
+
+	.dn-forensic__tick--first {
+		transform: translateX(0);
+	}
+
+	.dn-forensic__tick--last {
+		transform: translateX(-100%);
 	}
 
 	.dn-forensic__dr-card {

@@ -1,17 +1,24 @@
-//! Sparse 4096-point spectral cutoff and fake-FLAC analysis.
+//! Sparse spectral cutoff and fake-FLAC analysis with adaptive FFT sizing.
 //!
-//! Runs only on lossless streams at `>= 44.1 kHz`. Uses a precomputed 4-term
-//! Blackman-Harris window (-92 dB sidelobes), alternates non-LFE channels per
-//! window to avoid stereo phase cancellation, samples with adaptive sparse
-//! strides (`0.75 s -> 1.5 s -> 3.0 s`) and a `-50 dBFS` RMS pre-skip, keeps
-//! at most 128 frames in a min-heap ranked by `6-12 kHz` energy, and aggregates
-//! each of 68 frequency bands by its 85th percentile.
+//! Runs only on lossless streams at `>= 44.1 kHz`. Scales FFT length by sample
+//! rate (`4096 @ <= 48 kHz`, `8192 @ <= 96 kHz`, `16384 @ > 96 kHz`) so bin
+//! resolution stays ~11 Hz across CD and hi-res masters. Uses a precomputed
+//! 4-term Blackman-Harris window (-92 dB sidelobes), alternates non-LFE
+//! channels per window to avoid stereo phase cancellation, samples with
+//! adaptive sparse strides (`0.75 s -> 1.5 s -> 3.0 s`) and a `-50 dBFS` RMS
+//! pre-skip, aggregates each of 68 half-open frequency bands via median bin
+//! power (rejecting narrowband 15.7/19 kHz pilot tones), keeps at most 128
+//! frames in a min-heap ranked by `6-12 kHz` energy, and computes the 85th
+//! percentile per band - returning both the verdict and the quantized 68-byte
+//! spectral profile (`-120..=0 dBFS` -> `0..=255`).
 //!
 //! `Suspect` (`LikelyLossy`) searches strictly `14.50..=19.25 kHz` so 44.1/48
 //! kHz CD mastering brickwalls (`20-21.5 kHz`) are never false-flagged.
 //! `UpsampledHires` (`>= 88.2 kHz`, `19.75..=24.50 kHz`) is a distinct verdict
 //! and is DSD-safe via the `-102 dBFS/bin` stopband ceiling.
 
+#[cfg(feature = "spectral-forensics")]
+use std::cell::RefCell;
 #[cfg(feature = "spectral-forensics")]
 use std::cmp::Ordering;
 #[cfg(feature = "spectral-forensics")]
@@ -22,12 +29,11 @@ use std::sync::Arc;
 use super::TranscodeVerdict;
 use crate::tags::probe::StreamMeta;
 
+/// Number of frequency bands in a stored quantized spectral profile.
+pub const SPECTRAL_PROFILE_BANDS: usize = 68;
+
 #[cfg(feature = "spectral-forensics")]
-const FFT_SIZE: usize = 4096;
-#[cfg(feature = "spectral-forensics")]
-const FFT_BINS: usize = FFT_SIZE / 2 + 1;
-#[cfg(feature = "spectral-forensics")]
-const NUM_BANDS: usize = 68;
+const NUM_BANDS: usize = SPECTRAL_PROFILE_BANDS;
 #[cfg(feature = "spectral-forensics")]
 const HEAP_CAP: usize = 128;
 #[cfg(feature = "spectral-forensics")]
@@ -37,6 +43,11 @@ const MIN_ACTIVE_FRAMES: usize = 8;
 const RMS_SKIP_MEAN_SQ: f32 = 1e-5;
 #[cfg(feature = "spectral-forensics")]
 const FLOOR_DB: f32 = -180.0;
+/// Quantization floor (`-120 dBFS -> 0`, `0 dBFS -> 255`) for `spectral_profile`.
+#[cfg(feature = "spectral-forensics")]
+const PROFILE_MIN_DB: f32 = -120.0;
+#[cfg(feature = "spectral-forensics")]
+const PROFILE_MAX_DB: f32 = 0.0;
 
 /// Full per-track spectral analysis outcome.
 #[derive(Debug, Clone, PartialEq)]
@@ -48,6 +59,8 @@ pub struct SpectralResult {
     pub cliff_drop_db: Option<f64>,
     /// Pre-cliff energy in dBFS/bin (present when a cliff was detected).
     pub pre_cliff_db: Option<f64>,
+    /// Quantized 68-band 85th-percentile measured spectrum (`-120..=0 dBFS` -> `0..=255`).
+    pub spectral_profile: Vec<u8>,
 }
 
 impl SpectralResult {
@@ -59,6 +72,7 @@ impl SpectralResult {
             confidence: None,
             cliff_drop_db: None,
             pre_cliff_db: None,
+            spectral_profile: Vec::new(),
         }
     }
 
@@ -70,6 +84,7 @@ impl SpectralResult {
             confidence: None,
             cliff_drop_db: None,
             pre_cliff_db: None,
+            spectral_profile: Vec::new(),
         }
     }
 }
@@ -89,16 +104,23 @@ pub struct AlbumTranscodeConsensus {
 /// Rules:
 /// - Ignore `None` (lossy/unsupported) and `Inconclusive` tracks when counting
 ///   decided tracks.
-/// - Single flagged track triggers only when `decided_tracks == 1` AND the
-///   stricter single-track criteria hold (`drop >= 28 dB`, `E_below >= -78`,
-///   `cutoff <= 17.5 kHz`).
+/// - Single flagged track triggers ONLY when the album itself has a single
+///   lossless track (`total_lossless == 1 && decided == 1`, preventing one
+///   lo-fi interlude on a 12-track acoustic album from flagging the release)
+///   AND the stricter single-track criteria hold (`drop >= 28 dB`,
+///   `E_below >= -78`, `cutoff <= 17.5 kHz`).
 /// - Multi-track albums require `flagged >= 2`, `flagged / decided >= 70%`,
-///   and `>= 70%` of flagged cutoffs clustered within `+-1,500 Hz` of median.
+///   and either `>= 70%` of flagged cutoffs clustered within `+-1,500 Hz` of
+///   median OR bimodal fake-FLAC override (`flagged / decided >= 85% && flagged >= 4`).
 #[must_use]
 pub fn album_transcode_consensus(tracks: &[SpectralResult]) -> AlbumTranscodeConsensus {
+    let mut total_lossless = 0usize;
     let mut decided = 0usize;
     let mut flagged: Vec<&SpectralResult> = Vec::new();
     for t in tracks {
+        if t.verdict.is_some() {
+            total_lossless += 1;
+        }
         match t.verdict {
             Some(TranscodeVerdict::Suspect) => {
                 decided += 1;
@@ -138,7 +160,8 @@ pub fn album_transcode_consensus(tracks: &[SpectralResult]) -> AlbumTranscodeCon
     };
 
     if flagged.len() == 1 {
-        let strict_single = decided == 1
+        let strict_single = total_lossless == 1
+            && decided == 1
             && flagged[0].cliff_drop_db.is_some_and(|d| d >= 28.0)
             && flagged[0].pre_cliff_db.is_some_and(|e| e >= -78.0)
             && flagged[0].cutoff_hz.is_some_and(|hz| hz <= 17_500);
@@ -162,9 +185,12 @@ pub fn album_transcode_consensus(tracks: &[SpectralResult]) -> AlbumTranscodeCon
         }
         _ => false,
     };
+    // Mixed-bitrate fake-FLAC folders (e.g. half 128k @ 16 kHz, half 192k @ 19 kHz)
+    // fail the single-cluster check while overwhelmingly failing lossless checks.
+    let bimodal_override = (flagged.len() * 100) >= (decided * 85) && flagged.len() >= 4;
 
     AlbumTranscodeConsensus {
-        suspect: flagged.len() >= 2 && ratio_ok && cluster_ok,
+        suspect: flagged.len() >= 2 && ratio_ok && (cluster_ok || bimodal_override),
         flagged_tracks: flagged.len(),
         decided_tracks: decided,
         median_cutoff_hz: median_cutoff,
@@ -173,7 +199,19 @@ pub fn album_transcode_consensus(tracks: &[SpectralResult]) -> AlbumTranscodeCon
 }
 
 #[cfg(feature = "spectral-forensics")]
+fn fft_size_for_rate(sample_rate: u32) -> (usize, usize) {
+    if sample_rate <= 48_000 {
+        (0, 4096)
+    } else if sample_rate <= 96_000 {
+        (1, 8192)
+    } else {
+        (2, 16_384)
+    }
+}
+
+#[cfg(feature = "spectral-forensics")]
 struct FftResources {
+    size: usize,
     plan: Arc<dyn realfft::RealToComplex<f32>>,
     window: Vec<f32>,
     /// `4.0 / (sum(w)^2)` so a full-scale sine yields `P[k] = 1.0` (`0 dBFS`).
@@ -182,12 +220,12 @@ struct FftResources {
 
 #[cfg(feature = "spectral-forensics")]
 impl FftResources {
-    fn new() -> Self {
+    fn new(size: usize) -> Self {
         let mut planner = realfft::RealFftPlanner::<f32>::new();
-        let plan = planner.plan_fft_forward(FFT_SIZE);
-        let mut window = vec![0.0f32; FFT_SIZE];
+        let plan = planner.plan_fft_forward(size);
+        let mut window = vec![0.0f32; size];
         let mut sum_w = 0.0f64;
-        let denom = (FFT_SIZE - 1) as f64;
+        let denom = (size - 1) as f64;
         for (n, slot) in window.iter_mut().enumerate() {
             let phase = 2.0 * std::f64::consts::PI * n as f64 / denom;
             let w = 0.35875 - 0.48829 * phase.cos() + 0.14128 * (2.0 * phase).cos()
@@ -196,17 +234,28 @@ impl FftResources {
             sum_w += w;
         }
         Self {
+            size,
             plan,
             window,
             norm_factor: 4.0 / (sum_w * sum_w),
         }
     }
 
-    fn cached() -> Arc<Self> {
+    fn cached_for_rate(sample_rate: u32) -> Arc<Self> {
+        let (slot, size) = fft_size_for_rate(sample_rate);
         thread_local! {
-            static RESOURCES: Arc<FftResources> = Arc::new(FftResources::new());
+            static RESOURCES: RefCell<[Option<Arc<FftResources>>; 3]> =
+                const { RefCell::new([None, None, None]) };
         }
-        RESOURCES.with(Arc::clone)
+        RESOURCES.with(|cell| {
+            let mut cache = cell.borrow_mut();
+            if let Some(existing) = &cache[slot] {
+                return Arc::clone(existing);
+            }
+            let built = Arc::new(FftResources::new(size));
+            cache[slot] = Some(Arc::clone(&built));
+            built
+        })
     }
 }
 
@@ -223,6 +272,21 @@ fn band_edges_hz(band: usize) -> (f64, f64) {
         let lo = 24_000.0 + (band - 56) as f64 * 2_000.0;
         (lo, lo + 2_000.0)
     }
+}
+
+#[cfg(feature = "spectral-forensics")]
+fn quantize_profile(p85: &[f32; NUM_BANDS], band_valid: &[bool; NUM_BANDS]) -> Vec<u8> {
+    let span = PROFILE_MAX_DB - PROFILE_MIN_DB;
+    (0..NUM_BANDS)
+        .map(|b| {
+            if !band_valid[b] {
+                return 0u8;
+            }
+            (((p85[b] - PROFILE_MIN_DB) / span) * 255.0)
+                .round()
+                .clamp(0.0, 255.0) as u8
+        })
+        .collect()
 }
 
 #[cfg(feature = "spectral-forensics")]
@@ -277,6 +341,7 @@ enum SpectralState {
 #[cfg(feature = "spectral-forensics")]
 struct ActiveSpectral {
     sample_rate: u32,
+    fft_size: usize,
     active_channels: Vec<usize>,
     next_channel_pos: usize,
     band_bins: [(usize, usize); NUM_BANDS],
@@ -287,6 +352,7 @@ struct ActiveSpectral {
     fft_in: Vec<f32>,
     fft_out: Vec<realfft::num_complex::Complex<f32>>,
     fft_scratch: Vec<realfft::num_complex::Complex<f32>>,
+    bin_scratch: Vec<f64>,
     windows_considered: usize,
     total_active_frames: usize,
     heap: BinaryHeap<ScoredFrame>,
@@ -311,26 +377,29 @@ impl SpectralSink {
             active_channels.push(0);
         }
 
+        let fft = FftResources::cached_for_rate(sample_rate);
+        let fft_size = fft.size;
+        let fft_bins = fft_size / 2 + 1;
+
         let mut band_bins = [(0usize, 0usize); NUM_BANDS];
         let mut band_valid = [false; NUM_BANDS];
         let nyquist = f64::from(sample_rate) * 0.5;
-        let bin_hz = f64::from(sample_rate) / FFT_SIZE as f64;
+        let bin_hz = f64::from(sample_rate) / fft_size as f64;
         for b in 0..NUM_BANDS {
             let (f_lo, f_hi) = band_edges_hz(b);
             if f_hi > nyquist + 1.0 {
                 continue;
             }
-            let lo = ((f_lo / bin_hz).ceil() as usize).clamp(1, FFT_BINS - 1);
-            let hi = ((f_hi / bin_hz).floor() as usize)
-                .saturating_add(1)
-                .clamp(lo, FFT_BINS);
+            // Strict half-open `[lo, hi)` using ceil on both edges prevents
+            // double-counting bins sitting on exact band boundaries (e.g. 18 kHz @ 48 kHz).
+            let lo = ((f_lo / bin_hz).ceil() as usize).clamp(1, fft_bins - 1);
+            let hi = ((f_hi / bin_hz).ceil() as usize).clamp(lo, fft_bins);
             if hi > lo {
                 band_bins[b] = (lo, hi);
                 band_valid[b] = true;
             }
         }
 
-        let fft = FftResources::cached();
         let fft_out = fft.plan.make_output_vec();
         let fft_scratch = fft.plan.make_scratch_vec();
         let next_channel_pos = 1 % active_channels.len();
@@ -339,6 +408,7 @@ impl SpectralSink {
         Self {
             inner: SpectralState::Active(Box::new(ActiveSpectral {
                 sample_rate,
+                fft_size,
                 active_channels,
                 next_channel_pos,
                 band_bins,
@@ -347,11 +417,12 @@ impl SpectralSink {
                     ch_idx: first_ch,
                     filled: 0,
                 },
-                window_buf: vec![0.0f32; FFT_SIZE],
+                window_buf: vec![0.0f32; fft_size],
                 fft,
-                fft_in: vec![0.0f32; FFT_SIZE],
+                fft_in: vec![0.0f32; fft_size],
                 fft_out,
                 fft_scratch,
+                bin_scratch: Vec::with_capacity(256),
                 windows_considered: 0,
                 total_active_frames: 0,
                 heap: BinaryHeap::with_capacity(HEAP_CAP + 1),
@@ -387,7 +458,7 @@ impl ActiveSpectral {
         } else {
             rate * 3
         };
-        stride.max(FFT_SIZE)
+        stride.max(self.fft_size)
     }
 
     fn feed_planar(&mut self, planar: &[Vec<f32>]) {
@@ -401,6 +472,7 @@ impl ActiveSpectral {
             return;
         }
 
+        let fft_size = self.fft_size;
         let mut offset = 0usize;
         while offset < frames {
             match self.state {
@@ -422,16 +494,16 @@ impl ActiveSpectral {
                     let Some(plane) = planar.get(ch_idx) else {
                         return;
                     };
-                    let need = FFT_SIZE - filled;
+                    let need = fft_size - filled;
                     let take = need.min(frames - offset);
                     self.window_buf[filled..filled + take]
                         .copy_from_slice(&plane[offset..offset + take]);
                     offset += take;
                     let new_filled = filled + take;
-                    if new_filled == FFT_SIZE {
+                    if new_filled == fft_size {
                         self.process_window();
                         let stride = self.stride_frames();
-                        let skip_after = stride.saturating_sub(FFT_SIZE);
+                        let skip_after = stride.saturating_sub(fft_size);
                         if skip_after == 0 {
                             let next_ch = self.active_channels[self.next_channel_pos];
                             self.next_channel_pos =
@@ -458,13 +530,14 @@ impl ActiveSpectral {
 
     fn process_window(&mut self) {
         self.windows_considered += 1;
+        let fft_size = self.fft_size;
         let sum_sq: f32 = self.window_buf.iter().map(|&s| s * s).sum();
-        if sum_sq / (FFT_SIZE as f32) < RMS_SKIP_MEAN_SQ {
+        if sum_sq / (fft_size as f32) < RMS_SKIP_MEAN_SQ {
             return;
         }
         self.total_active_frames += 1;
 
-        for i in 0..FFT_SIZE {
+        for i in 0..fft_size {
             self.fft_in[i] = self.window_buf[i] * self.fft.window[i];
         }
         if self
@@ -483,14 +556,24 @@ impl ActiveSpectral {
                 continue;
             }
             let (lo, hi) = self.band_bins[b];
-            let mut sum_p = 0.0f64;
+            self.bin_scratch.clear();
             for c in &self.fft_out[lo..hi] {
                 let re = f64::from(c.re);
                 let im = f64::from(c.im);
-                sum_p += (re * re + im * im) * norm;
+                self.bin_scratch.push((re * re + im * im) * norm);
             }
-            let mean_p = sum_p / (hi - lo) as f64;
-            let db = (10.0 * mean_p.max(1e-18).log10()) as f32;
+            // Median bin power divided by ln(2) is an unbiased estimator of
+            // broadband exponential bin energy while completely rejecting
+            // narrowband 15.734 kHz CRT / 19 kHz FM stereo pilot-tone spikes.
+            self.bin_scratch.sort_by(f64::total_cmp);
+            let n = self.bin_scratch.len();
+            let median_p = if n % 2 == 1 {
+                self.bin_scratch[n / 2]
+            } else {
+                0.5 * (self.bin_scratch[n / 2 - 1] + self.bin_scratch[n / 2])
+            };
+            let est_p = median_p / std::f64::consts::LN_2;
+            let db = (10.0 * est_p.max(1e-18).log10()) as f32;
             bands[b] = db.max(FLOOR_DB);
         }
 
@@ -532,12 +615,16 @@ impl ActiveSpectral {
             scratch.sort_by(f32::total_cmp);
             p85[b] = scratch[pct_idx.min(k - 1)];
         }
+        let spectral_profile = quantize_profile(&p85, &self.band_valid);
 
         // Abstention gate: dark / low-frequency content lacks enough high-mid
         // reference energy to judge a brickwall honestly.
         let mean_8_12: f64 = p85[4..8].iter().map(|&v| f64::from(v)).sum::<f64>() / 4.0;
         if mean_8_12 < -82.0 {
-            return SpectralResult::inconclusive();
+            return SpectralResult {
+                spectral_profile,
+                ..SpectralResult::inconclusive()
+            };
         }
 
         // 1. Check lossy transcode cliff strictly in 14.50..=19.25 kHz (bands 18..=37).
@@ -548,6 +635,7 @@ impl ActiveSpectral {
                 confidence: Some(cliff.confidence(k)),
                 cliff_drop_db: Some(cliff.drop_db),
                 pre_cliff_db: Some(cliff.e_below),
+                spectral_profile,
             };
         }
 
@@ -562,6 +650,7 @@ impl ActiveSpectral {
                 confidence: Some(cliff.confidence(k)),
                 cliff_drop_db: Some(cliff.drop_db),
                 pre_cliff_db: Some(cliff.e_below),
+                spectral_profile,
             };
         }
 
@@ -573,6 +662,7 @@ impl ActiveSpectral {
             confidence: None,
             cliff_drop_db: None,
             pre_cliff_db: None,
+            spectral_profile,
         }
     }
 
@@ -606,26 +696,31 @@ impl ActiveSpectral {
                 continue;
             }
 
-            // Transition buffer: 500 Hz above c.
+            // Transition buffer: 500 Hz above c. Weight each stopband by its
+            // bandwidth (250 Hz vs 2000 Hz) so ultrasonic bands carry fair weight.
             let (f_c, _) = band_edges_hz(c);
             let stop_start_hz = f_c + 500.0;
-            let stop_bands: Vec<f64> = (c..NUM_BANDS)
-                .filter(|&b| {
+            let stop_bands: Vec<(f64, f64)> = (c..NUM_BANDS)
+                .filter_map(|b| {
                     if !self.band_valid[b] {
-                        return false;
+                        return None;
                     }
                     let (lo, hi) = band_edges_hz(b);
-                    lo >= stop_start_hz - 1.0 && hi <= stop_ceiling + 1.0
+                    (lo >= stop_start_hz - 1.0 && hi <= stop_ceiling + 1.0)
+                        .then_some((f64::from(p85[b]), (hi - lo).max(1.0)))
                 })
-                .map(|b| f64::from(p85[b]))
                 .collect();
 
             if stop_bands.len() < 4 {
                 continue;
             }
 
-            let e_above = stop_bands.iter().sum::<f64>() / stop_bands.len() as f64;
-            let e_above_max = stop_bands.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let weight_sum: f64 = stop_bands.iter().map(|&(_, w)| w).sum();
+            let e_above = stop_bands.iter().map(|&(db, w)| db * w).sum::<f64>() / weight_sum;
+            let e_above_max = stop_bands
+                .iter()
+                .map(|&(db, _)| db)
+                .fold(f64::NEG_INFINITY, f64::max);
             let drop_db = e_below - e_above;
 
             if drop_db < 22.0 || e_above > -102.0 || (e_below - e_above_max) < 18.0 {
@@ -633,6 +728,8 @@ impl ActiveSpectral {
             }
 
             // Measure prior slope immediately below [f_c - 1 kHz, f_c).
+            // Ratio >= 3.0 catches genuine 128k MP3 brickwalls on warm
+            // recordings while rejecting smooth 12-24 dB/oct analog rolloffs.
             let pre_slope = if c >= 16 && (c - 8..c - 4).all(|b| self.band_valid[b]) {
                 let e_prev: f64 =
                     p85[c - 8..c - 4].iter().map(|&v| f64::from(v)).sum::<f64>() / 4.0;
@@ -640,17 +737,25 @@ impl ActiveSpectral {
             } else {
                 0.0
             };
-            if drop_db / pre_slope.max(2.5) < 4.0 {
+            if drop_db / pre_slope.max(2.5) < 3.0 {
                 continue;
             }
 
             // Stopband flatness: reject continuing analog roll-offs while
             // ignoring sub-noise-floor sidelobe dust below -110 dBFS/bin.
             let mid = stop_bands.len() / 2;
-            let first_half =
-                stop_bands[..mid].iter().map(|v| v.max(-110.0)).sum::<f64>() / mid as f64;
-            let second_half = stop_bands[mid..].iter().map(|v| v.max(-110.0)).sum::<f64>()
-                / (stop_bands.len() - mid) as f64;
+            let w1: f64 = stop_bands[..mid].iter().map(|&(_, w)| w).sum();
+            let w2: f64 = stop_bands[mid..].iter().map(|&(_, w)| w).sum();
+            let first_half = stop_bands[..mid]
+                .iter()
+                .map(|&(v, w)| v.max(-110.0) * w)
+                .sum::<f64>()
+                / w1;
+            let second_half = stop_bands[mid..]
+                .iter()
+                .map(|&(v, w)| v.max(-110.0) * w)
+                .sum::<f64>()
+                / w2;
             let shelf_tilt = (first_half - second_half).abs();
             if shelf_tilt > 8.0 {
                 continue;

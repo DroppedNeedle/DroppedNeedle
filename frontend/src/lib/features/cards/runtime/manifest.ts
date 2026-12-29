@@ -1,5 +1,5 @@
-// Client-side Code Card manifest parser and canonical 27-read + 6-action
-// registry. Mirrors `server/src/cards/validate.rs` 1:1 so Studio, Import,
+// Client-side Code Card manifest parser and canonical 30-read + 6-action
+// registry. Mirrors `server/src/cards/validate/mod.rs` 1:1 so Studio, Import,
 // Trust Receipts, and the Host Bridge agree with the server before save.
 
 import type {
@@ -198,6 +198,20 @@ export const READ_FEED_LIST = [
 		adminOnly: false
 	},
 	{
+		id: 'sound.clock',
+		label: 'Listening clock',
+		description: 'Reads your private 24-hour listening clock summary.',
+		personalOnly: true,
+		adminOnly: false
+	},
+	{
+		id: 'sound.tags',
+		label: 'Sound tags',
+		description: 'Reads curated sound tag counts across the library.',
+		personalOnly: false,
+		adminOnly: false
+	},
+	{
 		id: 'admin.downloads',
 		label: 'Downloads and problems',
 		description: 'Reads active download problems (admins only).',
@@ -208,6 +222,13 @@ export const READ_FEED_LIST = [
 		id: 'admin.health',
 		label: 'Server health',
 		description: 'Reads server health status (admins only).',
+		personalOnly: false,
+		adminOnly: true
+	},
+	{
+		id: 'admin.audio_health',
+		label: 'Audio health',
+		description: 'Reads library audio verification counts (admins only).',
 		personalOnly: false,
 		adminOnly: true
 	}
@@ -932,7 +953,7 @@ export function parseCodeCardManifest(
 				settings,
 				sizes,
 				rows,
-				uses_personal_sources: reads.some((read) => read.startsWith('smart_playlists.'))
+				uses_personal_sources: reads.some((read) => READ_FEED_REGISTRY[read].personalOnly)
 			}
 		}
 	};

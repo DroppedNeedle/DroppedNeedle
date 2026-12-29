@@ -68,7 +68,8 @@
 		{ value: 'random', label: 'Random' },
 		{ value: 'play_count', label: 'Play count' },
 		{ value: 'rating', label: 'Rating' },
-		{ value: 'last_played', label: 'Last played' }
+		{ value: 'last_played', label: 'Last played' },
+		{ value: 'dynamic_range', label: 'Dynamic range' }
 	];
 
 	const directionOptions: { value: ListOrder; label: string }[] = [

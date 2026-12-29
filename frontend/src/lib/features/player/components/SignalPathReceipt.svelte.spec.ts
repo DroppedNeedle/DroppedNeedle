@@ -69,9 +69,39 @@ describe('SignalPathReceipt', () => {
 		await expect.element(receipt).toHaveTextContent('Direct lossless stream');
 		await expect.element(receipt).toHaveTextContent('AudioContext @ 48.0 kHz');
 		await expect.element(receipt).toHaveTextContent('Browser resamples 96.0 kHz -> 48.0 kHz');
+		// Honest purity badge: resampling 96 kHz -> 48 kHz must show Resampled, never Bit-transparent.
+		await expect.element(receipt).toHaveTextContent('Resampled');
+		await expect.element(receipt).not.toHaveTextContent('Bit-transparent');
 		// Sheet modal renders the heading once via Modal, never duplicated inside the receipt body.
 		expect(document.querySelectorAll('.dn-sig__title').length).toBe(0);
 		first.unmount();
+
+		// 1a. Lossless-to-lossless transcode (ALAC -> FLAC) + digital volume attenuation + upsampled hi-res note
+		convSpy.mockReturnValue(true);
+		playbackTelemetry.setTranscodeFormat('flac');
+		vi.spyOn(playerStore, 'volume', 'get').mockReturnValue(50);
+		npSpy.mockReturnValue({
+			...baseTrack,
+			format: 'alac',
+			sampleRate: 48000
+		});
+		playbackTelemetry.setLoudness({}, null);
+		const losslessTranscodeView = await render(SignalPathReceipt, {
+			open: true,
+			placement: 'sheet',
+			onclose: () => {}
+		});
+		const ltReceipt = page.getByTestId('signal-path-receipt');
+		await expect.element(ltReceipt).toHaveTextContent('Lossless transcode');
+		await expect.element(ltReceipt).toHaveTextContent('Digital volume attenuation (50%)');
+		await expect.element(page.getByRole('button', { name: /Open Sound DSP/ })).toBeVisible();
+		playbackTelemetry.setLoudness({ transcode_verdict: 'upsampled_hires' }, null);
+		await expect.element(ltReceipt).toHaveTextContent('Upsampled hi-res (band-limited)');
+		losslessTranscodeView.unmount();
+		convSpy.mockReturnValue(false);
+		playbackTelemetry.setTranscodeFormat(null);
+		vi.spyOn(playerStore, 'volume', 'get').mockReturnValue(100);
+		npSpy.mockReturnValue(baseTrack);
 
 		// 1b. Suspect transcode purity badge + unavailable BS2B crossfeed notice
 		vi.spyOn(crossfeedStore, 'preset', 'get').mockReturnValue('default');

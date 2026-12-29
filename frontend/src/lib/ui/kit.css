@@ -326,6 +326,8 @@
 		--dn-title: var(--dn-paper-content);
 		--dn-warn-ink: var(--dn-paper-warning);
 		--color-secondary: var(--dn-paper-secondary);
+		--dn-action-edge: var(--dn-paper-action-edge);
+		--dn-focus: var(--dn-paper-focus);
 	}
 	/* amber fill on dark-mode cream paper needs an ink-side edge to read at 3:1 */
 	.dn-card-paper
@@ -378,6 +380,8 @@
 		--dn-muted: color-mix(in oklab, var(--dn-paper-content) 74%, var(--dn-paper-white));
 		--dn-title: var(--dn-paper-content);
 		--dn-warn-ink: var(--dn-paper-warning);
+		--dn-action-edge: var(--dn-paper-action-edge);
+		--dn-focus: var(--dn-paper-focus);
 		position: relative;
 		border: 1px solid var(--dn-paper-border);
 		border-radius: 3px;

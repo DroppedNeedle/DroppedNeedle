@@ -11,6 +11,16 @@ use std::collections::{HashMap, HashSet};
 
 use super::scope::AlbumAllow;
 use super::search::{SAME_SOUND, SoundIndex, SoundTrack};
+use super::vectors::dot200;
+
+#[path = "path_sculpt.rs"]
+mod sculpt;
+
+pub use sculpt::{
+    JourneyBias, JourneyOptions, RerollHopHit, reroll_hop, reroll_hop_from_shortlist,
+    reroll_hop_shortlist,
+};
+use sculpt::{LUFS_DELTA_CAP, LUFS_STEP_WEIGHT, LegConstraints, album_spine_tracks};
 
 /// Maximum path length handled directly by one DP pass; longer paths (e.g.
 /// OpenSubsonic `findSonicPath` with `count > 30`) bisect recursively.
@@ -34,7 +44,12 @@ const MAX_CANDIDATES: usize = 320;
 /// Beam width per `(layer, node)` in the convex `d^2.5` DP.
 const BEAM_WIDTH: usize = 3;
 /// Nearest graph neighbors expanded per DP node when `M > 80`.
-const NEIGHBOR_FANOUT: usize = 64;
+const NEAREST_FANOUT: usize = 36;
+/// Forward-progress neighbors expanded per DP node when `M > 80` so dense
+/// clusters can never trap the DP before reaching `end`.
+const FORWARD_FANOUT: usize = 28;
+/// Extra stepping stones pulled from the album-centroid kNN geodesic spine on wide gaps.
+const ALBUM_SPINE_EXTRA: usize = 36;
 
 /// Convex hop exponent: strongly penalizes large sonic jumps while preferring
 /// smooth sequences of smaller hops.
@@ -92,6 +107,30 @@ pub fn journey(
     count: usize,
     skip: &dyn Fn(&SoundTrack) -> bool,
 ) -> Option<JourneyPath> {
+    journey_with_options(
+        index,
+        start,
+        end,
+        allow,
+        count,
+        skip,
+        &JourneyOptions::default(),
+    )
+}
+
+/// Build a sculpted [`JourneyPath`] from `start` to `end` supporting optional
+/// midpoint (`via_track_id`), pinned `locked_hops`, `banned_track_ids`,
+/// `JourneyBias`, and loudness continuity.
+#[must_use]
+pub fn journey_with_options(
+    index: &SoundIndex,
+    start: &str,
+    end: &str,
+    allow: &AlbumAllow,
+    count: usize,
+    skip: &dyn Fn(&SoundTrack) -> bool,
+    options: &JourneyOptions,
+) -> Option<JourneyPath> {
     let start_at = index.track_index(start)?;
     let end_at = index.track_index(end)?;
     if count == 0 {
@@ -115,9 +154,116 @@ pub fn journey(
     if count == 2 {
         return Some(build_result(index, &[start_at, end_at]));
     }
-    let mut blocked: HashSet<usize> = HashSet::new();
-    let indices = journey_indices(index, start_at, end_at, allow, count, skip, &mut blocked);
-    Some(build_result(index, &indices))
+
+    // Assemble ordered interior anchors `(step_index, track_at)` from `locked_hops`
+    // and optional `via_track_id`.
+    let mut anchors: Vec<(usize, usize)> = Vec::new();
+    for &(step_idx, ref tid) in &options.locked_hops {
+        if step_idx > 0 && step_idx < count - 1 {
+            let at = index.track_index(tid)?;
+            if at != start_at
+                && at != end_at
+                && !anchors.iter().any(|&(i, a)| i == step_idx || a == at)
+            {
+                anchors.push((step_idx, at));
+            }
+        }
+    }
+    if let Some(via_id) = options
+        .via_track_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let via_at = index.track_index(via_id)?;
+        if via_at != start_at && via_at != end_at && !anchors.iter().any(|&(_, at)| at == via_at) {
+            let mid = count / 2;
+            let chosen_idx = (1..count - 1)
+                .min_by_key(|&idx| {
+                    let occupied = anchors.iter().any(|&(i, _)| i == idx);
+                    (occupied, idx.abs_diff(mid))
+                })
+                .filter(|idx| !anchors.iter().any(|&(i, _)| i == *idx));
+            if let Some(idx) = chosen_idx {
+                anchors.push((idx, via_at));
+            }
+        }
+    }
+    anchors.sort_by_key(|&(idx, _)| idx);
+
+    let mut constraints = LegConstraints::default();
+    for banned in &options.banned_track_ids {
+        if let Some(at) = index.track_index(banned)
+            && at != start_at
+            && at != end_at
+            && !anchors.iter().any(|&(_, a)| a == at)
+        {
+            constraints.blocked_indices.insert(at);
+        }
+    }
+
+    if anchors.is_empty() {
+        let indices = journey_indices(
+            index,
+            start_at,
+            end_at,
+            allow,
+            count,
+            skip,
+            options,
+            &mut constraints,
+        );
+        return Some(build_result(index, &indices));
+    }
+
+    // Reserve all fixed endpoints/anchors so interior legs never reuse them prematurely.
+    let mut chain: Vec<(usize, usize)> = Vec::with_capacity(anchors.len() + 2);
+    chain.push((0, start_at));
+    chain.extend(anchors);
+    chain.push((count - 1, end_at));
+    for &(_, at) in &chain {
+        constraints.blocked_indices.insert(at);
+    }
+
+    let mut combined: Vec<usize> = Vec::with_capacity(count);
+    for leg in chain.windows(2) {
+        let (idx_a, at_a) = leg[0];
+        let (idx_b, at_b) = leg[1];
+        let leg_count = idx_b - idx_a + 1;
+        constraints.blocked_indices.remove(&at_a);
+        constraints.blocked_indices.remove(&at_b);
+        let leg_indices = if leg_count <= 2 {
+            vec![at_a, at_b]
+        } else {
+            journey_indices(
+                index,
+                at_a,
+                at_b,
+                allow,
+                leg_count,
+                skip,
+                options,
+                &mut constraints,
+            )
+        };
+        if combined.is_empty() {
+            combined.extend_from_slice(&leg_indices);
+        } else {
+            combined.extend_from_slice(&leg_indices[1..]);
+        }
+        // Record chosen interior tracks of this leg so subsequent legs respect
+        // `same_song` and artist diversity across the full sculpted journey.
+        for &at in leg_indices
+            .iter()
+            .skip(1)
+            .take(leg_indices.len().saturating_sub(2))
+        {
+            constraints.record_track(index, at);
+        }
+        constraints.blocked_indices.insert(at_a);
+        constraints.blocked_indices.insert(at_b);
+    }
+    Some(build_result(index, &combined))
 }
 
 fn build_result(index: &SoundIndex, indices: &[usize]) -> JourneyPath {
@@ -148,6 +294,7 @@ fn build_result(index: &SoundIndex, indices: &[usize]) -> JourneyPath {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn journey_indices(
     index: &SoundIndex,
     start_at: usize,
@@ -155,14 +302,34 @@ fn journey_indices(
     allow: &AlbumAllow,
     count: usize,
     skip: &dyn Fn(&SoundTrack) -> bool,
-    blocked: &mut HashSet<usize>,
+    options: &JourneyOptions,
+    constraints: &mut LegConstraints,
 ) -> Vec<usize> {
     if count <= MAX_DP_COUNT {
-        return dp_journey(index, start_at, end_at, allow, count, skip, blocked);
+        return dp_journey(
+            index,
+            start_at,
+            end_at,
+            allow,
+            count,
+            skip,
+            options,
+            constraints,
+        );
     }
     // Recursive bisection for OpenSubsonic `count > 30`: choose a clean midpoint
-    // via a small 5-step DP, then solve left and right halves without repeats.
-    let probe = dp_journey(index, start_at, end_at, allow, 5, skip, blocked);
+    // via a small 5-step DP, then solve left and right halves while preserving
+    // `same_song` keys and artist token counts across halves.
+    let probe = dp_journey(
+        index,
+        start_at,
+        end_at,
+        allow,
+        5,
+        skip,
+        options,
+        constraints,
+    );
     if probe.len() < 3 {
         return dp_journey(
             index,
@@ -171,33 +338,66 @@ fn journey_indices(
             allow,
             count.min(MAX_DP_COUNT),
             skip,
-            blocked,
+            options,
+            constraints,
         );
     }
     let mid_at = probe[probe.len() / 2];
     let left_count = count.div_ceil(2);
     let right_count = count - left_count + 1;
 
-    blocked.insert(end_at);
-    let left = journey_indices(index, start_at, mid_at, allow, left_count, skip, blocked);
-    blocked.remove(&end_at);
-
-    for &at in left.iter().take(left.len().saturating_sub(1)) {
-        blocked.insert(at);
+    let inserted_end = constraints.blocked_indices.insert(end_at);
+    let left = journey_indices(
+        index,
+        start_at,
+        mid_at,
+        allow,
+        left_count,
+        skip,
+        options,
+        constraints,
+    );
+    if inserted_end {
+        constraints.blocked_indices.remove(&end_at);
     }
-    let right = journey_indices(index, mid_at, end_at, allow, right_count, skip, blocked);
+
+    // Preserve left-half tracks (`same_song` + artist token counts) into the right half.
+    let prev_used_len = constraints.used_tracks.len();
+    let mut added_blocked = Vec::new();
+    let mut added_tokens: Vec<u32> = Vec::new();
     for &at in left.iter().take(left.len().saturating_sub(1)) {
-        blocked.remove(&at);
+        if constraints.blocked_indices.insert(at) {
+            added_blocked.push(at);
+        }
+        constraints.used_tracks.push(at);
+        for &tok in index.track_artist_tokens(at) {
+            *constraints.artist_token_counts.entry(tok).or_default() += 1;
+            added_tokens.push(tok);
+        }
+    }
+    let right = journey_indices(
+        index,
+        mid_at,
+        end_at,
+        allow,
+        right_count,
+        skip,
+        options,
+        constraints,
+    );
+    for at in added_blocked {
+        constraints.blocked_indices.remove(&at);
+    }
+    constraints.used_tracks.truncate(prev_used_len);
+    for tok in added_tokens {
+        if let Some(c) = constraints.artist_token_counts.get_mut(&tok) {
+            *c = c.saturating_sub(1);
+        }
     }
 
     let mut combined = left;
     combined.extend_from_slice(&right[1..]);
     combined
-}
-
-#[inline]
-fn dot200(a: &[f32], b: &[f32]) -> f32 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
 #[inline]
@@ -322,14 +522,15 @@ fn pick_diverse_band(
     picked
 }
 
-/// 1-pass 12-band progress corridor + minimax-pivot wide-bridge guard (`M <= 320`).
+/// 1-pass 12-band progress corridor + album-spine geodesic + minimax-pivot
+/// wide-bridge guard (`M <= 320`).
 fn select_corridor(
     index: &SoundIndex,
     start_at: usize,
     end_at: usize,
     allow: &AlbumAllow,
     skip: &dyn Fn(&SoundTrack) -> bool,
-    blocked: &HashSet<usize>,
+    constraints: &LegConstraints,
 ) -> Vec<usize> {
     if allow.is_empty() {
         return vec![start_at, end_at];
@@ -347,17 +548,23 @@ fn select_corridor(
     // Minimax pivot `pm = argmin max(d_s, d_e)` computed in pass 1 (zero extra scan).
     let mut pivot_m: Option<(f32, f32, usize)> = None;
     let wide = d_se > WIDE_BRIDGE_DIST;
+    let mut eligible_count = 0usize;
 
     for (at, track) in tracks.iter().enumerate() {
-        if at == start_at || at == end_at || blocked.contains(&at) {
+        if at == start_at || at == end_at || constraints.blocked_indices.contains(&at) {
             continue;
         }
         if !allow.allows(track.album_idx) {
             continue;
         }
-        if skip(track) || track.same_song(start_track) || track.same_song(end_track) {
+        if skip(track)
+            || track.same_song(start_track)
+            || track.same_song(end_track)
+            || constraints.is_same_song_as_used(index, track)
+        {
             continue;
         }
+        eligible_count += 1;
         let v = index.vector(at);
         let dot_s = dot200(v_s, v);
         let dot_e = dot200(v_e, v);
@@ -387,7 +594,10 @@ fn select_corridor(
     let max_interior = MAX_CANDIDATES - 2;
     let mut nodes: Vec<usize> = Vec::with_capacity(MAX_CANDIDATES);
     let mut seen: HashSet<usize> = HashSet::with_capacity(MAX_CANDIDATES);
-    let mut overflow: Vec<(f32, f32, usize)> = Vec::new();
+    // Lazily allocate overflow only for tiny libraries where artist-diverse
+    // bands might yield <= MAX_DP_COUNT total nodes.
+    let mut overflow: Option<Vec<(f32, f32, usize)>> =
+        (eligible_count <= MAX_DP_COUNT * 4).then(Vec::new);
     nodes.push(start_at);
     seen.insert(start_at);
     seen.insert(end_at);
@@ -398,9 +608,32 @@ fn select_corridor(
             band,
             PER_BAND,
             MAX_PER_ARTIST_PER_BAND,
-            Some(&mut overflow),
+            overflow.as_mut(),
         );
         for at in picked {
+            if nodes.len() > max_interior {
+                break;
+            }
+            if seen.insert(at) {
+                nodes.push(at);
+            }
+        }
+    }
+
+    // Album-spine geodesic stepping stones for curved multi-genre bridges (`d > 0.25`).
+    if wide && nodes.len() - 1 < max_interior {
+        let spine_room = (max_interior - (nodes.len() - 1)).min(ALBUM_SPINE_EXTRA);
+        let spine = album_spine_tracks(
+            index,
+            start_at,
+            end_at,
+            allow,
+            skip,
+            constraints,
+            &seen,
+            spine_room,
+        );
+        for at in spine {
             if nodes.len() > max_interior {
                 break;
             }
@@ -433,11 +666,12 @@ fn select_corridor(
                     std::array::from_fn(|_| Vec::new());
                 for (at, track) in tracks.iter().enumerate() {
                     if seen.contains(&at)
-                        || blocked.contains(&at)
+                        || constraints.blocked_indices.contains(&at)
                         || !allow.allows(track.album_idx)
                         || skip(track)
                         || track.same_song(start_track)
                         || track.same_song(end_track)
+                        || constraints.is_same_song_as_used(index, track)
                     {
                         continue;
                     }
@@ -517,13 +751,16 @@ fn select_corridor(
 
     // Tiny single-artist library fallback: only backfill capped overflow tracks
     // when the entire diverse corridor holds fewer than `MAX_DP_COUNT` nodes.
-    if nodes.len() <= MAX_DP_COUNT && !overflow.is_empty() {
-        overflow.sort_by(|a, b| {
+    if nodes.len() <= MAX_DP_COUNT
+        && let Some(mut ov) = overflow
+        && !ov.is_empty()
+    {
+        ov.sort_by(|a, b| {
             a.0.total_cmp(&b.0)
                 .then_with(|| a.1.total_cmp(&b.1))
                 .then_with(|| tracks[a.2].track_id.cmp(&tracks[b.2].track_id))
         });
-        for (_, _, at) in overflow {
+        for (_, _, at) in ov {
             if nodes.len() > MAX_DP_COUNT {
                 break;
             }
@@ -543,6 +780,7 @@ struct DpState {
     steps: Vec<u16>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn dp_journey(
     index: &SoundIndex,
     start_at: usize,
@@ -550,9 +788,10 @@ fn dp_journey(
     allow: &AlbumAllow,
     count: usize,
     skip: &dyn Fn(&SoundTrack) -> bool,
-    blocked: &HashSet<usize>,
+    options: &JourneyOptions,
+    constraints: &LegConstraints,
 ) -> Vec<usize> {
-    let nodes = select_corridor(index, start_at, end_at, allow, skip, blocked);
+    let nodes = select_corridor(index, start_at, end_at, allow, skip, constraints);
     let m = nodes.len();
     if m <= 2 {
         return vec![start_at, end_at];
@@ -578,29 +817,70 @@ fn dp_journey(
         }
     }
 
-    // Precompute nearest interior neighbors per node for bounded-fanout DP.
+    // Precompute bounded DP neighbors per node, splitting into `NEAREST_FANOUT`
+    // local neighbors + `FORWARD_FANOUT` forward-progress neighbors so dense
+    // clusters can never trap the DP before reaching `end_node`.
     let tracks = index.tracks();
-    let fanout = if m <= 80 {
-        m - 2
-    } else {
-        NEIGHBOR_FANOUT.min(m - 2)
-    };
+    let total_fanout = NEAREST_FANOUT + FORWARD_FANOUT;
     let mut neighbors: Vec<Vec<usize>> = Vec::with_capacity(end_node);
     for u in 0..end_node {
-        let mut order: Vec<usize> = (1..end_node).filter(|&v| v != u).collect();
-        order.sort_by(|&a, &b| {
-            dist[u * m + a]
-                .total_cmp(&dist[u * m + b])
-                .then_with(|| tracks[nodes[a]].track_id.cmp(&tracks[nodes[b]].track_id))
-        });
-        order.truncate(fanout);
-        neighbors.push(order);
+        if m <= 80 || m - 2 <= total_fanout {
+            let mut order: Vec<usize> = (1..end_node).filter(|&v| v != u).collect();
+            order.sort_by(|&a, &b| {
+                dist[u * m + a]
+                    .total_cmp(&dist[u * m + b])
+                    .then_with(|| tracks[nodes[a]].track_id.cmp(&tracks[nodes[b]].track_id))
+            });
+            neighbors.push(order);
+        } else {
+            let mut nearest: Vec<usize> = (1..end_node).filter(|&v| v != u).collect();
+            nearest.sort_by(|&a, &b| {
+                dist[u * m + a]
+                    .total_cmp(&dist[u * m + b])
+                    .then_with(|| tracks[nodes[a]].track_id.cmp(&tracks[nodes[b]].track_id))
+            });
+            let mut picked: Vec<usize> = nearest.iter().copied().take(NEAREST_FANOUT).collect();
+            let mut in_picked: HashSet<usize> = picked.iter().copied().collect();
+
+            let mut forward: Vec<usize> = (1..end_node)
+                .filter(|&v| v != u && !in_picked.contains(&v))
+                .collect();
+            forward.sort_by(|&a, &b| {
+                let fa = dist[u * m + a] + 0.35 * dist[a * m + end_node];
+                let fb = dist[u * m + b] + 0.35 * dist[b * m + end_node];
+                fa.total_cmp(&fb)
+                    .then_with(|| tracks[nodes[a]].track_id.cmp(&tracks[nodes[b]].track_id))
+            });
+            for v in forward.into_iter().take(FORWARD_FANOUT) {
+                if in_picked.insert(v) {
+                    picked.push(v);
+                }
+            }
+            neighbors.push(picked);
+        }
     }
 
     let node_tokens: Vec<&[u32]> = nodes
         .iter()
         .map(|&at| index.track_artist_tokens(at))
         .collect();
+    let node_lufs: Vec<Option<f32>> = if options.lufs_by_track.is_empty() {
+        vec![None; m]
+    } else {
+        nodes
+            .iter()
+            .map(|&at| options.lufs_by_track.get(&*tracks[at].track_id).copied())
+            .collect()
+    };
+    let node_unplayed: Vec<bool> =
+        if options.bias == JourneyBias::Unplayed && !options.unplayed_tracks.is_empty() {
+            nodes
+                .iter()
+                .map(|&at| options.unplayed_tracks.contains(&*tracks[at].track_id))
+                .collect()
+        } else {
+            vec![false; m]
+        };
 
     let strict_artist_cap = if count <= 10 {
         1usize
@@ -616,6 +896,10 @@ fn dp_journey(
         index,
         &nodes,
         &node_tokens,
+        &node_lufs,
+        &node_unplayed,
+        options.bias,
+        constraints,
         &dist,
         &dist_pow,
         &neighbors,
@@ -628,6 +912,10 @@ fn dp_journey(
         index,
         &nodes,
         &node_tokens,
+        &node_lufs,
+        &node_unplayed,
+        options.bias,
+        constraints,
         &dist,
         &dist_pow,
         &neighbors,
@@ -639,10 +927,14 @@ fn dp_journey(
     vec![start_at, end_at]
 }
 
+#[allow(clippy::too_many_arguments)]
 fn edge_cost(
     index: &SoundIndex,
     nodes: &[usize],
     node_tokens: &[&[u32]],
+    node_lufs: &[Option<f32>],
+    node_unplayed: &[bool],
+    bias: JourneyBias,
     dist: &[f32],
     state: &DpState,
     v: usize,
@@ -674,6 +966,21 @@ fn edge_cost(
         eff += PENALTY_EARLIER_ARTIST;
     }
 
+    // Soft loudness continuity (`|lufs_u - lufs_v|`) and directional EnergyRise / WindDown bias.
+    if let (Some(l_prev), Some(l_v)) = (node_lufs[prev], node_lufs[v]) {
+        let delta = l_v - l_prev;
+        eff += LUFS_STEP_WEIGHT * delta.abs().min(LUFS_DELTA_CAP);
+        match bias {
+            JourneyBias::EnergyRise if delta < -1.0 => {
+                eff += 0.008 * (-delta).min(8.0);
+            }
+            JourneyBias::WindDown if delta > 1.0 => {
+                eff += 0.008 * delta.min(8.0);
+            }
+            _ => {}
+        }
+    }
+
     if !is_end {
         if shares_artist(node_tokens[v], node_tokens[0])
             || shares_artist(node_tokens[v], node_tokens[end_node])
@@ -692,6 +999,10 @@ fn edge_cost(
         if (1..=75).contains(&track_v.duration_s) {
             eff += PENALTY_INTERIOR_SKIT;
         }
+        if bias == JourneyBias::Unplayed && !node_unplayed[v] {
+            // Non-negative penalty on already-played tracks preserves monotone lower-bound pruning.
+            eff += 0.045;
+        }
     }
 
     Some(eff.powf(HOP_EXPONENT))
@@ -702,6 +1013,10 @@ fn run_dp(
     index: &SoundIndex,
     nodes: &[usize],
     node_tokens: &[&[u32]],
+    node_lufs: &[Option<f32>],
+    node_unplayed: &[bool],
+    bias: JourneyBias,
+    constraints: &LegConstraints,
     dist: &[f32],
     dist_pow: &[f32],
     neighbors: &[Vec<usize>],
@@ -753,19 +1068,29 @@ fn run_dp(
                     }
                     if artist_cap < usize::MAX {
                         let cap_hit = node_tokens[v].iter().any(|tok| {
-                            state.steps[1..]
+                            let prior = constraints.artist_count_for(*tok);
+                            let in_leg = state.steps[1..]
                                 .iter()
                                 .filter(|&&s| node_tokens[usize::from(s)].contains(tok))
-                                .count()
-                                >= artist_cap
+                                .count();
+                            prior + in_leg >= artist_cap
                         });
                         if cap_hit {
                             continue;
                         }
                     }
-                    let Some(step_cost) =
-                        edge_cost(index, nodes, node_tokens, dist, state, v, false)
-                    else {
+                    let Some(step_cost) = edge_cost(
+                        index,
+                        nodes,
+                        node_tokens,
+                        node_lufs,
+                        node_unplayed,
+                        bias,
+                        dist,
+                        state,
+                        v,
+                        false,
+                    ) else {
                         continue;
                     };
                     let total_cost = state.cost + step_cost;
@@ -809,9 +1134,18 @@ fn run_dp(
         let mut best: Option<(f32, Vec<u16>)> = None;
         for states in &layers[layer] {
             for state in states {
-                let Some(close_cost) =
-                    edge_cost(index, nodes, node_tokens, dist, state, end_node, true)
-                else {
+                let Some(close_cost) = edge_cost(
+                    index,
+                    nodes,
+                    node_tokens,
+                    node_lufs,
+                    node_unplayed,
+                    bias,
+                    dist,
+                    state,
+                    end_node,
+                    true,
+                ) else {
                     continue;
                 };
                 let total = state.cost + close_cost;

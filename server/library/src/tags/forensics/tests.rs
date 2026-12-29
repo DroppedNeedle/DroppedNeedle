@@ -28,7 +28,7 @@ use super::dynamics::{DrMeter, LraMeter, TruePeakMeter};
 use super::spectral::{
     AlbumTranscodeConsensus, SpectralResult, SpectralSink, album_transcode_consensus,
 };
-use super::waveform::{WAVEFORM_BINS, WaveformSink};
+use super::waveform::{WAVEFORM_BINS, WAVEFORM_DUAL_LEN, WaveformSink, split_waveform};
 use super::{FlacMd5Status, LandingAnalysisOptions, TranscodeVerdict, analyse_for_landing};
 use crate::tags::loudness::{Unanalysed, analyse_with_forensics_until};
 use crate::tags::probe::StreamMeta;
@@ -296,7 +296,7 @@ fn effective_bit_depth_handles_s24_wav_hdcd_silence_and_float_guard() {
     assert_eq!(f_silent.effective_bit_depth, None);
     assert_eq!(f_silent.bit_depth_padded, None);
     assert_eq!(f_silent.true_peak_dbtp, None);
-    assert_eq!(f_silent.waveform, vec![0u8; WAVEFORM_BINS]);
+    assert_eq!(f_silent.waveform, vec![0u8; WAVEFORM_DUAL_LEN]);
 
     // 5. Valid 32-bit float WAV -> effective_bit_depth = None, bit_depth_padded = None.
     let mut f32_bytes = Vec::with_capacity(frames * 2 * 4);
@@ -513,14 +513,37 @@ fn waveform_compactor_handles_unknown_length_and_silence() {
     for chunk in second.chunks(2049) {
         wf.feed_planar(&[chunk.to_vec()]);
     }
-    let peaks = wf.finish();
+    let dual = wf.finish();
+    assert_eq!(dual.len(), WAVEFORM_DUAL_LEN);
+    let (peaks, rms) = split_waveform(&dual);
+    let peaks = peaks.expect("peaks");
+    let rms = rms.expect("rms");
     assert_eq!(peaks.len(), WAVEFORM_BINS);
+    assert_eq!(rms.len(), WAVEFORM_BINS);
     assert_eq!(peaks[0], 64); // 0.2 / 0.8 * 255 = 63.75 -> 64
     assert_eq!(peaks[WAVEFORM_BINS - 1], 255);
+    for i in 0..WAVEFORM_BINS {
+        assert!(
+            rms[i] <= peaks[i],
+            "RMS ({}) must not exceed peak ({}) at bin {i}",
+            rms[i],
+            peaks[i]
+        );
+    }
 
+    // Legacy 80-byte rows decode cleanly with None RMS.
+    let (legacy_peaks, legacy_rms) = split_waveform(&peaks);
+    assert_eq!(legacy_peaks.as_deref(), Some(peaks.as_slice()));
+    assert!(legacy_rms.is_none());
+
+    // Digital silence and lossy float dust (< -100 dBFS = 1e-5) produce zeros.
     let mut silent = WaveformSink::new();
     silent.feed_planar(&[vec![0.0f32; 10_000]]);
-    assert_eq!(silent.finish(), vec![0u8; WAVEFORM_BINS]);
+    assert_eq!(silent.finish(), vec![0u8; WAVEFORM_DUAL_LEN]);
+
+    let mut dust = WaveformSink::new();
+    dust.feed_planar(&[vec![1e-12f32; 10_000]]);
+    assert_eq!(dust.finish(), vec![0u8; WAVEFORM_DUAL_LEN]);
 }
 
 /// Apply a zero-phase click-free brickwall low-pass filter (50% Hann OLA) to
@@ -722,6 +745,7 @@ fn album_transcode_consensus_enforces_majority_clustering_and_strict_single_trac
         confidence: Some(0.9),
         cliff_drop_db: Some(drop),
         pre_cliff_db: Some(below),
+        spectral_profile: Vec::new(),
     };
     let clean = SpectralResult {
         verdict: Some(TranscodeVerdict::Clean),
@@ -729,6 +753,7 @@ fn album_transcode_consensus_enforces_majority_clustering_and_strict_single_trac
         confidence: None,
         cliff_drop_db: None,
         pre_cliff_db: None,
+        spectral_profile: Vec::new(),
     };
 
     // Single-track strict rule: passes on strong <= 17.5 kHz cliff, refuses weak or > 17.5 kHz.
@@ -776,6 +801,336 @@ fn album_transcode_consensus_enforces_majority_clustering_and_strict_single_trac
         ])
         .suspect
     );
+
+    // 1 suspect + 11 inconclusive tracks on a 12-track acoustic album must NOT trigger strict_single.
+    let mut one_of_twelve = vec![SpectralResult::inconclusive(); 11];
+    one_of_twelve.push(suspect(16_000, 32.0, -65.0));
+    assert!(!album_transcode_consensus(&one_of_twelve).suspect);
+
+    // Bimodal mixed-bitrate fake-FLAC folder (5x 16 kHz + 5x 19 kHz, >= 85% & >= 4 flagged) -> suspect!
+    let mut bimodal = vec![suspect(16_000, 30.0, -65.0); 5];
+    bimodal.extend(vec![suspect(19_000, 30.0, -65.0); 5]);
+    assert!(album_transcode_consensus(&bimodal).suspect);
+}
+
+#[test]
+fn alac_and_flac_magic_cookie_bit_depth_prevent_false_padded_flags() {
+    use super::bit_depth::BitDepthSink;
+    use crate::tags::probe::{parse_alac_bit_depth, parse_flac_bit_depth};
+    use symphonia::core::audio::{
+        AudioBuffer, AudioMut, AudioSpec, Channels, GenericAudioBufferRef, Position,
+    };
+    use symphonia::core::codecs::audio::well_known::{CODEC_ID_ALAC, CODEC_ID_FLAC};
+
+    // 1. Raw 24-byte ALACSpecificConfig (byte[5] = 16).
+    let mut raw = [0u8; 24];
+    raw[5] = 16;
+    assert_eq!(parse_alac_bit_depth(&raw), Some(16));
+
+    // 2. 4-byte FullBox version/flags prefix + 24-byte config (byte[5] = 24).
+    let mut prefixed = vec![0u8; 4];
+    let mut cfg24 = [0u8; 24];
+    cfg24[5] = 24;
+    prefixed.extend_from_slice(&cfg24);
+    assert_eq!(parse_alac_bit_depth(&prefixed), Some(24));
+
+    // 3. `frma` + `alac` atom headers + 24-byte config (byte[5] = 16).
+    let mut framed = Vec::new();
+    framed.extend_from_slice(&12u32.to_be_bytes());
+    framed.extend_from_slice(b"frma");
+    framed.extend_from_slice(b"alac");
+    framed.extend_from_slice(&36u32.to_be_bytes());
+    framed.extend_from_slice(b"alac");
+    framed.extend_from_slice(&0u32.to_be_bytes());
+    framed.extend_from_slice(&raw);
+    assert_eq!(parse_alac_bit_depth(&framed), Some(16));
+
+    // 4. FLAC-in-MP4 4-byte header + 34-byte STREAMINFO (24-bit).
+    let mut streaminfo = [0u8; 34];
+    let packed: u64 = (44_100u64 << 44) | (1u64 << 41) | ((24u64 - 1) << 36);
+    streaminfo[10..18].copy_from_slice(&packed.to_be_bytes());
+    let mut flac_mp4 = vec![0x00, 0x00, 0x00, 34];
+    flac_mp4.extend_from_slice(&streaminfo);
+    assert_eq!(parse_flac_bit_depth(&flac_mp4), Some(24));
+
+    // 5. BitDepthSink on 16-bit ALAC decoded into MSB-aligned S32 never flags padded.
+    let spec = AudioSpec::new(
+        44_100,
+        Channels::Positioned(Position::FRONT_LEFT | Position::FRONT_RIGHT),
+    );
+    let mut buf = AudioBuffer::<i32>::new(spec, 64);
+    buf.render_silence(Some(64));
+    for ch in 0..2 {
+        if let Some(plane) = buf.plane_mut(ch) {
+            for (i, sample) in plane.iter_mut().enumerate() {
+                *sample = (((i as i32) * 1023 + 17) & 0xFFFF) << 16;
+            }
+        }
+    }
+    let meta_known = StreamMeta {
+        format: AudioFormat::M4a,
+        codec: CODEC_ID_ALAC,
+        extra_data: Some(raw.to_vec().into_boxed_slice()),
+        bits_per_sample: Some(16),
+        sample_rate: 44_100,
+        channels: 2,
+        expected_frames: None,
+        file_size: 0,
+    };
+    let mut sink = BitDepthSink::new(&meta_known);
+    sink.feed(&GenericAudioBufferRef::S32(&buf));
+    assert_eq!(sink.finish(), (Some(16), Some(false)));
+
+    // Even if bits_per_sample is somehow missing for ALAC/FLAC, never infer 32-bit.
+    let mut meta_unknown = meta_known;
+    meta_unknown.bits_per_sample = None;
+    let mut sink_unknown = BitDepthSink::new(&meta_unknown);
+    sink_unknown.feed(&GenericAudioBufferRef::S32(&buf));
+    assert_eq!(sink_unknown.finish(), (None, None));
+    assert_eq!(parse_flac_bit_depth(&streaminfo), Some(24));
+    let _ = CODEC_ID_FLAC;
+}
+
+#[cfg(feature = "spectral-forensics")]
+#[test]
+fn spectral_profile_and_pilot_tone_immunity_work() {
+    // 16 kHz brickwall with a loud narrowband 19 kHz FM/CRT pilot tone in the stopband.
+    let mut sig = brickwall_noise(44_100, 14, 16_000.0, 99);
+    for (i, s) in sig.iter_mut().enumerate() {
+        let t = i as f64 / 44_100.0;
+        *s += (2.0 * std::f64::consts::PI * 19_000.0 * t).sin() as f32 * 0.08;
+    }
+    let mut sink = SpectralSink::new(&lossless_meta(44_100, 2));
+    sink.feed_planar(&[sig.clone(), sig]);
+    let res = sink.finish();
+    assert_eq!(res.verdict, Some(TranscodeVerdict::Suspect), "{res:?}");
+    assert_eq!(res.spectral_profile.len(), 68);
+    assert!(res.spectral_profile.iter().any(|&b| b > 0));
+}
+
+#[test]
+fn flac_md5_fails_when_heard_samples_exceed_streaminfo_total() {
+    use super::md5::FlacMd5Sink;
+    use symphonia::core::audio::{
+        AudioBuffer, AudioSpec, Channels, GenericAudioBufferRef, Position,
+    };
+    use symphonia::core::codecs::audio::well_known::CODEC_ID_FLAC;
+
+    let mut streaminfo = [0u8; 34];
+    // 44.1 kHz, 1 channel, 16-bit, total_samples = 4.
+    let packed: u64 = (44_100u64 << 44) | ((16u64 - 1) << 36) | 4u64;
+    streaminfo[10..18].copy_from_slice(&packed.to_be_bytes());
+    streaminfo[18..34].copy_from_slice(&[1u8; 16]); // non-zero expected MD5
+    let meta = StreamMeta {
+        format: AudioFormat::Flac,
+        codec: CODEC_ID_FLAC,
+        extra_data: Some(streaminfo.to_vec().into_boxed_slice()),
+        bits_per_sample: Some(16),
+        sample_rate: 44_100,
+        channels: 1,
+        expected_frames: Some(4),
+        file_size: 0,
+    };
+    let mut sink = FlacMd5Sink::new(&meta);
+    let spec = AudioSpec::new(44_100, Channels::Positioned(Position::FRONT_LEFT));
+    let mut buf = AudioBuffer::<i32>::new(spec, 8);
+    buf.render_silence(Some(8));
+    sink.feed(&GenericAudioBufferRef::S32(&buf));
+    assert_eq!(sink.finish(), Some(FlacMd5Status::Fail));
+}
+
+#[test]
+fn fingerprint_generate_and_streaming_match_exactly() {
+    use crate::tags::fingerprint::{StreamingFingerprinter, generate_fingerprint};
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/library");
+    let flac = fixtures.join("management_full.flac");
+    let at = TrackFile::new(&fixtures, &flac);
+    let direct = generate_fingerprint(at).expect("direct fingerprint");
+
+    let mut streamed: Option<StreamingFingerprinter> = None;
+    let mut total_frames = 0u64;
+    let (_, end) = crate::tags::probe::decode_stream_raw(
+        at,
+        AudioFormat::Flac,
+        |meta| (meta.sample_rate, meta.channels),
+        |&mut (rate, channels), _, _, _, planar| {
+            total_frames += planar.first().map_or(0, Vec::len) as u64;
+            let fp = streamed.get_or_insert_with(|| {
+                StreamingFingerprinter::new(rate, channels, &flac).expect("streaming fp")
+            });
+            fp.feed_planar(planar).expect("feed planar");
+            !fp.is_full()
+        },
+    )
+    .expect("decode for streaming fingerprint");
+    let duration_s = total_frames as f64 / 44_100.0;
+    let streaming = streamed
+        .expect("fp initialized")
+        .finish(duration_s, end.wobbled)
+        .expect("finish");
+    assert_eq!(direct.fingerprint, streaming.fingerprint);
+}
+
+#[cfg(feature = "spectral-forensics")]
+#[test]
+fn spectrogram_generates_matrix_and_evicts_lru_cache() {
+    use super::spectrogram::{
+        DEFAULT_SPECTROGRAM_HEIGHT, DEFAULT_SPECTROGRAM_WIDTH, SpectrogramCache,
+        compute_spectrogram,
+    };
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/library");
+    let flac = fixtures.join("management_full.flac");
+    let spec = compute_spectrogram(
+        TrackFile::new(&fixtures, &flac),
+        DEFAULT_SPECTROGRAM_WIDTH,
+        DEFAULT_SPECTROGRAM_HEIGHT,
+        None,
+        Duration::from_secs(30),
+    )
+    .expect("spectrogram");
+    assert!(spec.width > 0 && spec.width <= DEFAULT_SPECTROGRAM_WIDTH);
+    assert_eq!(spec.height, DEFAULT_SPECTROGRAM_HEIGHT);
+    assert!(!spec.data_base64.is_empty());
+
+    let cache = SpectrogramCache::new();
+    for i in 0..20 {
+        cache.insert(
+            format!("k{i}"),
+            "rev1".to_owned(),
+            DEFAULT_SPECTROGRAM_WIDTH,
+            DEFAULT_SPECTROGRAM_HEIGHT,
+            spec.clone(),
+        );
+    }
+    assert!(
+        cache
+            .get(
+                "k0",
+                "rev1",
+                DEFAULT_SPECTROGRAM_WIDTH,
+                DEFAULT_SPECTROGRAM_HEIGHT
+            )
+            .is_none(),
+        "oldest entries must be evicted"
+    );
+    assert!(
+        cache
+            .get(
+                "k19",
+                "rev1",
+                DEFAULT_SPECTROGRAM_WIDTH,
+                DEFAULT_SPECTROGRAM_HEIGHT
+            )
+            .is_some(),
+        "newest entry stays cached"
+    );
+
+    // Out-of-bounds width/height normalize to the clamped key (no LRU thrash).
+    cache.insert(
+        "clamp-track".to_owned(),
+        "rev1".to_owned(),
+        481,
+        193,
+        spec.clone(),
+    );
+    assert!(
+        cache.get("clamp-track", "rev1", 480, 192).is_some(),
+        "clamped dimensions must hit the exact same cache slot"
+    );
+    assert!(
+        cache.get("clamp-track", "rev1", 9999, 9999).is_some(),
+        "arbitrary oversized dimensions must resolve to the clamped cache slot"
+    );
+}
+
+#[tokio::test]
+async fn spectrogram_cache_bounds_concurrent_permits() {
+    use super::spectrogram::{SpectrogramCache, SpectrogramError};
+
+    let cache = SpectrogramCache::with_concurrency(2);
+    let p1 = cache
+        .acquire_permit_with_timeout(Duration::from_millis(50))
+        .await
+        .expect("permit 1");
+    let p2 = cache
+        .acquire_permit_with_timeout(Duration::from_millis(50))
+        .await
+        .expect("permit 2");
+    assert!(
+        matches!(
+            cache
+                .acquire_permit_with_timeout(Duration::from_millis(20))
+                .await,
+            Err(SpectrogramError::Busy)
+        ),
+        "3rd concurrent spectrogram request must fail fast with Busy"
+    );
+    drop(p1);
+    let _p3 = cache
+        .acquire_permit_with_timeout(Duration::from_millis(50))
+        .await
+        .expect("permit freed after drop");
+    drop(p2);
+}
+
+#[test]
+fn flac_md5_accepts_38_byte_dfla_prefixed_streaminfo() {
+    use super::md5::FlacMd5Sink;
+    use symphonia::core::audio::{
+        AudioBuffer, AudioMut, AudioSpec, Channels, GenericAudioBufferRef, Position,
+    };
+    use symphonia::core::codecs::audio::well_known::CODEC_ID_FLAC;
+
+    let frames = 64usize;
+    let spec = AudioSpec::new(
+        44_100,
+        Channels::Positioned(Position::FRONT_LEFT | Position::FRONT_RIGHT),
+    );
+    let mut buf = AudioBuffer::<i32>::new(spec, frames);
+    buf.render_silence(Some(frames));
+    let mut pcm_le = Vec::with_capacity(frames * 2 * 2);
+    for i in 0..frames {
+        let l = ((i as i16).wrapping_mul(311)).wrapping_sub(7000);
+        let r = ((i as i16).wrapping_mul(523)).wrapping_add(4000);
+        buf.plane_mut(0).unwrap()[i] = i32::from(l) << 16;
+        buf.plane_mut(1).unwrap()[i] = i32::from(r) << 16;
+        pcm_le.extend_from_slice(&l.to_le_bytes());
+        pcm_le.extend_from_slice(&r.to_le_bytes());
+    }
+    let expected_md5 = md5::compute(&pcm_le).0;
+
+    let mut streaminfo = [0u8; 34];
+    let packed: u64 = (44_100u64 << 44) | (1u64 << 41) | ((16u64 - 1) << 36) | (frames as u64);
+    streaminfo[10..18].copy_from_slice(&packed.to_be_bytes());
+    streaminfo[18..34].copy_from_slice(&expected_md5);
+
+    // FLAC-in-MP4 `dfLa` prepends a 4-byte metadata block header (last=1, type=0, len=34).
+    let mut dfla_extra = vec![0x80, 0x00, 0x00, 34];
+    dfla_extra.extend_from_slice(&streaminfo);
+
+    let meta = StreamMeta {
+        format: AudioFormat::M4a,
+        codec: CODEC_ID_FLAC,
+        extra_data: Some(dfla_extra.clone().into_boxed_slice()),
+        bits_per_sample: Some(16),
+        sample_rate: 44_100,
+        channels: 2,
+        expected_frames: Some(frames as u64),
+        file_size: 0,
+    };
+    let mut sink = FlacMd5Sink::new(&meta);
+    sink.feed(&GenericAudioBufferRef::S32(&buf));
+    assert_eq!(sink.finish(), Some(FlacMd5Status::Pass));
+
+    // Flipping one MD5 byte inside the 38-byte dfLa block must fail.
+    dfla_extra[4 + 18] ^= 0xFF;
+    let mut bad_meta = meta;
+    bad_meta.extra_data = Some(dfla_extra.into_boxed_slice());
+    let mut bad_sink = FlacMd5Sink::new(&bad_meta);
+    bad_sink.feed(&GenericAudioBufferRef::S32(&buf));
+    assert_eq!(bad_sink.finish(), Some(FlacMd5Status::Fail));
 }
 
 #[test]

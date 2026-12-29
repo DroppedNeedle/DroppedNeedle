@@ -638,7 +638,7 @@ impl Reason {
                 "Retry import once the download client shows it finished, or let DroppedNeedle try another source."
             }
             Self::Corrupt => {
-                "A download tries another source when one is left. Otherwise put a fresh copy in, or discard it."
+                "Inspect or discard the damaged files, or choose Import to keep them anyway; downloads try another source when one is left."
             }
             Self::NoAudio | Self::Sample | Self::WrongAlbum => {
                 "Nothing to do: DroppedNeedle skips this source and tries the next one."

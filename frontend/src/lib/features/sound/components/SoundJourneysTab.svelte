@@ -6,7 +6,18 @@
 	step upgrade, live playing-hop highlight, Save playlist, and Plot on Map.
 -->
 <script lang="ts">
-	import { ArrowLeftRight, ListPlus, MapPin, Play } from 'lucide-svelte';
+	import {
+		ArrowLeftRight,
+		Ban,
+		ListPlus,
+		Lock,
+		MapPin,
+		Play,
+		Plus,
+		RefreshCw,
+		Unlock,
+		X
+	} from 'lucide-svelte';
 	import { untrack } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
 	import { goto } from '$app/navigation';
@@ -17,6 +28,7 @@
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
+	import ContextMenu from '$lib/ui/ContextMenu.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import PaperPanel from '$lib/ui/PaperPanel.svelte';
 	import ReceiptStrip, { type ReceiptCell } from '$lib/ui/ReceiptStrip.svelte';
@@ -25,21 +37,34 @@
 	import { toastStore } from '$lib/stores/toast';
 	import { withBasePath } from '$lib/utils/basePath';
 	import { formatDurationSec, isValidMbid } from '$lib/utils/formatting';
-	import { hasShortcutModifier } from '$lib/utils/keyboard';
+	import { readonlySet } from '$lib/utils/collections';
 	import {
 		createBuildSoundJourneyMutation,
 		createInspectSoundMapMutation,
+		createRerollJourneyHopMutation,
 		createSaveSoundPlaylistMutation,
 		getSoundMapQuery,
 		soundTrackToQueueItem,
+		type JourneyBias,
 		type JourneyResponse,
+		type LockedJourneyHop,
 		type SoundMapAlbumDetail,
 		type SoundViewScope
 	} from '../queries/soundQueries.svelte';
-	import type { SoundSeedTrack } from '../state/soundMenu';
+	import { soundHubTrackContextItems, type SoundSeedTrack } from '../state/soundMenu';
 	import { prefersReducedMotion } from './soundMapAtlas';
-	import { buildAcousticSparkline, pickSuggestedTripSeeds } from './soundJourneyTrips';
+	import {
+		applyRerolledStep,
+		buildAcousticSparkline,
+		buildJourneyRequestKey,
+		pickSuggestedTripSeeds,
+		smoothnessWord,
+		toggleLockedHop
+	} from './soundJourneyTrips';
 	import SoundJourneyEndpointPicker from './SoundJourneyEndpointPicker.svelte';
+	import SoundJourneyMiniMap from './SoundJourneyMiniMap.svelte';
+	import SoundJourneySkeleton from './SoundJourneySkeleton.svelte';
+	import SoundJourneySparkline from './SoundJourneySparkline.svelte';
 	import SoundJourneySuggestedTrips, {
 		type HydratedSuggestedTrip,
 		type JourneyPickedTrack
@@ -75,18 +100,34 @@
 		{ value: '12', label: '12' },
 		{ value: '16', label: '16' }
 	];
+	const BIAS_OPTIONS: { value: JourneyBias; label: string }[] = [
+		{ value: 'smoothest', label: 'Smoothest' },
+		{ value: 'unplayed', label: 'Unplayed' },
+		{ value: 'energy_rise', label: 'Energy rise' },
+		{ value: 'wind_down', label: 'Wind down' }
+	];
 	const NEXT_STEP_MAP: Record<number, number | null> = { 5: 7, 7: 12, 12: 16, 16: null };
 
 	let pickedFrom = $state<PickedTrack | null>(null);
 	let pickedTo = $state<PickedTrack | null>(null);
+	let showViaPicker = $state(false);
+	let pickedVia = $state<PickedTrack | null>(null);
+	let bias = $state<JourneyBias>('smoothest');
+	let lockedHops = $state.raw<LockedJourneyHop[]>([]);
+	let bannedTrackIds = $state.raw<string[]>([]);
+	let rerollingIndex = $state<number | null>(null);
+	let hoveredStepIndex = $state<number | null>(null);
+	let shuffleSeed = $state(0);
 
 	const journeyMutation = createBuildSoundJourneyMutation();
+	const rerollHopMutation = createRerollJourneyHopMutation();
 	const savePlaylist = createSaveSoundPlaylistMutation();
 	const inspectTripsMutation = createInspectSoundMapMutation();
 
+	// Keep Sound Map enabled on Journeys so both Suggested Trips and the Synchronized Mini-Map work.
 	const mapQuery = getSoundMapQuery(
 		() => view,
-		() => enabled && !fromTrackId && !toTrackId
+		() => enabled
 	);
 
 	let journey = $state.raw<JourneyResponse | null>(null);
@@ -116,49 +157,6 @@
 				if (hopRowEls[stepIndex] === node) hopRowEls[stepIndex] = null;
 			}
 		};
-	}
-
-	let activeSparkIdx = $state(0);
-	let hoveredSparkIdx = $state<number | null>(null);
-	let focusedSparkIdx = $state<number | null>(null);
-	const sparkBtnEls: Record<number, HTMLButtonElement | null> = {};
-	function bindSparkBtn(node: HTMLButtonElement, idx: number) {
-		let currentIdx = idx;
-		sparkBtnEls[currentIdx] = node;
-		return {
-			update(nextIdx: number) {
-				if (nextIdx === currentIdx) return;
-				if (sparkBtnEls[currentIdx] === node) sparkBtnEls[currentIdx] = null;
-				currentIdx = nextIdx;
-				sparkBtnEls[currentIdx] = node;
-			},
-			destroy() {
-				if (sparkBtnEls[currentIdx] === node) sparkBtnEls[currentIdx] = null;
-				if (hoveredSparkIdx === currentIdx) hoveredSparkIdx = null;
-				if (focusedSparkIdx === currentIdx) focusedSparkIdx = null;
-			}
-		};
-	}
-
-	function handleSparkKeydown(event: KeyboardEvent, idx: number) {
-		if (event.defaultPrevented || hasShortcutModifier(event)) return;
-		const count = sparkline?.bars.length ?? 0;
-		if (count === 0) return;
-		let nextIdx: number | null = null;
-		if (event.key === 'ArrowRight') {
-			nextIdx = (idx + 1) % count;
-		} else if (event.key === 'ArrowLeft') {
-			nextIdx = (idx - 1 + count) % count;
-		} else if (event.key === 'Home') {
-			nextIdx = 0;
-		} else if (event.key === 'End') {
-			nextIdx = count - 1;
-		}
-		if (nextIdx === null) return;
-		event.preventDefault();
-		event.stopPropagation();
-		activeSparkIdx = nextIdx;
-		sparkBtnEls[nextIdx]?.focus();
 	}
 
 	function scrollToHop(stepIndex: number) {
@@ -226,7 +224,7 @@
 			? null
 			: (hydratedFrom ?? {
 					id: fromTrackId,
-					title: 'Linked start track',
+					title: journeyMutation.isPending ? 'Loading start track...' : 'Linked start track',
 					artist_name: '',
 					album_id: '',
 					art_missing: true
@@ -254,7 +252,9 @@
 			? null
 			: (hydratedTo ?? {
 					id: toTrackId,
-					title: 'Linked destination track',
+					title: journeyMutation.isPending
+						? 'Loading destination...'
+						: 'Linked destination track',
 					artist_name: '',
 					album_id: '',
 					art_missing: true
@@ -269,7 +269,7 @@
 
 	const suggestedSeeds = $derived.by(() => {
 		if (fromTrackId || toTrackId || mapQuery.isPlaceholderData) return [];
-		return pickSuggestedTripSeeds(mapQuery.data, nowPlayingLocal?.album_id || null);
+		return pickSuggestedTripSeeds(mapQuery.data, nowPlayingLocal?.album_id || null, shuffleSeed);
 	});
 
 	let lastTripInspectKey = '';
@@ -351,8 +351,14 @@
 			: null
 	);
 
+	const lockedIndexSet = $derived(readonlySet(lockedHops.map((h) => h.index)));
+
 	$effect(() => {
 		const attempt = retryNonce;
+		const viaId = pickedVia?.id ?? null;
+		const activeBias = bias;
+		const locks = lockedHops;
+		const bans = bannedTrackIds;
 		if (!enabled || !fromTrackId || !toTrackId) {
 			journey = null;
 			journeyError = null;
@@ -367,14 +373,33 @@
 			lastRequestKey = '';
 			return;
 		}
-		const reqKey = `${fromTrackId}|${toTrackId}|${steps}|${view}|${attempt}`;
+		const reqKey = buildJourneyRequestKey({
+			from: fromTrackId,
+			to: toTrackId,
+			via: viaId,
+			stepsCount: steps,
+			activeBias,
+			locks,
+			bans,
+			scope: view,
+			attempt
+		});
 		if (reqKey === lastRequestKey) return;
 		lastRequestKey = reqKey;
 		journeyError = null;
 		journeyErrorObj = null;
 		untrack(() => {
 			void journeyMutation
-				.mutateAsync({ fromTrackId, toTrackId, steps, view })
+				.mutateAsync({
+					fromTrackId,
+					toTrackId,
+					steps,
+					view,
+					viaTrackId: viaId,
+					lockedHops: locks,
+					bannedTrackIds: bans,
+					bias: activeBias
+				})
 				.then((result) => {
 					if (lastRequestKey === reqKey) journey = result;
 				})
@@ -391,6 +416,11 @@
 		});
 	});
 
+	function resetSculpting() {
+		lockedHops = [];
+		bannedTrackIds = [];
+	}
+
 	function retryJourney() {
 		lastRequestKey = '';
 		retryNonce += 1;
@@ -398,21 +428,52 @@
 
 	function selectFrom(track: PickedTrack) {
 		pickedFrom = track;
+		if (pickedVia?.id === track.id) {
+			pickedVia = null;
+			showViaPicker = false;
+		}
+		resetSculpting();
 		onparamschange({ from: track.id, to: toTrackId, steps });
 	}
 
 	function selectTo(track: PickedTrack) {
 		pickedTo = track;
+		if (pickedVia?.id === track.id) {
+			pickedVia = null;
+			showViaPicker = false;
+		}
+		resetSculpting();
 		onparamschange({ from: fromTrackId, to: track.id, steps });
+	}
+
+	function selectVia(track: PickedTrack) {
+		if (track.id === fromTrackId || track.id === toTrackId) {
+			toastStore.show({
+				message: 'Midpoint must differ from the start and destination tracks',
+				type: 'info'
+			});
+			return;
+		}
+		pickedVia = track;
+		bannedTrackIds = bannedTrackIds.filter((id) => id !== track.id);
+		lockedHops = [];
+	}
+
+	function clearVia() {
+		pickedVia = null;
+		showViaPicker = false;
+		lockedHops = [];
 	}
 
 	function clearFrom() {
 		pickedFrom = null;
+		resetSculpting();
 		onparamschange({ from: '', to: toTrackId, steps });
 	}
 
 	function clearTo() {
 		pickedTo = null;
+		resetSculpting();
 		onparamschange({ from: fromTrackId, to: '', steps });
 	}
 
@@ -422,20 +483,108 @@
 		const nextTo = hydratedFrom;
 		pickedFrom = nextFrom;
 		pickedTo = nextTo;
+		resetSculpting();
 		onparamschange({ from: toTrackId, to: fromTrackId, steps });
 	}
 
 	function launchSuggestedTrip(trip: HydratedSuggestedTrip) {
-		pickedFrom = trip.from;
-		pickedTo = trip.to;
+		// Avoid flashing album titles as track titles while the journey steps hydrate.
+		pickedFrom = trip.kind === 'now_playing' ? trip.from : null;
+		pickedTo = null;
+		pickedVia = null;
+		showViaPicker = false;
+		resetSculpting();
 		onparamschange({ from: trip.from.id, to: trip.to.id, steps });
 	}
 
-	function smoothnessWord(pct: number): string {
-		if (pct >= 85) return 'Very close';
-		if (pct >= 68) return 'Close';
-		if (pct >= 45) return 'Smooth shift';
-		return 'Wide jump';
+	function toggleLockHop(index: number, trackId: string) {
+		lockedHops = toggleLockedHop(lockedHops, {
+			index,
+			trackId,
+			stepsCount: steps,
+			journeyLength: journey?.steps.length,
+			fromTrackId,
+			toTrackId,
+			viaTrackId: pickedVia?.id ?? null
+		});
+	}
+
+	function banHopTrack(index: number, trackId: string) {
+		if (trackId === fromTrackId || trackId === toTrackId) return;
+		if (pickedVia?.id === trackId) {
+			pickedVia = null;
+			showViaPicker = false;
+		}
+		if (bannedTrackIds.includes(trackId)) return;
+		lockedHops = lockedHops.filter((h) => h.index !== index && h.track_id !== trackId);
+		bannedTrackIds = [...bannedTrackIds, trackId];
+	}
+
+	async function rerollHop(index: number) {
+		if (!journey || rerollingIndex !== null) return;
+		const prev = journey.steps[index - 1];
+		const current = journey.steps[index];
+		const next = journey.steps[index + 1];
+		if (!prev || !current || !next) return;
+
+		rerollingIndex = index;
+		try {
+			const exclude = Array.from(
+				new Set([...bannedTrackIds, ...journey.steps.map((s) => s.track_id)])
+			);
+			const res = await rerollHopMutation.mutateAsync({
+				prevTrackId: prev.track_id,
+				nextTrackId: next.track_id,
+				bannedTrackIds: exclude,
+				view
+			});
+			if (!res.step) {
+				toastStore.show({ message: 'No other bridge track fits between these neighbours', type: 'info' });
+				return;
+			}
+			journey = applyRerolledStep(
+				journey,
+				index,
+				res.step,
+				res.next_hop_distance,
+				res.next_smoothness_pct
+			);
+			// Keep pinned lock or Via metadata in sync without triggering a full rebuild.
+			const nextLocked = lockedHops.some((h) => h.index === index)
+				? lockedHops.map((h) =>
+						h.index === index ? { index, track_id: res.step!.track_id } : h
+					)
+				: lockedHops;
+			const swappedVia = pickedVia?.id === current.track_id;
+			const nextVia: PickedTrack | null = swappedVia
+				? {
+						id: res.step.track_id,
+						title: res.step.title,
+						artist_name: res.step.artist_name,
+						album_id: res.step.album_id,
+						art_missing: res.step.art_missing
+					}
+				: pickedVia;
+			if (nextLocked !== lockedHops || swappedVia) {
+				lastRequestKey = buildJourneyRequestKey({
+					from: fromTrackId,
+					to: toTrackId,
+					via: nextVia?.id ?? null,
+					stepsCount: steps,
+					activeBias: bias,
+					locks: nextLocked,
+					bans: bannedTrackIds,
+					scope: view,
+					attempt: retryNonce
+				});
+				if (swappedVia) pickedVia = nextVia;
+				if (nextLocked !== lockedHops) lockedHops = nextLocked;
+			}
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't swap that hop");
+		} finally {
+			rerollingIndex = null;
+		}
 	}
 
 	function playJourney(startTrackId?: string) {
@@ -498,10 +647,6 @@
 				)
 			: null
 	);
-	const clampedActiveSparkIdx = $derived(
-		sparkline && sparkline.bars.length > 0 ? Math.min(activeSparkIdx, sparkline.bars.length - 1) : 0
-	);
-	const highlightedSparkIdx = $derived(hoveredSparkIdx ?? focusedSparkIdx);
 </script>
 
 <div class="space-y-6">
@@ -560,11 +705,74 @@
 					size="sm"
 					options={STEP_OPTIONS}
 					value={String(steps)}
-					onchange={(next) =>
-						onparamschange({ from: fromTrackId, to: toTrackId, steps: Number(next) })}
+					onchange={(next) => {
+						lockedHops = [];
+						onparamschange({ from: fromTrackId, to: toTrackId, steps: Number(next) });
+					}}
 				/>
 			</div>
 		</div>
+
+		<!-- Sculpting controls: Route bias + Optional Via midpoint + Ban count -->
+		<div class="dn-journey-sculpt">
+			<div class="flex flex-wrap items-center gap-2">
+				<span class="font-mono text-xs font-semibold uppercase tracking-[0.1em] text-muted">
+					Route bias
+				</span>
+				<SegmentedChoice
+					label="Route bias"
+					size="xs"
+					options={BIAS_OPTIONS}
+					value={bias}
+					onchange={(next) => (bias = next)}
+				/>
+			</div>
+
+			<div class="flex flex-wrap items-center gap-2">
+				{#if !showViaPicker && !pickedVia}
+					<Button
+						variant="outline"
+						size="xs"
+						icon={Plus}
+						onclick={() => (showViaPicker = true)}
+					>
+						Add midpoint (Via)
+					</Button>
+				{/if}
+				{#if bannedTrackIds.length > 0}
+					<Button variant="outline" size="xs" icon={X} onclick={() => (bannedTrackIds = [])}>
+						{bannedTrackIds.length} banned · Clear
+					</Button>
+				{/if}
+				{#if lockedHops.length > 0}
+					<Button variant="outline" size="xs" icon={Unlock} onclick={() => (lockedHops = [])}>
+						{lockedHops.length} locked · Clear
+					</Button>
+				{/if}
+			</div>
+		</div>
+
+		{#if showViaPicker || pickedVia}
+			<div class="mt-3 border-t border-line pt-3">
+				<SoundJourneyEndpointPicker
+					{view}
+					heading="Midpoint track (Via)"
+					searchLabel="Search midpoint track"
+					placeholder="Optional track to pass through (A -> C -> B)..."
+					matchesLabel="Midpoint track matches"
+					clearLabel="Remove midpoint track"
+					selected={pickedVia}
+					nowPlayingShortcut={nowPlayingLocal &&
+					nowPlayingLocal.id !== fromTrackId &&
+					nowPlayingLocal.id !== toTrackId &&
+					nowPlayingLocal.id !== pickedVia?.id
+						? nowPlayingLocal
+						: null}
+					onselect={selectVia}
+					onclear={clearVia}
+				/>
+			</div>
+		{/if}
 	</Card>
 
 	{#if journeyErrorObj}
@@ -574,46 +782,7 @@
 			<p class="text-sm">{journeyError}</p>
 		</Card>
 	{:else if !journey && journeyMutation.isPending}
-		<div role="status" aria-busy="true" aria-label="Charting sonic journey">
-			<PaperPanel>
-				{#snippet head()}
-					<div class="dn-journey-head">
-						<div class="flex flex-wrap gap-6">
-							<div class="space-y-1.5">
-								<div class="skeleton h-6 w-12 rounded"></div>
-								<div class="skeleton h-3 w-10 rounded"></div>
-							</div>
-							<div class="space-y-1.5">
-								<div class="skeleton h-6 w-12 rounded"></div>
-								<div class="skeleton h-3 w-10 rounded"></div>
-							</div>
-							<div class="space-y-1.5">
-								<div class="skeleton h-6 w-14 rounded"></div>
-								<div class="skeleton h-3 w-16 rounded"></div>
-							</div>
-						</div>
-						<div class="flex gap-2">
-							<div class="skeleton h-8 w-28 rounded-btn"></div>
-							<div class="skeleton h-8 w-28 rounded-btn"></div>
-						</div>
-					</div>
-				{/snippet}
-				<div class="divide-y divide-paper-border">
-					{#each Array(5) as _, i (i)}
-						<div class="flex items-center gap-3 px-5 py-3">
-							<div class="skeleton h-3 w-6 rounded"></div>
-							<div class="skeleton size-11 shrink-0 rounded-none"></div>
-							<div class="min-w-0 flex-1 space-y-1.5">
-								<div class="skeleton h-4 w-44 max-w-full rounded"></div>
-								<div class="skeleton h-3 w-28 max-w-full rounded"></div>
-							</div>
-							<div class="skeleton h-3 w-10 rounded"></div>
-						</div>
-					{/each}
-				</div>
-			</PaperPanel>
-			<span class="sr-only">Charting stepping stones across your library</span>
-		</div>
+		<SoundJourneySkeleton />
 	{:else if journey && journey.steps.length > 0}
 		{#if journey.steps.length < journey.requested_steps}
 			<Card variant="note" padding="sm">
@@ -624,199 +793,209 @@
 			</Card>
 		{/if}
 
-		<div aria-busy={journeyMutation.isPending}>
-			<PaperPanel>
-				{#snippet head()}
-					<div class="dn-journey-head">
-						<ReceiptStrip
-							flat
-							cells={receiptCells}
-							label="Journey summary"
-							class="w-full sm:w-auto sm:min-w-64 sm:max-w-md sm:flex-1"
-						/>
-						{#if sparkline}
-							<div class="dn-journey-spark" style:width="{sparkline.width}px">
-								<svg
-									viewBox="0 0 {sparkline.width} {sparkline.height}"
-									class="dn-journey-spark__svg"
-									role="img"
-									aria-label={sparkline.description}
+		<div class="dn-journey-layout" aria-busy={journeyMutation.isPending}>
+			<div class="min-w-0">
+				<PaperPanel>
+					{#snippet head()}
+						<div class="dn-journey-head">
+							<ReceiptStrip
+								flat
+								cells={receiptCells}
+								label="Journey summary"
+								class="w-full sm:w-auto sm:min-w-64 sm:max-w-md sm:flex-1"
+							/>
+							{#if sparkline}
+								<SoundJourneySparkline {sparkline} onselecthop={scrollToHop} />
+							{/if}
+							<div class="flex flex-wrap items-center gap-2">
+								<Button variant="primary" size="sm" icon={Play} onclick={() => playJourney()}>
+									Play journey
+								</Button>
+								<Button
+									variant="paper"
+									size="sm"
+									icon={ListPlus}
+									loading={savePlaylist.isPending}
+									onclick={() => void handleSavePlaylist()}
 								>
-									<line
-										x1="2"
-										y1={sparkline.height - 2.5}
-										x2={sparkline.width - 2}
-										y2={sparkline.height - 2.5}
-										class="dn-journey-spark__base"
-									/>
-									{#each sparkline.bars as bar, idx (bar.stepIndex)}
-										<rect
-											x={bar.x}
-											y={bar.y}
-											width={bar.width}
-											height={bar.height}
-											class="dn-journey-spark__bar"
-											class:is-weak={bar.isWeakest}
-											class:is-active={highlightedSparkIdx === idx}
-										/>
-									{/each}
-									{#if sparkline.bars.length >= 2}
-										<polyline points={sparkline.polylinePoints} class="dn-journey-spark__arc" />
-									{/if}
-								</svg>
-								<div
-									class="dn-journey-spark__hits"
-									data-keyboard-scope
-									role="group"
-									aria-label="Jump to journey transition"
+									Save playlist
+								</Button>
+								<Button
+									variant="paper"
+									size="sm"
+									icon={MapPin}
+									onclick={() => onplotonmap(fromTrackId, toTrackId, steps)}
 								>
-									{#each sparkline.bars as bar, idx (bar.stepIndex)}
-										<button
-											type="button"
-											use:bindSparkBtn={idx}
-											class="dn-journey-spark__hit"
-											tabindex={clampedActiveSparkIdx === idx ? 0 : -1}
-											title="Hop {bar.hopNumber} - {bar.pct}% match"
-											aria-label="Jump to hop {bar.hopNumber}, {bar.pct}% match"
-											onpointerenter={() => (hoveredSparkIdx = idx)}
-											onpointerleave={() => {
-												if (hoveredSparkIdx === idx) hoveredSparkIdx = null;
-											}}
-											onfocus={() => {
-												activeSparkIdx = idx;
-												focusedSparkIdx = idx;
-											}}
-											onblur={() => {
-												if (focusedSparkIdx === idx) focusedSparkIdx = null;
-											}}
-											onkeydown={(event) => handleSparkKeydown(event, idx)}
-											onclick={() => {
-												activeSparkIdx = idx;
-												scrollToHop(bar.stepIndex);
-											}}
-										></button>
-									{/each}
-								</div>
+									Plot on Map
+								</Button>
 							</div>
-						{/if}
-						<div class="flex flex-wrap items-center gap-2">
-							<Button variant="primary" size="sm" icon={Play} onclick={() => playJourney()}>
-								Play journey
-							</Button>
-							<Button
-								variant="paper"
-								size="sm"
-								icon={ListPlus}
-								loading={savePlaylist.isPending}
-								onclick={() => void handleSavePlaylist()}
-							>
-								Save playlist
-							</Button>
-							<Button
-								variant="paper"
-								size="sm"
-								icon={MapPin}
-								onclick={() => onplotonmap(fromTrackId, toTrackId, steps)}
-							>
-								Plot on Map
-							</Button>
 						</div>
-					</div>
-				{/snippet}
+					{/snippet}
 
-				<ol class="dn-journey-ledger" aria-label="Sonic journey steps">
-					{#each journey.steps as step, index (step.track_id)}
-						{@const isWeakest = journey.weakest_hop_index === index && hasWeakestHop}
-						{@const isCurrentHop = currentPlayingTrackId === step.track_id}
-						{#if index > 0 && step.smoothness_pct != null}
-							<li
-								use:bindHopRow={index}
-								class="dn-journey-hop"
-								aria-label="Transition smoothness {step.smoothness_pct}%"
-							>
-								<span class="dn-journey-hop__rail" aria-hidden="true"></span>
-								<span class="dn-journey-hop__badge" class:is-weak={isWeakest}>
-									{step.smoothness_pct}%
-									<span aria-hidden="true">&nbsp;·&nbsp;</span>
-									{smoothnessWord(step.smoothness_pct)}
-								</span>
-								{#if isWeakest}
-									{#if nextStepCount !== null}
-										<span class="dn-journey-hop__diag">Widest jump</span>
-										<Button
-											variant="caps-link"
-											size="xs"
-											onclick={() =>
-												onparamschange({ from: fromTrackId, to: toTrackId, steps: nextStepCount })}
-										>
-											Try {nextStepCount} steps
-										</Button>
-									{:else}
-										<span class="dn-journey-hop__diag">Library gap here</span>
-									{/if}
-								{/if}
-							</li>
-						{/if}
-						<li class="dn-journey-step">
-							<button
-								type="button"
-								class="dn-journey-step__btn"
-								class:is-playing={isCurrentHop}
-								disabled={!step.playable}
-								onclick={() => playJourney(step.track_id)}
-							>
-								<span class="dn-journey-step__num">
-									{#if isCurrentHop && playerStore.isPlaying}
-										<NowPlayingIndicator size="sm" color="bg-secondary" />
-									{:else}
-										<span class="dn-journey-step__index">{String(index + 1).padStart(2, '0')}</span>
-										<Play class="dn-journey-step__play size-3" aria-hidden="true" />
-									{/if}
-								</span>
-								<div class="size-11 shrink-0 overflow-hidden border border-paper-border">
-									<AlbumImage
-										albumId={step.album_id}
-										artMissing={step.art_missing}
-										alt={step.album_title ?? step.title}
-										size="xs"
-										rounded="none"
-										className="h-full w-full"
-									/>
-								</div>
-								<span class="min-w-0 flex-1 text-left">
-									<span
-										class="block truncate text-sm {isCurrentHop
-											? 'font-bold text-secondary'
-											: 'font-semibold'}"
-									>
-										{step.title}
+					<ol class="dn-journey-ledger" aria-label="Sonic journey steps">
+						{#each journey.steps as step, index (step.track_id)}
+							{@const isWeakest = journey.weakest_hop_index === index && hasWeakestHop}
+							{@const isCurrentHop = currentPlayingTrackId === step.track_id}
+							{@const isInterior = index > 0 && index < journey.steps.length - 1}
+							{@const isVia = pickedVia?.id === step.track_id}
+							{@const isLocked = lockedIndexSet.has(index)}
+							{#if index > 0 && step.smoothness_pct != null}
+								<li
+									use:bindHopRow={index}
+									class="dn-journey-hop"
+									aria-label="Transition smoothness {step.smoothness_pct}%"
+								>
+									<span class="dn-journey-hop__rail" aria-hidden="true"></span>
+									<span class="dn-journey-hop__badge" class:is-weak={isWeakest}>
+										{step.smoothness_pct}%
+										<span aria-hidden="true">&nbsp;·&nbsp;</span>
+										{smoothnessWord(step.smoothness_pct, isWeakest)}
 									</span>
-									<span class="dn-journey-step__meta block truncate text-xs">
-										{step.artist_name}
-										{#if step.album_title}
-											<span aria-hidden="true">&nbsp;·&nbsp;</span>
-											{step.album_title}
+									{#if isWeakest}
+										{#if nextStepCount !== null}
+											<span class="dn-journey-hop__diag">Widest jump</span>
+											<Button
+												variant="caps-link"
+												size="xs"
+												onclick={() => {
+													lockedHops = [];
+													onparamschange({ from: fromTrackId, to: toTrackId, steps: nextStepCount });
+												}}
+											>
+												Try {nextStepCount} steps
+											</Button>
+										{:else}
+											<span class="dn-journey-hop__diag">Library gap here</span>
+										{/if}
+									{/if}
+								</li>
+							{/if}
+							<li
+								class="dn-journey-step"
+								class:is-highlighted={hoveredStepIndex === index}
+								onpointerenter={() => (hoveredStepIndex = index)}
+								onpointerleave={() => {
+									if (hoveredStepIndex === index) hoveredStepIndex = null;
+								}}
+							>
+								<button
+									type="button"
+									class="dn-journey-step__btn min-w-0 flex-1"
+									class:is-playing={isCurrentHop}
+									disabled={!step.playable}
+									onclick={() => playJourney(step.track_id)}
+								>
+									<span class="dn-journey-step__num">
+										{#if isCurrentHop && playerStore.isPlaying}
+											<NowPlayingIndicator size="sm" color="bg-secondary" />
+										{:else}
+											<span class="dn-journey-step__index">{String(index + 1).padStart(2, '0')}</span>
+											<Play class="dn-journey-step__play size-3" aria-hidden="true" />
 										{/if}
 									</span>
-								</span>
-								{#if index === 0}
-									<span class="dn-journey-step__end">Start</span>
-								{:else if index === journey.steps.length - 1}
-									<span class="dn-journey-step__end">End</span>
-								{/if}
-								{#if step.duration_seconds}
-									<span class="dn-journey-step__time">
-										{formatDurationSec(step.duration_seconds)}
+									<div class="size-11 shrink-0 overflow-hidden border border-paper-border">
+										<AlbumImage
+											albumId={step.album_id}
+											artMissing={step.art_missing}
+											alt={step.album_title ?? step.title}
+											size="xs"
+											rounded="none"
+											className="h-full w-full"
+										/>
+									</div>
+									<span class="min-w-0 flex-1 text-left">
+										<span
+											class="block truncate text-sm {isCurrentHop
+												? 'font-bold text-secondary'
+												: 'font-semibold'}"
+										>
+											{step.title}
+										</span>
+										<span class="dn-journey-step__meta block truncate text-xs">
+											{step.artist_name}
+											{#if step.album_title}
+												<span aria-hidden="true">&nbsp;·&nbsp;</span>
+												{step.album_title}
+											{/if}
+										</span>
 									</span>
-								{/if}
-							</button>
-						</li>
-					{/each}
-				</ol>
-			</PaperPanel>
+									{#if index === 0}
+										<span class="dn-journey-step__end">Start</span>
+									{:else if index === journey.steps.length - 1}
+										<span class="dn-journey-step__end">End</span>
+									{:else if pickedVia?.id === step.track_id}
+										<span class="dn-journey-step__end">Via</span>
+									{/if}
+									{#if step.duration_seconds}
+										<span class="dn-journey-step__time">
+											{formatDurationSec(step.duration_seconds)}
+										</span>
+									{/if}
+								</button>
+
+								<div class="dn-journey-step__tools">
+									{#if isInterior}
+										{#if !isVia}
+											<IconButton
+												variant="ghost"
+												size="xs"
+												icon={isLocked ? Lock : Unlock}
+												active={isLocked}
+												label={isLocked ? `Unlock step ${index + 1}` : `Lock step ${index + 1}`}
+												onclick={() => toggleLockHop(index, step.track_id)}
+											/>
+										{/if}
+										<IconButton
+											variant="ghost"
+											size="xs"
+											icon={RefreshCw}
+											loading={rerollingIndex === index}
+											disabled={rerollingIndex !== null}
+											label="Swap step {index + 1}"
+											onclick={() => void rerollHop(index)}
+										/>
+										<IconButton
+											variant="ghost"
+											size="xs"
+											icon={Ban}
+											label="Ban {step.title} from this journey"
+											onclick={() => banHopTrack(index, step.track_id)}
+										/>
+									{/if}
+									<ContextMenu
+										items={soundHubTrackContextItems(step)}
+										size="xs"
+										label="Actions for {step.title}"
+									/>
+								</div>
+							</li>
+						{/each}
+					</ol>
+				</PaperPanel>
+			</div>
+
+			{#if mapQuery.data && mapQuery.data.album_ids.length > 0}
+				<div class="hidden xl:block">
+					<SoundJourneyMiniMap
+						map={mapQuery.data}
+						steps={journey.steps}
+						{hoveredStepIndex}
+						lockedIndices={lockedIndexSet}
+						onhoverstep={(idx) => (hoveredStepIndex = idx)}
+						onselectstep={(idx) => {
+							hoveredStepIndex = idx;
+							scrollToHop(idx);
+						}}
+					/>
+				</div>
+			{/if}
 		</div>
 	{:else if !fromTrackId && !toTrackId && suggestedTrips.length > 0}
-		<SoundJourneySuggestedTrips trips={suggestedTrips} onpick={launchSuggestedTrip} />
+		<SoundJourneySuggestedTrips
+			trips={suggestedTrips}
+			onpick={launchSuggestedTrip}
+			onshuffle={() => (shuffleSeed += 1)}
+		/>
 	{:else}
 		<Card variant="note" padding="md">
 			<div class="flex flex-wrap items-center justify-between gap-3">
@@ -846,6 +1025,42 @@
 			align-items: flex-start;
 		}
 	}
+	.dn-journey-sculpt {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.625rem;
+		margin-top: 0.875rem;
+		padding-top: 0.75rem;
+		border-top: 1px solid var(--dn-line);
+	}
+	.dn-journey-layout {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: 1rem;
+		align-items: start;
+	}
+	@media (min-width: 1280px) {
+		.dn-journey-layout {
+			grid-template-columns: minmax(0, 1fr) 17rem;
+		}
+	}
+	.dn-journey-step {
+		display: flex;
+		align-items: center;
+		gap: 0.25rem;
+		padding-right: 0.75rem;
+	}
+	.dn-journey-step.is-highlighted {
+		background-color: color-mix(in oklab, var(--color-secondary) 8%, transparent);
+	}
+	.dn-journey-step__tools {
+		display: inline-flex;
+		flex: none;
+		align-items: center;
+		gap: 0.125rem;
+	}
 
 	.dn-journey-head {
 		display: flex;
@@ -855,62 +1070,6 @@
 		gap: 0.875rem;
 		padding: 0.75rem 1.25rem;
 		border-bottom: 1px solid var(--dn-paper-border);
-	}
-	.dn-journey-spark {
-		position: relative;
-		height: 2rem;
-		flex: none;
-		border: 1px solid var(--dn-paper-border);
-		background-color: var(--dn-paper-white);
-	}
-	.dn-journey-spark__svg {
-		display: block;
-		width: 100%;
-		height: 100%;
-	}
-	.dn-journey-spark__base {
-		stroke: var(--dn-paper-border);
-		stroke-width: 1;
-	}
-	.dn-journey-spark__bar {
-		fill: var(--color-secondary);
-	}
-	.dn-journey-spark__bar.is-weak {
-		fill: var(--dn-paper-warning);
-	}
-	.dn-journey-spark__bar.is-active {
-		fill: var(--dn-paper-content);
-		stroke: var(--dn-paper-content);
-		stroke-width: 1;
-	}
-	.dn-journey-spark__bar.is-weak.is-active {
-		fill: var(--dn-paper-warning);
-		stroke: var(--dn-paper-content);
-		stroke-width: 1;
-	}
-	.dn-journey-spark__arc {
-		fill: none;
-		stroke: var(--dn-paper-content);
-		stroke-width: 1;
-		stroke-linejoin: round;
-	}
-	.dn-journey-spark__hits {
-		position: absolute;
-		inset: 0;
-		display: flex;
-		padding: 0 3px;
-	}
-	.dn-journey-spark__hit {
-		flex: 1;
-		height: 100%;
-		background: transparent;
-		border: 0;
-		padding: 0;
-		cursor: pointer;
-	}
-	.dn-journey-spark__hit:focus-visible {
-		outline: 2px solid var(--dn-focus);
-		outline-offset: -2px;
 	}
 	.dn-journey-ledger {
 		margin: 0;

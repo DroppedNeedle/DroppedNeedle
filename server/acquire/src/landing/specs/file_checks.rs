@@ -625,7 +625,9 @@ impl ImportSpec for UpgradeFloor {
         ) else {
             return Verdict::accept();
         };
-        if super::super::quality::beats(tier, held) {
+        if super::super::quality::beats(tier, held)
+            || (subject.policy.has_corrupt_owned && tier == held)
+        {
             return Verdict::accept();
         }
         Verdict::reject(

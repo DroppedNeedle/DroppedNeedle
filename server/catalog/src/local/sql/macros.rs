@@ -248,7 +248,9 @@ macro_rules! shuffle_key {
 macro_rules! album_mastering_columns {
     () => {
         concat!(
-            "AVG(CASE WHEN lm.measure_version >= 3 AND lm.outcome = 'measured' THEN lm.dr_score END) AS dr_score, ",
+            "AVG(CASE WHEN lm.measure_version >= 3 AND lm.outcome = 'measured' THEN lm.dr_score END) AS dr_score, \
+             MIN(CASE WHEN lm.measure_version >= 3 AND lm.outcome = 'measured' THEN lm.dr_score END) AS dr_min, \
+             MAX(CASE WHEN lm.measure_version >= 3 AND lm.outcome = 'measured' THEN lm.dr_score END) AS dr_max, ",
             droppedneedle_library::album_integrity_sql!(),
             " AS integrity_status"
         )
@@ -261,6 +263,7 @@ macro_rules! track_mastering_columns {
         "CASE WHEN lm.measure_version >= 3 AND lm.outcome = 'measured' THEN lm.dr_score END AS dr_score, \
          CASE WHEN lm.measure_version >= 3 AND lm.outcome = 'measured' THEN lm.lra_lu END AS lra_lu, \
          CASE WHEN lm.measure_version >= 3 AND lm.outcome = 'measured' THEN lm.true_peak_dbtp END AS true_peak_dbtp, \
+         CASE WHEN lm.measure_version >= 3 AND lm.outcome = 'measured' THEN lm.plr_db END AS plr_db, \
          CASE WHEN lm.measure_version >= 3 AND lm.outcome = 'measured' THEN lm.effective_bit_depth END AS effective_bit_depth, \
          CASE WHEN lm.measure_version >= 3 AND lm.outcome = 'measured' THEN lm.flac_md5_status END AS flac_md5_status, \
          CASE WHEN lm.measure_version >= 3 AND lm.outcome = 'measured' THEN lm.transcode_verdict END AS transcode_verdict, \

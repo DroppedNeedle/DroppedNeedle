@@ -96,20 +96,6 @@
 		}
 		answered(sample.key);
 	}
-
-	// One-sound rule, enforced from an always-mounted surface: when the real player
-	// STARTS (rising edge of isPlaying), the preview yields. Edge-triggered, not
-	// level-triggered: a preview starting pauses the player asynchronously, so at the
-	// microtask this effect first runs isPlaying is still true - a level check would
-	// immediately kill the just-started preview. (audioFocus handles the reverse.)
-	let wasPlaying = false;
-	$effect(() => {
-		const playing = playerStore.isPlaying;
-		if (playing && !wasPlaying && deckSampler.status !== 'idle') {
-			deckSampler.stop();
-		}
-		wasPlaying = playing;
-	});
 </script>
 
 {#if visible && entry}

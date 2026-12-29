@@ -1,13 +1,24 @@
 <!--
 	Tab 4 of /sound: Your Listening Clock.
 	Strictly private 24h dial + honest 3-state circadian mixes (collecting / steady / ready),
-	bidirectional dial <-> card highlight, one-time automatic IANA timezone sync,
-	and skip-learning transparency.
+	prominent "Play for Right Now" Circadian Radio CTA (from 20 analysed plays including Steady),
+	compact Private Taste-Drift Eras with "View trail on Atlas" jump, full tracklist Show all +
+	Save as playlist + standard track context menus, and one-time automatic IANA timezone sync.
 -->
 <script lang="ts">
-	import { ChevronDown, ChevronUp, Clock, Play } from 'lucide-svelte';
+	import {
+		ChevronDown,
+		ChevronUp,
+		Clock,
+		Compass,
+		ListPlus,
+		Play,
+		Radio
+	} from 'lucide-svelte';
 	import { untrack } from 'svelte';
+	import { goto } from '$app/navigation';
 	import { readonlySet } from '$lib/utils/collections';
+	import { withBasePath } from '$lib/utils/basePath';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import {
 		browserIanaTimeZone,
@@ -19,6 +30,7 @@
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
+	import ContextMenu from '$lib/ui/ContextMenu.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
 	import SelectField from '$lib/ui/SelectField.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
@@ -26,19 +38,25 @@
 	import { toastStore } from '$lib/stores/toast';
 	import { formatDurationSec } from '$lib/utils/formatting';
 	import {
+		createClockRightNowMutation,
+		createSaveSoundPlaylistMutation,
 		getSoundClockQuery,
+		getSoundTasteDriftQuery,
 		soundTrackToQueueItem,
 		type ClockTimeMixView,
+		type SoundClockResponse,
 		type SoundClockSlotView,
 		type TimeSlot
 	} from '../queries/soundQueries.svelte';
+	import { soundHubTrackContextItems } from '../state/soundMenu';
 	import SoundClockWheel from './SoundClockWheel.svelte';
 
 	interface Props {
 		enabled: boolean;
+		onviewdrift?: () => void;
 	}
 
-	let { enabled }: Props = $props();
+	let { enabled, onviewdrift }: Props = $props();
 
 	const SLOT_ORDER: readonly TimeSlot[] = ['morning', 'afternoon', 'evening', 'late_night'];
 	const SLOT_INFO: Record<TimeSlot, { label: string; hours: string }> = {
@@ -72,6 +90,12 @@
 		() => null,
 		() => enabled
 	);
+	const driftQuery = getSoundTasteDriftQuery(
+		() => null,
+		() => enabled
+	);
+	const rightNowMutation = createClockRightNowMutation();
+	const savePlaylistMutation = createSaveSoundPlaylistMutation();
 
 	// Automatically store the browser's IANA timezone once when the user has none set yet.
 	$effect(() => {
@@ -83,6 +107,7 @@
 	});
 
 	let expandedSlot = $state<TimeSlot | null>(null);
+	let showAllSlots = $state<Partial<Record<TimeSlot, boolean>>>({});
 	let hoveredWheelSlot = $state<TimeSlot | null>(null);
 	let hoveredCardSlot = $state<TimeSlot | null>(null);
 
@@ -149,6 +174,28 @@
 		}
 	}
 
+	async function playRightNow(timezone: string) {
+		if (rightNowMutation.isPending) return;
+		try {
+			const res = await rightNowMutation.mutateAsync({ tz: timezone || null, limit: 25 });
+			const playable = res.tracks.filter((track) => track.playable);
+			if (playable.length === 0) {
+				toastStore.show({
+					message: 'Need at least 20 analysed plays before Right Now radio can run',
+					type: 'info'
+				});
+				return;
+			}
+			playerStore.playQueue(playable.map(soundTrackToQueueItem), 0, false);
+			toastStore.show({
+				message: `Playing ${SLOT_INFO[res.current_slot].label} radio (${playable.length} tracks)`,
+				type: 'success'
+			});
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't start Right Now circadian radio");
+		}
+	}
+
 	function playMix(mix: ClockTimeMixView, startTrackId?: string) {
 		const playable = mix.tracks.filter((track) => track.playable);
 		if (playable.length === 0) return;
@@ -158,6 +205,22 @@
 			: 0;
 		const safeIndex = matched >= 0 ? matched : 0;
 		playerStore.playQueue(items, safeIndex, false);
+	}
+
+	async function saveMixPlaylist(mix: ClockTimeMixView) {
+		if (savePlaylistMutation.isPending) return;
+		const playable = mix.tracks.filter((track) => track.playable);
+		if (playable.length === 0) {
+			toastStore.show({ message: 'No playable tracks to save', type: 'info' });
+			return;
+		}
+		try {
+			const created = await savePlaylistMutation.mutateAsync({ name: mix.name, tracks: playable });
+			toastStore.show({ message: `Saved "${created.name}"`, type: 'success' });
+			void goto(withBasePath(`/playlists/${created.id}`));
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't save this mix as a playlist");
+		}
 	}
 
 	function slotSummaryFor(slots: SoundClockSlotView[], slot: TimeSlot): SoundClockSlotView {
@@ -171,12 +234,42 @@
 			}
 		);
 	}
+
+	function canPlayRightNow(clock: SoundClockResponse): boolean {
+		if (clock.status.state === 'ready') return true;
+		return clock.status.analysed_plays >= 20;
+	}
 </script>
 
 <QueryBoundary query={clockQuery} what="your listening clock">
 	{#snippet children(clock)}
 		{@const mixBySlot = new Map(clock.mixes.map((m) => [m.slot, m]))}
+		{@const rightNowReady = canPlayRightNow(clock)}
 		<div class="space-y-6">
+			<!-- Prominent Circadian Radio CTA (available from 20 analysed plays including Steady) -->
+			<Card variant="bordered" padding="sm" as="section" aria-label="Play for right now">
+				<div class="flex flex-wrap items-center justify-between gap-3">
+					<div class="min-w-0 space-y-0.5">
+						<p class="font-mono text-xs font-semibold uppercase tracking-[0.1em] text-secondary">
+							Circadian radio · {SLOT_INFO[clock.current_slot].label}
+						</p>
+						<p class="text-sm text-base-content">
+							Continuous mix tuned to what you usually reach for at this exact hour.
+						</p>
+					</div>
+					<Button
+						variant="primary"
+						size="sm"
+						icon={Radio}
+						disabled={!rightNowReady}
+						loading={rightNowMutation.isPending}
+						onclick={() => void playRightNow(clock.timezone)}
+					>
+						Play for Right Now
+					</Button>
+				</div>
+			</Card>
+
 			<div class="dn-clock-layout">
 				<Card variant="bordered" padding="md" class="dn-clock-layout__wheel">
 					<div class="mb-2 flex items-center justify-between gap-2">
@@ -273,67 +366,19 @@
 							</div>
 						</Card>
 
-						<div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
-							{#each SLOT_ORDER as slot (slot)}
-								{@const summary = slotSummaryFor(clock.slots, slot)}
-								{@const isCurrent = clock.current_slot === slot}
-								{@const isLinked = hoveredWheelSlot === slot}
-								<div
-									class="dn-clock-slot"
-									class:dn-clock-slot--linked={isLinked}
-									use:trackSlotHover={slot}
-								>
-									<Card
-										variant="bordered"
-										padding="sm"
-										as="article"
-										class="dn-clock-card"
-										aria-label={SLOT_INFO[slot].label}
-									>
-										<div class="space-y-2">
-											<div class="flex items-baseline justify-between gap-2">
-												<div class="flex items-center gap-2">
-													<h3 class="text-sm font-bold text-base-content">
-														{SLOT_INFO[slot].label}
-													</h3>
-													{#if isCurrent}
-														<StatusChip tone="sound" size="xs">Now</StatusChip>
-													{/if}
-												</div>
-												<span class="font-mono text-xs tabular-nums text-muted">
-													{SLOT_INFO[slot].hours}
-												</span>
-											</div>
-
-											<p class="font-mono text-xs tabular-nums text-muted">
-												{summary.play_count.toLocaleString()}
-												{summary.play_count === 1 ? 'play' : 'plays'}
-												<span aria-hidden="true">&nbsp;·&nbsp;</span>
-												{summary.distinct_tracks.toLocaleString()}
-												{summary.distinct_tracks === 1 ? 'track' : 'tracks'}
-											</p>
-
-											{#if summary.top_tags.length > 0}
-												<div class="flex flex-wrap gap-1.5">
-													{#each summary.top_tags.slice(0, 3) as tag (tag)}
-														<StatusChip tone="sound" size="xs">{tag}</StatusChip>
-													{/each}
-												</div>
-											{/if}
-										</div>
-									</Card>
-								</div>
-							{/each}
-						</div>
+						{@render slotSummaryGrid(clock)}
 					{:else if clock.status.state === 'steady'}
 						<Card variant="note" padding="md" as="section" aria-label="Steady listening pattern">
 							<h2 class="text-lg text-base-content">Steady taste all day</h2>
 							<p class="mt-1 text-sm text-muted">
 								Your listening sounds consistent from morning through late night across
 								{clock.status.analysed_plays.toLocaleString()} analysed plays, so we leave time-of-day
-								splits off instead of forcing artificial mixes.
+								splits off instead of forcing artificial mixes. You can still use Play for Right Now
+								above anytime.
 							</p>
 						</Card>
+
+						{@render slotSummaryGrid(clock)}
 					{:else}
 						{#if clock.status.shift_summary}
 							<p class="text-sm font-medium text-base-content">{clock.status.shift_summary}</p>
@@ -385,12 +430,21 @@
 												</p>
 												<div class="flex flex-wrap items-center gap-2">
 													<Button
-														variant="primary"
+														variant="paper"
 														size="sm"
 														icon={Play}
 														onclick={() => playMix(mix)}
 													>
 														Play mix
+													</Button>
+													<Button
+														variant="paper"
+														size="sm"
+														icon={ListPlus}
+														loading={savePlaylistMutation.isPending}
+														onclick={() => void saveMixPlaylist(mix)}
+													>
+														Save as playlist
 													</Button>
 													<Button
 														variant="paper"
@@ -448,6 +502,15 @@
 													<Button
 														variant="ghost"
 														size="sm"
+														icon={ListPlus}
+														loading={savePlaylistMutation.isPending}
+														onclick={() => void saveMixPlaylist(mix)}
+													>
+														Save
+													</Button>
+													<Button
+														variant="ghost"
+														size="sm"
 														icon={isExpanded ? ChevronUp : ChevronDown}
 														aria-expanded={isExpanded}
 														onclick={() => (expandedSlot = isExpanded ? null : slot)}
@@ -496,6 +559,48 @@
 				</div>
 			</div>
 
+			<!-- Private Taste-Drift Eras (strictly caller-private S2-5) -->
+			{#if driftQuery.data && driftQuery.data.eras.length > 0}
+				<Card variant="bordered" padding="md" as="section" aria-label="Private taste-drift eras">
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<div>
+							<p class="font-mono text-xs font-semibold uppercase tracking-[0.1em] text-secondary">
+								Private taste-drift eras
+							</p>
+							<p class="mt-0.5 text-xs text-muted">
+								How your private listening center of gravity has moved across recent quarters.
+							</p>
+						</div>
+						{#if onviewdrift}
+							<Button variant="outline" size="xs" icon={Compass} onclick={onviewdrift}>
+								View trail on Atlas
+							</Button>
+						{/if}
+					</div>
+					<div class="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+						{#each driftQuery.data.eras as era (era.label)}
+							<div class="dn-drift-era">
+								<div class="flex items-baseline justify-between gap-2">
+									<span class="font-mono text-xs font-bold uppercase text-base-content">
+										{era.label}
+									</span>
+									<span class="font-mono text-xs tabular-nums text-muted">
+										{era.play_count.toLocaleString()} {era.play_count === 1 ? 'play' : 'plays'}
+									</span>
+								</div>
+								{#if era.top_tags.length > 0}
+									<div class="mt-1.5 flex flex-wrap gap-1">
+										{#each era.top_tags.slice(0, 3) as tag (tag)}
+											<StatusChip tone="sound" size="xs">{tag}</StatusChip>
+										{/each}
+									</div>
+								{/if}
+							</div>
+						{/each}
+					</div>
+				</Card>
+			{/if}
+
 			<div class="dn-clock-footer">
 				<div class="flex flex-wrap items-center gap-3">
 					<span class="inline-flex items-center gap-1.5 font-mono text-xs text-muted">
@@ -529,13 +634,70 @@
 	{/snippet}
 </QueryBoundary>
 
+{#snippet slotSummaryGrid(clock: SoundClockResponse)}
+	<div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
+		{#each SLOT_ORDER as slot (slot)}
+			{@const summary = slotSummaryFor(clock.slots, slot)}
+			{@const isCurrent = clock.current_slot === slot}
+			{@const isLinked = hoveredWheelSlot === slot}
+			<div
+				class="dn-clock-slot"
+				class:dn-clock-slot--linked={isLinked}
+				use:trackSlotHover={slot}
+			>
+				<Card
+					variant="bordered"
+					padding="sm"
+					as="article"
+					class="dn-clock-card"
+					aria-label={SLOT_INFO[slot].label}
+				>
+					<div class="space-y-2">
+						<div class="flex items-baseline justify-between gap-2">
+							<div class="flex items-center gap-2">
+								<h3 class="text-sm font-bold text-base-content">
+									{SLOT_INFO[slot].label}
+								</h3>
+								{#if isCurrent}
+									<StatusChip tone="sound" size="xs">Now</StatusChip>
+								{/if}
+							</div>
+							<span class="font-mono text-xs tabular-nums text-muted">
+								{SLOT_INFO[slot].hours}
+							</span>
+						</div>
+
+						<p class="font-mono text-xs tabular-nums text-muted">
+							{summary.play_count.toLocaleString()}
+							{summary.play_count === 1 ? 'play' : 'plays'}
+							<span aria-hidden="true">&nbsp;·&nbsp;</span>
+							{summary.distinct_tracks.toLocaleString()}
+							{summary.distinct_tracks === 1 ? 'track' : 'tracks'}
+						</p>
+
+						{#if summary.top_tags.length > 0}
+							<div class="flex flex-wrap gap-1.5">
+								{#each summary.top_tags.slice(0, 3) as tag (tag)}
+									<StatusChip tone="sound" size="xs">{tag}</StatusChip>
+								{/each}
+							</div>
+						{/if}
+					</div>
+				</Card>
+			</div>
+		{/each}
+	</div>
+{/snippet}
+
 {#snippet mixTrackList(mix: ClockTimeMixView)}
+	{@const showingAll = Boolean(showAllSlots[mix.slot])}
+	{@const visibleTracks = showingAll ? mix.tracks : mix.tracks.slice(0, 12)}
 	<ol class="dn-clock-tracks">
-		{#each mix.tracks.slice(0, 12) as track (track.track_id)}
-			<li>
+		{#each visibleTracks as track (track.track_id)}
+			<li class="flex items-center gap-1">
 				<button
 					type="button"
-					class="dn-clock-track-btn"
+					class="dn-clock-track-btn min-w-0 flex-1"
 					disabled={!track.playable}
 					onclick={() => playMix(mix, track.track_id)}
 				>
@@ -559,9 +721,25 @@
 						</span>
 					{/if}
 				</button>
+				<ContextMenu
+					items={soundHubTrackContextItems(track)}
+					size="xs"
+					label="Actions for {track.title}"
+				/>
 			</li>
 		{/each}
 	</ol>
+	{#if mix.tracks.length > 12}
+		<div class="mt-2 flex items-center justify-between gap-2">
+			<Button
+				variant="caps-link"
+				size="xs"
+				onclick={() => (showAllSlots = { ...showAllSlots, [mix.slot]: !showingAll })}
+			>
+				{showingAll ? 'Show fewer' : `Show all (${mix.tracks.length})`}
+			</Button>
+		</div>
+	{/if}
 {/snippet}
 
 <style>
@@ -633,6 +811,12 @@
 		.dn-clock-track-btn {
 			min-height: 2.75rem;
 		}
+	}
+	.dn-drift-era {
+		padding: 0.625rem 0.75rem;
+		border: 1px solid var(--dn-line);
+		border-radius: var(--radius-field);
+		background-color: var(--color-base-200);
 	}
 	.dn-clock-footer {
 		display: flex;

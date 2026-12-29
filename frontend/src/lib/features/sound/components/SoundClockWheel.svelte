@@ -1,8 +1,9 @@
 <!--
 	Theme-safe 24-hour concentric vinyl-groove SVG dial for Your Listening Clock.
 	Uses only semantic CSS variables (zero hardcoded hexes), roving tabindex
-	(1 Tab stop total), pointer atan2 touch scrub, 45rpm vinyl center label, and
-	bidirectional slot rim arc highlight.
+	(1 Tab stop total), scroll-friendly touch interaction (pan-y, no scroll trap,
+	zero double-firing click events), crisp horizontal 12px quadrant callouts,
+	unified harmonic plum/neutral spokes, and 45rpm vinyl center label.
 -->
 <script lang="ts">
 	import type { TimeSlot } from '../queries/soundQueries.svelte';
@@ -33,7 +34,6 @@
 	};
 
 	// Inclusive start hour -> exclusive end hour matching server/catalog/src/discover/clock/build.rs
-	// (late_night wraps past 24 to 29 = 05:00).
 	const SLOT_SPAN: Record<TimeSlot, readonly [number, number]> = {
 		morning: [5, 11],
 		afternoon: [11, 17],
@@ -41,14 +41,20 @@
 		late_night: [22, 29]
 	};
 	const BOUNDARY_HOURS = [5, 11, 17, 22] as const;
-	const QUADRANT_SPECS: readonly { slot: TimeSlot; label: string; invert: boolean }[] = [
-		{ slot: 'morning', label: 'MORNING', invert: true },
-		{ slot: 'afternoon', label: 'AFTERNOON', invert: true },
-		{ slot: 'evening', label: 'EVENING', invert: false },
-		{ slot: 'late_night', label: 'LATE NIGHT', invert: false }
-	];
 
-	const uid = $props.id();
+	// Crisp horizontal 12px quadrant callouts placed in the four outer corners of the plate.
+	const QUADRANT_CALLOUTS: readonly {
+		slot: TimeSlot;
+		label: string;
+		x: number;
+		y: number;
+		anchor: 'start' | 'end';
+	}[] = [
+		{ slot: 'late_night', label: 'Late night', x: 10, y: 18, anchor: 'start' },
+		{ slot: 'morning', label: 'Morning', x: 318, y: 18, anchor: 'end' },
+		{ slot: 'evening', label: 'Evening', x: 10, y: 312, anchor: 'start' },
+		{ slot: 'afternoon', label: 'Afternoon', x: 318, y: 312, anchor: 'end' }
+	];
 
 	function slotForHour(hour: number): TimeSlot {
 		if (hour >= 5 && hour <= 10) return 'morning';
@@ -76,7 +82,13 @@
 	let focusedHour = $state<number | null>(null);
 	let svgEl = $state<SVGSVGElement | null>(null);
 	const spokeEls: Array<SVGGElement | null> = Array.from({ length: 24 }, () => null);
-	let scrubbing = false;
+
+	// Pointer scrub tracking: avoid trapping vertical touch scroll and avoid double-firing click.
+	let pointerActive = false;
+	let pointerScrubbed = false;
+	let downClientX = 0;
+	let downClientY = 0;
+	let suppressNextSpokeClick = false;
 
 	function bindSpoke(node: SVGGElement, hour: number) {
 		spokeEls[hour] = node;
@@ -100,35 +112,20 @@
 	const SVG_SIZE = 328;
 	const CX = SVG_SIZE / 2;
 	const CY = SVG_SIZE / 2;
-	const INNER_R = 46;
+	const INNER_R = 44;
 	const LABEL_DISC_R = 34;
-	const MAX_BAR_LEN = 66;
+	const MAX_BAR_LEN = 62;
 	const OUTER_R = INNER_R + MAX_BAR_LEN;
 	const ARC_R = OUTER_R + 5;
 	const BOUNDARY_INNER = OUTER_R - 4;
 	const BOUNDARY_OUTER = ARC_R + 7;
-	const LABEL_R = 132;
-	const QUADRANT_R = 148;
-	const POINTER_OUTER = 124;
-	const POINTER_INNER = 116;
+	const LABEL_R = 126;
+	const POINTER_OUTER = 119;
+	const POINTER_INNER = 111;
 
 	function angleForHour(hour: number): number {
 		// 00:00 sits at 12 o'clock (-PI/2), moving clockwise 15 degrees per hour.
 		return (hour / 24) * Math.PI * 2 - Math.PI / 2;
-	}
-
-	function quadrantArcPath(slot: TimeSlot, invert: boolean): string {
-		const [startH, endH] = SLOT_SPAN[slot];
-		const aStart = angleForHour(startH - 0.45);
-		const aEnd = angleForHour(endH - 0.55);
-		const a1 = invert ? aEnd : aStart;
-		const a2 = invert ? aStart : aEnd;
-		const sweep = invert ? 0 : 1;
-		const x1 = CX + Math.cos(a1) * QUADRANT_R;
-		const y1 = CY + Math.sin(a1) * QUADRANT_R;
-		const x2 = CX + Math.cos(a2) * QUADRANT_R;
-		const y2 = CY + Math.sin(a2) * QUADRANT_R;
-		return `M ${x1.toFixed(1)} ${y1.toFixed(1)} A ${QUADRANT_R} ${QUADRANT_R} 0 0 ${sweep} ${x2.toFixed(1)} ${y2.toFixed(1)}`;
 	}
 
 	const boundaryTicks = BOUNDARY_HOURS.map((hour) => {
@@ -143,12 +140,6 @@
 			y2: CY + sin * BOUNDARY_OUTER
 		};
 	});
-
-	const quadrantArcs = QUADRANT_SPECS.map((spec) => ({
-		...spec,
-		pathId: `${uid}-quad-${spec.slot}`,
-		d: quadrantArcPath(spec.slot, spec.invert)
-	}));
 
 	function barCoords(hour: number, count: number) {
 		const angle = angleForHour(hour);
@@ -166,7 +157,6 @@
 		};
 	}
 
-	// SVG arc path framing the active or hovered circadian time slot along the outer rim.
 	const rimArcPath = $derived.by(() => {
 		const [startH, endH] = SLOT_SPAN[rimSlot];
 		const a1 = angleForHour(startH - 0.35);
@@ -220,43 +210,77 @@
 		const dx = vx - CX;
 		const dy = vy - CY;
 		const dist = Math.hypot(dx, dy);
-		if (dist < LABEL_DISC_R * 0.65 || dist > 158) return null;
+		if (dist < LABEL_DISC_R * 0.65 || dist > 142) return null;
 		let angle = Math.atan2(dy, dx) + Math.PI / 2;
 		if (angle < 0) angle += Math.PI * 2;
 		return Math.round((angle / (Math.PI * 2)) * 24) % 24;
 	}
 
 	function handleSvgPointerDown(event: PointerEvent) {
+		if (event.pointerType === 'mouse' && event.button !== 0) return;
 		const hour = hourFromPointer(event);
 		if (hour === null) return;
-		scrubbing = true;
-		svgEl?.setPointerCapture(event.pointerId);
+		pointerActive = true;
+		pointerScrubbed = false;
+		downClientX = event.clientX;
+		downClientY = event.clientY;
+		// Do not capture touch on down so vertical page scroll stays native (`touch-action: pan-y`).
+		if (event.pointerType !== 'touch') {
+			svgEl?.setPointerCapture(event.pointerId);
+		}
 		setHoverHour(hour);
 	}
 
 	function handleSvgPointerMove(event: PointerEvent) {
-		if (!scrubbing) return;
-		const hour = hourFromPointer(event);
-		if (hour !== null && hour !== focusedHour) {
-			setHoverHour(hour);
+		if (!pointerActive) return;
+		const dx = Math.abs(event.clientX - downClientX);
+		const dy = Math.abs(event.clientY - downClientY);
+		if (!pointerScrubbed) {
+			if (event.pointerType === 'touch' && dy > 10 && dy > dx) {
+				// User is scrolling the page vertically; release scrub immediately.
+				pointerActive = false;
+				return;
+			}
+			if (dx > 6 || (event.pointerType !== 'touch' && dy > 6)) {
+				pointerScrubbed = true;
+			}
+		}
+		if (pointerScrubbed) {
+			const hour = hourFromPointer(event);
+			if (hour !== null && hour !== focusedHour) {
+				setHoverHour(hour);
+			}
 		}
 	}
 
 	function handleSvgPointerUp(event: PointerEvent) {
-		if (!scrubbing) return;
-		scrubbing = false;
+		if (!pointerActive) return;
+		const didScrub = pointerScrubbed;
+		pointerActive = false;
+		pointerScrubbed = false;
 		if (svgEl?.hasPointerCapture(event.pointerId)) {
 			svgEl.releasePointerCapture(event.pointerId);
 		}
 		const hour = hourFromPointer(event) ?? focusedHour;
 		if (hour !== null) {
 			setHoverHour(hour);
+			// Suppress the subsequent synthetic click on the spoke so onselectslot fires exactly once.
+			suppressNextSpokeClick = true;
+			queueMicrotask(() => {
+				suppressNextSpokeClick = false;
+			});
 			onselectslot?.(slotForHour(hour));
+		} else if (didScrub) {
+			suppressNextSpokeClick = true;
+			queueMicrotask(() => {
+				suppressNextSpokeClick = false;
+			});
 		}
 	}
 
 	function handleSvgPointerCancel(event: PointerEvent) {
-		scrubbing = false;
+		pointerActive = false;
+		pointerScrubbed = false;
 		if (svgEl?.hasPointerCapture(event.pointerId)) {
 			svgEl.releasePointerCapture(event.pointerId);
 		}
@@ -275,15 +299,9 @@
 		onpointerup={handleSvgPointerUp}
 		onpointercancel={handleSvgPointerCancel}
 		onmouseleave={() => {
-			if (!scrubbing) setHoverHour(null);
+			if (!pointerActive) setHoverHour(null);
 		}}
 	>
-		<defs>
-			{#each quadrantArcs as arc (arc.slot)}
-				<path id={arc.pathId} d={arc.d} fill="none" />
-			{/each}
-		</defs>
-
 		<!-- Concentric vinyl groove rings -->
 		<circle cx={CX} cy={CY} r={INNER_R} class="dn-clock-wheel__ring" />
 		<circle cx={CX} cy={CY} r={INNER_R + MAX_BAR_LEN * 0.35} class="dn-clock-wheel__groove" />
@@ -302,17 +320,18 @@
 			/>
 		{/each}
 
-		<!-- Engraved circadian quadrant rim labels -->
-		{#each quadrantArcs as arc (arc.slot)}
+		<!-- Crisp horizontal 12px quadrant callouts -->
+		{#each QUADRANT_CALLOUTS as callout (callout.slot)}
 			<text
-				class="dn-clock-wheel__quadrant"
-				class:is-active={rimSlot === arc.slot}
+				x={callout.x}
+				y={callout.y}
+				text-anchor={callout.anchor}
 				dominant-baseline="central"
+				class="dn-clock-wheel__quadrant"
+				class:is-active={rimSlot === callout.slot}
 				aria-hidden="true"
 			>
-				<textPath href="#{arc.pathId}" startOffset="50%" text-anchor="middle">
-					{arc.label}
-				</textPath>
+				{callout.label}
 			</text>
 		{/each}
 
@@ -389,6 +408,7 @@
 					}
 				}}
 				onclick={() => {
+					if (suppressNextSpokeClick) return;
 					setHoverHour(hour);
 					onselectslot?.(slot);
 				}}
@@ -443,7 +463,7 @@
 		height: auto;
 		display: block;
 		overflow: visible;
-		touch-action: none;
+		touch-action: pan-y;
 		user-select: none;
 	}
 	.dn-clock-wheel__ring {
@@ -463,10 +483,9 @@
 	}
 	.dn-clock-wheel__quadrant {
 		font-family: var(--font-mono);
-		font-size: 8.5px;
+		font-size: 12px;
 		font-weight: 600;
-		letter-spacing: 0.16em;
-		text-transform: uppercase;
+		letter-spacing: 0.04em;
 		fill: var(--dn-muted);
 	}
 	.dn-clock-wheel__quadrant.is-active {
@@ -498,7 +517,7 @@
 	}
 	.dn-clock-wheel__center-plays {
 		font-family: var(--font-mono);
-		font-size: 8.5px;
+		font-size: 9px;
 		font-weight: 600;
 		font-variant-numeric: tabular-nums;
 		text-transform: uppercase;
@@ -526,8 +545,9 @@
 	.dn-clock-wheel__bar.is-slot {
 		stroke: var(--color-secondary);
 	}
+	/* Unified harmonic secondary/neutral spokes - no acid clash */
 	.dn-clock-wheel__bar.is-other {
-		stroke: var(--color-primary);
+		stroke: color-mix(in oklab, var(--color-secondary) 36%, var(--dn-edge));
 	}
 	.dn-clock-wheel__bar.is-zero {
 		stroke: var(--dn-edge);

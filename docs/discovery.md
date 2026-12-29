@@ -175,41 +175,48 @@ The Later pile keeps albums you want to come back to. Later on a pick, or on the
 
 The **Sound** page (`/sound`) brings every acoustic feature of [sound analysis](library.md#sound-analysis) into one place. It is visible in the navigation to everyone once sound analysis is switched on; while sound analysis is off, regular users do not see the link and admins see a setup card leading to Settings > Library. While the library is being analysed in the background, a compact live progress bar sits above the tabs and unlocks each tab as soon as enough files are ready (By ear and Sound Tags after the first analysed track, Sonic Journeys after two tracks, and the 2D Sound Map after five albums). All acoustic analysis, mapping, pathfinding, tagging, and Queue DJ picks run locally on your server and make zero outbound network calls.
 
-### 2D Sound Map
+### 2D Sound Map (Living Atlas)
 
 The Sound Map plots your analysed albums on a two-dimensional plate by how they sound, with regional labels showing broad neighbourhoods. Switch between **My library** and **On the server** to scope what appears.
 
-- **Pan and zoom**: drag to pan, scroll or pinch to zoom, and tap any dot to inspect the album's cover, sound tags, and actions. Zooming in switches dots to square markers and prints album titles beside them.
+- **Pan and zoom**: drag to pan, scroll or pinch to zoom, and tap any dot to inspect the album's cover, sound tags, and actions. Zooming in switches dots to square markers and prints album titles beside them, and albums without artwork render cohesive two-tone sleeve placeholders.
+- **Living Atlas lenses**: switch the plate between **Terrain** (sonic regions), **My Footprint** (your private played vs unexplored territory), **Mastering DR** (measured dynamic range heat), and **Decades** (release-year strata), plus an optional **Taste-Drift trail** overlay plotting how your private listening center has moved across quarters.
+- **2D track-level explosion**: press **Inspect tracks** in the inspection slip to expand an album's analysed tracks into a local 2D constellation around the album point, with per-track playback and context menus.
+- **10-second needle-drop audition**: hover or select an album (or exploded track) and hold `Space` (or tap **10s preview** in the slip) to audition a 10-second snippet without disturbing your playback queue or scrobble history.
 - **Now Playing beacon**: when a mapped album is playing, a double reticle marks it on the plate with a dashed line to the next mapped album in your queue, and a corner button jumps straight back to it.
-- **Tag spotlight and artist spread**: filter the plate by any of the 14 curated sound tags or press **Artist spread** on an inspected album to highlight how an artist's discography spans your library.
-- **Lasso**: switch to **Lasso** and draw around a cluster of albums to play a shuffled radio from that region or save it as a playlist.
+- **Tag spotlight and artist spread**: filter the plate by any of the 14 curated sound tags or press **Artist spread** on an inspected album to highlight how an artist's discography spans your library. Lasso, hover, clicks, and arrow keys automatically follow the active spotlight.
+- **Lasso and manifest**: switch to **Lasso** and draw around a cluster of albums, exclude any album from the collapsible manifest in one click, and play a shuffled radio or save it as a playlist.
 - **Pin A-B**: switch to **Pin A-B** (or use **Pin A** / **Pin B** on the inspection slip) to plot a stepping-stone journey directly across the plate.
 
-### Sonic Journeys
+### Sculptable Journeys
 
-Sonic Journeys charts an acoustic bridge of 5, 7, 12, or 16 tracks between any start track (A) and destination track (B) in your library. Pick two tracks (or tap **Use now playing**), swap endpoints if you want the reverse trip, and inspect each hop's transition smoothness percentage. If one hop spans a gap in your library, the ledger flags the widest jump so you can add more steps. From any journey you can play from any step, save it as a playlist, or plot the route on the Sound Map. Any playable library track's `...` menu also has **Sounds like this** and **Sonic journey from here** shortcuts.
+Sonic Journeys charts an acoustic bridge of 5, 7, 12, or 16 tracks between any start track (A) and destination track (B) in your library. Pick two tracks (or pick one of the **Suggested trips**, with **Shuffle trips** for fresh crossings), optionally add a **Via** midpoint (`A -> C -> B`), and steer the bridge with a **Route bias** (**Smoothest**, **Unplayed**, **Energy rise**, or **Wind down**). On each interior step of the paper ledger you can **Lock** a track in place, **Swap** that single hop for a different neighbour without rebuilding the rest of the trip, or **Ban** a track and recalculate around it. Desktop screens show a synchronized **Atlas trace** mini-map beside the ledger so hovering any stop highlights it in both places. From any journey you can play from any step, open track menus, save it as a playlist, or plot the route on the Sound Map.
 
-### By ear bench
+### Sound Alchemy bench
 
-The By ear bench tunes to one of your library tracks (starting from your most played analysed track of the last 30 days, or a track opened from a `...` menu or **Use now playing**). The tracks that sound like it sit along a tuner strip, closest on the left. Pick a station or turn the Tune knob to draw its 200 stored sound measures over the seed's trace on the scope, see how close it sounds, start a radio station (with **More like this** and **Not this** while it plays), or launch a Sonic Journey from the tuned track.
+The **Alchemy Bench** (also linked from Discover's By ear card) tunes to a base track (`+ A`) and lets you blend in a second track (`+ B`) and subtract out a third (`- C`) with per-slot weight sliders and a **Novelty** selector (**Familiar**, **Balanced**, **Deep cuts**). Turn on **Follow now playing** to lock slot `+ A` to whichever local track is currently playing. Pick a station or turn the Tune knob to draw its 200 stored sound measures over the seed's trace on the scope, play or queue the tuned track directly, jump to **See on Map**, start a steerable radio station (**More like this** / **Not this**), or launch a Sonic Journey from the tuned track.
 
-### Your Listening Clock
+### Your Listening Clock, Right Now radio and Taste-Drift
 
-Your Listening Clock is private to your account and groups your analysed plays from the last 365 days across the 24 hours of your local day (Morning 05:00-11:59, Afternoon 12:00-16:59, Evening 17:00-21:59, and Late night 22:00-04:59). Your browser's IANA timezone is saved once automatically when you open the clock, and you can override it or switch back to the server default at the foot of the tab so daylight-saving changes stay accurate. Until you have enough plays spread across times of day, or if your taste stays steady all day, the clock shows your real 24-hour pattern honestly without inventing artificial mixes. Once distinct time-of-day patterns emerge, each populated window gets a ready-to-play mix that also syncs to your Subsonic and Jellyfin apps.
+Your Listening Clock is private to your account and groups your analysed plays from the last 365 days across the 24 hours of your local day (Morning 05:00-10:59, Afternoon 11:00-16:59, Evening 17:00-21:59, and Late night 22:00-04:59). Your browser's IANA timezone is saved once automatically when you open the clock, and you can override it or switch back to the server default at the foot of the tab so daylight-saving changes stay accurate. Once you have at least 20 analysed plays (even if your taste stays steady all day), **Play for Right Now** starts a continuous circadian radio mix tuned to your current hour (also available as a **Listening Clock** Home board widget). When distinct time-of-day patterns emerge, each populated window gets a ready-to-play mix you can expand in full (**Show all**), save as a playlist, and sync to your Subsonic and Jellyfin apps. Below the clock, **Private taste-drift eras** summarizes your quarterly listening eras with a **View trail on Atlas** jump link to the Sound Map.
 
 ### Sound Tags
 
-Sound analysis derives 14 curated mood, vocal, texture, and instrument tags (`Mellow`, `Chill`, `Ambient`, `Sad`, `Happy`, `Party`, `Dance`, `Experimental`, `Acoustic`, `Instrumental`, `Guitar`, `Electronic`, `Female vocals`, and `Male vocals`) locally from each file's audio. Combine up to three tags at once with live co-occurrence counts (zero-match combinations stay disabled so you never hit an empty dead end), then play or shuffle the matching tracks, locate them on the Sound Map, or open a pre-filled Smart Playlist using those rules.
+Sound analysis derives 14 curated tags grouped into three record-shop crate dividers - **Mood**, **Texture**, and **Vocal** (`Mellow`, `Chill`, `Ambient`, `Sad`, `Happy`, `Party`, `Dance`, `Experimental`, `Acoustic`, `Instrumental`, `Guitar`, `Electronic`, `Female vocals`, and `Male vocals`) - locally from each file's audio. Combine up to three tags at once with a live narrowing funnel count and verified quick combos, then play or shuffle the matching tracks, locate them on the Sound Map, or open a pre-filled Smart Playlist using those rules.
 
-### Queue DJ
+### Steerable Queue DJ
 
-Inside the player's Up Next queue drawer, **Queue DJ** offers five steering personalities whenever sound analysis is on:
+From the player bar, the Listening Room turntable, or the Up Next queue drawer, **Queue DJ** offers seven steering personalities whenever sound analysis is on (automatically paused during Repeat Queue, Repeat One, radio stations, and shared Jams):
 
 - **Bridge**: scans ahead for real album boundaries (never splitting gapless albums) and inserts smooth acoustic stepping stones between them.
 - **Freeze**: locks onto the current track's acoustic pocket (with a one-click **Re-lock** when you move on) and keeps upcoming tracks in that mood.
 - **Deep Cut**: stays in the same sound while favouring tracks from your library you have played least.
 - **Lineage**: follows MusicBrainz band members, collaborations, and neighbouring artists in your library.
+- **Arc**: builds a continuous energy progression across upcoming picks (**Energy rise** or **Wind down**).
+- **Timepiece**: anchors picks to your current time-of-day circadian taste and release era.
 - **Scout**: pulls nearby tracks from outside your library via YouTube, optional **Include 30s previews** (default on; off plays full tracks already on the server), or full on-server tracks, with one-click **Keep** or **Add** actions right in the player bar and queue.
+
+Fine-tune picks with compact **Drift** (Tight / Balanced / Wide) and **Familiarity** (Favorites / Mixed / Deep cuts) steering pills, click **Swap next pick** on any upcoming DJ row to replace it in place, or click the plum DJ trace on a row to jump straight to the matching Sound Hub view. Switching DJ modes cleanly replaces unplayed auto-queued picks from the previous mode with an **Undo** toast.
 
 ### Smart playlist sound tags and similar albums by ear
 

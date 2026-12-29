@@ -1,10 +1,10 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, type Component } from 'svelte';
 	import Button from '$lib/ui/Button.svelte';
-	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import { Check, Copy, Pencil } from 'lucide-svelte';
 	import AudioQualityBadge from '$lib/features/player/components/AudioQualityBadge.svelte';
-	import { formatDrBadge } from './audioHealthBadges';
+	import MasteringSpecStamp from '$lib/features/mastering/MasteringSpecStamp.svelte';
+	import type { SpectrogramSource } from '$lib/features/mastering/SpectrogramDrawer.svelte';
 	import TagEditor from './TagEditor.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { toastStore } from '$lib/stores/toast';
@@ -21,9 +21,36 @@
 	let copied = $state(false);
 	let copyTimer: ReturnType<typeof setTimeout> | null = null;
 
+	type SpectrogramDrawerComponent = Component<{
+		open: boolean;
+		source: SpectrogramSource | null;
+		title: string;
+		subtitle?: string | null;
+		codec?: string | null;
+		bitDepth?: number | null;
+		sampleRate?: number | null;
+		onclose: () => void;
+	}>;
+	let spekOpen = $state(false);
+	let SpekDrawer = $state.raw<SpectrogramDrawerComponent | null>(null);
+
 	onDestroy(() => {
 		if (copyTimer) clearTimeout(copyTimer);
 	});
+
+	async function openSpectrogram(): Promise<void> {
+		if (SpekDrawer) {
+			spekOpen = true;
+			return;
+		}
+		try {
+			const mod = await import('$lib/features/mastering/SpectrogramDrawer.svelte');
+			SpekDrawer = mod.default;
+			spekOpen = true;
+		} catch (error) {
+			toastStore.fromError(error, 'Could not load the spectrogram inspector.');
+		}
+	}
 
 	async function copyPath(): Promise<void> {
 		const path = meta.relative_path;
@@ -48,21 +75,17 @@
 			toastStore.fromError(error, "Couldn't copy path to clipboard.");
 		}
 	}
-	const drLabel = $derived(formatDrBadge(meta.dr_score));
-	const cutoffKhz = $derived(
-		meta.spectral_cutoff_hz != null &&
-			(meta.transcode_verdict === 'suspect' || meta.transcode_verdict === 'upsampled_hires')
-			? `${(meta.spectral_cutoff_hz / 1000).toFixed(1)} kHz`
-			: null
-	);
-	const hasMasteringChips = $derived(
+
+	const hasMasteringData = $derived(
 		Boolean(
-			drLabel ||
+			meta.dr_score != null ||
 			meta.lra_lu != null ||
 			meta.true_peak_dbtp != null ||
+			meta.plr_db != null ||
 			meta.effective_bit_depth != null ||
 			meta.flac_md5_status != null ||
-			cutoffKhz
+			meta.transcode_verdict != null ||
+			meta.spectral_cutoff_hz != null
 		)
 	);
 </script>
@@ -89,37 +112,9 @@
 		{/if}
 	</div>
 
-	{#if hasMasteringChips}
-		<div class="mb-2 flex flex-wrap items-center gap-1.5" data-testid="track-mastering-stats">
-			{#if drLabel}
-				<StatusChip size="xs" tone="action">{drLabel}</StatusChip>
-			{/if}
-			{#if meta.lra_lu != null}
-				<StatusChip size="xs">LRA {meta.lra_lu.toFixed(1)} LU</StatusChip>
-			{/if}
-			{#if meta.true_peak_dbtp != null}
-				<StatusChip size="xs">True Peak {meta.true_peak_dbtp.toFixed(1)} dBTP</StatusChip>
-			{/if}
-			{#if meta.bit_depth_padded}
-				<StatusChip size="xs" tone="info">
-					Padded {meta.effective_bit_depth ?? 16}-bit in {meta.bit_depth ?? 24}-bit
-				</StatusChip>
-			{:else if meta.effective_bit_depth != null}
-				<StatusChip size="xs">Effective {meta.effective_bit_depth}-bit</StatusChip>
-			{/if}
-			{#if meta.flac_md5_status === 'pass'}
-				<StatusChip size="xs" tone="success">FLAC MD5 OK</StatusChip>
-			{:else if meta.flac_md5_status === 'fail'}
-				<StatusChip size="xs" tone="error">FLAC MD5 Mismatch</StatusChip>
-			{:else if meta.flac_md5_status === 'unset'}
-				<StatusChip size="xs">No MD5</StatusChip>
-			{/if}
-			{#if cutoffKhz}
-				<StatusChip size="xs" tone="warning">
-					{meta.transcode_verdict === 'upsampled_hires' ? 'Upsampled' : 'Cutoff'}
-					{cutoffKhz}
-				</StatusChip>
-			{/if}
+	{#if hasMasteringData}
+		<div class="mb-2.5">
+			<MasteringSpecStamp track={meta} onInspectSpectrogram={() => void openSpectrogram()} />
 		</div>
 	{/if}
 
@@ -178,4 +173,17 @@
 
 {#if authStore.isAdmin}
 	<TagEditor track={meta} bind:open={editing} />
+{/if}
+
+{#if SpekDrawer && spekOpen}
+	<SpekDrawer
+		bind:open={spekOpen}
+		source={{ kind: 'track', trackId: meta.id }}
+		title={meta.title}
+		subtitle={`${meta.artist_name} · ${meta.album_title}`}
+		codec={meta.format}
+		bitDepth={meta.bit_depth}
+		sampleRate={meta.sample_rate}
+		onclose={() => (spekOpen = false)}
+	/>
 {/if}

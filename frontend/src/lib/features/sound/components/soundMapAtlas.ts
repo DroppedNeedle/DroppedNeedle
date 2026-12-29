@@ -1,7 +1,17 @@
 import { getApiUrl } from '$lib/api/api-utils';
 import { preferredAlbumCoverPath } from '$lib/api/covers';
-import type { SoundMapResponse } from '../queries/soundQueries.svelte';
+import type {
+	SoundMapAlbumTrackPoint,
+	SoundMapResponse
+} from '../queries/soundQueries.svelte';
 import type { MapPalette, MapViewport } from './soundMapDraw';
+
+export type MapLens = 'terrain' | 'footprint' | 'dr' | 'era';
+
+export interface MapSpotlightFilter {
+	requiredTagMask: number;
+	spotlightArtistGroup: number | null;
+}
 
 export const MAP_MIN_ZOOM = 0.85;
 export const MAP_MAX_ZOOM = 14;
@@ -312,22 +322,111 @@ export function resolveMapPalette(
 	const success = read('--color-success', secondary);
 	const error = read('--color-error', warning);
 	const muted = read('--dn-muted', 'currentColor');
+	const edge = read('--dn-edge', muted);
+	const covers = [
+		read('--color-cover-1', primary),
+		read('--color-cover-2', secondary),
+		read('--color-cover-3', info),
+		read('--color-cover-4', warning),
+		read('--color-cover-5', success),
+		read('--color-cover-6', error),
+		read('--color-cover-7', edge)
+	];
 
 	return {
 		bg: isLight
 			? read('--color-base-200', read('--color-base-100', 'Canvas'))
 			: read('--dn-vinyl', read('--color-base-100', 'Canvas')),
 		grid: read('--dn-line', muted),
-		edge: read('--dn-edge', muted),
+		edge,
 		text: read('--color-base-content', 'CanvasText'),
 		muted,
 		secondary,
 		primary,
+		info,
+		warning,
+		success,
+		error,
 		tags: [primary, secondary, info, warning, success, error],
+		covers,
 		isLight,
 		highContrast,
 		monoFont: read('--font-mono', 'monospace')
 	};
+}
+
+/** Deterministic decade bucket index (`0..5`) or `null` when unknown (`year <= 0`). */
+export function eraDecadeBucket(year: number | undefined | null): number | null {
+	if (!year || year <= 0) return null;
+	if (year < 1980) return 0;
+	if (year < 1990) return 1;
+	if (year < 2000) return 2;
+	if (year < 2010) return 3;
+	if (year < 2020) return 4;
+	return 5;
+}
+
+/** Semantic Mastering DR bucket for the DR lens. */
+export function drLensBucket(dr: number | undefined | null): 'dynamic' | 'balanced' | 'loud' | 'unknown' {
+	if (dr == null || !Number.isFinite(dr)) return 'unknown';
+	if (dr >= 10) return 'dynamic';
+	if (dr >= 7) return 'balanced';
+	return 'loud';
+}
+
+/** Deterministic two-tone cover palette indices for `art_missing` sleeve placeholders. */
+export function placeholderCoverPair(albumId: string, count: number): [number, number] {
+	let hash = 2166136261;
+	for (let i = 0; i < albumId.length; i++) {
+		hash ^= albumId.charCodeAt(i);
+		hash = Math.imul(hash, 16777619);
+	}
+	const safeCount = Math.max(2, count);
+	const a = (hash >>> 0) % safeCount;
+	const b = (a + 1 + ((hash >>> 8) % (safeCount - 1))) % safeCount;
+	return [a, b];
+}
+
+/** Radius in CSS pixels for the 2D Track-Level Explosion constellation around an album point. */
+export function explodedConstellationRadius(zoom: number): number {
+	return Math.min(76, Math.max(36, 30 + zoom * 6));
+}
+
+/** Projects a single track in an exploded album constellation to canvas CSS pixels. */
+export function explodedTrackScreenPos(
+	albumPt: { x: number; y: number },
+	track: Pick<SoundMapAlbumTrackPoint, 'dx' | 'dy'>,
+	zoom: number
+): { x: number; y: number } {
+	const r = explodedConstellationRadius(zoom);
+	return {
+		x: albumPt.x + track.dx * r,
+		y: albumPt.y + track.dy * r
+	};
+}
+
+/** Finds the nearest exploded track point to `(px, py)` within `maxRadius`, or null. */
+export function findNearestExplodedTrack(
+	albumPt: { x: number; y: number },
+	tracks: readonly SoundMapAlbumTrackPoint[],
+	zoom: number,
+	px: number,
+	py: number,
+	maxRadius: number
+): SoundMapAlbumTrackPoint | null {
+	let best: SoundMapAlbumTrackPoint | null = null;
+	let bestDistSq = maxRadius * maxRadius;
+	for (const track of tracks) {
+		const pt = explodedTrackScreenPos(albumPt, track, zoom);
+		const dx = pt.x - px;
+		const dy = pt.y - py;
+		const d2 = dx * dx + dy * dy;
+		if (d2 <= bestDistSq) {
+			bestDistSq = d2;
+			best = track;
+		}
+	}
+	return best;
 }
 
 /** Projects normalized map coordinates to canvas CSS pixels. */
@@ -348,17 +447,27 @@ export function projectAlbumPoint(
 	};
 }
 
-/** Finds the nearest album index to `(px, py)` within `maxRadius`, or null. */
+/** Finds the nearest album index to `(px, py)` within `maxRadius`, respecting active spotlight. */
 export function findNearestAlbumIndex(
 	map: SoundMapResponse,
 	vp: MapViewport,
 	px: number,
 	py: number,
-	maxRadius: number
+	maxRadius: number,
+	spotlight?: MapSpotlightFilter
 ): number | null {
+	const hasSpotlight =
+		spotlight !== undefined &&
+		(spotlight.requiredTagMask !== 0 || spotlight.spotlightArtistGroup !== null);
 	let bestIdx: number | null = null;
 	let bestDistSq = maxRadius * maxRadius;
 	for (let i = 0; i < map.album_ids.length; i++) {
+		if (
+			hasSpotlight &&
+			!matchesMapSpotlight(map, i, spotlight.requiredTagMask, spotlight.spotlightArtistGroup)
+		) {
+			continue;
+		}
 		const pt = projectAlbumPoint(map, i, vp);
 		const dx = pt.x - px;
 		const dy = pt.y - py;
@@ -398,13 +507,17 @@ export function findNearestJourneyStopId(
 	return bestId;
 }
 
-/** Finds the closest directional neighbor for arrow-key navigation on the 2D plate. */
+/** Finds the closest directional neighbor for arrow-key navigation, respecting active spotlight. */
 export function findDirectionalAlbumIndex(
 	map: SoundMapResponse,
 	curIdx: number,
 	dirX: number,
-	dirY: number
+	dirY: number,
+	spotlight?: MapSpotlightFilter
 ): number {
+	const hasSpotlight =
+		spotlight !== undefined &&
+		(spotlight.requiredTagMask !== 0 || spotlight.spotlightArtistGroup !== null);
 	const curX = map.xs[curIdx];
 	const curY = map.ys[curIdx];
 	let bestIdx: number | null = null;
@@ -412,6 +525,12 @@ export function findDirectionalAlbumIndex(
 
 	for (let i = 0; i < map.album_ids.length; i++) {
 		if (i === curIdx) continue;
+		if (
+			hasSpotlight &&
+			!matchesMapSpotlight(map, i, spotlight.requiredTagMask, spotlight.spotlightArtistGroup)
+		) {
+			continue;
+		}
 		const dx = map.xs[i] - curX;
 		const dy = map.ys[i] - curY;
 		const along = dx * dirX + dy * dirY;

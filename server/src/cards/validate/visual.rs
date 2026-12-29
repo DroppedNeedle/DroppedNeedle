@@ -68,6 +68,7 @@ pub(super) fn validate_visual_definition(
             ));
         }
         if source.read.starts_with("smart_playlists.")
+            || source.read == "sound.clock"
             || source.params.contains_key("smart_playlist_id")
         {
             rollup.uses_personal_sources = true;
@@ -353,7 +354,7 @@ fn validate_custom_block_code(
                 format!("Duplicate read feed '{read}' in custom block '{block_id}'."),
             ));
         }
-        if read.starts_with("smart_playlists.") {
+        if read.starts_with("smart_playlists.") || read == "sound.clock" {
             rollup.uses_personal_sources = true;
         }
         rollup.reads.insert(read.clone());

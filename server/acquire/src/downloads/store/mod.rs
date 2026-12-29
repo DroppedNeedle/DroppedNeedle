@@ -38,21 +38,36 @@ pub struct RejectedCopiesFilter {
     pub suspect_transcode: bool,
     pub lower_dynamic_range: bool,
     pub corrupt: bool,
+    /// Current `dynamic_range_drop_threshold` when `lower_dynamic_range` is
+    /// active; past rejections recorded under a stricter threshold are skipped.
+    pub dr_threshold: Option<u8>,
 }
 
 impl RejectedCopiesFilter {
     /// Active automatic-blocklist filter for a live [`DownloadPolicy`].
+    /// `lower_dynamic_range` is gated on `not_better` (`DispatchOrigin::Upgrade`)
+    /// so fresh non-upgrade downloads never stay blocked by an old upgrade's
+    /// DR guard after the library copy was deleted.
     #[must_use]
     pub const fn from_policy(
         policy: &droppedneedle_kernel::runtime_config::sections::DownloadPolicy,
         not_better: bool,
     ) -> Self {
         use droppedneedle_kernel::runtime_config::sections::ForensicGateMode;
+        let dr_on = not_better && !matches!(policy.protect_dynamic_range, ForensicGateMode::Off);
+        let clamped = if policy.dynamic_range_drop_threshold < 1 {
+            1
+        } else if policy.dynamic_range_drop_threshold > 10 {
+            10
+        } else {
+            policy.dynamic_range_drop_threshold
+        };
         Self {
             not_better,
             suspect_transcode: !matches!(policy.lossless_transcode_check, ForensicGateMode::Off),
-            lower_dynamic_range: !matches!(policy.protect_dynamic_range, ForensicGateMode::Off),
+            lower_dynamic_range: dr_on,
             corrupt: !matches!(policy.flac_md5_check, ForensicGateMode::Off),
+            dr_threshold: if dr_on { Some(clamped as u8) } else { None },
         }
     }
 
@@ -65,6 +80,7 @@ impl RejectedCopiesFilter {
             suspect_transcode: true,
             lower_dynamic_range: true,
             corrupt: true,
+            dr_threshold: None,
         }
     }
 }

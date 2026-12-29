@@ -50,8 +50,10 @@
 	import LibraryFormatBadge from '$lib/features/library/components/LibraryFormatBadge.svelte';
 	import {
 		albumIntegrityChip,
+		drBadgeTone,
 		formatDrBadge
 	} from '$lib/features/library/components/audioHealthBadges';
+	import { buildDrLogText } from '$lib/features/mastering/drLog';
 	import { formatCopyLabel } from '$lib/features/library/components/edition/editionCopy';
 	import AlbumGenreEditorModal from '$lib/features/library-management/components/AlbumGenreEditorModal.svelte';
 	import AlbumGroupingDialog from '$lib/features/library-management/components/AlbumGroupingDialog.svelte';
@@ -566,6 +568,24 @@
 			integrityStatus={localAlbumId && !openCopyEmpty
 				? (localAlbumQuery.data?.integrity_status ?? null)
 				: null}
+			oncopydrlog={localAlbumQuery.data && activeCopyTracks.some((t) => t.dr_score != null)
+				? async () => {
+						const localAlb = localAlbumQuery.data;
+						if (!localAlb) return;
+						const text = buildDrLogText(localAlb, activeCopyTracks);
+						const writeText = navigator.clipboard?.writeText;
+						if (!writeText) {
+							toastStore.show({ message: 'Clipboard unavailable in this browser.', type: 'error' });
+							return;
+						}
+						try {
+							await writeText.call(navigator.clipboard, text);
+							toastStore.show({ message: 'Copied DR.txt log to clipboard.', type: 'success' });
+						} catch (err) {
+							toastStore.fromError(err, 'Could not copy DR.txt log.');
+						}
+					}
+				: undefined}
 			automaticUndo={showAutomaticUndoPlate
 				? {
 						pending: undoAutomaticEdition.isPending,
@@ -656,7 +676,7 @@
 												/>
 											{/if}
 											{#if formatDrBadge(localCopy.dr_score)}
-												<StatusChip size="xs" tone="action">
+												<StatusChip size="xs" tone={drBadgeTone(localCopy.dr_score)}>
 													{formatDrBadge(localCopy.dr_score)}
 												</StatusChip>
 											{/if}

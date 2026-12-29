@@ -214,7 +214,7 @@ fn item_detail(display_preferences_id: String) -> ItemDetail {
         local_trailer_count: 0,
         special_feature_count: 0,
         display_preferences_id,
-        tags: EmptyList,
+        tags: Vec::new(),
         locked_fields: EmptyList,
         lock_data: false,
         cumulative_run_time_ticks: None,
@@ -529,6 +529,7 @@ impl<'a> Builder<'a> {
             ("recording", t.recording_mbid.as_deref()),
         ]);
         detail.genre_items = self.genre_items(&dto);
+        detail.tags = t.tags.clone();
         dto.detail = Some(detail);
         seal(dto)
     }

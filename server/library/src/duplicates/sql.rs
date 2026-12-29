@@ -47,7 +47,9 @@ droppedneedle_kernel::sql! {
            SELECT t.local_album_id AS album_id, COUNT(*) AS track_count, \
            COALESCE(SUM(t.file_size_bytes), 0) AS total_size_bytes, \
            GROUP_CONCAT(DISTINCT t.file_format) AS formats, \
-           AVG(CASE WHEN lm.measure_version >= 3 AND lm.outcome = 'measured' THEN lm.dr_score END) AS dr_score, "
+           AVG(CASE WHEN lm.measure_version >= 3 AND lm.outcome = 'measured' THEN lm.dr_score END) AS dr_score, \
+           MIN(CASE WHEN lm.measure_version >= 3 AND lm.outcome = 'measured' THEN lm.dr_score END) AS dr_min, \
+           MAX(CASE WHEN lm.measure_version >= 3 AND lm.outcome = 'measured' THEN lm.dr_score END) AS dr_max, "
         + (crate::album_integrity_sql!())
         + " AS integrity_status \
            FROM local_tracks t \
@@ -68,7 +70,7 @@ droppedneedle_kernel::sql! {
            COALESCE(an.display_name, a.album_artist_name, '') AS artist_name, \
            s.track_count AS track_count, s.total_size_bytes AS total_size_bytes, \
            s.formats AS formats, \
-           s.dr_score AS dr_score, s.integrity_status AS integrity_status, \
+           s.dr_score AS dr_score, s.dr_min AS dr_min, s.dr_max AS dr_max, s.integrity_status AS integrity_status, \
            EXISTS (SELECT 1 FROM local_album_artwork w WHERE w.local_album_id = a.id \
            AND w.source IN ('folder', 'embedded', 'manual')) AS cover_available, \
            r.release_mbid AS release_mbid, r.decision_source AS decision_source, \
@@ -92,6 +94,8 @@ droppedneedle_kernel::sql! {
         total_size_bytes: u64,
         formats: Option<String>,
         dr_score: Option<f64>,
+        dr_min: Option<f64>,
+        dr_max: Option<f64>,
         integrity_status: Option<AlbumIntegrityStatus>,
         cover_available: bool,
         release_mbid: Option<String>,
@@ -152,7 +156,8 @@ droppedneedle_kernel::sql! {
         COALESCE(an.display_name, a.album_artist_name, '') AS artist_name, \
         s.track_count AS track_count, s.total_size_bytes AS total_size_bytes, \
         s.formats AS formats, \
-        s.dr_score AS dr_score, s.integrity_status AS integrity_status, \
+        CASE WHEN rlm.measure_version >= 3 AND rlm.outcome = 'measured' THEN rlm.dr_score END AS dr_score, \
+        s.integrity_status AS integrity_status, \
         EXISTS (SELECT 1 FROM local_album_artwork w WHERE w.local_album_id = a.id \
         AND w.source IN ('folder', 'embedded', 'manual')) AS cover_available, \
         lower(ae.release_mbid) AS release_mbid, \
@@ -161,6 +166,8 @@ droppedneedle_kernel::sql! {
         FROM copies c \
         CROSS JOIN local_albums a ON a.id = c.album_id \
         CROSS JOIN local_tracks rep ON rep.id = c.first_track_id \
+        LEFT JOIN library_loudness_measurements rlm \
+        ON rlm.local_track_id = rep.id AND rlm.stat_revision = rep.stat_revision \
         LEFT JOIN local_artists an ON an.id = a.album_artist_id \
         CROSS JOIN album_stats s ON s.album_id = a.id \
         CROSS JOIN local_album_external_identities ae \

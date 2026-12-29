@@ -49,11 +49,13 @@ const POPULATED: AudioHealthResponse = {
 	},
 	counts: {
 		attention_count: 2,
+		total_findings: 3,
 		corrupt_md5: 1,
 		unmeasurable: 1,
 		playback_failed: 0,
 		suspect_transcode: 1,
-		padded_bit_depth: 0
+		padded_bit_depth: 0,
+		upsampled_hires: 1
 	}
 };
 
@@ -68,16 +70,19 @@ const CLEAN: AudioHealthResponse = {
 	},
 	counts: {
 		attention_count: 0,
+		total_findings: 0,
 		corrupt_md5: 0,
 		unmeasurable: 0,
 		playback_failed: 0,
 		suspect_transcode: 0,
-		padded_bit_depth: 0
+		padded_bit_depth: 0,
+		upsampled_hires: 0
 	}
 };
 
 describe('AudioHealthTab', () => {
 	beforeEach(() => {
+		localStorage.clear();
 		authStore.setUser(
 			toAuthUser({
 				id: 'admin-1',
@@ -136,5 +141,95 @@ describe('AudioHealthTab', () => {
 		});
 		await renderWithQuery(AudioHealthTab, {});
 		await expect.element(page.getByText('Library audio healthy')).toBeVisible();
+	});
+
+	it('supports Group by album, Known lo-fi dismissal with undo restore, and Clear failure on playback failures', async () => {
+		const playbackFailResp: AudioHealthResponse = {
+			...POPULATED,
+			items: [
+				POPULATED.items[1],
+				{
+					track_id: 'trk-play',
+					album_id: 'alb-3',
+					track_title: 'Nude',
+					album_title: 'In Rainbows',
+					artist_name: 'Radiohead',
+					relative_path: 'Radiohead/In Rainbows/03 Nude.flac',
+					category: 'playback_failed',
+					event_at: 1_700_000_000_000,
+					playback_fail_count: 3,
+					file_format: 'flac',
+					bit_depth: 16,
+					sample_rate: 44100
+				}
+			],
+			counts: {
+				...POPULATED.counts,
+				playback_failed: 1
+			}
+		};
+
+		const api = fakeApi({
+			'GET /api/v3/library/management/audio-health': ({ url }) => {
+				if (url.searchParams.get('group_by') === 'album') {
+					return {
+						...playbackFailResp,
+						items: [],
+						next_cursor: 'alb-cursor-2',
+						albums: [
+							{
+								album_id: 'alb-2',
+								album_title: 'Untrue',
+								artist_name: 'Burial',
+								category: 'suspect_transcode' as const,
+								track_count: 5,
+								median_cutoff_hz: 16100,
+								median_confidence: 0.84,
+								latest_event_at: 1_700_000_000_000,
+								tracks: [POPULATED.items[1]]
+							}
+						]
+					};
+				}
+				return playbackFailResp;
+			},
+			'POST /api/v3/library/audio-health/dismissals': () => ({ dismissed_at: 1_700_000_000_000 }),
+			'DELETE /api/v3/library/audio-health/dismissals': () => ({ removed: true })
+		});
+
+		await renderWithQuery(AudioHealthTab, {});
+
+		// Playback failure offers "Clear failure" instead of Re-measure.
+		await expect.element(page.getByRole('button', { name: 'Clear failure' })).toBeVisible();
+		await page.getByRole('button', { name: 'Clear failure' }).click();
+		await expect
+			.poll(() => api.calls('POST /api/v3/library/audio-health/dismissals').length)
+			.toBe(1);
+		expect(api.calls('POST /api/v3/library/audio-health/dismissals')[0].body).toEqual({
+			track_id: 'trk-play',
+			category: 'playback_failed'
+		});
+
+		// Undo / restore shows human category label and sends DELETE.
+		await page.getByRole('button', { name: /Show dismissed \(1\)/i }).click();
+		await expect.element(page.getByText('Playback failed').nth(1)).toBeVisible();
+		await page.getByRole('button', { name: 'Restore' }).click();
+		await expect
+			.poll(() => api.calls('DELETE /api/v3/library/audio-health/dismissals').length)
+			.toBe(1);
+
+		// Group by album switches query to group_by=album, renders album group row, and shows Load more pagination.
+		await page.getByRole('radio', { name: 'Group by album' }).click();
+		await expect
+			.poll(() =>
+				api
+					.calls('GET /api/v3/library/management/audio-health')
+					.some((c) => c.url.searchParams.get('group_by') === 'album')
+			)
+			.toBe(true);
+		await expect
+			.element(page.getByText('5 tracks · median 16.1 kHz cliff · 84% confidence'))
+			.toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Load more' })).toBeVisible();
 	});
 });

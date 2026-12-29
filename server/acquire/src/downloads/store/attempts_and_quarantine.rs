@@ -618,9 +618,19 @@ impl<'conn> DownloadStore<'conn> {
             ],
             sql::RejectedCopyRow::read,
         )?;
-        Ok(RejectedCopies::from_handles(rows.into_iter().map(|row| {
-            (row.handle_json, Reason::from_stored(&row.reason_code))
-        })))
+        Ok(RejectedCopies::from_handles(rows.into_iter().filter_map(
+            |row| {
+                let reason = Reason::from_stored(&row.reason_code);
+                if reason == Reason::LowerDynamicRange
+                    && let Some(active_threshold) = filter.dr_threshold
+                    && let Some(recorded) = parse_recorded_dr_threshold(&row.detail)
+                    && active_threshold > recorded
+                {
+                    return None;
+                }
+                Some((row.handle_json, reason))
+            },
+        )))
     }
 
     /// The stored handles of Soulseek copies a landing turned down as the
@@ -741,6 +751,40 @@ impl<'conn> DownloadStore<'conn> {
         Ok(removed as i64)
     }
 
+    /// Clear rejected and forensic-held `download_import_decisions` rows for
+    /// `release_group_mbid` on explicit manual Retry so previously rejected
+    /// copies in `ALBUM_REJECTED_COPIES` can be reconsidered. Never deletes
+    /// `download_tasks` rows.
+    pub fn clear_rejected_decisions_for_album(
+        &self,
+        release_group_mbid: &str,
+    ) -> Result<i64, StoreError> {
+        let trimmed = release_group_mbid.trim();
+        if trimmed.is_empty() {
+            return Ok(0);
+        }
+        let ids: Vec<i64> = self.rows(
+            sql::RETRY_CLEARABLE_DECISIONS_FOR_ALBUM.text(),
+            rusqlite::params![
+                trimmed,
+                trimmed.to_ascii_lowercase(),
+                trimmed.to_ascii_uppercase(),
+            ],
+            |row| row.get(0),
+        )?;
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let mut del = self
+            .conn
+            .prepare_cached(sql::DELETE_IMPORT_DECISION_BY_ID.text())?;
+        let mut removed = 0i64;
+        for id in ids {
+            removed += del.execute(rusqlite::params![id])? as i64;
+        }
+        Ok(removed)
+    }
+
     /// Lift the album's blocklist entries for another edition (a song may
     /// be taken from any edition of its album) and for a quality outside the
     /// range (the person may have widened it).
@@ -822,4 +866,20 @@ impl<'conn> DownloadStore<'conn> {
             )
             .optional()?)
     }
+}
+
+/// Extract the DR drop threshold recorded in a `lower_dynamic_range` decision
+/// detail string (e.g. `"... threshold 3 DR)"` or `"... drop >= 3 DR"`).
+fn parse_recorded_dr_threshold(detail: &str) -> Option<u8> {
+    for marker in ["threshold ", ">= "] {
+        if let Some(rest) = detail.split(marker).nth(1) {
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(val) = digits.parse::<u8>()
+                && (1..=10).contains(&val)
+            {
+                return Some(val);
+            }
+        }
+    }
+    None
 }

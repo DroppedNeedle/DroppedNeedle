@@ -177,6 +177,15 @@
 		"queries/RemovalQueries.svelte.ts",
 		"queries/types.ts"
 	],
+	"mastering": [
+		"MasteringComparatorModal.svelte",
+		"MasteringSpecStamp.svelte",
+		"SpectrogramDrawer.svelte",
+		"abxMath.ts",
+		"drLog.ts",
+		"duplicatePairing.ts",
+		"spectrogramData.ts"
+	],
 	"notifications": [
 		"components/AdminNotificationTargetsCard.svelte",
 		"components/NotificationsRow.svelte",
@@ -190,6 +199,7 @@
 		"components/NowPlayingWidget.svelte",
 		"components/PlayerStationBar.svelte",
 		"components/PlayerTrackMarks.svelte",
+		"components/QueueDjPopover.svelte",
 		"components/QueueRows.svelte",
 		"components/SignalPathBadge.svelte",
 		"playback/audioElement.ts",
@@ -208,6 +218,7 @@
 		"state/autoEq.svelte.ts",
 		"state/crossfade.svelte.ts",
 		"state/crossfeed.svelte.ts",
+		"state/dspActiveHint.svelte.ts",
 		"state/eq.svelte.ts",
 		"state/nowPlayingMerge.ts",
 		"state/nowPlayingMerged.svelte.ts",
@@ -215,6 +226,7 @@
 		"state/player.svelte.ts",
 		"state/playerDrawer.svelte.ts",
 		"state/playerQueueOps.ts",
+		"state/queueDjMode.svelte.ts",
 		"state/queueMenu.ts",
 		"state/queueMenuExtra.svelte.ts",
 		"state/queueSync.svelte.ts",

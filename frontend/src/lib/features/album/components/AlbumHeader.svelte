@@ -16,6 +16,7 @@
 		CalendarClock,
 		Check,
 		Clock,
+		Copy,
 		Disc3,
 		FolderCog,
 		FolderSync,
@@ -138,6 +139,8 @@
 		techReceiptParts?: string[];
 		/** Compact album mastering integrity status (`corrupt | suspect | padded | verified`). */
 		integrityStatus?: components['schemas']['AlbumIntegrityStatus'] | null;
+		/** Optional callback to copy a formatted DR.txt log to clipboard. */
+		oncopydrlog?: () => void;
 		/** Admin-only torn-paper revert strip for an automatic scan edition match. */
 		automaticUndo?: {
 			pending?: boolean;
@@ -195,6 +198,7 @@
 		formats = null,
 		techReceiptParts = [],
 		integrityStatus = null,
+		oncopydrlog,
 		automaticUndo = null,
 		back,
 		onrequest,
@@ -512,6 +516,9 @@
 				{/if}
 				{#if integrityChip}
 					<StatusChip size="xs" tone={integrityChip.tone}>{integrityChip.label}</StatusChip>
+				{/if}
+				{#if oncopydrlog}
+					<Button variant="ghost" size="xs" icon={Copy} onclick={oncopydrlog}>Copy DR.txt</Button>
 				{/if}
 			</div>
 		{/if}

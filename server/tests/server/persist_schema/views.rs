@@ -128,8 +128,20 @@ const NO_VIEW: &[(&[&str], &str)] = &[
         "the Jellyfin id table names every item once, for all",
     ),
     (
-        &["droppedneedle_compat::sql::ARTISTS_WITH_LOCAL_ART"],
-        "an artist's picture is served by id",
+        &[
+            "droppedneedle_compat::sql::ARTISTS_WITH_LOCAL_ART",
+            "droppedneedle_compat::sql::TRACK_SOUND_TAGS",
+        ],
+        "artist pictures and curated sound tags are hydrated by id for items already read through \
+         the caller's view",
+    ),
+    (
+        &[
+            "droppedneedle_catalog::sound::sql::ALBUM_DR_SCORES",
+            "droppedneedle_catalog::sound::sql::TRACK_LOUDNESS_BY_IDS",
+        ],
+        "loudness and per-album DR lens figures are indexed strictly by track or album ids \
+         already filtered through the caller's view and AlbumAllow",
     ),
     (
         &[
@@ -783,9 +795,12 @@ fn sentinel_sees_only_its_album(kept: &[(String, String, String)]) {
                 Some("ARTISTS_BY_FOLDED_NAME") => text_of(&format!(
                     r#"["{shown}-artist","{shown}-guest","{hidden}-artist","{hidden}-guest"]"#
                 )),
-                Some("MIX_TRACKS_BY_ID" | "TRACK_DISPLAYS" | "SOUND_TRACKS_BY_IDS") if nth == 0 => {
-                    text_of(&format!(r#"["{shown}-t","{hidden}-t"]"#))
-                }
+                Some(
+                    "MIX_TRACKS_BY_ID"
+                    | "TRACK_DISPLAYS"
+                    | "SOUND_TRACKS_BY_IDS"
+                    | "MASTERING_COPY_CANDIDATES",
+                ) if nth == 0 => text_of(&format!(r#"["{shown}-t","{hidden}-t"]"#)),
                 Some("APP_LIST_ALBUM_TRACKS" | "SOUND_ALBUMS_BY_IDS" | "HOME_ALBUMS_BY_IDS") => {
                     text_of(&format!(r#"["{shown}","{hidden}"]"#))
                 }

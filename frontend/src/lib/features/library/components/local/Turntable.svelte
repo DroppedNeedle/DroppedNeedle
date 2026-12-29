@@ -6,16 +6,17 @@
 	on the deck plays it.
 -->
 <script lang="ts">
+	import { type Component } from 'svelte';
 	import '$lib/features/player/components/now-playing.css';
 	import { currentJam } from '$lib/features/jam/queries/jam.svelte';
 	import { jamDrawer } from '$lib/features/jam/state/jamDrawer.svelte';
 	import StartJam from '$lib/features/jam/components/StartJam.svelte';
-	import { autoEqStore } from '$lib/features/player/state/autoEq.svelte';
-	import { crossfeedStore } from '$lib/features/player/state/crossfeed.svelte';
+	import { dspActiveHint } from '$lib/features/player/state/dspActiveHint.svelte';
 	import { eqStore } from '$lib/features/player/state/eq.svelte';
 	import { playbackTelemetry } from '$lib/features/player/state/playbackTelemetry.svelte';
 	import { playerStore, REPEAT_LABELS } from '$lib/features/player/state/player.svelte';
 	import { playerDrawer } from '$lib/features/player/state/playerDrawer.svelte';
+	import { queueDjLabel, queueDjModeChoice } from '$lib/features/player/state/queueDjMode.svelte';
 	import { scrobbleManager } from '$lib/features/player/state/scrobble.svelte';
 	import SignalPathBadge from '$lib/features/player/components/SignalPathBadge.svelte';
 	import PlayerStationBar from '$lib/features/player/components/PlayerStationBar.svelte';
@@ -35,9 +36,11 @@
 	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Panel from '$lib/ui/Panel.svelte';
+	import Popover from '$lib/ui/Popover.svelte';
 	import SeekBar from '$lib/ui/SeekBar.svelte';
 	import SegmentedChoice from '$lib/ui/SegmentedChoice.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
+	import { toastStore } from '$lib/stores/toast';
 	import { playedAlbumHref, playedArtistHref } from '$lib/utils/entityRoutes';
 	import { formatDurationSec, isValidMbid } from '$lib/utils/formatting';
 	import {
@@ -89,7 +92,9 @@
 
 	const VISUALISER_OPTIONS: { value: DeckVisualiserMode; label: string }[] = [
 		{ value: 'spectrum', label: 'Spectrum' },
-		{ value: 'vu', label: 'VU' }
+		{ value: 'vu', label: 'Bar VU' },
+		{ value: 'analog_vu', label: 'Analog' },
+		{ value: 'phase', label: 'Phase' }
 	];
 
 	const np = $derived(playerStore.nowPlaying);
@@ -109,24 +114,35 @@
 	const eqDisabledReason = $derived(
 		isPreview ? 'EQ bypassed for 30s previews' : 'EQ unavailable for YouTube'
 	);
-	const soundActive = $derived(eqStore.enabled || autoEqStore.active || crossfeedStore.active);
+	const soundActive = $derived(dspActiveHint.active);
 	const artistLink = $derived(playedArtistHref(np?.artistId));
 	const albumLink = $derived(playedAlbumHref(np?.albumId, isLocal));
 	const activeJam = $derived(currentJam());
 
-	let djState = $state<{ readonly mode: string; readonly activeLabel: string } | null>(null);
-	$effect(() => {
-		if (!soundAnalysisEnabled || djState) return;
-		let active = true;
-		void import('$lib/features/player/state/queueDj.svelte').then((mod) => {
-			if (active) djState = mod.queueDj;
-		});
-		return () => {
-			active = false;
-		};
-	});
-	const djActive = $derived(Boolean(djState && djState.mode !== 'off'));
-	const djLabel = $derived(`Queue DJ: ${djState?.activeLabel ?? 'Off'}`);
+	// Lightweight DJ status from queueDjModeChoice; full QueueDjPopover loads strictly on click.
+	type DjPopoverComponent = Component<{ onopenqueue?: () => void; onclose?: () => void }>;
+	let DjPopover = $state<DjPopoverComponent | null>(null);
+	let djPopoverLoading = $state(false);
+
+	function loadDjPopover(): void {
+		if (DjPopover || djPopoverLoading) return;
+		djPopoverLoading = true;
+		void import('$lib/features/player/components/QueueDjPopover.svelte')
+			.then((mod) => {
+				DjPopover = mod.default;
+			})
+			.catch((error: unknown) => {
+				toastStore.fromError(error, 'Could not load Queue DJ controls');
+			})
+			.finally(() => {
+				djPopoverLoading = false;
+			});
+	}
+
+	const djActive = $derived(!shared && queueDjModeChoice.value !== 'off');
+	const djLabel = $derived(
+		shared ? 'Queue DJ paused during Jam' : `Queue DJ: ${queueDjLabel(queueDjModeChoice.value)}`
+	);
 
 	let dragOver = $state(false);
 	const lyricsOpen = $derived(playerDrawer.open && playerDrawer.tab === 'lyrics');
@@ -369,15 +385,40 @@
 									<IconButton size="sm" icon={ListMusic} label="Open queue" onclick={onOpenQueue} />
 								</div>
 								{#if soundAnalysisEnabled}
-									<div class="tooltip tooltip-top" data-tip={djLabel}>
-										<IconButton
-											size="sm"
+									{#if shared}
+										<div class="tooltip tooltip-top" data-tip={djLabel}>
+											<IconButton
+												size="sm"
+												icon={AudioWaveform}
+												label={djLabel}
+												disabled
+												onclick={() => {}}
+											/>
+										</div>
+									{:else}
+										<Popover
+											look="icon"
+											variant="ghost"
 											icon={AudioWaveform}
 											label={djLabel}
-											active={djActive}
-											onclick={onOpenQueue}
-										/>
-									</div>
+											title="Steerable Queue DJ"
+											side="above"
+											align="start"
+											buttonClass="btn-sm {djActive ? 'dn-deck__dj--active' : ''}"
+											onopen={loadDjPopover}
+										>
+											{#snippet children(close)}
+												{#if DjPopover}
+													<DjPopover onopenqueue={onOpenQueue} onclose={close} />
+												{:else}
+													<div class="space-y-2 py-2" role="status" aria-busy="true">
+														<div class="skeleton h-4 w-24"></div>
+														<div class="skeleton h-7 w-full"></div>
+													</div>
+												{/if}
+											{/snippet}
+										</Popover>
+									{/if}
 								{/if}
 								<div class="tooltip tooltip-top" data-tip="Lyrics">
 									<IconButton
@@ -648,5 +689,10 @@
 		align-items: center;
 		gap: 0.125rem;
 		min-width: 0;
+	}
+	.dn-deck__utility :global(.dn-deck__dj--active) {
+		color: var(--color-secondary);
+		background-color: var(--dn-selected);
+		border-color: var(--color-secondary);
 	}
 </style>

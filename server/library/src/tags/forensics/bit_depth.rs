@@ -9,12 +9,14 @@
 //! `(None, None)`.
 
 use symphonia::core::audio::{Audio as _, GenericAudioBufferRef};
+use symphonia::core::codecs::audio::well_known::{CODEC_ID_ALAC, CODEC_ID_FLAC};
 
 use crate::tags::probe::StreamMeta;
 
 /// Streaming effective bit-depth detector.
 pub(crate) struct BitDepthSink {
     active: bool,
+    allow_infer: bool,
     container_bps: Option<u32>,
     inferred_bps: Option<u32>,
     or_mask: u32,
@@ -27,6 +29,10 @@ impl BitDepthSink {
     pub(crate) fn new(meta: &StreamMeta) -> Self {
         Self {
             active: meta.is_integer_lossless(),
+            // ALAC and FLAC always decode into MSB-aligned S32 buffers regardless
+            // of container bit depth, so inferring 32-bit from S32 would falsely
+            // flag genuine 16-bit files as padded whenever container bps is absent.
+            allow_infer: !matches!(meta.codec, CODEC_ID_ALAC | CODEC_ID_FLAC),
             container_bps: meta.bits_per_sample,
             inferred_bps: None,
             or_mask: 0,
@@ -143,7 +149,10 @@ impl BitDepthSink {
         if !self.active || self.saw_float || !self.saw_integer || self.or_mask == 0 {
             return (None, None);
         }
-        let Some(container) = self.container_bps.or(self.inferred_bps) else {
+        let container = self
+            .container_bps
+            .or_else(|| self.allow_infer.then_some(self.inferred_bps).flatten());
+        let Some(container) = container else {
             return (None, None);
         };
         let raw_effective = 32 - self.or_mask.trailing_zeros();

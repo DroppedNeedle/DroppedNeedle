@@ -85,6 +85,13 @@ export interface DnPlayerTrack {
 	cover_ref: DnEntityRef | null;
 	duration: number;
 	format: string | null;
+	codec: string | null;
+	bitDepth: number | null;
+	sampleRate: number | null;
+	channels: number | null;
+	drScore: number | null;
+	lufs: number | null;
+	signalPathTier: string | null;
 }
 
 export interface DnPlayerState {
@@ -95,6 +102,7 @@ export interface DnPlayerState {
 	duration: number;
 	queue_length: number;
 	queue_index: number;
+	djMode: string | null;
 }
 
 export type DnCoverSize = 250 | 500;
@@ -199,5 +207,6 @@ export const EMPTY_PLAYER_STATE: DnPlayerState = {
 	progress: 0,
 	duration: 0,
 	queue_length: 0,
-	queue_index: 0
+	queue_index: 0,
+	djMode: null
 };

@@ -53,22 +53,30 @@ pub mod scope;
 pub mod search;
 pub(crate) mod sql;
 pub mod tags;
+mod vectors;
 
 pub use crate::sweep::{PACE, Pace};
 pub use index::SoundIndex;
-pub use map::{AlbumMap2D, MapRegionLabel, SoundMapProjection};
+pub use map::{AlbumMap2D, MapRegionLabel, SoundMapProjection, album_track_offsets};
 pub use models::{
-    ANALYSIS_VERSION, Closeness, Coverage, EMBEDDING, LastNotAnalysed, MODEL, MODEL_LABEL,
-    Neighbour, PassReport, SECONDS_PER_TRACK, SimilarAlbumHit, SoundAlbum, SoundArtist,
-    SoundEngine, SoundError, SoundMark, SoundOutcome, SoundState, SoundStatus, SoundStatusCounts,
-    SoundTrack, SoundVectors, SoundWaitReason, StoredSound, TAG_COUNT, TAGS, TagCount,
-    TaggedTrackHit, TagsSummary, TrackDisplay, TrackSound, Unanalysed,
+    ANALYSIS_VERSION, AlchemyHit, AlchemyResult, Closeness, Coverage, EMBEDDING, LastNotAnalysed,
+    MODEL, MODEL_LABEL, Neighbour, PassReport, SECONDS_PER_TRACK, SimilarAlbumHit, SoundAlbum,
+    SoundArtist, SoundEngine, SoundError, SoundMark, SoundOutcome, SoundState, SoundStatus,
+    SoundStatusCounts, SoundTrack, SoundVectors, SoundWaitReason, StoredSound, TAG_COUNT, TAGS,
+    TagCount, TaggedTrackHit, TagsSummary, TrackDisplay, TrackSound, Unanalysed,
 };
-pub use path::{JourneyPath, JourneyStep};
+pub use path::{
+    JourneyBias, JourneyOptions, JourneyPath, JourneyStep, RerollHopHit, reroll_hop,
+    reroll_hop_from_shortlist, reroll_hop_shortlist,
+};
 pub use run::{SOUND_JOB, spawn_on};
-pub use scope::{AlbumAllow, SoundViewScope};
+pub use scope::{
+    AlbumAllow, RawSoundLayoutStats, SoundLayoutStats, SoundViewScope, global_stat_metrics_on,
+    stat_metrics_for_principal_on, stat_metrics_for_principal_with_global_on,
+};
 pub use search::SoundSearch;
-pub use tags::{CURATED_TAG_VERSION, CuratedSoundTag, MapLabelTag};
+pub use tags::{CURATED_TAG_VERSION, CuratedSoundTag, MapLabelTag, TagStats};
+pub use vectors::dot200;
 
 /// The API error code sound routes answer while sound analysis is off.
 pub const SOUND_ANALYSIS_OFF: &str = "SOUND_ANALYSIS_OFF";

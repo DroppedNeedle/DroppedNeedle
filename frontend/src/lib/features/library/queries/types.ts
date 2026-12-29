@@ -31,6 +31,9 @@ export type CrateTrack = {
 	cover_url?: string | null;
 	format?: string;
 	bit_depth?: number | null;
+	bit_rate?: number | null;
+	sample_rate?: number | null;
+	channels?: number | null;
 	year?: number | null;
 	track_number?: number | null;
 	disc_number?: number | null;

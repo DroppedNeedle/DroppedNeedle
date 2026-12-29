@@ -22,13 +22,25 @@ export type SoundViewScope = components['schemas']['SoundViewScope'];
 export type SoundMapResponse = components['schemas']['SoundMapResponse'];
 export type SoundMapRegion = components['schemas']['SoundMapRegion'];
 export type SoundMapAlbumDetail = components['schemas']['SoundMapAlbumDetail'];
+export type SoundMapAlbumTrackPoint = components['schemas']['SoundMapAlbumTrackPoint'];
+export type SoundMapAlbumTracksResponse = components['schemas']['SoundMapAlbumTracksResponse'];
 export type SoundTrackItem = components['schemas']['SoundTrackItem'];
 export type JourneyResponse = components['schemas']['JourneyResponse'];
 export type JourneyStepItem = components['schemas']['JourneyStepItem'];
+export type JourneyBias = components['schemas']['JourneyBias'];
+export type LockedJourneyHop = components['schemas']['LockedJourneyHop'];
+export type RerollHopResponse = components['schemas']['RerollHopResponse'];
+export type AlchemyNovelty = components['schemas']['AlchemyNovelty'];
+export type AlchemyRequest = components['schemas']['AlchemyRequest'];
+export type AlchemyTrackItem = components['schemas']['AlchemyTrackItem'];
+export type AlchemyResponse = components['schemas']['AlchemyResponse'];
 export type SoundClockResponse = components['schemas']['SoundClockResponse'];
 export type SoundClockSlotView = components['schemas']['SoundClockSlotView'];
 export type ClockTimeMixView = components['schemas']['ClockTimeMixView'];
 export type ClockMixTrackView = components['schemas']['ClockMixTrackView'];
+export type ClockRightNowResponse = components['schemas']['ClockRightNowResponse'];
+export type TasteDriftResponse = components['schemas']['TasteDriftResponse'];
+export type TasteDriftEra = components['schemas']['TasteDriftEra'];
 export type ClockStatus = components['schemas']['ClockStatus'];
 export type TimeSlot = components['schemas']['TimeSlot'];
 export type SoundTagsResponse = components['schemas']['SoundTagsResponse'];
@@ -73,6 +85,27 @@ export const getSoundMapQuery = (
 		};
 	});
 
+/** 2D local track constellation around one mapped album sleeve. */
+export const getSoundMapAlbumTracksQuery = (
+	getAlbumId: Getter<string>,
+	getView: Getter<SoundViewScope>,
+	getEnabled: Getter<boolean> = () => true
+) =>
+	createQuery(() => {
+		const albumId = getAlbumId().trim();
+		const view = getView();
+		return {
+			enabled: getEnabled() && Boolean(albumId) && Boolean(userId()),
+			queryKey: SoundQueryKeyFactory.mapAlbumTracks(userId(), albumId, view),
+			queryFn: ({ signal }) =>
+				api.v3.GET(
+					v3('/api/v3/sound/map/album/{id}/tracks', { path: { id: albumId }, query: { view } }),
+					{ signal }
+				),
+			retry: retryNonClientErrors
+		};
+	});
+
 /** Inspect metadata for 1 to 20 album points on the 2D Sound Map (pure read). */
 export const createInspectSoundMapMutation = () =>
 	createAppMutation(() => ({
@@ -102,7 +135,7 @@ export const createFetchSoundMapTracksMutation = () =>
 			})
 	}));
 
-/** Build an A-to-B sonic journey between two analysed local tracks (pure read). */
+/** Build a sculptable A-to-B sonic journey between analysed local tracks (pure read). */
 export const createBuildSoundJourneyMutation = () =>
 	createAppMutation(() => ({
 		effects: () => [],
@@ -111,12 +144,66 @@ export const createBuildSoundJourneyMutation = () =>
 			toTrackId: string;
 			steps: number;
 			view: SoundViewScope;
+			viaTrackId?: string | null;
+			lockedHops?: LockedJourneyHop[];
+			bannedTrackIds?: string[];
+			bias?: JourneyBias | null;
 		}) =>
 			api.v3.POST(v3('/api/v3/sound/journey'), {
 				from_track_id: vars.fromTrackId,
 				to_track_id: vars.toTrackId,
 				steps: vars.steps,
+				view: vars.view,
+				...(vars.viaTrackId ? { via_track_id: vars.viaTrackId } : {}),
+				...(vars.lockedHops && vars.lockedHops.length > 0 ? { locked_hops: vars.lockedHops } : {}),
+				...(vars.bannedTrackIds && vars.bannedTrackIds.length > 0
+					? { banned_track_ids: vars.bannedTrackIds.slice(0, 200) }
+					: {}),
+				...(vars.bias && vars.bias !== 'smoothest' ? { bias: vars.bias } : {})
+			})
+	}));
+
+/** Swap a single interior hop in a Sculptable Journey with loudness continuity (pure read). */
+export const createRerollJourneyHopMutation = () =>
+	createAppMutation(() => ({
+		effects: () => [],
+		mutationFn: (vars: {
+			prevTrackId: string;
+			nextTrackId: string;
+			bannedTrackIds: string[];
+			view: SoundViewScope;
+		}) =>
+			api.v3.POST(v3('/api/v3/sound/journey/reroll-hop'), {
+				prev_track_id: vars.prevTrackId,
+				next_track_id: vars.nextTrackId,
+				banned_track_ids: vars.bannedTrackIds.slice(0, 200),
 				view: vars.view
+			})
+	}));
+
+/** 3-slot Sound Alchemy vector mixer (`A + w_b*B - w_c*C`, pure read). */
+export const createSoundAlchemyMutation = () =>
+	createAppMutation(() => ({
+		effects: () => [],
+		mutationFn: (vars: {
+			seedATrackId: string;
+			seedBTrackId?: string | null;
+			seedBWeight?: number;
+			avoidCTrackId?: string | null;
+			avoidCWeight?: number;
+			novelty?: AlchemyNovelty;
+			limit?: number;
+			view?: SoundViewScope;
+		}) =>
+			api.v3.POST(v3('/api/v3/sound/alchemy'), {
+				seed_a_track_id: vars.seedATrackId,
+				seed_b_track_id: vars.seedBTrackId ?? null,
+				seed_b_weight: vars.seedBTrackId ? (vars.seedBWeight ?? 0.7) : null,
+				avoid_c_track_id: vars.avoidCTrackId ?? null,
+				avoid_c_weight: vars.avoidCTrackId ? (vars.avoidCWeight ?? 0.6) : null,
+				novelty: vars.novelty ?? 'balanced',
+				limit: vars.limit ?? 20,
+				view: vars.view ?? 'mine'
 			})
 	}));
 
@@ -135,6 +222,33 @@ export const getSoundClockQuery = (
 			retry: retryNonClientErrors
 		};
 	});
+
+/** Strictly private quarterly taste-drift eras projected onto the 2D Sound Map (`S2-5`). */
+export const getSoundTasteDriftQuery = (
+	getTz: Getter<string | null | undefined>,
+	getEnabled: Getter<boolean> = () => true
+) =>
+	createQuery(() => {
+		const tz = getTz()?.trim() || undefined;
+		return {
+			enabled: getEnabled() && Boolean(userId()),
+			queryKey: SoundQueryKeyFactory.clockDrift(userId(), tz ?? null),
+			queryFn: ({ signal }) =>
+				api.v3.GET(v3('/api/v3/sound/clock/drift', tz ? { query: { tz } } : {}), { signal }),
+			retry: retryNonClientErrors
+		};
+	});
+
+/** Continuous circadian radio anchored on caller's exact current local hour (`S2-5`, pure read). */
+export const createClockRightNowMutation = () =>
+	createAppMutation(() => ({
+		effects: () => [],
+		mutationFn: (vars: { tz?: string | null; limit?: number } = {}) =>
+			api.v3.POST(v3('/api/v3/sound/clock/right-now'), {
+				...(vars.tz ? { tz: vars.tz } : {}),
+				...(vars.limit ? { limit: vars.limit } : {})
+			})
+	}));
 
 /** Live co-occurrence counts across the 14 curated sound tags. */
 export const getSoundTagsQuery = (
@@ -247,7 +361,7 @@ export const getSoundAlbumSearchQuery = (
 		};
 	});
 
-type SoundPlayableTrack = Pick<
+export type SoundPlayableTrack = Pick<
 	SoundTrackItem,
 	| 'track_id'
 	| 'title'
@@ -259,12 +373,13 @@ type SoundPlayableTrack = Pick<
 	| 'disc_number'
 	| 'track_number'
 	| 'duration_seconds'
-	| 'format'
 	| 'bit_depth'
 	| 'bit_rate'
 	| 'sample_rate'
 	| 'channels'
->;
+> & {
+	format?: string | null;
+};
 
 /** Convert any Sound Hub track item to a player QueueItem, honoring `art_missing`. */
 export function soundTrackToQueueItem(track: SoundPlayableTrack): QueueItem {
@@ -313,19 +428,29 @@ export function soundTrackToPlaylistInput(track: SoundPlayableTrack): TrackInput
 	};
 }
 
-/** Create a new playlist populated with Sound Hub tracks (Lasso or Journey). */
+/**
+ * Create a new playlist populated with Sound Hub tracks (Lasso, Journey, Clock, or Alchemy).
+ * Rolls back the empty playlist if adding tracks fails so an error never leaves an orphan.
+ */
 export const createSaveSoundPlaylistMutation = () =>
 	createAppMutation(() => ({
 		effects: () => [playlistListChanged(userId())],
 		mutationFn: async (vars: { name: string; tracks: SoundPlayableTrack[] }) => {
 			const created = await api.v3.POST(v3('/api/v3/playlists'), { name: vars.name });
 			if (vars.tracks.length > 0) {
-				await api.v3.POST(
-					v3('/api/v3/playlists/{playlist_id}/tracks', { path: { playlist_id: created.id } }),
-					{
-						tracks: vars.tracks.map(soundTrackToPlaylistInput)
-					}
-				);
+				try {
+					await api.v3.POST(
+						v3('/api/v3/playlists/{playlist_id}/tracks', { path: { playlist_id: created.id } }),
+						{
+							tracks: vars.tracks.map(soundTrackToPlaylistInput)
+						}
+					);
+				} catch (error) {
+					await api.v3
+						.DELETE(v3('/api/v3/playlists/{playlist_id}', { path: { playlist_id: created.id } }))
+						.catch(() => {});
+					throw error;
+				}
 			}
 			return created;
 		}

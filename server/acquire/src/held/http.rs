@@ -23,6 +23,7 @@ use super::service::{
     ResolvedMatchTarget, imports_in_bulk, is_retry, rechecks, retries_by_itself,
 };
 use super::store::{Entry, EntryOrigin, EntryState, HeldFile, HeldRoot};
+use super::types::HeldForensicSummary;
 use crate::downloads::queue_rows::Viewer;
 use crate::reason::{Reason, ReasonKind};
 use crate::requests::error::RequestsError;
@@ -33,6 +34,10 @@ use droppedneedle_kernel::error::{ApiError, Unavailable};
 use droppedneedle_kernel::extract::{ValidJson, ValidQuery};
 use droppedneedle_kernel::mount::{Routes, routes};
 use droppedneedle_kernel::page::{Page, PageRequest};
+use droppedneedle_library::http::loudness::SpectrogramQuery;
+use droppedneedle_library::tags::forensics::spectrogram::{
+    DEFAULT_SPECTROGRAM_HEIGHT, DEFAULT_SPECTROGRAM_WIDTH, SpectrogramView,
+};
 use droppedneedle_media::stream::engine::content_type_for_extension;
 use droppedneedle_media::stream::framing::{DirectSpan, open_file_range, range_header};
 use droppedneedle_media::stream::local_files::LocatedFile;
@@ -138,6 +143,9 @@ pub struct HeldFileResponse {
     pub forensic_confidence: Option<f64>,
     /// True when FLAC STREAMINFO MD5 verification failed on this file.
     pub forensic_md5_mismatch: Option<bool>,
+    /// Quantized 68-band 85th-percentile measured frequency profile (`-120..=0 dBFS` -> `0..=255`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forensic_spectral_profile: Option<Vec<u8>>,
     /// `soulseek`, `usenet`, `plugin:<key>`, `upload` or `import_folder`.
     pub source: String,
     pub source_task_id: Option<String>,
@@ -194,6 +202,7 @@ impl HeldFileResponse {
             forensic_cutoff_hz: file.forensics.cutoff_hz,
             forensic_confidence: file.forensics.confidence,
             forensic_md5_mismatch: file.forensics.md5_mismatch,
+            forensic_spectral_profile: file.forensics.spectral_profile,
             source: file.source,
             source_task_id: file.source_task_id,
             reason: file.reason,
@@ -234,6 +243,13 @@ pub struct HeldEntryResponse {
     pub check_album_id: Option<String>,
     /// True when this entry came from a drop upload's loose-tracks unit.
     pub is_loose_unit: bool,
+    /// True when at least one file in this entry is eligible for bulk Import
+    /// (matches `imports_in_bulk`; forensic/DR holds require explicit review).
+    pub bulk_importable: bool,
+    /// Album-level forensic rollup across the entry's files, when any file
+    /// carries forensic/DR holds or evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forensic_summary: Option<HeldForensicSummary>,
     pub files: Vec<HeldFileResponse>,
 }
 
@@ -243,6 +259,8 @@ impl From<Entry> for HeldEntryResponse {
             .files
             .iter()
             .any(|file| retries_by_itself(&entry, file));
+        let bulk_importable = entry.files.iter().any(|file| imports_in_bulk(&entry, file));
+        let forensic_summary = HeldForensicSummary::from_files(&entry.files);
         let actions: Vec<Vec<HeldFileAction>> = entry
             .files
             .iter()
@@ -258,6 +276,8 @@ impl From<Entry> for HeldEntryResponse {
             next_retry_at: entry.retry_at.filter(|_| retries),
             check_album_id: None,
             is_loose_unit: entry.is_loose_unit,
+            bulk_importable,
+            forensic_summary,
             id: entry.id,
             origin: entry.origin,
             state: entry.state,
@@ -571,6 +591,10 @@ impl From<HeldError> for ApiError {
                 },
                 cause,
             ),
+            HeldError::Busy(operation) => ApiError::unavailable(
+                Unavailable::ServerBusy,
+                format_args!("held operation busy: {operation}"),
+            ),
             other => ApiError::from(match other {
                 HeldError::NotFound(_) => RequestsError::NotFound,
                 HeldError::Refused(message) => RequestsError::Conflict { message },
@@ -578,9 +602,8 @@ impl From<HeldError> for ApiError {
                     message: error.to_string(),
                 },
                 HeldError::Invalid(message) => RequestsError::InvalidInput { message },
-                HeldError::Busy(operation) => RequestsError::Busy { operation },
                 HeldError::Unavailable(cause) => RequestsError::internal(&cause),
-                HeldError::ProviderUnavailable(_) => unreachable!(),
+                HeldError::ProviderUnavailable(_) | HeldError::Busy(_) => unreachable!(),
             }),
         }
     }
@@ -1001,6 +1024,43 @@ pub async fn audio_handler(
     Ok(response)
 }
 
+/// On-demand pure-Rust time-frequency spectrogram for a held audio file.
+/// `GET /api/v3/held/files/{file_id}/spectrogram`.
+#[utoipa::path(
+    get,
+    tag = "held",
+    path = "/api/v3/held/files/{file_id}/spectrogram",
+    params(
+        ("file_id" = i64, Path, description = "Held file id"),
+        SpectrogramQuery,
+    ),
+    responses(
+        (status = 200, description = "Time-frequency spectrogram matrix", body = SpectrogramView),
+        (status = 401, description = "Not authenticated"),
+        (status = 403, description = "Curator or admin required"),
+        (status = 404, description = "Unknown held file"),
+        (status = 503, description = "Held spectrogram worker pool busy or timed out"),
+    )
+)]
+pub async fn spectrogram_handler(
+    State(service): State<Arc<HeldService>>,
+    curator: Curator,
+    Path(file_id): Path<String>,
+    ValidQuery(query): ValidQuery<SpectrogramQuery>,
+) -> Result<Json<SpectrogramView>, ApiError> {
+    let width = query.width.unwrap_or(DEFAULT_SPECTROGRAM_WIDTH);
+    let height = query.height.unwrap_or(DEFAULT_SPECTROGRAM_HEIGHT);
+    let view = service
+        .spectrogram(
+            &viewer(curator.principal()),
+            id_of(&file_id)?,
+            width,
+            height,
+        )
+        .await?;
+    Ok(Json(view))
+}
+
 /// The held-list routes. Match is for curators; the rest for the entry's
 /// owner and admins, checked by the service.
 pub fn routes() -> Routes<Arc<HeldService>> {
@@ -1015,4 +1075,5 @@ pub fn routes() -> Routes<Arc<HeldService>> {
         .user(routes!(recheck_handler))
         .user(routes!(discard_handler))
         .user(routes!(audio_handler))
+        .curator(routes!(spectrogram_handler))
 }

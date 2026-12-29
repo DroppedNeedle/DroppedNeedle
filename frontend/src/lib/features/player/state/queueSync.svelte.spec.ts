@@ -226,6 +226,19 @@ describe('following the saved queue', () => {
 		const long = puts()[1].body as { track_ids: string[]; current_index: number };
 		expect([long.track_ids.length, long.track_ids[long.current_index]]).toEqual([500, 's550']);
 
+		// Pausing while on a Scout preview in a mixed queue anchors on the
+		// nearest preceding local track instead of dropping the save.
+		player.playbackState = 'playing';
+		flushSync();
+		queueChanged(session([song('s1'), song('scout-1', 'preview'), song('s2')], 1, { progress: 15 }));
+		player.playbackState = 'paused';
+		await vi.waitFor(() => expect(puts()).toHaveLength(3));
+		expect(puts()[2].body).toEqual({
+			track_ids: ['s1', 's2'],
+			current_index: 0,
+			position_ms: 0
+		});
+
 		// A song loading into a pause (a resume, a skip while paused) saves
 		// nothing at once; it waits for the debounce.
 		queueChanged(session([song('k1'), song('k2')], 1));
@@ -234,7 +247,7 @@ describe('following the saved queue', () => {
 			flushSync();
 		}
 		await followSavedQueue(player, { changedAt: 0 }); // waits out a save in flight
-		expect(puts()).toHaveLength(2);
+		expect(puts()).toHaveLength(3);
 		queueChanged(null);
 
 		// This tab's closed player stays closed when a save is heard, even with

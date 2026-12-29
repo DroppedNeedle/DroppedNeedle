@@ -117,6 +117,12 @@ pub struct AlbumView {
     /// Mean DR14 dynamic range score across v3-measured indexed tracks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dr_score: Option<f64>,
+    /// Minimum track DR14 score across v3-measured indexed tracks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dr_min: Option<f64>,
+    /// Maximum track DR14 score across v3-measured indexed tracks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dr_max: Option<f64>,
     /// Compact album mastering integrity status (`corrupt | suspect | padded | verified`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub integrity_status: Option<AlbumIntegrityStatus>,
@@ -159,6 +165,8 @@ impl From<(AlbumRecord, bool, bool, LibraryPlace)> for AlbumView {
             edition_label: None,
             folder_path: None,
             dr_score: album.dr_score,
+            dr_min: album.dr_min,
+            dr_max: album.dr_max,
             integrity_status: album.integrity_status,
         }
     }
@@ -377,6 +385,9 @@ pub struct TrackView {
     /// ITU-R BS.1770-4 oversampled true peak in dBTP (v3 measurement).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub true_peak_dbtp: Option<f64>,
+    /// Peak-to-Loudness Ratio (`true_peak_dbtp - integrated_lufs`) in dB (v3 measurement).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plr_db: Option<f64>,
     /// MSB-normalized effective bit depth (v3 measurement).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective_bit_depth: Option<u8>,
@@ -444,6 +455,7 @@ impl From<(TrackRecord, bool, bool, LibraryPlace, bool)> for TrackView {
             dr_score: track.dr_score,
             lra_lu: track.lra_lu,
             true_peak_dbtp: track.true_peak_dbtp,
+            plr_db: track.plr_db,
             effective_bit_depth: track.effective_bit_depth,
             flac_md5_status: track.flac_md5_status,
             transcode_verdict: track.transcode_verdict,

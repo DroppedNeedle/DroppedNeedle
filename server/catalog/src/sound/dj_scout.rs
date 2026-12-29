@@ -1,109 +1,64 @@
-//! Scout Queue DJ: unowned Discover pool (YouTube / lazy 30s preview) and
+//! Scout Queue DJ: unowned Discover track pool (YouTube / lazy 30s preview) and
 //! `MAY_PLAY`-gated unowned server tracks, with ZERO outbound HTTP calls.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use droppedneedle_auth::Principal;
 use droppedneedle_kernel::db::DbError;
 use droppedneedle_kernel::runtime_config::sections::LibraryMode;
 use droppedneedle_library::holdings::LibraryPlace;
-use droppedneedle_library::sound::{Closeness, SoundIndex, SoundViewScope};
-use droppedneedle_media::stream::local_files::may_play_on;
-use rusqlite::params;
+use droppedneedle_library::sound::{Closeness, SoundIndex, SoundSearch, SoundViewScope};
 
 use super::dj::{
-    BOUNDED_CANDIDATE_POOL, clip_trace, closeness_word, rated_below, skit_penalty, unit_distance,
+    BOUNDED_CANDIDATE_POOL, DjCtx, clip_trace, closeness_word, drift_scale, excluded_by_rating,
+    guard_swapped_ratings, skit_penalty, unit_distance,
 };
 use super::map::hydrate_tracks;
+use super::mastering::prefer_best_mastered_copies_where;
 use super::models::{
     DjDiscoverTrack, DjPick, DjPickKind, DjPicksRequest, DjPicksResponse, QueueDjMode,
 };
 use super::{SoundApiError, SoundDeps, sql};
-use crate::discover::engine::candidate::Candidate;
-use crate::discover::engine::{pool_store, reason};
+use crate::discover::engine::pool_store;
 use crate::discover::feedback::Feedback;
-use crate::discover::listening::{AlbumFacts, AlbumRow, gate};
 use crate::discover::mixes;
 use crate::discover::models::MixTrackKind;
-use crate::discover::skips::SkipProfile;
 
 /// Cosine-distance ceiling for Tier 3 unowned `ServerTrack` scout picks.
 const SCOUT_SERVER_MAX_DIST: f32 = 0.25;
-/// Neighbour rows inspected when acoustically boosting Tier 1-2 Discover candidates.
-const SCOUT_NEIGHBOUR_CAP: i64 = 30;
 
-/// Verify a Discover pool [`Candidate`] passes `gate::may_offer` against kept
-/// release-group facts (fail-closed when facts reject it).
-fn candidate_may_offer(
-    candidate: &Candidate,
-    facts: &HashMap<String, Vec<pool_store::GroupFacts>>,
-) -> bool {
-    let Some(entries) = facts.get(&candidate.release_group_mbid) else {
-        let row = AlbumRow {
-            release_group_mbid: candidate.release_group_mbid.clone(),
-            title: candidate.title.clone(),
-            artist_name: candidate.artist_name.clone(),
-            artist_mbid: Some(candidate.artist_mbid.clone()),
-            facts: AlbumFacts {
-                primary_type: candidate.primary_type.clone(),
-                credited_artist_mbids: (!candidate.credited_artist_mbids.is_empty())
-                    .then(|| candidate.credited_artist_mbids.clone()),
-                ..AlbumFacts::default()
-            },
-        };
-        return gate::may_offer(&row, &candidate.artist_mbid);
-    };
-    entries.iter().any(|gf| {
-        let row = AlbumRow {
-            release_group_mbid: candidate.release_group_mbid.clone(),
-            title: candidate.title.clone(),
-            artist_name: candidate.artist_name.clone(),
-            artist_mbid: Some(candidate.artist_mbid.clone()),
-            facts: AlbumFacts {
-                primary_type: gf
-                    .primary_type
-                    .clone()
-                    .or_else(|| candidate.primary_type.clone()),
-                secondary_types: gf.secondary_types.clone(),
-                first_release_date: gf.first_release_date.clone(),
-                listeners: gf.listeners,
-                credited_artist_mbids: gf.credited_artist_mbids.clone(),
-            },
-        };
-        gate::may_offer(&row, &candidate.artist_mbid)
-    })
+/// Deterministic exclusion key for a Discover track without a release-group MBID
+/// so MBID-less tracks still honour `exclude_track_ids` and dedup cleanly.
+fn discover_fallback_key(artist_key: &str, title: &str) -> String {
+    format!("{artist_key}|{}", title.trim().to_ascii_lowercase())
 }
 
 /// Scout DJ:
-/// - Tier 1 (YouTube on + Discover pool): `DiscoverYoutube`
-/// - Tier 2 (YouTube off + `include_previews != false` + Discover pool): `DiscoverPreview`
-/// - Tier 3 (`include_previews == false` or Discover pool empty): nearest unowned
-///   `ServerTrack` strictly gated by `may_play_on` (for restricted users),
-///   `USER_REMOVED_ALBUMS` (for Whole-mode users), `Feedback`, `SkipProfile`,
-///   and `min_rating`.
+/// - Tier 1 (YouTube on + real Discover tracks): `DiscoverYoutube`
+/// - Tier 2 (YouTube off + `include_previews != false` + real Discover tracks): `DiscoverPreview`
+/// - Tier 3 (`include_previews == false` or no real Discover tracks left): nearest
+///   unowned `ServerTrack` strictly gated by `may_play_on` BEFORE candidate-pool
+///   truncation (for restricted users), `USER_REMOVED_ALBUMS` (for Whole-mode
+///   users), `Feedback`, `SkipProfile`, `(min_rating, play_unrated)`, and
+///   Mastering-Aware copy preference.
 ///
 /// Makes ZERO outbound HTTP calls.
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn scout_picks(
     deps: &SoundDeps,
     caller: &Principal,
     req: &DjPicksRequest,
-    cur_id: &str,
-    index: Arc<SoundIndex>,
-    skips: &SkipProfile,
-    exclude: &HashSet<String>,
+    ctx: &DjCtx,
 ) -> Result<DjPicksResponse, SoundApiError> {
-    let now_ms = deps.clock.now_ms();
     let limit = req.limit.unwrap_or(2);
     let youtube_enabled = deps
         .youtube
         .read()
         .is_some_and(|yt| yt.enabled && yt.api_enabled && !yt.api_key.expose().trim().is_empty());
     let include_previews = req.include_previews.unwrap_or(true);
-    let feedback = Feedback::load(&deps.db, caller.user_id(), now_ms).await?;
 
-    // Tiers 1 & 2: caller's strictly private Discover pool (zero outbound HTTP!).
+    // Tiers 1 & 2: caller's strictly private kept Discover tracks (zero outbound
+    // HTTP, and never fabricating fake track titles from bare album names).
     if youtube_enabled || include_previews {
         let tier_kind = if youtube_enabled {
             DjPickKind::DiscoverYoutube
@@ -111,7 +66,14 @@ pub(super) async fn scout_picks(
             DjPickKind::DiscoverPreview
         };
         let discover_picks = scout_discover_pool(
-            deps, caller, cur_id, &index, &feedback, exclude, tier_kind, now_ms, limit,
+            deps,
+            caller,
+            &ctx.cur_id,
+            &ctx.index,
+            &ctx.feedback,
+            &ctx.exclude,
+            tier_kind,
+            limit,
         )
         .await?;
         if !discover_picks.is_empty() {
@@ -124,7 +86,7 @@ pub(super) async fn scout_picks(
     }
 
     // Tier 3: playable server tracks outside caller's own library.
-    if index.track(cur_id).is_none() {
+    if ctx.index.track(&ctx.cur_id).is_none() {
         return Ok(DjPicksResponse {
             mode: QueueDjMode::Scout,
             picks: Vec::new(),
@@ -146,70 +108,87 @@ pub(super) async fn scout_picks(
         HashSet::new()
     };
 
-    let cur_owned = cur_id.to_owned();
-    let excl = exclude.clone();
-    let skips_clone = skips.clone();
-    let fb = feedback.clone();
+    let idx = Arc::clone(&ctx.index);
+    let Some(own_allow) = ctx.own_allow.clone() else {
+        return Err(SoundApiError::Internal(
+            "scout mode missing caller own_allow snapshot".to_owned(),
+        ));
+    };
+    let own_allow_for_upgrade = own_allow.clone();
+    let removed_for_upgrade = removed_albums.clone();
+    let extra_playable = ctx.extra_playable.clone();
+    let cur_owned = ctx.cur_id.clone();
+    let excl = ctx.exclude.clone();
+    let skips_clone = ctx.skips.clone();
+    let fb = ctx.feedback.clone();
+    let max_dist = SCOUT_SERVER_MAX_DIST * drift_scale(ctx.drift);
 
-    let (index, candidates) = deps
-        .sound_search
-        .query_index_for(caller, SoundViewScope::Mine, move |idx, own_allow| {
-            let (Some(cur_vec), Some(cur_track)) =
-                (idx.track_vector(&cur_owned), idx.track(&cur_owned))
-            else {
-                return (Arc::clone(idx), Vec::new());
-            };
-            let mut scored: Vec<(f32, f32, usize)> = Vec::new();
-            for (pos, track) in idx.tracks().iter().enumerate() {
-                // Must be outside caller's own library and never explicitly removed.
-                if own_allow.allows(track.album_idx) {
-                    continue;
-                }
-                let album = idx.album(track.album_idx);
-                if removed_albums.contains(&album.id)
-                    || excl.contains(&*track.track_id)
-                    || skips_clone.is_rested(&track.track_id)
-                    || track.same_song(cur_track)
-                {
-                    continue;
-                }
-                let artist_mbid = idx
-                    .track_artist_mbid(track)
-                    .or_else(|| idx.artist(album.artist_idx).mbid.as_deref());
-                if fb.hides_album(album.release_group_mbid.as_deref(), artist_mbid) {
-                    continue;
-                }
-                let Some(cand_vec) = idx.vector_at(pos) else {
-                    continue;
-                };
-                let dist = unit_distance(cur_vec, cand_vec);
-                if dist > SCOUT_SERVER_MAX_DIST {
-                    continue;
-                }
-                let score =
-                    dist + skit_penalty(track.duration_s) + skips_clone.penalty(&track.track_id);
-                scored.push((score, dist, pos));
+    let candidates: Vec<(String, f32, u32, usize)> = SoundSearch::run_cpu(move || {
+        let Some(cur_pos) = idx.track_index(&cur_owned) else {
+            return Vec::new();
+        };
+        let cur_track = &idx.tracks()[cur_pos];
+        let Some(cur_vec) = idx.vector_at(cur_pos) else {
+            return Vec::new();
+        };
+        let mut scored: Vec<(f32, f32, usize)> = Vec::new();
+        for (pos, track) in idx.tracks().iter().enumerate() {
+            // Must be outside caller's own library and never explicitly removed.
+            if own_allow.allows(track.album_idx) {
+                continue;
             }
-            let cmp = |a: &(f32, f32, usize), b: &(f32, f32, usize)| {
-                a.0.total_cmp(&b.0)
-                    .then_with(|| idx.tracks()[a.2].track_id.cmp(&idx.tracks()[b.2].track_id))
-            };
-            if scored.len() > BOUNDED_CANDIDATE_POOL {
-                scored.select_nth_unstable_by(BOUNDED_CANDIDATE_POOL, cmp);
-                scored.truncate(BOUNDED_CANDIDATE_POOL);
+            // Security invariant: for restricted users, enforce `may_play_on`
+            // BEFORE truncating to `BOUNDED_CANDIDATE_POOL = 200` so unplayable
+            // tracks can never starve playable playlist/Jam tracks!
+            if let Some(allowed) = extra_playable.as_ref()
+                && !allowed.contains(&*track.track_id)
+            {
+                continue;
             }
-            scored.sort_by(cmp);
-            let out = scored
-                .into_iter()
-                .map(|(_, dist, pos)| {
-                    let t = &idx.tracks()[pos];
-                    (t.track_id.to_string(), dist, t.artist_idx, pos)
-                })
-                .collect();
-            (Arc::clone(idx), out)
-        })
-        .await?
-        .ok_or(SoundApiError::SoundOff)?;
+            let album = idx.album(track.album_idx);
+            if removed_albums.contains(&album.id)
+                || excl.contains(&*track.track_id)
+                || skips_clone.is_rested(&track.track_id)
+                || track.same_song(cur_track)
+            {
+                continue;
+            }
+            let artist_mbid = idx
+                .track_artist_mbid(track)
+                .or_else(|| idx.artist(album.artist_idx).mbid.as_deref());
+            if fb.hides_album(album.release_group_mbid.as_deref(), artist_mbid) {
+                continue;
+            }
+            let Some(cand_vec) = idx.vector_at(pos) else {
+                continue;
+            };
+            let dist = unit_distance(cur_vec, cand_vec);
+            if dist > max_dist {
+                continue;
+            }
+            let rank = idx.csls_track_rank_distance(cur_pos, pos);
+            let score =
+                rank + skit_penalty(track.duration_s) + skips_clone.penalty(&track.track_id);
+            scored.push((score, dist, pos));
+        }
+        let cmp = |a: &(f32, f32, usize), b: &(f32, f32, usize)| {
+            a.0.total_cmp(&b.0)
+                .then_with(|| idx.tracks()[a.2].track_id.cmp(&idx.tracks()[b.2].track_id))
+        };
+        if scored.len() > BOUNDED_CANDIDATE_POOL {
+            scored.select_nth_unstable_by(BOUNDED_CANDIDATE_POOL, cmp);
+            scored.truncate(BOUNDED_CANDIDATE_POOL);
+        }
+        scored.sort_by(cmp);
+        scored
+            .into_iter()
+            .map(|(_, dist, pos)| {
+                let t = &idx.tracks()[pos];
+                (t.track_id.to_string(), dist, t.artist_idx, pos)
+            })
+            .collect()
+    })
+    .await?;
 
     if candidates.is_empty() {
         return Ok(DjPicksResponse {
@@ -220,23 +199,14 @@ pub(super) async fn scout_picks(
     }
 
     let cand_ids: Vec<String> = candidates.iter().map(|(id, ..)| id.clone()).collect();
-    let below = rated_below(deps, caller.user_id(), req.min_rating, &cand_ids).await?;
-
-    // Security invariant: restricted users ONLY receive server tracks
-    // permitted by `MAY_PLAY`.
-    let allowed_may_play: Option<HashSet<String>> = if caller.restricted() {
-        let user = caller.user_id().to_owned();
-        let ids_for_sql = cand_ids.clone();
-        let allowed = deps
-            .db
-            .read("sound.dj.scout.may_play", move |conn| {
-                Ok::<_, DbError>(may_play_on(conn, &user, &ids_for_sql, now_ms)?)
-            })
-            .await?;
-        Some(allowed)
-    } else {
-        None
-    };
+    let below = excluded_by_rating(
+        deps,
+        caller.user_id(),
+        req.min_rating,
+        req.play_unrated,
+        &cand_ids,
+    )
+    .await?;
 
     let mut picked: Vec<(String, f32)> = Vec::with_capacity(limit);
     let mut picked_positions: Vec<usize> = Vec::with_capacity(limit);
@@ -245,21 +215,13 @@ pub(super) async fn scout_picks(
         if picked.len() >= limit {
             break;
         }
-        if below.contains(&track_id) {
+        if below.contains(&track_id) || seen_artists.contains(&artist_idx) {
             continue;
         }
-        if let Some(allowed) = allowed_may_play.as_ref()
-            && !allowed.contains(&track_id)
-        {
-            continue;
-        }
-        if seen_artists.contains(&artist_idx) {
-            continue;
-        }
-        let cand = &index.tracks()[pos];
+        let cand = &ctx.index.tracks()[pos];
         if picked_positions
             .iter()
-            .any(|&other| cand.same_song(&index.tracks()[other]))
+            .any(|&other| cand.same_song(&ctx.index.tracks()[other]))
         {
             continue;
         }
@@ -276,11 +238,41 @@ pub(super) async fn scout_picks(
         });
     }
 
-    let ids: Vec<String> = picked.iter().map(|(id, _)| id.clone()).collect();
-    let mut hydrated = hydrate_tracks(deps, caller, SoundViewScope::Server, &ids).await?;
+    let raw_ids: Vec<String> = picked.iter().map(|(id, _)| id.clone()).collect();
+    let upgraded_ids = prefer_best_mastered_copies_where(
+        &deps.db,
+        caller,
+        SoundViewScope::Server,
+        ctx.now_ms,
+        raw_ids.clone(),
+        true,
+        |cand| {
+            !ctx.exclude.contains(cand.candidate_track_id)
+                && !removed_for_upgrade.contains(cand.local_album_id)
+                && !ctx
+                    .index
+                    .album_index(cand.local_album_id)
+                    .is_some_and(|a_idx| own_allow_for_upgrade.allows(a_idx))
+                && !ctx.skips.is_rested(cand.candidate_track_id)
+                && !ctx
+                    .feedback
+                    .hides_album(cand.release_group_mbid, cand.artist_mbid)
+        },
+    )
+    .await?;
+    let upgraded_ids = guard_swapped_ratings(
+        deps,
+        caller.user_id(),
+        req.min_rating,
+        req.play_unrated,
+        &raw_ids,
+        upgraded_ids,
+    )
+    .await?;
+    let mut hydrated = hydrate_tracks(deps, caller, SoundViewScope::Server, &upgraded_ids).await?;
     let mut picks = Vec::with_capacity(picked.len());
-    for (track_id, dist) in picked {
-        let Some(item) = hydrated.remove(&track_id) else {
+    for ((_, dist), chosen_id) in picked.into_iter().zip(upgraded_ids) {
+        let Some(item) = hydrated.remove(&chosen_id) else {
             continue;
         };
         if item.place != LibraryPlace::OnServer || !item.playable {
@@ -308,10 +300,11 @@ pub(super) async fn scout_picks(
     })
 }
 
-/// Read up to `limit` unowned Discover picks strictly for `caller` from kept
-/// Daily Mix `New` tracks (ordered by acoustic affinity to `cur_id`) and, only
-/// when no track-level candidate exists, from acoustically boosted
-/// `catalog_discover_candidates` - with zero outbound HTTP calls.
+/// Read up to `limit` real unowned Discover track picks strictly for `caller`
+/// from kept Daily Mix `New` tracks (ordered by acoustic affinity to `cur_id`),
+/// with zero outbound HTTP calls. Never fabricates track titles from bare
+/// release-group album titles; if no real tracks remain, returns empty so
+/// Scout falls through cleanly to Tier 3 unowned `ServerTrack`.
 #[allow(clippy::too_many_arguments)]
 async fn scout_discover_pool(
     deps: &SoundDeps,
@@ -321,15 +314,14 @@ async fn scout_discover_pool(
     feedback: &Feedback,
     exclude: &HashSet<String>,
     kind: DjPickKind,
-    now_ms: i64,
     limit: usize,
 ) -> Result<Vec<DjPick>, SoundApiError> {
     let mut picks: Vec<DjPick> = Vec::with_capacity(limit);
     let mut seen_artists: HashSet<String> = HashSet::new();
-    let mut seen_groups: HashSet<String> = HashSet::new();
+    let mut seen_keys: HashSet<String> = HashSet::new();
 
-    // 1. Kept Daily Mix new tracks (real track titles), ranking mixes by mean
-    //    cosine distance from `cur_id` to each mix's local tracks in RAM.
+    // Kept Daily Mix new tracks (real track titles), ranking mixes by mean
+    // cosine distance from `cur_id` to each mix's local tracks in RAM.
     let mut mixes = mixes::store::kept(&deps.db, caller.user_id()).await?;
     if let Some(cur_vec) = index.track_vector(cur_id)
         && mixes.len() > 1
@@ -379,7 +371,7 @@ async fn scout_discover_pool(
             if picks.len() >= limit {
                 break 'mixes;
             }
-            if track.kind != MixTrackKind::New {
+            if track.kind != MixTrackKind::New || track.title.trim().is_empty() {
                 continue;
             }
             let rg = track
@@ -396,22 +388,26 @@ async fn scout_discover_pool(
             if feedback.hides_album(rg.as_deref(), artist_mbid.as_deref()) {
                 continue;
             }
-            if let Some(ref group) = rg
-                && (owned_mix_groups.contains(group)
-                    || exclude.contains(group)
-                    || seen_groups.contains(group))
-            {
-                continue;
-            }
             let artist_key = artist_mbid
                 .clone()
                 .unwrap_or_else(|| track.artist_name.to_ascii_lowercase());
-            if seen_artists.contains(&artist_key) {
+            let fallback_key = discover_fallback_key(&artist_key, &track.title);
+            let dedup_key = rg.clone().unwrap_or_else(|| fallback_key.clone());
+
+            if let Some(ref group) = rg
+                && owned_mix_groups.contains(group)
+            {
                 continue;
             }
-            if let Some(ref group) = rg {
-                seen_groups.insert(group.clone());
+            if exclude.contains(&dedup_key)
+                || exclude.contains(&fallback_key)
+                || exclude.contains(track.title.trim())
+                || seen_keys.contains(&dedup_key)
+                || seen_artists.contains(&artist_key)
+            {
+                continue;
             }
+            seen_keys.insert(dedup_key);
             seen_artists.insert(artist_key);
             let reason_line = track
                 .reason
@@ -438,131 +434,6 @@ async fn scout_discover_pool(
                 }),
             });
         }
-    }
-
-    // Prefer real track candidates over bare release-group album titles:
-    // only fall back to album-level candidates when no track candidate exists.
-    if !picks.is_empty() {
-        return Ok(picks);
-    }
-
-    // 2. Ranked Discover candidate pool (`pool_store::ranked` already applies
-    //    owned/fetching/later/feedback/reason gates). Boost candidates matching
-    //    `cur_track`'s artist or `catalog_artist_neighbours`, and filter
-    //    `exclude` BEFORE taking the 32-item window.
-    let ranked = pool_store::ranked(&deps.db, caller.user_id(), now_ms).await?;
-    if ranked.is_empty() {
-        return Ok(picks);
-    }
-    let cur_artist_mbid: Option<String> = index.track(cur_id).and_then(|t| {
-        index
-            .track_artist_mbid(t)
-            .or_else(|| {
-                index
-                    .artist(index.album(t.album_idx).artist_idx)
-                    .mbid
-                    .as_deref()
-            })
-            .map(str::to_owned)
-    });
-    let neighbour_ranks: HashMap<String, usize> = if let Some(ref seed_mbid) = cur_artist_mbid {
-        let seed_sql = seed_mbid.clone();
-        let rows = deps
-            .db
-            .read("sound.dj.scout.neighbours", move |conn| {
-                conn.prepare_cached(sql::ARTIST_NEIGHBOURS.text())?
-                    .query_map(
-                        params![seed_sql, SCOUT_NEIGHBOUR_CAP],
-                        sql::ArtistNeighbourRow::read,
-                    )?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-                    .map_err(DbError::from)
-            })
-            .await?;
-        let mut map = HashMap::with_capacity(rows.len());
-        for (rank, row) in rows.into_iter().enumerate() {
-            let mbid = row.neighbour_mbid.trim().to_ascii_lowercase();
-            if !mbid.is_empty() {
-                map.entry(mbid).or_insert(rank);
-            }
-        }
-        map
-    } else {
-        HashMap::new()
-    };
-
-    let mut boosted: Vec<(u8, usize, usize, Candidate)> = ranked
-        .into_iter()
-        .enumerate()
-        .filter(|(_, c)| !exclude.contains(c.release_group_mbid.as_str()))
-        .map(|(orig_rank, c)| {
-            let cand_artist = c.artist_mbid.to_ascii_lowercase();
-            let (tier, n_rank) = if cur_artist_mbid.as_deref() == Some(cand_artist.as_str()) {
-                (0u8, 0usize)
-            } else if let Some(&rank) = neighbour_ranks.get(&cand_artist) {
-                (1u8, rank)
-            } else {
-                (2u8, usize::MAX)
-            };
-            (tier, n_rank, orig_rank, c)
-        })
-        .collect();
-    boosted.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| a.1.cmp(&b.1))
-            .then_with(|| a.2.cmp(&b.2))
-    });
-    let window: Vec<Candidate> = boosted.into_iter().take(32).map(|(_, _, _, c)| c).collect();
-    if window.is_empty() {
-        return Ok(picks);
-    }
-
-    let seeds = pool_store::seed_ids(&deps.db, caller.user_id()).await?;
-    let groups: Vec<String> = window
-        .iter()
-        .map(|c| c.release_group_mbid.clone())
-        .collect();
-    let facts = pool_store::group_facts(&deps.db, &groups).await?;
-
-    for candidate in window {
-        if picks.len() >= limit {
-            break;
-        }
-        let rg = candidate.release_group_mbid.as_str();
-        if seen_groups.contains(rg) {
-            continue;
-        }
-        if !candidate_may_offer(&candidate, &facts) {
-            continue;
-        }
-        let artist_key = candidate.artist_mbid.to_ascii_lowercase();
-        if seen_artists.contains(&artist_key) {
-            continue;
-        }
-        let Some(pick_reason) = reason::reason(&candidate, &seeds) else {
-            continue;
-        };
-        seen_groups.insert(rg.to_owned());
-        seen_artists.insert(artist_key);
-        let trace = clip_trace(&format!(
-            "Discover · {}",
-            pick_reason.line.trim_end_matches('.')
-        ));
-        let cover_url = Some(format!("/api/v3/covers/release-group/{rg}"));
-        picks.push(DjPick {
-            kind,
-            trace,
-            track: None,
-            discover: Some(DjDiscoverTrack {
-                title: candidate.title.clone(),
-                artist_name: candidate.artist_name,
-                artist_mbid: Some(candidate.artist_mbid),
-                album_title: Some(candidate.title),
-                release_group_mbid: Some(candidate.release_group_mbid),
-                duration_seconds: None,
-                cover_url,
-            }),
-        });
     }
 
     Ok(picks)

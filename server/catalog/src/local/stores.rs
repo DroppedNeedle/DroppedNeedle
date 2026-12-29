@@ -304,6 +304,10 @@ pub struct AlbumRecord {
     pub contribution_state: Option<String>,
     /// Mean DR14 score across v3-measured indexed tracks.
     pub dr_score: Option<f64>,
+    /// Minimum track DR14 score across v3-measured indexed tracks.
+    pub dr_min: Option<f64>,
+    /// Maximum track DR14 score across v3-measured indexed tracks.
+    pub dr_max: Option<f64>,
     /// Compact album mastering integrity status (`corrupt | suspect | padded | verified`).
     pub integrity_status: Option<AlbumIntegrityStatus>,
 }
@@ -435,6 +439,8 @@ pub struct TrackRecord {
     pub lra_lu: Option<f64>,
     /// ITU-R BS.1770-4 oversampled true peak in dBTP (v3 measurement).
     pub true_peak_dbtp: Option<f64>,
+    /// Peak-to-Loudness Ratio (`true_peak_dbtp - integrated_lufs`) in dB (v3 measurement).
+    pub plr_db: Option<f64>,
     /// MSB-normalized effective bit depth (v3 measurement).
     pub effective_bit_depth: Option<u8>,
     /// FLAC STREAMINFO MD5 verification status (v3 measurement).

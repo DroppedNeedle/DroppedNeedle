@@ -744,6 +744,7 @@ async fn phase_imported_entry_carries_recording_to_filed_play(app: &TestApp) {
         image_url: None,
         part_key: None,
         format: None,
+        bit_depth: None,
     };
     let imported = PlaylistImportSink::new(app.state().catalog.collections.clone())
         .import(

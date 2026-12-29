@@ -11,8 +11,14 @@ import { LibraryManagementQueryKeyFactory } from './LibraryManagementQueryKeyFac
 type Schemas = components['schemas'];
 
 export type AudioHealthCategory = Schemas['AudioHealthCategory'];
+export type AudioHealthGroupBy = Schemas['AudioHealthGroupBy'];
 export type AudioHealthResponse = Schemas['AudioHealthResponse'];
 export type AudioHealthItem = AudioHealthResponse['items'][number];
+export type AudioHealthAlbumGroup = Schemas['AudioHealthAlbumGroup'];
+export type AudioHealthDismissalCategory = Schemas['AudioHealthDismissalCategory'];
+export type AudioHealthDismissalRequest = Schemas['AudioHealthDismissalRequest'];
+export type AudioHealthDismissalResponse = Schemas['AudioHealthDismissalResponse'];
+export type AudioHealthDismissalDeleteResponse = Schemas['AudioHealthDismissalDeleteResponse'];
 export type RemeasureRequest = Schemas['RemeasureRequest'];
 export type RemeasureResponse = Schemas['RemeasureResponse'];
 
@@ -38,18 +44,19 @@ export const getAudioHealthSummaryQuery = (getEnabled: Getter<boolean>) =>
 	}));
 
 /**
- * Keyset-paged admin Audio Health report (progress, counts, and findings).
- * Refreshes via SSE `activity.changed` (`LIBRARY_MANAGEMENT` sweep) with zero
- * polling timers.
+ * Keyset-paged admin Audio Health report (progress, counts, and findings or
+ * album groups). Refreshes via SSE `activity.changed` with zero polling timers.
  */
 export const getAudioHealthQuery = (
 	getCategory: Getter<AudioHealthCategory>,
-	getEnabled: Getter<boolean>
+	getEnabled: Getter<boolean>,
+	getGroupBy: Getter<AudioHealthGroupBy> = () => 'track'
 ) =>
 	createInfiniteQuery(() => {
 		const category = getCategory();
+		const groupBy = getGroupBy();
 		return {
-			queryKey: LibraryManagementQueryKeyFactory.audioHealth(category, PAGE_LIMIT),
+			queryKey: LibraryManagementQueryKeyFactory.audioHealth(category, groupBy, PAGE_LIMIT),
 			enabled: getEnabled(),
 			staleTime: STALE_DEFAULT,
 			refetchOnWindowFocus: false,
@@ -61,6 +68,7 @@ export const getAudioHealthQuery = (
 					v3('/api/v3/library/management/audio-health', {
 						query: {
 							category,
+							group_by: groupBy,
 							limit: PAGE_LIMIT,
 							...(pageParam ? { cursor: pageParam } : {})
 						}
@@ -75,5 +83,34 @@ export const createRemeasureAudioHealthMutation = () =>
 	createAppMutation<RemeasureResponse, Error, RemeasureRequest>(() => ({
 		mutationFn: (body) =>
 			api.v3.POST(v3('/api/v3/library/management/audio-health/remeasure'), body),
+		effects: () => [audioHealthChanged()]
+	}));
+
+/** Dismisses a track or album Audio Health finding (known lo-fi) or clears playback failures. */
+export const createDismissAudioHealthMutation = () =>
+	createAppMutation<AudioHealthDismissalResponse, Error, AudioHealthDismissalRequest>(() => ({
+		mutationFn: (body) => api.v3.POST(v3('/api/v3/library/audio-health/dismissals'), body),
+		effects: () => [audioHealthChanged()]
+	}));
+
+export interface RestoreAudioHealthInput {
+	readonly track_id?: string;
+	readonly album_id?: string;
+	readonly category: AudioHealthDismissalCategory;
+}
+
+/** Restores a previously dismissed track or album Audio Health finding. */
+export const createRestoreAudioHealthMutation = () =>
+	createAppMutation<AudioHealthDismissalDeleteResponse, Error, RestoreAudioHealthInput>(() => ({
+		mutationFn: (params) =>
+			api.v3.DELETE(
+				v3('/api/v3/library/audio-health/dismissals', {
+					query: {
+						category: params.category,
+						...(params.track_id ? { track_id: params.track_id } : {}),
+						...(params.album_id ? { album_id: params.album_id } : {})
+					}
+				})
+			),
 		effects: () => [audioHealthChanged()]
 	}));

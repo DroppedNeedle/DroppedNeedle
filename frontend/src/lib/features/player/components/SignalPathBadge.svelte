@@ -1,12 +1,14 @@
 <!--
 	Clickable audio quality badge for live playback surfaces (Player bar,
-	MobileNowPlayingSheet, Listening Room deck). Wraps `AudioQualityBadge` in
-	an accessible button that lazily imports and opens `SignalPathReceipt` on
-	click, keeping `AudioQualityBadge` (used on Home's NowPlayingWidget) pure
-	and off the Signal Path chunk graph.
+	MobileNowPlayingSheet, Listening Room deck). Uses the kit `Popover` on
+	desktop (proper focus management, Escape/outside click, portal bounds) and
+	a paper bottom-sheet `Modal` on phone (< 640px) or `placement="sheet"`,
+	lazily importing `SignalPathReceipt` on open so Home never pays for it.
+	Never vanishes when `codec` is absent on local or remote tracks.
 -->
 <script lang="ts">
-	import type { Component } from 'svelte';
+	import { onMount, type Component } from 'svelte';
+	import Popover from '$lib/ui/Popover.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import type { NowPlaying } from '../playback/types';
 	import AudioQualityBadge from './AudioQualityBadge.svelte';
@@ -44,12 +46,16 @@
 	}: Props = $props();
 
 	type ReceiptComponent = Component<{
-		open: boolean;
-		placement?: 'popover' | 'sheet';
-		side?: 'above' | 'below';
-		anchor?: HTMLElement | null;
+		open?: boolean;
+		placement?: 'inline' | 'popover' | 'sheet';
 		onclose: () => void;
 	}>;
+
+	const REMOTE_LABELS: Record<string, string> = {
+		jellyfin: 'Jellyfin',
+		navidrome: 'Navidrome',
+		plex: 'Plex'
+	};
 
 	const hasAudioSpec = $derived(
 		compact
@@ -69,66 +75,123 @@
 		if (sourceType === 'youtube') {
 			return { label: fallbackLabel ?? 'YouTube', tone: 'neutral' };
 		}
+		if (sourceType && sourceType in REMOTE_LABELS) {
+			return { label: fallbackLabel ?? REMOTE_LABELS[sourceType], tone: 'neutral' };
+		}
+		if (sourceType === 'local' || fallbackLabel) {
+			return { label: fallbackLabel ?? 'Audio', tone: 'neutral' };
+		}
 		return null;
 	});
 	const hasAnyInfo = $derived(hasAudioSpec || fallbackChip !== null);
 
-	let receiptOpen = $state(false);
-	let Receipt = $state.raw<ReceiptComponent | null>(null);
-	let triggerEl = $state<HTMLButtonElement | null>(null);
+	let isPhone = $state(
+		typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+			? window.matchMedia('(max-width: 639px)').matches
+			: false
+	);
 
-	function toggleSignalPath(): void {
-		if (receiptOpen) {
-			receiptOpen = false;
+	onMount(() => {
+		if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+		const mq = window.matchMedia('(max-width: 639px)');
+		isPhone = mq.matches;
+		const onChange = (e: MediaQueryListEvent) => {
+			isPhone = e.matches;
+		};
+		mq.addEventListener('change', onChange);
+		return () => mq.removeEventListener('change', onChange);
+	});
+
+	const useSheet = $derived(placement === 'sheet' || isPhone);
+
+	let sheetOpen = $state(false);
+	let Receipt = $state.raw<ReceiptComponent | null>(null);
+
+	function ensureReceiptLoaded(): void {
+		if (Receipt) return;
+		void import('./SignalPathReceipt.svelte')
+			.then((mod) => {
+				Receipt = mod.default;
+			})
+			.catch((error: unknown) => {
+				console.warn('Could not load Signal Path receipt', error);
+			});
+	}
+
+	function openSheet(): void {
+		if (sheetOpen) {
+			sheetOpen = false;
 			return;
 		}
-		if (!Receipt) {
-			void import('./SignalPathReceipt.svelte')
-				.then((mod) => {
-					Receipt = mod.default;
-					receiptOpen = true;
-				})
-				.catch((error: unknown) => {
-					console.warn('Could not load Signal Path receipt', error);
-				});
-			return;
-		}
-		receiptOpen = true;
+		ensureReceiptLoaded();
+		sheetOpen = true;
 	}
 </script>
 
-{#if hasAnyInfo}
-	<button
-		bind:this={triggerEl}
-		type="button"
-		class="inline-flex cursor-pointer flex-wrap items-center gap-1 rounded-field text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus pointer-coarse:-my-2.5 pointer-coarse:min-h-11"
-		aria-haspopup="dialog"
-		aria-expanded={receiptOpen}
-		aria-label="Inspect audio signal path"
-		onclick={toggleSignalPath}
-	>
-		{#if hasAudioSpec}
-			<AudioQualityBadge
-				{codec}
-				{bitDepth}
-				{bitrate}
-				{sampleRate}
-				{audioChannels}
-				{container}
-				{compact}
-				{converted}
-			/>
-		{:else if fallbackChip}
-			<StatusChip size="xs" tone={fallbackChip.tone}>{fallbackChip.label}</StatusChip>
-		{/if}
-	</button>
-	{#if Receipt && receiptOpen}
-		<Receipt
-			bind:open={receiptOpen}
-			{placement}
-			{side}
-			anchor={triggerEl}
-			onclose={() => (receiptOpen = false)}
+{#snippet badgeFace()}
+	{#if hasAudioSpec}
+		<AudioQualityBadge
+			{codec}
+			{bitDepth}
+			{bitrate}
+			{sampleRate}
+			{audioChannels}
+			{container}
+			{compact}
+			{converted}
 		/>
+	{:else if fallbackChip}
+		<StatusChip size="xs" tone={fallbackChip.tone}>{fallbackChip.label}</StatusChip>
+	{/if}
+{/snippet}
+
+{#if hasAnyInfo}
+	{#if useSheet}
+		<button
+			type="button"
+			class="inline-flex cursor-pointer flex-wrap items-center gap-1 rounded-field text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus pointer-coarse:-my-2.5 pointer-coarse:min-h-11"
+			aria-haspopup="dialog"
+			aria-expanded={sheetOpen}
+			aria-label="Inspect audio signal path"
+			onclick={openSheet}
+		>
+			{@render badgeFace()}
+		</button>
+		{#if Receipt && sheetOpen}
+			<Receipt bind:open={sheetOpen} placement="sheet" onclose={() => (sheetOpen = false)} />
+		{/if}
+	{:else}
+		<Popover
+			label="Inspect audio signal path"
+			title="Signal path"
+			align="start"
+			{side}
+			panelWidth={352}
+			barePanel
+			onopen={ensureReceiptLoaded}
+		>
+			{#snippet trigger({ open, panelId, onclick })}
+				<button
+					type="button"
+					class="inline-flex cursor-pointer flex-wrap items-center gap-1 rounded-field text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus pointer-coarse:-my-2.5 pointer-coarse:min-h-11"
+					aria-haspopup="dialog"
+					aria-expanded={open}
+					aria-controls={open ? panelId : undefined}
+					aria-label="Inspect audio signal path"
+					{onclick}
+				>
+					{@render badgeFace()}
+				</button>
+			{/snippet}
+			{#snippet children(close)}
+				{#if Receipt}
+					<Receipt placement="inline" onclose={close} />
+				{:else}
+					<div class="rounded-box border border-edge bg-base-200 p-4 font-mono text-xs text-muted">
+						Loading signal path...
+					</div>
+				{/if}
+			{/snippet}
+		</Popover>
 	{/if}
 {/if}

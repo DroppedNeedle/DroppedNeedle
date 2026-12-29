@@ -7,16 +7,18 @@
 -->
 <script lang="ts">
 	import { onDestroy, type Component } from 'svelte';
+	import { goto } from '$app/navigation';
 	import { formatLabel } from '$lib/features/player/state/failureNotes';
 	import { playerStore, type UnplayableReason } from '$lib/features/player/state/player.svelte';
 	import { toastStore } from '$lib/stores/toast';
-	import { CircleSlash, ListMusic, ListPlus, Shuffle, Trash2 } from 'lucide-svelte';
+	import { CircleSlash, ListMusic, ListPlus, RefreshCw, Shuffle, Trash2 } from 'lucide-svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import StartJam from '$lib/features/jam/components/StartJam.svelte';
 	import QueueRows from '$lib/features/player/components/QueueRows.svelte';
 	import type { QueueItem } from '$lib/features/player/playback/types';
+	import { djTraceHref } from '$lib/features/player/state/djTraceHref';
 	import { skipByRating, skippedRating } from '$lib/features/player/state/skipByRating.svelte';
 	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 	import { createKeepActions, keepTargetFor } from '$lib/features/player/state/keepTrack.svelte';
@@ -43,16 +45,39 @@
 	const soundAnalysisEnabled = $derived(integrations.current.sound_analysis);
 
 	let QueueDjBarComponent = $state<Component | null>(null);
+	let swappingEntryId = $state<string | null>(null);
 	$effect(() => {
 		if (!soundAnalysisEnabled || QueueDjBarComponent) return;
 		let active = true;
-		void import('./QueueDjBar.svelte').then((mod) => {
-			if (active) QueueDjBarComponent = mod.default;
-		});
+		void import('./QueueDjBar.svelte')
+			.then((mod) => {
+				if (active) QueueDjBarComponent = mod.default;
+			})
+			.catch((error: unknown) => {
+				if (active) console.warn('Could not load Queue DJ bar', error);
+			});
 		return () => {
 			active = false;
 		};
 	});
+
+	async function swapDjRow(entryId: string | undefined): Promise<void> {
+		if (!entryId || swappingEntryId) return;
+		swappingEntryId = entryId;
+		try {
+			const mod = await import('$lib/features/player/state/queueDj.svelte');
+			await mod.queueDj.swapNextPick(entryId);
+		} catch (error) {
+			toastStore.fromError(error, "Couldn't swap that DJ pick");
+		} finally {
+			if (alive && swappingEntryId === entryId) swappingEntryId = null;
+		}
+	}
+
+	function openDjTrace(position: number): void {
+		const href = djTraceHref(items[position]);
+		if (href) void goto(href);
+	}
 
 	type SaveQueueModalComponent = Component<{ open?: boolean; onclose?: () => void }>;
 	let SaveQueueModal = $state<SaveQueueModalComponent | null>(null);
@@ -173,7 +198,21 @@
 					toastStore.notify("Playback changed, couldn't restore the previous queue.", 'info');
 					return;
 				}
+				// Drop any post-clear upcoming items (e.g. freshly auto-queued DJ picks)
+				// before restoring the cleared upcoming tracks so Undo leaves zero orphans.
+				const liveOrder = playerStore.shuffleEnabled
+					? playerStore.shuffleOrder
+					: playerStore.queue.map((_, i) => i);
+				const liveCurPos = liveOrder.indexOf(playerStore.currentIndex);
+				const postClearUpcomingIds =
+					liveCurPos >= 0
+						? liveOrder
+								.slice(liveCurPos + 1)
+								.map((idx) => playerStore.queue[idx]?.entryId)
+								.filter((id): id is string => Boolean(id))
+						: [];
 				playerStore.applyQueueEdit({
+					...(postClearUpcomingIds.length > 0 ? { removeEntryIds: postClearUpcomingIds } : {}),
 					...(anchorEntryId ? { insertAfterEntryId: anchorEntryId } : { insertAt: 1 }),
 					insert: upcoming,
 					recordUndo: false
@@ -242,15 +281,31 @@
 		onplay={(position) => playerStore.jumpToTrack(displayOrder[position])}
 		onmove={move}
 		onremove={remove}
+		ontraceclick={openDjTrace}
 		removable={(position) => !(position === current && playerStore.isPlaying)}
 		dimmed={(position) => skipsAt(position) !== null}
-		compactTime={(position) => scoutTarget(items[position]) !== null}
+		compactTime={(position) =>
+			scoutTarget(items[position]) !== null ||
+			(position > current && Boolean(items[position]?.djMode))}
 	>
 		{#snippet marks(position)}
 			{@const item = items[position]}
 			{@const target = scoutTarget(item)}
 			{@const rated = skipsAt(position)}
 			{@const unplayable = playerStore.unplayableReasonFor(item)}
+			{#if position > current && item.djMode && item.entryId && soundAnalysisEnabled && !playerStore.shared}
+				<IconButton
+					size="xs"
+					variant="ghost"
+					icon={RefreshCw}
+					label="Swap next pick"
+					loading={swappingEntryId === item.entryId}
+					onclick={(e: MouseEvent) => {
+						e.stopPropagation();
+						void swapDjRow(item.entryId);
+					}}
+				/>
+			{/if}
 			{#if target}
 				{@const done = keepActions.isKept(target)}
 				<Button

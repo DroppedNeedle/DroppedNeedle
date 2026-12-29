@@ -118,4 +118,23 @@ describe('levelling', () => {
 		expect(Math.round(limited.appliedDb * 100) / 100).toBe(5.02);
 		expect(limited.source).toBe('tags');
 	});
+
+	it('clamps boosts against true_peak_dbtp so inter-sample peaks never exceed -1 dBTP', () => {
+		// Sample peak is modest (0.5 => -6 dBFS), but true_peak_dbtp is already -2.5 dBTP,
+		// so headroom to -1.0 dBTP is only +1.5 dB instead of +5.02 dB.
+		const tpLimited = levelDecision(
+			loudness({ track_gain_db: 4, track_peak: 0.5, true_peak_dbtp: -2.5 }),
+			false
+		);
+		expect(tpLimited.peakLimited).toBe(true);
+		expect(Math.round(tpLimited.appliedDb * 100) / 100).toBe(1.5);
+
+		// Hot master already above -1 dBTP (+0.4 dBTP) with a positive ReplayGain request: clamped down.
+		const hotMaster = levelDecision(
+			loudness({ track_gain_db: 2, track_peak: 0.9, true_peak_dbtp: 0.4 }),
+			false
+		);
+		expect(hotMaster.peakLimited).toBe(true);
+		expect(Math.round(hotMaster.appliedDb * 100) / 100).toBe(-1.4);
+	});
 });

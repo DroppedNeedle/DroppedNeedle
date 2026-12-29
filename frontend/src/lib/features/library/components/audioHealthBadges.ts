@@ -22,6 +22,21 @@ export function formatDrBadge(drScore: number | null | undefined): string | null
 	return drScore != null && Number.isFinite(drScore) ? `DR${Math.round(drScore)}` : null;
 }
 
+/**
+ * Controlled Chaos semantic tone for DR badges:
+ * - DR11+ -> teal (`success`)
+ * - DR7-10 -> neutral (`neutral`)
+ * - DR0-6 -> amber (`warning`)
+ * Never acid (`action`).
+ */
+export function drBadgeTone(drScore: number | null | undefined): 'success' | 'neutral' | 'warning' {
+	if (drScore == null || !Number.isFinite(drScore)) return 'neutral';
+	const rounded = Math.round(drScore);
+	if (rounded >= 11) return 'success';
+	if (rounded <= 6) return 'warning';
+	return 'neutral';
+}
+
 /** Compact album-level mastering integrity chip (null on unmeasured or lossy-only albums). */
 export function albumIntegrityChip(
 	status: AlbumIntegrityStatus | null | undefined

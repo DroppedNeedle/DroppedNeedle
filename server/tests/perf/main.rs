@@ -407,25 +407,25 @@ const ALBUM_RECORDS: [&str; 4] = [
      artist_mbid: None, linked: false, guess_contradicted: false, track_count: 2, total_duration_seconds: 385.0, \
      total_size_bytes: 4000000, format: Some(\"opus\"), bit_rate: None, year: Some(1987), \
      is_compilation: false, cover_available: false, art_version: None, date_added: Some(1800.0), \
-     contribution_id: None, contribution_state: None, dr_score: None, integrity_status: None }",
+     contribution_id: None, contribution_state: None, dr_score: None, dr_min: None, dr_max: None, integrity_status: None }",
     "AlbumRecord { id: \"al1\", title: \"First Light\", artist_name: \"Aurora\", \
      artist_id: \"a1\", release_group_mbid: Some(\"rg1\"), release_mbid: Some(\"r1\"), \
      artist_mbid: Some(\"m1\"), linked: true, guess_contradicted: false, track_count: 2, total_duration_seconds: 400.0, \
      total_size_bytes: 8000000, format: Some(\"flac\"), bit_rate: None, year: Some(1994), \
      is_compilation: false, cover_available: true, art_version: Some(1), date_added: Some(1000.0), \
-     contribution_id: None, contribution_state: None, dr_score: None, integrity_status: None }",
+     contribution_id: None, contribution_state: None, dr_score: None, dr_min: None, dr_max: None, integrity_status: None }",
     "AlbumRecord { id: \"al3\", title: \"Lone Peak\", artist_name: \"Boreal\", \
      artist_id: \"a2\", release_group_mbid: None, release_mbid: None, artist_mbid: None, \
      linked: false, guess_contradicted: false, track_count: 2, total_duration_seconds: 430.0, \
      total_size_bytes: 6000000, format: Some(\"flac\"), bit_rate: None, year: Some(1994), \
      is_compilation: false, cover_available: false, art_version: None, date_added: Some(1500.0), \
-     contribution_id: None, contribution_state: None, dr_score: None, integrity_status: None }",
+     contribution_id: None, contribution_state: None, dr_score: None, dr_min: None, dr_max: None, integrity_status: None }",
     "AlbumRecord { id: \"al2\", title: \"Second Dawn\", artist_name: \"Aurora\", \
      artist_id: \"a1\", release_group_mbid: None, release_mbid: None, \
      artist_mbid: Some(\"m1\"), linked: false, guess_contradicted: false, track_count: 1, total_duration_seconds: 180.0, \
      total_size_bytes: 3000000, format: Some(\"mp3\"), bit_rate: None, year: Some(2001), \
      is_compilation: false, cover_available: false, art_version: None, date_added: Some(2000.0), \
-     contribution_id: None, contribution_state: None, dr_score: None, integrity_status: None }",
+     contribution_id: None, contribution_state: None, dr_score: None, dr_min: None, dr_max: None, integrity_status: None }",
 ];
 
 fn album_ids(albums: &[AlbumRecord]) -> Vec<&str> {
@@ -1066,7 +1066,7 @@ const TRACK_RECORDS: [&str; 7] = [
      year: Some(1994), genre: None, duration_seconds: Some(200.0), format: \"flac\", \
      bit_rate: None, sample_rate: None, bit_depth: None, channels: None, \
      file_size_bytes: 4000000, date_added: Some(1100.0), cover_available: true, row_revision: 1, \
-     relative_path: \"t2.flac\", dr_score: None, lra_lu: None, true_peak_dbtp: None, \
+     relative_path: \"t2.flac\", dr_score: None, lra_lu: None, true_peak_dbtp: None, plr_db: None, \
      effective_bit_depth: None, flac_md5_status: None, transcode_verdict: None, \
      spectral_cutoff_hz: None, bit_depth_padded: None }",
     "TrackRecord { id: \"t1\", title: \"Opener\", album_id: \"al1\", album_title: \"First Light\", \
@@ -1076,7 +1076,7 @@ const TRACK_RECORDS: [&str; 7] = [
      year: Some(1994), genre: Some(\"Rock\"), duration_seconds: Some(200.0), format: \"flac\", \
      bit_rate: None, sample_rate: None, bit_depth: None, channels: None, \
      file_size_bytes: 4000000, date_added: Some(1000.0), cover_available: true, row_revision: 1, \
-     relative_path: \"t1.flac\", dr_score: None, lra_lu: None, true_peak_dbtp: None, \
+     relative_path: \"t1.flac\", dr_score: None, lra_lu: None, true_peak_dbtp: None, plr_db: None, \
      effective_bit_depth: None, flac_md5_status: None, transcode_verdict: None, \
      spectral_cutoff_hz: None, bit_depth_padded: None }",
     "TrackRecord { id: \"t9\", title: \"Ox \\\"Q\\\" %\", album_id: \"al5\", \
@@ -1087,7 +1087,7 @@ const TRACK_RECORDS: [&str; 7] = [
      duration_seconds: Some(195.0), format: \"opus\", bit_rate: None, sample_rate: None, \
      bit_depth: None, channels: None, file_size_bytes: 2000000, date_added: Some(1900.0), \
      cover_available: false, row_revision: 1, relative_path: \"t9.opus\", dr_score: None, \
-     lra_lu: None, true_peak_dbtp: None, effective_bit_depth: None, flac_md5_status: None, \
+     lra_lu: None, true_peak_dbtp: None, plr_db: None, effective_bit_depth: None, flac_md5_status: None, \
      transcode_verdict: None, spectral_cutoff_hz: None, bit_depth_padded: None }",
     "TrackRecord { id: \"t6\", title: \"Peak\", album_id: \"al3\", album_title: \"Lone Peak\", \
      artist_name: \"Boreal\", artist_id: Some(\"a2\"), album_artist_name: \"Boreal\", \
@@ -1096,7 +1096,7 @@ const TRACK_RECORDS: [&str; 7] = [
      year: Some(1994), genre: None, duration_seconds: Some(220.0), format: \"flac\", \
      bit_rate: None, sample_rate: None, bit_depth: None, channels: None, \
      file_size_bytes: 5000000, date_added: Some(1500.0), cover_available: false, row_revision: 1, \
-     relative_path: \"t6.flac\", dr_score: None, lra_lu: None, true_peak_dbtp: None, \
+     relative_path: \"t6.flac\", dr_score: None, lra_lu: None, true_peak_dbtp: None, plr_db: None, \
      effective_bit_depth: None, flac_md5_status: None, transcode_verdict: None, \
      spectral_cutoff_hz: None, bit_depth_padded: None }",
     "TrackRecord { id: \"t4\", title: \"Single\", album_id: \"al2\", album_title: \"Second Dawn\", \
@@ -1106,7 +1106,7 @@ const TRACK_RECORDS: [&str; 7] = [
      year: Some(2001), genre: None, duration_seconds: Some(180.0), format: \"mp3\", \
      bit_rate: None, sample_rate: None, bit_depth: None, channels: None, \
      file_size_bytes: 3000000, date_added: Some(2000.0), cover_available: false, row_revision: 1, \
-     relative_path: \"t4.mp3\", dr_score: None, lra_lu: None, true_peak_dbtp: None, \
+     relative_path: \"t4.mp3\", dr_score: None, lra_lu: None, true_peak_dbtp: None, plr_db: None, \
      effective_bit_depth: None, flac_md5_status: None, transcode_verdict: None, \
      spectral_cutoff_hz: None, bit_depth_padded: None }",
     "TrackRecord { id: \"t8\", title: \"Up\", album_id: \"al5\", \
@@ -1117,7 +1117,7 @@ const TRACK_RECORDS: [&str; 7] = [
      duration_seconds: Some(190.0), format: \"opus\", bit_rate: None, sample_rate: None, \
      bit_depth: None, channels: None, file_size_bytes: 2000000, date_added: Some(1800.0), \
      cover_available: false, row_revision: 1, relative_path: \"t8.opus\", dr_score: None, \
-     lra_lu: None, true_peak_dbtp: None, effective_bit_depth: None, flac_md5_status: None, \
+     lra_lu: None, true_peak_dbtp: None, plr_db: None, effective_bit_depth: None, flac_md5_status: None, \
      transcode_verdict: None, spectral_cutoff_hz: None, bit_depth_padded: None }",
     "TrackRecord { id: \"t7\", title: \"Æther \\\"Mix\\\" 100%_Sure\", album_id: \"al3\", \
      album_title: \"Lone Peak\", artist_name: \"Aurora\", artist_id: Some(\"a1\"), \
@@ -1127,7 +1127,7 @@ const TRACK_RECORDS: [&str; 7] = [
      duration_seconds: Some(210.0), format: \"ogg\", bit_rate: None, sample_rate: None, \
      bit_depth: None, channels: None, file_size_bytes: 1000000, date_added: Some(1600.0), \
      cover_available: false, row_revision: 1, relative_path: \"t7.ogg\", dr_score: None, \
-     lra_lu: None, true_peak_dbtp: None, effective_bit_depth: None, flac_md5_status: None, \
+     lra_lu: None, true_peak_dbtp: None, plr_db: None, effective_bit_depth: None, flac_md5_status: None, \
      transcode_verdict: None, spectral_cutoff_hz: None, bit_depth_padded: None }",
 ];
 
@@ -5542,6 +5542,52 @@ async fn seed_100k(fixture: &Fixture) {
         credits.push(';');
         write_batch(fixture, "perf tracks", tracks).await;
         write_batch(fixture, "perf track credits", credits).await;
+        let mut loudness = String::from(
+            "INSERT INTO library_loudness_measurements (local_track_id, stat_revision, \
+             measure_version, outcome, peak, blocks, dr_score, lra_lu, \
+             true_peak_dbtp, plr_db, flac_md5_status, transcode_verdict, bit_depth_padded, \
+             measured_at) VALUES ",
+        );
+        for track in 0..10000 {
+            let id = chunk * 10000 + track;
+            if track > 0 {
+                loudness.push_str(", ");
+            }
+            let dr = 6.0 + (id % 12) as f64;
+            let lra = 3.0 + (id % 10) as f64;
+            let lufs = -16.0 + (id % 8) as f64;
+            let tp = -1.5 + (id % 3) as f64 * 0.5;
+            let plr = ((tp - lufs) * 100.0).round() / 100.0;
+            let md5 = if id % 5 != 0 {
+                "NULL"
+            } else if id % 5000 == 0 {
+                "'fail'"
+            } else {
+                "'pass'"
+            };
+            let verdict = if id % 5 != 0 {
+                "NULL"
+            } else if id % 2500 == 5 {
+                "'suspect'"
+            } else if id % 2500 == 10 {
+                "'upsampled_hires'"
+            } else {
+                "'clean'"
+            };
+            let padded = if id % 5 != 0 {
+                "NULL"
+            } else if id % 2500 == 15 {
+                "1"
+            } else {
+                "0"
+            };
+            loudness.push_str(&format!(
+                "('p-t{id:06}', 'ps{id:06}', 3, 'measured', 0.9, X'', {dr:.1}, {lra:.1}, \
+                 {tp:.1}, {plr:.2}, {md5}, {verdict}, {padded}, 1000000)"
+            ));
+        }
+        loudness.push(';');
+        write_batch(fixture, "perf loudness", loudness).await;
     }
     let matches: Vec<String> = (0..10000)
         .step_by(2)
@@ -11082,22 +11128,22 @@ async fn smart_track_rules_plans_seed_narrow_and_cap_broad_rules() {
             (
                 "smart_playlist_summary_seeded",
                 &seeded,
-                "0d6b512ca90fc757e235fef45da45bdb2c85188faa992ee7ca412b16333fd74c",
+                "01896cecf8b60642038a834aecebac27b6e81f55a994edb2564612d19ce2359e",
             ),
             (
                 "smart_playlist_summary_seeded_limited",
                 &seeded_limit,
-                "069b347ef7e7585a4c338f330a2048f8cfd75e491b199b2ecc8c0dcf857c497e",
+                "60ac8a63df1fa5a6c41173240fc1194ed26944e44c778c98f2346a3d3c09b137",
             ),
             (
                 "smart_playlist_catalog_count",
                 &count,
-                "a87b78ad2bbb59cfa34b123b56a755765d6a1da16cc451c6ffbc7415bc34fa6b",
+                "ff57cc912f706dc3804bf1545ff2758409d20d5fd5f078cf3a0b7efa3e69e22d",
             ),
             (
                 "smart_playlist_catalog_covers",
                 &covers,
-                "38f228cc7b590a27dbcc1dea228d84a46a19c4892dbbfdbcd50cbf73376ee06a",
+                "e63542c9e42afeef4e382339dea59a4e5f05ccdc45ed8767b14249a4906fd33b",
             ),
             (
                 "SMART_RATING_SUMMARY",

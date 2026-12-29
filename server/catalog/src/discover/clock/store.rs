@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use droppedneedle_kernel::db::{Db, DbError, writer::Lane};
 use rusqlite::{OptionalExtension as _, Transaction, params};
 
-use super::{BuiltTimeMix, ClockMixTrack, ClockTimeMix, sql};
+use super::{BuiltTimeMix, ClockError, ClockMixTrack, ClockTimeMix, sql};
 use crate::discover::cache::ForgetCounts;
 use crate::discover::mixes;
 use crate::discover::models::TimeSlot;
@@ -33,24 +33,28 @@ pub(crate) fn time_mix_id(user_id: &str, slot: TimeSlot) -> String {
 }
 
 /// Person `user_id`'s library plays since `since_ms` (Unix ms), using covering
-/// index `idx_play_history_user_played_track`.
+/// index `idx_play_history_user_played_track` on the long-read pool so heavy
+/// 365-day histories never stall short interactive reads.
 pub(crate) async fn user_plays(
     db: &Db,
     user_id: &str,
     since_ms: i64,
-) -> Result<Vec<(String, i64)>, DbError> {
+) -> Result<Vec<(String, i64)>, ClockError> {
     let user = user_id.to_owned();
-    db.read("discover.clock.plays", move |conn| {
-        let rows = conn
-            .prepare_cached(sql::USER_PLAYS_365.text())?
-            .query_map(params![user, since_ms], sql::ClockPlayRow::read)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows
-            .into_iter()
-            .map(|row| (row.local_track_id, row.played_at.0))
-            .collect())
-    })
-    .await
+    let rows = db
+        .read_long_async("discover.clock.plays", move |conn| {
+            let rows = conn
+                .prepare_cached(sql::USER_PLAYS_365.text())?
+                .query_map(params![user, since_ms], sql::ClockPlayRow::read)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok::<_, DbError>(
+                rows.into_iter()
+                    .map(|row| (row.local_track_id, row.played_at.0))
+                    .collect(),
+            )
+        })
+        .await?;
+    Ok(rows)
 }
 
 /// Person `user_id`'s stored IANA timezone preference, if set.

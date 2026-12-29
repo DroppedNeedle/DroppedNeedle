@@ -189,6 +189,18 @@ pub struct SuggestionTrack {
     pub art_missing: bool,
     /// Container or codec label.
     pub format: String,
+    /// Bit depth for lossless files, when probed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bit_depth: Option<i64>,
+    /// Bit rate in kbps, when probed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bit_rate: Option<i64>,
+    /// Sample rate in Hz, when probed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_rate: Option<i64>,
+    /// Audio channel count, when probed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channels: Option<i64>,
     /// Release year, when known.
     pub year: Option<i64>,
     /// Duration, seconds.
@@ -234,6 +246,10 @@ impl From<(TrackRecord, SuggestionReason, bool)> for SuggestionTrack {
             cover_available: track.cover_available,
             art_missing,
             format: track.format,
+            bit_depth: track.bit_depth,
+            bit_rate: track.bit_rate,
+            sample_rate: track.sample_rate,
+            channels: track.channels,
             year: track.year,
             duration_seconds: track.duration_seconds,
             disc_number: (track.disc_number > 0).then_some(track.disc_number),

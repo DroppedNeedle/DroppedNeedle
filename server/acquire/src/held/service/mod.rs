@@ -24,6 +24,7 @@ use droppedneedle_catalog::local::view::LibraryView;
 use droppedneedle_catalog::metadata::{Catalog, error::CatalogError};
 use droppedneedle_kernel::db::{DbError, Lane};
 use droppedneedle_kernel::jobs::queue::JobQueue;
+use droppedneedle_library::tags::forensics::spectrogram::SpectrogramCache;
 use droppedneedle_providers::RequestPriority;
 use droppedneedle_providers::musicbrainz::is_valid_mbid;
 
@@ -338,6 +339,8 @@ pub struct HeldService {
     actions: Mutex<HeldActions>,
     /// Signalled when `actions.active` reaches zero.
     actions_done: tokio::sync::Notify,
+    /// Bounded 16-entry in-memory LRU cache for on-demand held-file spectrograms.
+    pub(super) spectrogram_cache: SpectrogramCache,
 }
 
 impl HeldService {
@@ -364,6 +367,7 @@ impl HeldService {
             cut_off: Mutex::new(Vec::new()),
             actions: Mutex::new(HeldActions::default()),
             actions_done: tokio::sync::Notify::new(),
+            spectrogram_cache: SpectrogramCache::new(),
         }
     }
 

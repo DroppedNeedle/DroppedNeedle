@@ -9,6 +9,7 @@
 <script lang="ts">
 	import { onDestroy, onMount, type Component } from 'svelte';
 	import {
+		AudioWaveform,
 		Check,
 		ChevronUp,
 		CircleAlert,
@@ -31,10 +32,8 @@
 	import { useIntegrationStatus } from '$lib/features/home/queries/home.svelte';
 	import { jamDrawer } from '$lib/features/jam/state/jamDrawer.svelte';
 	import { isStationItem, playingStation } from '$lib/features/player/playback/launchRadio';
-	import { autoEqStore } from '$lib/features/player/state/autoEq.svelte';
-	import { crossfeedStore } from '$lib/features/player/state/crossfeed.svelte';
 	import { deckFocus } from '$lib/features/player/state/deckFocus.svelte';
-	import { eqStore } from '$lib/features/player/state/eq.svelte';
+	import { dspActiveHint } from '$lib/features/player/state/dspActiveHint.svelte';
 	import { playbackTelemetry } from '$lib/features/player/state/playbackTelemetry.svelte';
 	import { playerStore, REPEAT_LABELS } from '$lib/features/player/state/player.svelte';
 	import {
@@ -51,7 +50,6 @@
 	import { scrobbleManager } from '$lib/features/player/state/scrobble.svelte';
 	import { skipByRating } from '$lib/features/player/state/skipByRating.svelte';
 	import SignalPathBadge from '$lib/features/player/components/SignalPathBadge.svelte';
-	import PlayerDrawer from '$lib/features/player/components/PlayerDrawer.svelte';
 	import PlayerSourcePill from '$lib/features/player/components/PlayerSourcePill.svelte';
 	import PlayerStationBar from '$lib/features/player/components/PlayerStationBar.svelte';
 	import PlayerTrackMarks from '$lib/features/player/components/PlayerTrackMarks.svelte';
@@ -65,6 +63,7 @@
 	import { toastStore } from '$lib/stores/toast';
 	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
+	import Popover from '$lib/ui/Popover.svelte';
 	import SeekBar from '$lib/ui/SeekBar.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import { part } from '$lib/ui/parts';
@@ -85,7 +84,11 @@
 			? !window.matchMedia(DESKTOP_QUERY).matches
 			: false
 	);
-	let MobileSheet = $state<Component<MobileSheetProps> | null>(null);
+	type DrawerComponent = (typeof import('./PlayerDrawer.svelte'))['default'];
+	let MobileSheet = $state.raw<Component<MobileSheetProps> | null>(null);
+	let DrawerComp = $state.raw<DrawerComponent | null>(null);
+	let drawerLoadFailed = $state(false);
+	let drawerRetryNonce = $state(0);
 
 	$effect(() => {
 		if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -117,7 +120,10 @@
 	const shownTab = $derived<PlayerDrawerTab>(
 		playerDrawer.tab === 'lyrics' && !playerStore.nowPlaying ? 'queue' : playerDrawer.tab
 	);
-	const anyDspActive = $derived(eqStore.enabled || autoEqStore.active || crossfeedStore.active);
+	const anyDspActive = $derived(dspActiveHint.active);
+	const drawerSuppressed = $derived(
+		isMobile && playerStore.isPlayerVisible && Boolean(playerStore.nowPlaying)
+	);
 	const progressRatio = $derived(
 		playerStore.duration > 0
 			? Math.min(1, Math.max(0, playerStore.progress / playerStore.duration))
@@ -134,6 +140,25 @@
 	onDestroy(() => {
 		playerDrawer.hosted = false;
 		playerDrawer.sheetOpen = false;
+	});
+
+	// Lazily load the desktop PlayerDrawer (Queue, Lyrics, Sound/EQ) only on first open.
+	$effect(() => {
+		void drawerRetryNonce;
+		if (!playerDrawer.open || drawerSuppressed || DrawerComp) return;
+		let cancelled = false;
+		drawerLoadFailed = false;
+		void import('./PlayerDrawer.svelte')
+			.then((mod) => {
+				if (!cancelled) DrawerComp = mod.default;
+			})
+			.catch((error: unknown) => {
+				console.error('Failed to load PlayerDrawer', error);
+				if (!cancelled) drawerLoadFailed = true;
+			});
+		return () => {
+			cancelled = true;
+		};
 	});
 
 	// Lazily load the full-screen mobile Now Playing sheet only on first open.
@@ -279,10 +304,31 @@
 		}
 		if (queueDjModeChoice.value === 'off') return;
 		djRestoredForUser = userId;
-		void import('$lib/features/player/state/queueDj.svelte').then((mod) =>
-			mod.queueDj.ensureRunning()
-		);
+		void import('$lib/features/player/state/queueDj.svelte')
+			.then((mod) => mod.queueDj.ensureRunning())
+			.catch((error: unknown) => {
+				djRestoredForUser = null;
+				console.warn('Could not restore Queue DJ', error);
+			});
 	});
+
+	type DjPopoverComponent = Component<{ onopenqueue?: () => void; onclose?: () => void }>;
+	let DjPopover = $state<DjPopoverComponent | null>(null);
+	let djPopoverLoading = $state(false);
+	function loadDjPopover(): void {
+		if (DjPopover || djPopoverLoading) return;
+		djPopoverLoading = true;
+		void import('./QueueDjPopover.svelte')
+			.then((mod) => {
+				DjPopover = mod.default;
+			})
+			.catch((error: unknown) => {
+				toastStore.fromError(error, 'Could not load Queue DJ controls');
+			})
+			.finally(() => {
+				djPopoverLoading = false;
+			});
+	}
 	const isError = $derived(playerStore.playbackState === 'error');
 	// A queue that is not the person's own: its line and its number, and no Shuffle, Repeat
 	// or Skip by rating. Where it plays elsewhere, Play alone is left, which brings it here.
@@ -657,6 +703,35 @@
 
 				<div class="dn-player__tools">
 					<div class="dn-player__tool-buttons flex items-center gap-2">
+						{#if integrations.current.sound_analysis && playerStore.hasQueue && !shared}
+							<Popover
+								look="icon"
+								variant="neutral"
+								icon={AudioWaveform}
+								label={djActive ? `Queue DJ: ${djActiveLabel}` : 'Queue DJ: Off'}
+								title="Steerable Queue DJ"
+								side="above"
+								align="end"
+								buttonClass="btn-square rounded-field {djActive ? 'dn-player__dj--active' : ''}"
+								onopen={loadDjPopover}
+							>
+								{#snippet children(close)}
+									{#if DjPopover}
+										<DjPopover
+											onopenqueue={() => {
+												playerDrawer.tab = 'queue';
+												playerDrawer.open = true;
+											}}
+											onclose={close}
+										/>
+									{:else}
+										<p class="py-2 text-xs text-muted">
+											{djPopoverLoading ? 'Loading Queue DJ...' : 'Queue DJ unavailable.'}
+										</p>
+									{/if}
+								{/snippet}
+							</Popover>
+						{/if}
 						<span class="relative inline-flex">
 							<IconButton
 								variant={isOpenOn('queue') ? 'primary' : 'neutral'}
@@ -749,12 +824,20 @@
 	/>
 {/if}
 
-<PlayerDrawer
-	bind:open={playerDrawer.open}
-	bind:tab={playerDrawer.tab}
-	suppressed={isMobile && playerStore.isPlayerVisible && Boolean(playerStore.nowPlaying)}
-	onclose={() => (playerDrawer.open = false)}
-/>
+{#if DrawerComp}
+	<DrawerComp
+		bind:open={playerDrawer.open}
+		bind:tab={playerDrawer.tab}
+		suppressed={drawerSuppressed}
+		onclose={() => (playerDrawer.open = false)}
+	/>
+{:else if drawerLoadFailed && playerDrawer.open && !drawerSuppressed}
+	<div class="dn-player__drawer-error" role="alert">
+		<span>Couldn't load the player drawer.</span>
+		<Button variant="caps-link" size="xs" onclick={() => (drawerRetryNonce += 1)}>Retry</Button>
+		<Button variant="ghost" size="xs" onclick={() => (playerDrawer.open = false)}>Close</Button>
+	</div>
+{/if}
 
 <!-- Keep the iframe mounted when the Listening Room takes over the controls.
      A video waiting for Play has no source yet. -->
@@ -845,6 +928,26 @@
 	.dn-player__tabs :global(.dn-player__tab:is(:hover, :focus-visible)) {
 		position: relative;
 		z-index: 1;
+	}
+
+	.dn-player__tools :global(.dn-player__dj--active) {
+		color: var(--color-secondary);
+		border-color: var(--color-secondary);
+		background-color: var(--dn-selected);
+	}
+	.dn-player__drawer-error {
+		position: fixed;
+		right: 1rem;
+		bottom: calc(var(--ms-player-clearance, 5.5rem) + 0.75rem);
+		z-index: 45;
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		padding: 0.5rem 0.75rem;
+		border: 1px solid var(--dn-edge);
+		border-radius: var(--radius-box);
+		background-color: var(--color-base-100);
+		font-size: 0.8125rem;
 	}
 
 	.dn-player__grid {

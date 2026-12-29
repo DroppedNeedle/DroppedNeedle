@@ -85,7 +85,8 @@ droppedneedle_kernel::sql! {
          t.track_number AS track_number, t.duration_seconds AS duration_seconds, \
          ",
         track_codec!("t"),
-        " AS file_format, ",
+        " AS file_format, t.bit_depth AS bit_depth, t.bit_rate AS bit_rate, \
+         t.sample_rate AS sample_rate, t.channels AS channels, ",
         recording_mbid!("e", "t"),
         " AS mbid, ae.release_group_mbid AS release_group_mbid, \
          COALESCE(w.source IN ('folder','embedded','manual'), 0) AS cover_available, \
@@ -182,6 +183,10 @@ droppedneedle_kernel::sql! {
         track_number: i64,
         duration_seconds: Option<f64>,
         file_format: String,
+        bit_depth: Option<i64>,
+        bit_rate: Option<i64>,
+        sample_rate: Option<i64>,
+        channels: Option<i64>,
         mbid: Option<String>,
         release_group_mbid: Option<String>,
         cover_available: bool,

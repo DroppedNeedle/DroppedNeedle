@@ -1,4 +1,11 @@
-import type { JourneyStepItem, SoundMapResponse } from '../queries/soundQueries.svelte';
+import type {
+	JourneyBias,
+	JourneyResponse,
+	JourneyStepItem,
+	LockedJourneyHop,
+	SoundMapResponse,
+	SoundViewScope
+} from '../queries/soundQueries.svelte';
 
 export interface SuggestedTripSeed {
 	key: string;
@@ -72,12 +79,25 @@ function unitVector(map: SoundMapResponse, a: number, b: number): [number, numbe
 }
 
 /**
+ * Plain-English transition label calibrated so low percentages never say
+ * "Smooth shift" alongside a "Widest jump" warning.
+ */
+export function smoothnessWord(pct: number, isWeakest = false): string {
+	if (pct >= 87) return 'Very close';
+	if (pct >= 73 && !isWeakest) return 'Smooth shift';
+	if (pct >= 55) return 'Noticeable shift';
+	return 'Wide jump';
+}
+
+/**
  * Computes up to 3 real 1-click suggested journeys straight from the cached 2D
  * Sound Map in O(N) (< 0.2 ms) via 8-direction extremal projections + Now Playing.
+ * Incrementing `shuffleSeed` rotates candidate anchors for fresh crossings.
  */
 export function pickSuggestedTripSeeds(
 	map: SoundMapResponse | null | undefined,
-	nowPlayingAlbumId: string | null
+	nowPlayingAlbumId: string | null,
+	shuffleSeed = 0
 ): SuggestedTripSeed[] {
 	if (!map || map.album_ids.length < 2) return [];
 	const n = map.album_ids.length;
@@ -88,14 +108,23 @@ export function pickSuggestedTripSeeds(
 	const maxVal = [-Infinity, -Infinity, -Infinity, -Infinity];
 	let nowIdx: number | null = null;
 
+	// Rotate projection axes slightly when shuffling so fresh border albums surface.
+	const rot = (shuffleSeed % 8) * (Math.PI / 16);
+	const cosR = Math.cos(rot);
+	const sinR = Math.sin(rot);
+	const axes =
+		shuffleSeed === 0
+			? AXES
+			: AXES.map(([ax, ay]) => [ax * cosR - ay * sinR, ax * sinR + ay * cosR] as const);
+
 	for (let i = 0; i < n; i++) {
 		if (nowPlayingAlbumId && map.album_ids[i] === nowPlayingAlbumId) {
 			nowIdx = i;
 		}
 		const x = map.xs[i];
 		const y = map.ys[i];
-		for (let a = 0; a < AXES.length; a++) {
-			const proj = x * AXES[a][0] + y * AXES[a][1];
+		for (let a = 0; a < axes.length; a++) {
+			const proj = x * axes[a][0] + y * axes[a][1];
 			if (proj < minVal[a]) {
 				minVal[a] = proj;
 				minIdx[a] = i;
@@ -108,11 +137,22 @@ export function pickSuggestedTripSeeds(
 	}
 
 	const extremalSet = new Set<number>();
-	for (let a = 0; a < AXES.length; a++) {
+	for (let a = 0; a < axes.length; a++) {
 		if (minIdx[a] >= 0) extremalSet.add(minIdx[a]);
 		if (maxIdx[a] >= 0) extremalSet.add(maxIdx[a]);
 	}
+	// When shuffling on larger libraries, add deterministic stride samples across the atlas.
+	if (shuffleSeed > 0 && n > 6) {
+		const stride = Math.max(1, Math.floor(n / 8));
+		for (let k = 0; k < 8; k++) {
+			extremalSet.add((shuffleSeed * 5 + k * stride) % n);
+		}
+	}
 	const extremals = [...extremalSet];
+	if (shuffleSeed > 0 && extremals.length > 2) {
+		const shift = shuffleSeed % extremals.length;
+		extremals.push(...extremals.splice(0, shift));
+	}
 	const trips: SuggestedTripSeed[] = [];
 	const usedAlbums = new Set<number>();
 	const usedPairs = new Set<string>();
@@ -184,6 +224,11 @@ export function pickSuggestedTripSeeds(
 					const dir = unitVector(map, a, b);
 					const alignment = Math.abs(dir[0] * avoidDir[0] + dir[1] * avoidDir[1]);
 					score *= 1 - 0.65 * alignment;
+				}
+				if (shuffleSeed > 0) {
+					// Deterministic jitter so repeated Shuffle clicks surface genuinely different trips.
+					const hash = Math.imul((a + 1) * 73856093 ^ (b + 1) * 19349663 ^ shuffleSeed * 83492791, 2654435761) >>> 0;
+					score *= 0.65 + (hash % 1000) / 1400;
 				}
 				if (score > bestScore) {
 					bestScore = score;
@@ -274,4 +319,102 @@ export function buildAcousticSparkline(
 	const description = `Acoustic arc across ${bars.length} ${hopWord}${avgText}; lowest joint is hop ${lowest.hopNumber} at ${lowest.pct}%`;
 
 	return { bars, polylinePoints, width, height, description };
+}
+
+/** Deterministic key representing all parameters of a Sonic Journey build request. */
+export function buildJourneyRequestKey(params: {
+	from: string;
+	to: string;
+	via: string | null;
+	stepsCount: number;
+	activeBias: JourneyBias;
+	locks: readonly LockedJourneyHop[];
+	bans: readonly string[];
+	scope: SoundViewScope;
+	attempt: number;
+}): string {
+	const locksKey = params.locks.map((l) => `${l.index}:${l.track_id}`).join(',');
+	const bansKey = params.bans.join(',');
+	return `${params.from}|${params.to}|${params.via ?? ''}|${params.stepsCount}|${params.activeBias}|${locksKey}|${bansKey}|${params.scope}|${params.attempt}`;
+}
+
+/**
+ * Toggles a locked interior hop while enforcing backend validation invariants:
+ * interior index only, never duplicating an index or track_id, and never
+ * colliding with start, destination, or Via midpoint tracks.
+ */
+export function toggleLockedHop(
+	current: readonly LockedJourneyHop[],
+	params: {
+		index: number;
+		trackId: string;
+		stepsCount: number;
+		journeyLength?: number;
+		fromTrackId: string;
+		toTrackId: string;
+		viaTrackId: string | null;
+	}
+): LockedJourneyHop[] {
+	const maxInteriorIndex = Math.min(params.stepsCount, params.journeyLength ?? params.stepsCount) - 2;
+	if (
+		params.index < 1 ||
+		params.index > maxInteriorIndex ||
+		params.trackId === params.fromTrackId ||
+		params.trackId === params.toTrackId ||
+		params.trackId === params.viaTrackId
+	) {
+		return [...current];
+	}
+	if (current.some((h) => h.index === params.index)) {
+		return current.filter((h) => h.index !== params.index);
+	}
+	return [
+		...current.filter((h) => h.index !== params.index && h.track_id !== params.trackId),
+		{ index: params.index, track_id: params.trackId }
+	].sort((a, b) => a.index - b.index);
+}
+
+/** Applies a single-hop reroll response to a journey and recalculates summary metrics. */
+export function applyRerolledStep(
+	journey: JourneyResponse,
+	index: number,
+	step: JourneyStepItem,
+	nextHopDistance?: number | null,
+	nextSmoothnessPct?: number | null
+): JourneyResponse {
+	const updatedSteps = journey.steps.map((s, i) => {
+		if (i === index) return step;
+		if (i === index + 1) {
+			return {
+				...s,
+				hop_distance: nextHopDistance ?? s.hop_distance,
+				smoothness_pct: nextSmoothnessPct ?? s.smoothness_pct
+			};
+		}
+		return s;
+	});
+	const hopPcts = updatedSteps
+		.slice(1)
+		.map((s) => s.smoothness_pct)
+		.filter((p): p is number => p != null);
+	const avgSmooth =
+		hopPcts.length > 0
+			? Math.round(hopPcts.reduce((sum, p) => sum + p, 0) / hopPcts.length)
+			: journey.avg_smoothness_pct;
+	let maxDist: number | null = null;
+	let weakestIdx: number | null = null;
+	for (let i = 1; i < updatedSteps.length; i++) {
+		const d = updatedSteps[i].hop_distance;
+		if (d != null && (maxDist === null || d > maxDist)) {
+			maxDist = d;
+			weakestIdx = i;
+		}
+	}
+	return {
+		...journey,
+		steps: updatedSteps,
+		avg_smoothness_pct: avgSmooth,
+		max_hop_distance: maxDist,
+		weakest_hop_index: weakestIdx
+	};
 }

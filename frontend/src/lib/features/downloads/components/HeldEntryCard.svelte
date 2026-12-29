@@ -1,5 +1,15 @@
 <script lang="ts">
-	import { Check, ChevronDown, Disc3, RefreshCw, RotateCcw, Search, Trash2 } from 'lucide-svelte';
+	import {
+		Check,
+		ChevronDown,
+		Disc3,
+		RefreshCw,
+		RotateCcw,
+		Scale,
+		Search,
+		Trash2
+	} from 'lucide-svelte';
+	import type { Component } from 'svelte';
 	import { readonlyMap } from '$lib/utils/collections';
 
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
@@ -9,6 +19,8 @@
 		createRecheckHeldMutation
 	} from '$lib/features/downloads/queries/HeldQueries.svelte';
 	import { createRetryDownloadMutation } from '$lib/features/downloads/queries/DownloadMutations.svelte';
+	import { fetchLocalAlbumTracksV3 } from '$lib/features/library/queries/LocalV3Queries.svelte';
+	import type { ComparatorTrack } from '$lib/features/mastering/MasteringComparatorModal.svelte';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import { safeErrorMessage, toastStore } from '$lib/stores/toast';
 	import type { HeldEntry, HeldFile } from '$lib/features/downloads/queries/types';
@@ -132,8 +144,27 @@
 					: -Infinity;
 			return drFiles.reduce((worst, cur) => (drDrop(cur) > drDrop(worst) ? cur : worst));
 		}
-		return forensicFiles[0];
+		// Prefer the highest-confidence suspect transcode file with a spectral profile
+		// rather than blindly picking forensicFiles[0] (which can be an Inconclusive intro).
+		return forensicFiles.reduce((best, cur) => {
+			const bestScore =
+				(best.forensic_spectral_profile?.length ? 2 : 0) + (best.forensic_confidence ?? -1);
+			const curScore =
+				(cur.forensic_spectral_profile?.length ? 2 : 0) + (cur.forensic_confidence ?? -1);
+			return curScore > bestScore ? cur : best;
+		});
 	});
+	const canCompareAb = $derived(
+		Boolean(
+			entry.check_album_id &&
+			files.some(
+				(f) =>
+					f.reason === 'lower_dynamic_range' ||
+					f.actions.includes('use_this_file') ||
+					f.actions.includes('use_this_version')
+			)
+		)
+	);
 	const mismatchCount = $derived(files.filter(fileHasDiffEvidence).length);
 	const singleHasDiff = $derived(single && files[0] ? fileHasDiffEvidence(files[0]) : false);
 	const audioSummary = $derived(single ? null : summarizeHeldFilesAudio(files));
@@ -229,11 +260,104 @@
 
 	let filesOpen = $state(false);
 	let replaceOpen = $state(false);
+	let forensicImportOpen = $state(false);
 	let discardOpen = $state(false);
 	let matching = $state(false);
 	let MatchModal = $state.raw<MatchModalComponent | null>(null);
 	let matchLoading = $state(false);
 	let matchLoadError = $state<string | null>(null);
+
+	type ComparatorModalComponent = Component<{
+		open: boolean;
+		sideA: ComparatorTrack;
+		sideB: ComparatorTrack;
+		chooseALabel?: string;
+		chooseBLabel?: string;
+		onchoose?: (winner: 'A' | 'B') => void;
+		onclose: () => void;
+	}>;
+	let compareOpen = $state(false);
+	let compareLoading = $state(false);
+	let CompareModal = $state.raw<ComparatorModalComponent | null>(null);
+	let compareSideA = $state.raw<ComparatorTrack | null>(null);
+	let compareSideB = $state.raw<ComparatorTrack | null>(null);
+
+	const forensicOverrideTitle = $derived.by(() => {
+		if (summaryForensicFile?.reason === 'corrupt') {
+			return importIds.length === 1
+				? 'Import file with failed FLAC MD5 anyway?'
+				: `Import ${importIds.length} files with failed FLAC MD5 anyway?`;
+		}
+		return importIds.length === 1
+			? 'Import suspect transcode anyway?'
+			: `Import ${importIds.length} suspect files anyway?`;
+	});
+	const forensicOverrideMessage = $derived(
+		summaryForensicFile?.reason === 'corrupt'
+			? 'FLAC checksum verification failed on this download. Importing places a potentially damaged file into your library.'
+			: 'Spectral analysis flagged a sharp frequency cliff suggesting a lossy transcode. Importing overrides the check and places these files into your library.'
+	);
+
+	async function openAbComparator(): Promise<void> {
+		if (!entry.check_album_id) return;
+		const heldCandidate = summaryForensicFile ?? files[0];
+		if (!heldCandidate) return;
+		compareLoading = true;
+		try {
+			const [albumTracks, mod] = await Promise.all([
+				fetchLocalAlbumTracksV3(entry.check_album_id),
+				CompareModal
+					? Promise.resolve({ default: CompareModal })
+					: import('$lib/features/mastering/MasteringComparatorModal.svelte')
+			]);
+			const match =
+				albumTracks.items.find(
+					(t) =>
+						(heldCandidate.recording_mbid && t.recording_mbid === heldCandidate.recording_mbid) ||
+						(heldCandidate.track_number != null &&
+							t.track_number === heldCandidate.track_number &&
+							(heldCandidate.disc_number ?? 1) === t.disc_number)
+				) ?? albumTracks.items[0];
+			if (!match) {
+				toastStore.show({
+					message: 'Could not find a matching library track to compare against.',
+					type: 'info'
+				});
+				return;
+			}
+			compareSideA = {
+				label: 'Yours (Library)',
+				title: match.title,
+				subtitle: `${match.artist_name} · ${match.album_title}`,
+				source: { kind: 'track', trackId: match.id },
+				format: match.format,
+				bitDepth: match.bit_depth,
+				sampleRate: match.sample_rate,
+				bitRate: match.bit_rate,
+				drScore: match.dr_score ?? heldCandidate.forensic_existing_dr_score ?? null,
+				lraLu: match.lra_lu,
+				truePeakDbtp: match.true_peak_dbtp,
+				plrDb: match.plr_db
+			};
+			compareSideB = {
+				label: 'Incoming (Held)',
+				title: heldCandidate.track_title || heldCandidate.display_name,
+				subtitle: heldCandidate.original_name,
+				source: { kind: 'held', fileId: heldCandidate.id },
+				format: heldCandidate.file_format,
+				bitDepth: heldCandidate.bit_depth,
+				sampleRate: heldCandidate.sample_rate,
+				bitRate: heldCandidate.bit_rate,
+				drScore: heldCandidate.forensic_dr_score ?? null
+			};
+			CompareModal = mod.default;
+			compareOpen = true;
+		} catch (err) {
+			toastStore.fromError(err, 'Could not open the A/B mastering comparator.');
+		} finally {
+			compareLoading = false;
+		}
+	}
 
 	async function openMatchModal() {
 		matching = true;
@@ -381,7 +505,11 @@
 
 				{#if summaryForensicFile}
 					<div class="mt-2.5">
-						<HeldForensicSlip file={summaryForensicFile} />
+						<HeldForensicSlip
+							file={summaryForensicFile}
+							summary={entry.forensic_summary}
+							onCompareAb={canCompareAb ? () => void openAbComparator() : undefined}
+						/>
 					</div>
 				{/if}
 
@@ -401,7 +529,10 @@
 							variant={primaryAction === 'import' ? 'primary' : 'outline'}
 							size="sm"
 							icon={Check}
-							onclick={() => importMut.mutate(forFiles(importIds))}
+							onclick={() =>
+								importIsForensic
+									? (forensicImportOpen = true)
+									: importMut.mutate(forFiles(importIds))}
 							disabled={busy}
 						>
 							{#if importIsForensic}
@@ -428,6 +559,18 @@
 							{:else}
 								{`Use ${useThisFileIds.length} anyway`}
 							{/if}
+						</Button>
+					{/if}
+					{#if canCompareAb && !summaryForensicFile}
+						<Button
+							variant="outline"
+							size="sm"
+							icon={Scale}
+							loading={compareLoading}
+							onclick={() => void openAbComparator()}
+							disabled={busy}
+						>
+							Compare A/B
 						</Button>
 					{/if}
 					{#if retryIds.length > 0}
@@ -475,7 +618,7 @@
 						onclick={() => (discardOpen = true)}
 						disabled={busy}
 					>
-						Discard all
+						{retryTaskId ? 'Discard & try next' : 'Discard all'}
 					</Button>
 				</div>
 
@@ -565,17 +708,60 @@
 />
 
 <ConfirmDialog
+	bind:open={forensicImportOpen}
+	title={forensicOverrideTitle}
+	message={forensicOverrideMessage}
+	confirmLabel="Use anyway"
+	tone="warning"
+	paper
+	focusTitle
+	pending={importMut.isPending}
+	onconfirm={() => importMut.mutateAsync(forFiles(importIds))}
+/>
+
+<ConfirmDialog
 	bind:open={discardOpen}
-	title="Discard {files.length} files?"
+	title={retryTaskId
+		? `Discard ${files.length} files and try next?`
+		: `Discard ${files.length} files?`}
 	message={entry.origin === 'import_folder'
 		? 'They are deleted from the import folder. Nothing in your library changes.'
-		: 'They are deleted. Nothing in your library changes.'}
-	confirmLabel="Discard"
+		: retryTaskId
+			? 'These held files are deleted and DroppedNeedle will search for another release. Nothing in your library changes.'
+			: 'They are deleted. Nothing in your library changes.'}
+	confirmLabel={retryTaskId ? 'Discard & try next' : 'Discard'}
 	tone="danger"
 	paper={entry.origin === 'import_folder'}
-	pending={discardMut.isPending}
-	onconfirm={() => discardMut.mutateAsync(forFiles(files.map((file) => file.id)))}
+	pending={discardMut.isPending || retryTask.isPending}
+	onconfirm={async () => {
+		await discardMut.mutateAsync(forFiles(files.map((file) => file.id)));
+		if (retryTaskId) {
+			await retryTask.mutateAsync(retryTaskId);
+		}
+	}}
 />
+
+{#if compareOpen && CompareModal && compareSideA && compareSideB}
+	<CompareModal
+		bind:open={compareOpen}
+		sideA={compareSideA}
+		sideB={compareSideB}
+		chooseALabel="Keep library copy & discard held"
+		chooseBLabel="Use incoming copy"
+		onchoose={(winner) => {
+			compareOpen = false;
+			if (winner === 'A') {
+				discardOpen = true;
+			} else if (useThisFileIds.length > 0) {
+				replaceOpen = true;
+			} else if (importIds.length > 0) {
+				if (importIsForensic) forensicImportOpen = true;
+				else importMut.mutate(forFiles(importIds));
+			}
+		}}
+		onclose={() => (compareOpen = false)}
+	/>
+{/if}
 
 {#if matching && MatchModal}
 	<MatchModal

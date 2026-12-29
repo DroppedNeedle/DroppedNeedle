@@ -198,6 +198,8 @@ impl CatalogSetup {
         );
         let sound_deps = sound::SoundDeps {
             db: db.clone(),
+            commits: db.commits(),
+            album_dr_cache: Arc::default(),
             catalog: catalog.local().clone(),
             covers: artwork.clone(),
             sound_search: sound,
@@ -205,6 +207,7 @@ impl CatalogSetup {
             youtube: settings.live(),
             clock: Arc::clone(&platform.clock),
             timezone: zone.clone(),
+            due: Arc::clone(&discover.due),
         };
         // Saved links search through discover's YouTube client, so both
         // spend from one daily budget.

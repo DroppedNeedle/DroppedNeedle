@@ -41,6 +41,12 @@
 		on?: boolean;
 		/** Panel inset: default padded stack, or none for flush lists. */
 		padding?: 'default' | 'none';
+		/** Optional preferred panel width in px (default 320). */
+		panelWidth?: number;
+		/** When true, omit outer bg/border so a child PaperPanel supplies the surface. */
+		barePanel?: boolean;
+		/** Custom trigger snippet replacing the default Button trigger. */
+		trigger?: Snippet<[props: { open: boolean; panelId: string; onclick: () => void }]>;
 		/** Extra classes for the trigger button (layout or icon tint). */
 		buttonClass?: string;
 		/** Extra classes for the trigger button's label span. */
@@ -66,6 +72,9 @@
 		tag = undefined,
 		on = undefined,
 		padding = 'default',
+		panelWidth = 320,
+		barePanel = false,
+		trigger = undefined,
 		buttonClass = '',
 		labelClass = '',
 		onopen = undefined,
@@ -73,14 +82,12 @@
 		children
 	}: Props = $props();
 
-	/** The panel's preferred width and the gap from its available edges. */
-	const WIDTH = 320;
 	const GUTTER = 16;
 
 	let open = $state(false);
 	let root: HTMLDivElement | undefined = $state();
 	let left = $state(0);
-	let width = $state(WIDTH);
+	let width = $state(320);
 	const panelId = $props.id();
 	const filled = $derived(on ?? count > 0);
 
@@ -106,7 +113,7 @@
 		const bounds = clipper()?.getBoundingClientRect();
 		const start = Math.max(0, bounds?.left ?? 0);
 		const end = Math.min(viewport, bounds?.right ?? viewport);
-		width = Math.max(0, Math.min(WIDTH, end - start - 2 * GUTTER));
+		width = Math.max(0, Math.min(panelWidth, end - start - 2 * GUTTER));
 		const wanted = align === 'end' ? box.width - width : 0;
 		const least = start + GUTTER - box.left;
 		const most = end - GUTTER - width - box.left;
@@ -167,7 +174,9 @@
 </script>
 
 <div class="relative {className}" bind:this={root} onfocusout={leave}>
-	{#if look === 'icon'}
+	{#if trigger}
+		{@render trigger({ open, panelId, onclick: toggle })}
+	{:else if look === 'icon'}
 		<Button
 			variant={variant ?? (filled ? 'primary' : 'ghost')}
 			{icon}
@@ -203,7 +212,9 @@
 	{#if open}
 		<div
 			id={panelId}
-			class="absolute z-30 rounded-box border border-edge bg-base-200 shadow-xl {padding === 'none'
+			class="absolute z-40 shadow-xl {barePanel
+				? ''
+				: 'rounded-box border border-edge bg-base-200'} {padding === 'none' || barePanel
 				? 'overflow-hidden p-0'
 				: 'space-y-4 p-4'} {side === 'above' ? 'bottom-full mb-2' : 'top-full mt-2'}"
 			style:left="{left}px"

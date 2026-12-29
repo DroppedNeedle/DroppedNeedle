@@ -16,6 +16,10 @@ const MAP_DATA: RouteData<'GET /api/v3/sound/map'> = {
 	curated_masks: [1 | (1 << 9), 1 << 9, 1 << 11, 1 << 2, 1],
 	artist_groups: [0, 1, 2, 1, 0],
 	track_counts: [10, 8, 12, 9, 11],
+	release_years: [2018, 2020, 2022, 1998, 2024],
+	album_dr_scores: [11.2, 8.4, 6.1, 12.5, null],
+	user_play_counts: [12, 3, 0, 5, 0],
+	user_last_played_at: [1_700_000_000_000, 1_690_000_000_000, null, 1_680_000_000_000, null],
 	tag_labels: [
 		'Mellow',
 		'Chill',

@@ -6,7 +6,7 @@ import {
 	tryGetAudioEngine,
 	type DeckLease
 } from './audioElement';
-import { claimPlaybackSession } from './audioEngine';
+import { claimPlaybackSession, volumePercentToGain } from './audioEngine';
 
 const LOAD_TIMEOUT_MS = 15_000;
 const STALL_TIMEOUT_MS = 15_000;
@@ -224,7 +224,7 @@ export class NativeAudioSource implements PlaybackSource {
 			this.audio.src = this.transcode
 				? this.pipeFrom(this.transcode, this.transcode.start)
 				: this.url;
-			this.audio.volume = this.pendingVolume / 100;
+			this.applyDeckVolume();
 			this.audio.load();
 		});
 	}
@@ -264,11 +264,23 @@ export class NativeAudioSource implements PlaybackSource {
 		this.audio.currentTime = dur > 0 ? Math.min(clamped, dur) : clamped;
 	}
 
+	private applyDeckVolume(): void {
+		const engine = tryGetAudioEngine();
+		if (engine?.isConnected()) {
+			// Keep the `<audio>` element at unity so pre-volume VU/phase meters
+			// never drop when the listener lowers volume; attenuate post-meter instead.
+			this.audio.volume = 1;
+			engine.setMasterVolume(this.pendingVolume);
+		} else {
+			this.audio.volume = volumePercentToGain(this.pendingVolume);
+		}
+	}
+
 	setVolume(level: number): void {
 		const clamped = Math.max(0, Math.min(100, level));
 		this.pendingVolume = clamped;
-		if (this.audio.src) {
-			this.audio.volume = clamped / 100;
+		if (this.audio.src || tryGetAudioEngine()?.isConnected()) {
+			this.applyDeckVolume();
 		}
 	}
 
@@ -376,7 +388,7 @@ export class NativeAudioSource implements PlaybackSource {
 		const wasPlaying = !this.audio.paused;
 		this.asking = null;
 		this.audio.src = this.pipeFrom(transcode, seconds);
-		this.audio.volume = this.pendingVolume / 100;
+		this.applyDeckVolume();
 		this.audio.load();
 		if (wasPlaying) this.play();
 	}

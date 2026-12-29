@@ -27,7 +27,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use droppedneedle_auth::Admin;
+use droppedneedle_auth::{Admin, Principal};
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::{CancelFlag, Db, DbError, Lane};
 use serde::{Deserialize, Serialize};
@@ -37,10 +37,14 @@ use crate::sweep::{
     CheckedFile, FILE_BUDGET, WaitTracker, as_scanned, check_due_file, present_roots, stat,
 };
 use crate::tags::TrackFile;
-use crate::tags::forensics::{FlacMd5Status, TrackForensics, TranscodeVerdict, UnmeasurableReason};
+use crate::tags::forensics::spectrogram::{SpectrogramCache, SpectrogramView};
+use crate::tags::forensics::{
+    FlacMd5Status, TrackForensics, TranscodeVerdict, UnmeasurableReason, split_waveform,
+};
 use crate::tags::loudness::{self, BlockSummary, SoundEdges, Unanalysed};
 use crate::wiring::{LibraryCore, ScanCoordinator};
 
+pub(crate) mod spectrogram;
 pub(crate) mod sql;
 
 pub use crate::sweep::{PACE, Pace};
@@ -161,14 +165,19 @@ pub struct TrackLevels {
     pub edges: Option<SoundEdges>,
     pub dr_score: Option<f64>,
     pub album_dr_score: Option<f64>,
+    pub album_dr_min: Option<f64>,
+    pub album_dr_max: Option<f64>,
     pub lra_lu: Option<f64>,
     pub true_peak_dbtp: Option<f64>,
+    pub plr_db: Option<f64>,
     pub flac_md5_status: Option<FlacMd5Status>,
     pub transcode_verdict: Option<TranscodeVerdict>,
     pub spectral_cutoff_hz: Option<i64>,
+    pub spectral_profile: Option<Vec<u8>>,
     pub bit_depth_padded: Option<bool>,
     pub effective_bit_depth: Option<u8>,
     pub waveform_peaks: Option<Vec<u8>>,
+    pub waveform_rms: Option<Vec<u8>>,
     pub loudness_source: Option<LoudnessSource>,
 }
 
@@ -188,6 +197,7 @@ struct Found {
     blocks: Option<Vec<u8>>,
     edges: Option<SoundEdges>,
     forensics: Option<TrackForensics>,
+    plr_db: Option<f64>,
     unmeasurable_reason: Option<UnmeasurableReason>,
     at_ms: i64,
 }
@@ -197,6 +207,9 @@ impl Found {
         let edges = self.edges;
         let f = self.forensics.as_ref();
         let waveform = f.and_then(|m| (!m.waveform.is_empty()).then_some(m.waveform.as_slice()));
+        let spectral_profile = f.and_then(|m| {
+            (!m.spectral_profile.is_empty()).then_some(m.spectral_profile.as_slice())
+        });
         stmt.execute(rusqlite::params![
             self.track_id,
             self.stat_revision,
@@ -219,6 +232,8 @@ impl Found {
             f.and_then(|m| m.effective_bit_depth).map(i64::from),
             self.unmeasurable_reason,
             waveform,
+            spectral_profile,
+            self.plr_db,
         ])
     }
 }
@@ -286,6 +301,7 @@ pub struct Loudness {
     core: LibraryCore,
     coordinator: Arc<ScanCoordinator>,
     clock: Arc<dyn Clock>,
+    spectrograms: SpectrogramCache,
 }
 
 impl Loudness {
@@ -300,6 +316,7 @@ impl Loudness {
             core,
             coordinator,
             clock,
+            spectrograms: SpectrogramCache::new(),
         }
     }
 
@@ -356,8 +373,8 @@ impl Loudness {
         }
     }
 
-    /// The next due tracks, leaving out those held, waiting, or under a
-    /// library folder that is not there or is left alone for now.
+    /// The next due tracks, checking unmeasured/stale tracks first and only
+    /// driving v3 upgrades via `idx_loudness_version_outcome` when needed.
     fn next_batch(&self, sweep: &mut Sweep) -> Result<Vec<sql::DueTrack>, LoudnessError> {
         let roots = sweep.waits.active_roots(&self.core);
         if roots.is_empty() {
@@ -368,8 +385,9 @@ impl Loudness {
             .iter()
             .map(|found| found.track_id.as_str())
             .collect();
-        Ok(self
-            .due(&roots, BATCH + held.len() + sweep.waits.waiting_len())?
+        let fetch = BATCH + held.len() + sweep.waits.waiting_len();
+        let mut out: Vec<sql::DueTrack> = self
+            .due_unmeasured(&roots, fetch)?
             .into_iter()
             .filter(|track| {
                 !held.contains(track.id.as_str())
@@ -378,7 +396,25 @@ impl Loudness {
                         .is_track_waiting(&track.id, &track.stat_revision)
             })
             .take(BATCH)
-            .collect())
+            .collect();
+        if out.len() < BATCH {
+            let mut seen: HashSet<String> = out.iter().map(|t| t.id.clone()).collect();
+            let upgrades = self.due_upgrade(&roots, fetch)?;
+            for track in upgrades {
+                if out.len() >= BATCH {
+                    break;
+                }
+                if !held.contains(track.id.as_str())
+                    && !sweep
+                        .waits
+                        .is_track_waiting(&track.id, &track.stat_revision)
+                    && seen.insert(track.id.clone())
+                {
+                    out.push(track);
+                }
+            }
+        }
+        Ok(out)
     }
 
     fn measure_batch(
@@ -442,6 +478,10 @@ impl Loudness {
                     };
                     batch.audio_seconds +=
                         loud.as_ref().map_or(0.0, loudness::TrackLoudness::seconds);
+                    let plr_db = compute_plr_db(
+                        forensics.as_ref().and_then(|f| f.true_peak_dbtp),
+                        loud.as_ref().and_then(loudness::TrackLoudness::loudness),
+                    );
                     sweep.waits.clear_root_missing(&track.root_id);
                     sweep.held.push(Found {
                         track_id: track.id,
@@ -451,6 +491,7 @@ impl Loudness {
                         blocks: loud.as_ref().map(|m| m.summary().encode()),
                         edges: loud.as_ref().and_then(loudness::TrackLoudness::edges),
                         forensics,
+                        plr_db,
                         unmeasurable_reason,
                         at_ms: self.clock.now_ms(),
                     });
@@ -485,21 +526,29 @@ impl Loudness {
         }))
     }
 
-    /// Up to `limit` due tracks (unmeasured, stale-stat, or below
-    /// [`MEASURE_VERSION`]). Reads on the long pool.
-    fn due(&self, roots: &[String], limit: usize) -> Result<Vec<sql::DueTrack>, LoudnessError> {
+    /// Up to `limit` tracks measured below [`MEASURE_VERSION`] driven via
+    /// `idx_loudness_version_outcome`. Reads on the long pool.
+    fn due_upgrade(
+        &self,
+        roots: &[String],
+        limit: usize,
+    ) -> Result<Vec<sql::DueTrack>, LoudnessError> {
         let roots = serde_json::to_string(roots)
             .map_err(|error| LoudnessError::Failed(error.to_string()))?;
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        self.db
-            .read_long("library.loudness_due", &CancelFlag::never(), |conn| {
-                conn.prepare_cached(sql::DUE.text())?
-                    .query_map(rusqlite::params![roots, limit, MEASURE_VERSION], |row| {
-                        sql::DueTrack::read(row)
-                    })?
+        self.db.read_long(
+            "library.loudness_due_upgrade",
+            &CancelFlag::never(),
+            |conn| {
+                conn.prepare_cached(sql::DUE_UPGRADE.text())?
+                    .query_map(
+                        rusqlite::params![roots, limit, MEASURE_VERSION],
+                        sql::DueTrack::read,
+                    )?
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(LoudnessError::from)
-            })
+            },
+        )
     }
 
     /// Up to `limit` tracks with no measurement for their current bytes.
@@ -599,6 +648,10 @@ impl Loudness {
                     None => (None, None),
                 };
                 let dr_score = forensics.as_ref().and_then(|f| f.dr_score);
+                let plr_db = compute_plr_db(
+                    forensics.as_ref().and_then(|f| f.true_peak_dbtp),
+                    loud.as_ref().and_then(loudness::TrackLoudness::loudness),
+                );
                 let found = Found {
                     track_id: due.id,
                     stat_revision: due.stat_revision,
@@ -607,6 +660,7 @@ impl Loudness {
                     blocks: loud.as_ref().map(|m| m.summary().encode()),
                     edges: loud.as_ref().and_then(loudness::TrackLoudness::edges),
                     forensics,
+                    plr_db,
                     unmeasurable_reason,
                     at_ms: self.clock.now_ms(),
                 };
@@ -734,6 +788,45 @@ impl Loudness {
         })?;
         Ok(levels_of(track_id, &rows))
     }
+
+    /// Shared bounded LRU cache and concurrency gate for track spectrograms.
+    #[must_use]
+    pub fn spectrogram_cache(&self) -> &SpectrogramCache {
+        &self.spectrograms
+    }
+
+    /// Look up track visibility and check the clamped LRU spectrogram cache
+    /// without acquiring a decode permit.
+    pub fn lookup_track_spectrogram(
+        &self,
+        caller: &Principal,
+        track_id: &str,
+        width: u32,
+        height: u32,
+    ) -> Result<Option<spectrogram::TrackSpectrogramLookup>, LoudnessError> {
+        spectrogram::lookup_track_spectrogram(
+            &self.db,
+            &self.spectrograms,
+            caller,
+            track_id,
+            width,
+            height,
+        )
+    }
+
+    /// Compute and cache a spectrogram for a previously authorized track.
+    pub fn compute_track_spectrogram(
+        &self,
+        pending: spectrogram::PendingTrackSpectrogram,
+    ) -> Result<SpectrogramView, LoudnessError> {
+        spectrogram::compute_track_spectrogram(&self.spectrograms, pending)
+    }
+}
+
+fn compute_plr_db(true_peak_dbtp: Option<f64>, integrated_lufs: Option<f64>) -> Option<f64> {
+    let (tp, lufs) = (true_peak_dbtp?, integrated_lufs?);
+    let plr = tp - lufs;
+    plr.is_finite().then(|| plr.clamp(-12.0, 100.0))
 }
 
 /// A measurement as its row holds it, when it reads.
@@ -783,15 +876,17 @@ fn has_forensics(row: &sql::AlbumLevel) -> bool {
 fn levels_of(track_id: &str, rows: &[sql::AlbumLevel]) -> Option<TrackLevels> {
     let asked = rows.iter().find(|row| row.id == track_id)?;
     let rounded = |value: f64| (value * 100.0).round() / 100.0;
+    let mut asked_lufs: Option<f64> = None;
     let mut levels = match measured_of(asked) {
-        Some(Ok((peak, summary))) => TrackLevels {
-            track_gain_db: summary
-                .loudness()
-                .map(|value| rounded(loudness::gain(value))),
-            track_peak: Some(peak),
-            loudness_source: Some(LoudnessSource::Measured),
-            ..TrackLevels::default()
-        },
+        Some(Ok((peak, summary))) => {
+            asked_lufs = summary.loudness();
+            TrackLevels {
+                track_gain_db: asked_lufs.map(|value| rounded(loudness::gain(value))),
+                track_peak: Some(peak),
+                loudness_source: Some(LoudnessSource::Measured),
+                ..TrackLevels::default()
+            }
+        }
         _ => {
             let has_tags = asked.tag_track_gain.is_some()
                 || asked.tag_track_peak.is_some()
@@ -808,6 +903,8 @@ fn levels_of(track_id: &str, rows: &[sql::AlbumLevel]) -> Option<TrackLevels> {
     let mut album: Option<(f64, BlockSummary)> = None;
     let mut whole = true;
     let mut dr_sum = 0.0f64;
+    let mut dr_min: Option<f64> = None;
+    let mut dr_max: Option<f64> = None;
     let mut dr_count = 0usize;
     for row in rows {
         match measured_of(row) {
@@ -825,6 +922,8 @@ fn levels_of(track_id: &str, rows: &[sql::AlbumLevel]) -> Option<TrackLevels> {
             && let Some(dr) = row.dr_score
         {
             dr_sum += dr;
+            dr_min = Some(dr_min.map_or(dr, |prev| prev.min(dr)));
+            dr_max = Some(dr_max.map_or(dr, |prev| prev.max(dr)));
             dr_count += 1;
         }
     }
@@ -845,15 +944,30 @@ fn levels_of(track_id: &str, rows: &[sql::AlbumLevel]) -> Option<TrackLevels> {
         levels.dr_score = asked.dr_score.map(rounded);
         levels.lra_lu = asked.lra_lu.map(rounded);
         levels.true_peak_dbtp = asked.true_peak_dbtp.map(rounded);
+        levels.plr_db = asked
+            .plr_db
+            .or_else(|| compute_plr_db(asked.true_peak_dbtp, asked_lufs))
+            .map(rounded);
         levels.flac_md5_status = asked.flac_md5_status;
         levels.transcode_verdict = asked.transcode_verdict;
         levels.spectral_cutoff_hz = asked.spectral_cutoff_hz;
+        levels.spectral_profile = asked
+            .spectral_profile
+            .as_ref()
+            .filter(|p| !p.is_empty())
+            .cloned();
         levels.bit_depth_padded = asked.bit_depth_padded;
         levels.effective_bit_depth = asked.effective_bit_depth.and_then(|v| u8::try_from(v).ok());
-        levels.waveform_peaks = asked.waveform.as_ref().filter(|w| !w.is_empty()).cloned();
+        if let Some(raw_wf) = asked.waveform.as_deref() {
+            let (peaks, rms) = split_waveform(raw_wf);
+            levels.waveform_peaks = peaks;
+            levels.waveform_rms = rms;
+        }
     }
     if dr_count > 0 {
         levels.album_dr_score = Some(rounded(dr_sum / dr_count as f64));
+        levels.album_dr_min = dr_min.map(rounded);
+        levels.album_dr_max = dr_max.map(rounded);
     }
     Some(levels)
 }
@@ -940,233 +1054,4 @@ fn measure(track: &sql::DueTrack, budget: Duration, stop: &dyn Fn() -> bool) -> 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A summary of `blocks` 400 ms blocks at `lufs`, as a row stores it.
-    fn blocks_at(lufs: f64, blocks: u32) -> Vec<u8> {
-        let energy = 10f64.powf((lufs + 0.691) / 10.0);
-        let mut bytes = vec![1u8, (lufs + 70.0).floor() as u8];
-        bytes.extend_from_slice(&blocks.to_le_bytes());
-        bytes.extend_from_slice(&(energy * f64::from(blocks)).to_le_bytes());
-        bytes
-    }
-
-    fn row(id: &str, outcome: Option<LoudnessOutcome>, lufs: f64, peak: f64) -> sql::AlbumLevel {
-        let measured = outcome == Some(LoudnessOutcome::Measured);
-        sql::AlbumLevel {
-            id: id.to_owned(),
-            tag_track_gain: Some(-7.0),
-            tag_track_peak: Some(0.9),
-            tag_album_gain: Some(-6.0),
-            tag_album_peak: Some(0.95),
-            outcome,
-            peak: measured.then_some(peak),
-            blocks: measured.then(|| blocks_at(lufs, 100)),
-            sound_start_ms: None,
-            fade_start_ms: None,
-            sound_end_ms: None,
-            measure_version: outcome.map(|_| MEASURE_VERSION),
-            dr_score: None,
-            lra_lu: None,
-            true_peak_dbtp: None,
-            flac_md5_status: None,
-            transcode_verdict: None,
-            spectral_cutoff_hz: None,
-            bit_depth_padded: None,
-            effective_bit_depth: None,
-            waveform: None,
-        }
-    }
-
-    /// The album part is worked out from the tracks' buckets only once
-    /// every track has a row for its current bytes; until then it is the
-    /// album tags. An unmeasurable track is left out of the album figure.
-    #[test]
-    fn the_album_figure_waits_for_every_track_and_leaves_out_the_unmeasurable() {
-        let measured = Some(LoudnessOutcome::Measured);
-        let waiting = [row("a", measured, -20.0, 0.5), row("b", None, 0.0, 0.0)];
-        assert_eq!(
-            levels_of("a", &waiting),
-            Some(TrackLevels {
-                track_gain_db: Some(2.0),
-                track_peak: Some(0.5),
-                album_gain_db: Some(-6.0),
-                album_peak: Some(0.95),
-                edges: None,
-                loudness_source: Some(LoudnessSource::Measured),
-                ..TrackLevels::default()
-            })
-        );
-        assert_eq!(
-            levels_of("b", &waiting),
-            Some(TrackLevels {
-                track_gain_db: Some(-7.0),
-                track_peak: Some(0.9),
-                album_gain_db: Some(-6.0),
-                album_peak: Some(0.95),
-                edges: None,
-                loudness_source: Some(LoudnessSource::Tags),
-                ..TrackLevels::default()
-            })
-        );
-
-        let one_unmeasurable = [
-            row("a", measured, -20.0, 0.5),
-            row("b", Some(LoudnessOutcome::Unmeasurable), 0.0, 0.0),
-        ];
-        let levels = levels_of("a", &one_unmeasurable).expect("indexed");
-        assert_eq!(
-            (levels.album_gain_db, levels.album_peak),
-            (Some(2.0), Some(0.5))
-        );
-
-        let both = [
-            row("a", measured, -20.0, 0.5),
-            row("b", measured, -14.0, 0.8),
-        ];
-        let levels = levels_of("a", &both).expect("indexed");
-        let mean = (10f64.powf((-20.0 + 0.691) / 10.0) + 10f64.powf((-14.0 + 0.691) / 10.0)) / 2.0;
-        let album = -18.0 - (-0.691 + 10.0 * mean.log10());
-        assert_eq!(levels.album_gain_db, Some((album * 100.0).round() / 100.0));
-        assert_eq!(levels.album_peak, Some(0.8));
-        assert_eq!(levels_of("c", &both), None);
-    }
-
-    /// Version 2 loudness rows keep serving Smart Fade sound edges after
-    /// `MEASURE_VERSION` advances to 3, while forensics stay `None` until v3.
-    #[test]
-    fn edges_of_preserves_v2_rows_at_measure_version_3() {
-        let mut v2 = row("v2", Some(LoudnessOutcome::Measured), -14.0, 0.9);
-        v2.measure_version = Some(SOUND_EDGES_MIN_VERSION);
-        v2.sound_start_ms = Some(500);
-        v2.fade_start_ms = Some(195_000);
-        v2.sound_end_ms = Some(200_000);
-
-        let levels = levels_of("v2", &[v2]).expect("indexed");
-        assert_eq!(
-            levels.edges,
-            Some(SoundEdges {
-                sound_start_ms: 500,
-                fade_start_ms: 195_000,
-                sound_end_ms: 200_000,
-            })
-        );
-        assert_eq!(levels.dr_score, None);
-        assert_eq!(levels.loudness_source, Some(LoudnessSource::Measured));
-    }
-
-    /// Album DR is the exact mean of unrounded v3 track DR scores.
-    #[test]
-    fn album_dr_score_is_mean_of_v3_track_dr_scores() {
-        let mut a = row("a", Some(LoudnessOutcome::Measured), -14.0, 0.9);
-        a.dr_score = Some(10.4);
-        a.lra_lu = Some(7.25);
-        a.true_peak_dbtp = Some(-0.42);
-        a.flac_md5_status = Some(FlacMd5Status::Pass);
-        a.transcode_verdict = Some(TranscodeVerdict::Clean);
-        a.spectral_cutoff_hz = Some(21_500);
-        a.bit_depth_padded = Some(false);
-        a.effective_bit_depth = Some(24);
-        a.waveform = Some(vec![10, 20, 30]);
-
-        let mut b = row("b", Some(LoudnessOutcome::Measured), -14.0, 0.9);
-        b.dr_score = Some(12.6);
-
-        let levels = levels_of("a", &[a, b]).expect("indexed");
-        assert_eq!(levels.dr_score, Some(10.4));
-        assert_eq!(levels.album_dr_score, Some(11.5));
-        assert_eq!(levels.lra_lu, Some(7.25));
-        assert_eq!(levels.true_peak_dbtp, Some(-0.42));
-        assert_eq!(levels.flac_md5_status, Some(FlacMd5Status::Pass));
-        assert_eq!(levels.transcode_verdict, Some(TranscodeVerdict::Clean));
-        assert_eq!(levels.spectral_cutoff_hz, Some(21_500));
-        assert_eq!(levels.bit_depth_padded, Some(false));
-        assert_eq!(levels.effective_bit_depth, Some(24));
-        assert_eq!(levels.waveform_peaks, Some(vec![10, 20, 30]));
-    }
-
-    /// `DUE_UNMEASURED` (used by `files_due()`) ignores already-measured v2
-    /// rows awaiting v3 backfill so sound analysis is never starved, while
-    /// `DUE` still returns them for the background loudness worker; and
-    /// `KEEP`'s `kept_or_new!` preserves a v2 measured row if a v3 attempt
-    /// fails at the same `stat_revision`.
-    #[test]
-    fn due_unmeasured_does_not_starve_sound_and_keep_preserves_measured_on_v3_failure() {
-        let dir = droppedneedle_kernel::test_support::ScratchDir::new("loudness-v3-sql")
-            .expect("scratch dir");
-        let path = dir.path().join("app.db");
-        droppedneedle_kernel::test_support::template::copy_to(&path).expect("template db");
-        let db = Db::open_for_tests(&path).expect("test db");
-        db.write_blocking(Lane::Background, "test.seed_v2", |tx| {
-            tx.execute_batch(
-                "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, album_artist_id, grouping_source, created_at, updated_at) \
-                 VALUES ('al1', 'r1', 'k1', 'Al', 'al', '00000000-0000-4000-8000-000000000002', 'automatic', 1, 1); \
-                 INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, album_title, album_title_folded, file_format, ingest_source, imported_at, membership_source) \
-                 VALUES ('t1', 'al1', 'r1', '/m/01.flac', '01.flac', 'h1', 1000, 100, 'rev1', 'T1', 't1', 'Al', 'al', 'flac', 'scan', 1, 'automatic'); \
-                 INSERT INTO library_loudness_measurements (local_track_id, stat_revision, outcome, peak, blocks, measured_at, sound_start_ms, fade_start_ms, sound_end_ms, measure_version) \
-                 VALUES ('t1', 'rev1', 'measured', 0.9, X'01', 1000, 100, 190000, 200000, 2);",
-            )?;
-            Ok::<_, DbError>(())
-        })
-        .expect("seed");
-
-        let roots_json = r#"["r1"]"#;
-        let (due_v3, due_unmeasured) = db
-            .read_blocking("test.due_check", |conn| {
-                let due_v3 = conn
-                    .prepare_cached(sql::DUE.text())?
-                    .query_map(rusqlite::params![roots_json, 20i64, MEASURE_VERSION], |r| {
-                        sql::DueTrack::read(r)
-                    })?
-                    .collect::<Result<Vec<_>, _>>()?;
-                let due_unmeasured = conn
-                    .prepare_cached(sql::DUE_UNMEASURED.text())?
-                    .query_map(rusqlite::params![roots_json, 20i64], sql::DueTrack::read)?
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok::<_, DbError>((due_v3, due_unmeasured))
-            })
-            .expect("query due");
-
-        assert_eq!(due_v3.len(), 1, "v2 row is due for v3 backfill");
-        assert!(
-            due_unmeasured.is_empty(),
-            "v2 row must NOT trigger files_due() and starve sound analysis"
-        );
-
-        // Failing v3 re-measurement on the same stat_revision keeps outcome='measured'
-        // and leaves unmeasurable_reason NULL (no CHECK violation!).
-        let failed_v3 = Found {
-            track_id: "t1".to_owned(),
-            stat_revision: "rev1".to_owned(),
-            outcome: LoudnessOutcome::Unmeasurable,
-            peak: None,
-            blocks: None,
-            edges: None,
-            forensics: None,
-            unmeasurable_reason: Some(UnmeasurableReason::OutOfTime),
-            at_ms: 2000,
-        };
-        db.write_blocking(Lane::Background, "test.keep_fail", |tx| {
-            let mut stmt = tx.prepare_cached(sql::KEEP.text())?;
-            failed_v3.execute(&mut stmt)?;
-            Ok::<_, DbError>(())
-        })
-        .expect("keep_fail succeeds without CHECK violation");
-
-        let (outcome, ver, reason, peak): (String, i64, Option<String>, Option<f64>) = db
-            .read_blocking("test.read_kept", |conn| {
-                conn.query_row(
-                    "SELECT outcome, measure_version, unmeasurable_reason, peak FROM library_loudness_measurements WHERE local_track_id = 't1'",
-                    [],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                )
-                .map_err(DbError::from)
-            })
-            .expect("read back");
-        assert_eq!(outcome, "measured");
-        assert_eq!(ver, MEASURE_VERSION);
-        assert_eq!(reason, None);
-        assert_eq!(peak, Some(0.9));
-    }
-}
+mod tests;

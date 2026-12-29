@@ -2,9 +2,10 @@
 	Flagship /sound hub shell.
 	Mounts Expressive ListPageHeader (FritFrame ON via AuthenticatedAppShell),
 	Off state (admin setup Paper Island vs non-admin note), Indexing warm-up and
-	progressive non-blocking banner, LibraryViewSwitch on view-aware tabs, and
-	URL-synced Tabs across Sound Map, Journeys, By Ear Bench, Listening Clock,
-	and Sound Tags.
+	progressive non-blocking banner, promoted PageTabs across Sound Map, Journeys,
+	Sound Alchemy, Listening Clock, and Sound Tags, and a quiet secondary
+	LibraryViewSwitch scope control on view-aware tabs.
+	Tab links strip tab-specific query params so `?tag=` / `?album=` never leak.
 -->
 <script lang="ts">
 	import { untrack } from 'svelte';
@@ -24,8 +25,9 @@
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import ListPageHeader from '$lib/ui/ListPageHeader.svelte';
+	import PageTabs, { type PageTab } from '$lib/ui/PageTabs.svelte';
 	import QueryBoundary from '$lib/ui/QueryBoundary.svelte';
-	import Tabs, { type TabItem } from '$lib/ui/Tabs.svelte';
+	import { withBasePath } from '$lib/utils/basePath';
 	import {
 		getSoundClockQuery,
 		getSoundMapQuery,
@@ -47,14 +49,6 @@
 	const VALID_STEPS = new Set([5, 7, 12, 16]);
 	const MAP_MIN_ALBUMS = 5;
 	const JOURNEY_MIN_TRACKS = 2;
-
-	const TABS: TabItem<SoundHubTab>[] = [
-		{ id: 'map', label: 'Sound Map', icon: MapIcon },
-		{ id: 'journey', label: 'Journeys', icon: Route },
-		{ id: 'bench', label: 'By Ear Bench', icon: AudioWaveform },
-		{ id: 'clock', label: 'Listening Clock', icon: Clock },
-		{ id: 'tags', label: 'Sound Tags', icon: Tags }
-	];
 
 	const SOUND_TAB_LOADERS = {
 		map: () => import('./SoundMapTab.svelte'),
@@ -91,7 +85,7 @@
 			Boolean(authStore.user?.id)
 	}));
 
-	// URL-driven hub state (bi-directionally synced via replaceState).
+	// URL-driven hub state.
 	const activeTab = $derived.by<SoundHubTab>(() => {
 		const raw = page.url.searchParams.get('tab');
 		if (raw && (VALID_TABS as readonly string[]).includes(raw)) return raw as SoundHubTab;
@@ -112,6 +106,7 @@
 	});
 	const albumParam = $derived(page.url.searchParams.get('album')?.trim() || '');
 	const trackParam = $derived(page.url.searchParams.get('track')?.trim() || '');
+	const driftParam = $derived(page.url.searchParams.get('drift') === '1');
 	const selectedTags = $derived.by<CuratedSoundTag[]>(() => {
 		const raw = page.url.searchParams.get('tag') ?? '';
 		return raw
@@ -122,6 +117,23 @@
 			})
 			.slice(0, 3);
 	});
+
+	function tabHref(tab: SoundHubTab): string {
+		const parts: string[] = [];
+		if (tab !== 'map') parts.push(`tab=${encodeURIComponent(tab)}`);
+		if (showParam === 'server' && (tab === 'map' || tab === 'journey' || tab === 'tags' || tab === 'bench')) {
+			parts.push('show=server');
+		}
+		return withBasePath(parts.length > 0 ? `/sound?${parts.join('&')}` : '/sound');
+	}
+
+	const pageTabs = $derived<PageTab[]>([
+		{ id: 'map', label: 'Sound Map', icon: MapIcon, href: tabHref('map') },
+		{ id: 'journey', label: 'Journeys', icon: Route, href: tabHref('journey') },
+		{ id: 'bench', label: 'Alchemy Bench', icon: AudioWaveform, href: tabHref('bench') },
+		{ id: 'clock', label: 'Listening Clock', icon: Clock, href: tabHref('clock') },
+		{ id: 'tags', label: 'Sound Tags', icon: Tags, href: tabHref('tags') }
+	]);
 
 	// Start the active tab's primary data read in parallel with statusQuery when
 	// the shell already knows sound analysis is enabled, eliminating the 1-RTT
@@ -217,11 +229,16 @@
 	});
 
 	const isViewAwareTab = $derived(
-		activeTab === 'map' || activeTab === 'journey' || activeTab === 'tags'
+		activeTab === 'map' || activeTab === 'journey' || activeTab === 'tags' || activeTab === 'bench'
 	);
 
-	function updateUrl(patch: Record<string, string | null>) {
+	function updateUrl(patch: Record<string, string | null>, cleanTabParams = false) {
 		const nextUrl = new URL(page.url);
+		if (cleanTabParams) {
+			for (const stale of ['tag', 'album', 'track', 'from', 'to', 'steps', 'seed', 'drift']) {
+				nextUrl.searchParams.delete(stale);
+			}
+		}
 		for (const [key, value] of Object.entries(patch)) {
 			if (!value) nextUrl.searchParams.delete(key);
 			else nextUrl.searchParams.set(key, value);
@@ -234,12 +251,23 @@
 		});
 	}
 
-	function selectTab(next: SoundHubTab) {
-		updateUrl({ tab: next === 'map' ? null : next });
-	}
-
 	function handleViewChange(next: LibraryView | null) {
 		updateUrl({ show: next === 'server' ? 'server' : null });
+	}
+
+	function isValidTab(value: string): value is SoundHubTab {
+		return (VALID_TABS as readonly string[]).includes(value);
+	}
+
+	function handlePageTabsClick(event: MouseEvent) {
+		if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
+			return;
+		}
+		const anchor = (event.target as Element | null)?.closest?.('a[data-tab]');
+		const id = anchor?.getAttribute('data-tab');
+		if (!id || !isValidTab(id)) return;
+		event.preventDefault();
+		updateUrl({ tab: id === 'map' ? null : id }, true);
 	}
 
 	const headerSubtitle = $derived.by(() => {
@@ -260,7 +288,7 @@
 			}
 		}
 		return {
-			analysis_version: 1,
+			analysis_version: 0,
 			model: statusQuery.data?.model_label ?? '',
 			seed: null
 		};
@@ -270,7 +298,7 @@
 <div class="min-h-[calc(100vh-200px)]">
 	<ListPageHeader title="Sound" ticket="DN / CC 3.2 - SND" subtitle={headerSubtitle} longSubtitle />
 
-	<div class="space-y-6 px-4 pb-12 sm:px-6 lg:px-8">
+	<div class="space-y-5 px-4 pb-12 sm:px-6 lg:px-8">
 		<QueryBoundary query={statusQuery} what="the Sound engine">
 			{#snippet children(status)}
 				{#if !status.enabled || status.state === 'off'}
@@ -282,131 +310,132 @@
 						<SoundIndexingBanner {status} compact={true} />
 					{/if}
 
-					<Tabs
-						tabs={TABS}
-						selected={activeTab}
-						onselect={selectTab}
-						label="Sound tools"
-						idPrefix="sound-hub"
-						look="box"
-						scroll
-					>
-						{#snippet aside()}
-							{#if isViewAwareTab}
-								<div class="dn-sound-scope">
-									<LibraryViewSwitch
-										value={showParam}
-										showNobody={false}
-										onchange={handleViewChange}
-									/>
-								</div>
-							{/if}
-						{/snippet}
+					<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+					<div class="dn-sound-nav" onclick={handlePageTabsClick}>
+						<PageTabs tabs={pageTabs} current={activeTab} label="Sound tools" />
+						{#if isViewAwareTab}
+							<div class="dn-sound-scope">
+								<LibraryViewSwitch
+									value={showParam}
+									showNobody={false}
+									size="xs"
+									onchange={handleViewChange}
+								/>
+							</div>
+						{/if}
+					</div>
 
-						<div class="pt-5">
-							{#if failedTab === activeTab}
+					<div>
+						{#if failedTab === activeTab}
+							<Card variant="note" padding="md">
+								<p class="flex flex-wrap items-center gap-2 text-sm" role="alert">
+									Couldn't load this tab.
+									<Button variant="caps-link" size="xs" onclick={() => (tabLoadAttempt += 1)}>
+										Try again
+									</Button>
+								</p>
+							</Card>
+						{:else if activeTab === 'map'}
+							{#if status.albums_mapped < MAP_MIN_ALBUMS}
 								<Card variant="note" padding="md">
-									<p class="flex flex-wrap items-center gap-2 text-sm" role="alert">
-										Couldn't load this tab.
-										<Button variant="caps-link" size="xs" onclick={() => (tabLoadAttempt += 1)}>
-											Try again
-										</Button>
+									<p class="text-sm">
+										The 2D Sound Map unlocks once at least {MAP_MIN_ALBUMS} albums have been analysed
+										({status.albums_mapped} of {MAP_MIN_ALBUMS} ready so far). Alchemy Bench, Journeys
+										and Sound Tags are already open above.
 									</p>
 								</Card>
-							{:else if activeTab === 'map'}
-								{#if status.albums_mapped < MAP_MIN_ALBUMS}
-									<Card variant="note" padding="md">
-										<p class="text-sm">
-											The 2D Sound Map unlocks once at least {MAP_MIN_ALBUMS} albums have been analysed
-											({status.albums_mapped} of {MAP_MIN_ALBUMS} ready so far). By Ear, Journeys and
-											Sound Tags are already open above.
-										</p>
-									</Card>
-								{:else if SoundMapTabComp}
-									<SoundMapTabComp
-										view={viewScope}
-										spotlightTags={selectedTags}
-										initialAlbumId={albumParam}
-										initialTrackId={trackParam}
-										journeyFromId={fromParam}
-										journeyToId={toParam}
-										journeySteps={stepsParam}
-										enabled={true}
-										ontagschange={(tags) =>
-											updateUrl({ tag: tags.length > 0 ? tags.join(',') : null })}
-										onalbumchange={(id) =>
-											updateUrl({
-												album: id || null,
-												track: id && id === albumParam ? trackParam || null : null
-											})}
-										onopenjourney={(from, to, steps) =>
-											updateUrl({ tab: 'journey', from, to, steps: String(steps) })}
-										onclearroute={() => updateUrl({ from: null, to: null, steps: null })}
-									/>
-								{:else}
-									<div class="skeleton h-96 w-full rounded-box" aria-busy="true"></div>
-								{/if}
-							{:else if activeTab === 'journey'}
-								{#if status.analysed_count < JOURNEY_MIN_TRACKS}
-									<Card variant="note" padding="md">
-										<p class="text-sm">
-											Sonic Journeys unlock once at least {JOURNEY_MIN_TRACKS} tracks have been analysed.
-										</p>
-									</Card>
-								{:else if SoundJourneysTabComp}
-									<SoundJourneysTabComp
-										view={viewScope}
-										fromTrackId={fromParam}
-										toTrackId={toParam}
-										steps={stepsParam}
-										initialSeedTrack={seedTrackState}
-										enabled={true}
-										onparamschange={({ from, to, steps }) =>
-											updateUrl({
-												from: from || null,
-												to: to || null,
-												steps: steps === 7 ? null : String(steps)
-											})}
-										onplotonmap={(from, to, steps) =>
-											updateUrl({ tab: null, from, to, steps: String(steps) })}
-									/>
-								{:else}
-									<div class="skeleton h-72 w-full rounded-box" aria-busy="true"></div>
-								{/if}
-							{:else if activeTab === 'bench'}
-								{#if SoundBenchComp}
-									<SoundBenchComp
-										bench={benchModel}
-										initialSeedId={seedParam || null}
-										initialSeedTrack={seedTrackState}
-										onseedchange={(id) => updateUrl({ seed: id || null })}
-									/>
-								{:else}
-									<div class="skeleton h-72 w-full rounded-box" aria-busy="true"></div>
-								{/if}
-							{:else if activeTab === 'clock'}
-								{#if SoundClockTabComp}
-									<SoundClockTabComp enabled={true} />
-								{:else}
-									<div class="skeleton h-72 w-full rounded-box" aria-busy="true"></div>
-								{/if}
-							{:else if activeTab === 'tags'}
-								{#if SoundTagsTabComp}
-									<SoundTagsTabComp
-										view={viewScope}
-										{selectedTags}
-										enabled={true}
-										ontagschange={(next) =>
-											updateUrl({ tag: next.length > 0 ? next.join(',') : null })}
-										onlocateonmap={(tags) =>
-											updateUrl({ tab: null, tag: tags.length > 0 ? tags.join(',') : null })}
-									/>
-								{:else}
-									<div class="skeleton h-72 w-full rounded-box" aria-busy="true"></div>
-								{/if}
+							{:else if SoundMapTabComp}
+								<SoundMapTabComp
+									view={viewScope}
+									spotlightTags={selectedTags}
+									initialAlbumId={albumParam}
+									initialTrackId={trackParam}
+									initialShowDrift={driftParam}
+									journeyFromId={fromParam}
+									journeyToId={toParam}
+									journeySteps={stepsParam}
+									enabled={true}
+									ontagschange={(tags) =>
+										updateUrl({ tag: tags.length > 0 ? tags.join(',') : null })}
+									onalbumchange={(id) =>
+										updateUrl({
+											album: id || null,
+											track: id && id === albumParam ? trackParam || null : null
+										})}
+									onopenjourney={(from, to, steps) =>
+										updateUrl({ tab: 'journey', from, to, steps: String(steps) }, true)}
+									onclearroute={() => updateUrl({ from: null, to: null, steps: null })}
+								/>
+							{:else}
+								<div class="skeleton h-96 w-full rounded-box" aria-busy="true"></div>
 							{/if}
-						</div>
-					</Tabs>
+						{:else if activeTab === 'journey'}
+							{#if status.analysed_count < JOURNEY_MIN_TRACKS}
+								<Card variant="note" padding="md">
+									<p class="text-sm">
+										Sonic Journeys unlock once at least {JOURNEY_MIN_TRACKS} tracks have been analysed.
+									</p>
+								</Card>
+							{:else if SoundJourneysTabComp}
+								<SoundJourneysTabComp
+									view={viewScope}
+									fromTrackId={fromParam}
+									toTrackId={toParam}
+									steps={stepsParam}
+									initialSeedTrack={seedTrackState}
+									enabled={true}
+									onparamschange={({ from, to, steps }) =>
+										updateUrl({
+											from: from || null,
+											to: to || null,
+											steps: steps === 7 ? null : String(steps)
+										})}
+									onplotonmap={(from, to, steps) =>
+										updateUrl({ tab: null, from, to, steps: String(steps) }, true)}
+								/>
+							{:else}
+								<div class="skeleton h-72 w-full rounded-box" aria-busy="true"></div>
+							{/if}
+						{:else if activeTab === 'bench'}
+							{#if SoundBenchComp}
+								<SoundBenchComp
+									bench={benchModel}
+									view={viewScope}
+									initialSeedId={seedParam || null}
+									initialSeedTrack={seedTrackState}
+									onseedchange={(id) => updateUrl({ seed: id || null })}
+								/>
+							{:else}
+								<div class="skeleton h-72 w-full rounded-box" aria-busy="true"></div>
+							{/if}
+						{:else if activeTab === 'clock'}
+							{#if SoundClockTabComp}
+								<SoundClockTabComp
+									enabled={true}
+									onviewdrift={() => updateUrl({ tab: null, drift: '1' }, true)}
+								/>
+							{:else}
+								<div class="skeleton h-72 w-full rounded-box" aria-busy="true"></div>
+							{/if}
+						{:else if activeTab === 'tags'}
+							{#if SoundTagsTabComp}
+								<SoundTagsTabComp
+									view={viewScope}
+									{selectedTags}
+									enabled={true}
+									ontagschange={(next) =>
+										updateUrl({ tag: next.length > 0 ? next.join(',') : null })}
+									onlocateonmap={(tags) =>
+										updateUrl(
+											{ tab: null, tag: tags.length > 0 ? tags.join(',') : null },
+											true
+										)}
+								/>
+							{:else}
+								<div class="skeleton h-72 w-full rounded-box" aria-busy="true"></div>
+							{/if}
+						{/if}
+					</div>
 				{/if}
 			{/snippet}
 		</QueryBoundary>
@@ -414,19 +443,27 @@
 </div>
 
 <style>
+	.dn-sound-nav {
+		display: flex;
+		flex-direction: column;
+		gap: 0.75rem;
+	}
 	.dn-sound-scope {
 		display: flex;
-		width: 100%;
-	}
-	.dn-sound-scope :global(> *) {
-		width: 100%;
+		align-items: center;
+		align-self: flex-start;
+		width: auto;
 	}
 	@media (min-width: 1024px) {
-		.dn-sound-scope {
-			width: auto;
+		.dn-sound-nav {
+			flex-direction: row;
+			align-items: center;
+			justify-content: space-between;
+			gap: 1rem;
 		}
-		.dn-sound-scope :global(> *) {
-			width: auto;
+		.dn-sound-scope {
+			align-self: center;
+			flex: none;
 		}
 	}
 </style>

@@ -605,6 +605,123 @@ impl HeldService {
         Ok((root, path))
     }
 
+    /// Compute or return a cached pure-Rust on-demand spectrogram for one held
+    /// file the caller may inspect, without writing anything to disk.
+    pub async fn spectrogram(
+        &self,
+        viewer: &Viewer,
+        file_id: i64,
+        width: u32,
+        height: u32,
+    ) -> Result<droppedneedle_library::tags::forensics::spectrogram::SpectrogramView, HeldError>
+    {
+        use droppedneedle_library::tags::TrackFile;
+        use droppedneedle_library::tags::forensics::spectrogram::{
+            SPECTROGRAM_TIMEOUT, SpectrogramError, clamp_dimensions, compute_spectrogram,
+        };
+
+        let (width, height) = clamp_dimensions(width, height);
+        let (file, entry) = self
+            .read("held.spectrogram_file", move |rows| {
+                let Some(file) = rows.file(file_id)? else {
+                    return Ok(None);
+                };
+                Ok(rows.entry(file.entry_id)?.map(|entry| (file, entry)))
+            })
+            .await?
+            .filter(|(_, entry)| entry.state.is_open() && touches(viewer, entry.user_id.as_deref()))
+            .ok_or(HeldError::NotFound("That held file was not found."))?;
+        let root = match self.folders.dir(file.root) {
+            Some(dir) => dir.to_path_buf(),
+            None => self.import_folder_of(&entry).await?,
+        };
+        let path = crate::held::below(&root, &file.path)
+            .ok_or(HeldError::NotFound("That held file was not found."))?;
+
+        fn confined_revision(
+            root: &std::path::Path,
+            path: &std::path::Path,
+        ) -> Result<String, HeldError> {
+            let opened = droppedneedle_kernel::beneath::open_file_beneath(
+                root,
+                path,
+                droppedneedle_kernel::beneath::RootLinks::Follow,
+            )
+            .map_err(|error| {
+                if droppedneedle_kernel::beneath::met_a_link(&error) {
+                    tracing::warn!(%error, "held spectrogram read refused on link");
+                }
+                HeldError::NotFound("That held file was not found.")
+            })?;
+            let meta = opened
+                .metadata()
+                .map_err(|_| HeldError::NotFound("That held file was not found."))?;
+            let mtime_ms = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_millis());
+            Ok(format!("{}:{mtime_ms}", meta.len()))
+        }
+
+        let cache = self.spectrogram_cache.clone();
+        let cutoff_hz = file.forensics.cutoff_hz;
+        let id_key = format!("held:{file_id}");
+        // Confined pre-check before acquiring a bounded decode permit: refuses
+        // missing or symlinked held files immediately with 404 and serves cache
+        // hits without waiting on a decode permit.
+        let pre_root = root.clone();
+        let pre_path = path.clone();
+        let pre_cache = cache.clone();
+        let pre_id = id_key.clone();
+        let pre_hit = tokio::task::spawn_blocking(move || {
+            let revision = confined_revision(&pre_root, &pre_path)?;
+            Ok::<_, HeldError>(pre_cache.get(&pre_id, &revision, width, height))
+        })
+        .await
+        .map_err(|error| HeldError::Unavailable(format!("spectrogram probe failed: {error}")))??;
+        if let Some(hit) = pre_hit {
+            return Ok(hit);
+        }
+
+        let permit = cache
+            .acquire_permit()
+            .await
+            .map_err(|_| HeldError::Busy("spectrogram worker pool is busy".to_owned()))?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let revision = confined_revision(&root, &path)?;
+            if let Some(hit) = cache.get(&id_key, &revision, width, height) {
+                return Ok(hit);
+            }
+            let view = compute_spectrogram(
+                TrackFile::new(&root, &path),
+                width,
+                height,
+                cutoff_hz,
+                SPECTROGRAM_TIMEOUT,
+            )
+            .map_err(|error| match error {
+                SpectrogramError::Unreadable => {
+                    HeldError::NotFound("That held file was not found.")
+                }
+                SpectrogramError::Undecodable => HeldError::Invalid(
+                    "That held file could not be decoded for a spectrogram.".to_owned(),
+                ),
+                SpectrogramError::OutOfTime | SpectrogramError::Busy => {
+                    HeldError::Busy("spectrogram busy or timed out".to_owned())
+                }
+                SpectrogramError::Unavailable => {
+                    HeldError::Unavailable("spectrogram unavailable".to_owned())
+                }
+            })?;
+            cache.insert(id_key, revision, width, height, view.clone());
+            Ok(view)
+        })
+        .await
+        .map_err(|error| HeldError::Unavailable(format!("spectrogram worker failed: {error}")))?
+    }
+
     /// The held copy of a file, when it is still there. Opened beneath its
     /// base folder without following any link below it. A copy that vanished
     /// (`NotFound`) is resolved as discarded, so it stops showing. A symlink,

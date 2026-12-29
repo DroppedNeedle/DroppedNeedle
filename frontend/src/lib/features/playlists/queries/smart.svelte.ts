@@ -37,7 +37,8 @@ const SORT_LABELS: Record<SmartPlaylistSort, string> = {
 	random: 'Random',
 	play_count: 'Play count',
 	rating: 'Rating',
-	last_played: 'Last played'
+	last_played: 'Last played',
+	dynamic_range: 'Dynamic range'
 };
 
 /** Short sort label for smart playlist facts lines (e.g. "Date added (desc)"). */

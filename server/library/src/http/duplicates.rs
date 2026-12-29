@@ -52,8 +52,14 @@ pub struct DuplicateCopyView {
     pub total_size_bytes: u64,
     /// The distinct file formats of its indexed tracks, sorted.
     pub formats: Vec<String>,
-    /// Mean DR14 dynamic range score across v3-measured tracks.
+    /// Mean DR14 dynamic range score across v3-measured tracks (or the recording's own DR on `recordings`).
     pub dr_score: Option<f64>,
+    /// Minimum track DR14 score across v3-measured tracks (`null` on `recordings`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dr_min: Option<f64>,
+    /// Maximum track DR14 score across v3-measured tracks (`null` on `recordings`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dr_max: Option<f64>,
     /// Compact album mastering integrity status (`corrupt | suspect | padded | verified`).
     pub integrity_status: Option<AlbumIntegrityStatus>,
     /// It has cover art of its own; otherwise a release group's cover
@@ -82,6 +88,8 @@ impl From<&DuplicateCopy> for DuplicateCopyView {
             total_size_bytes: copy.total_size_bytes,
             formats: copy.formats.clone(),
             dr_score: copy.dr_score,
+            dr_min: copy.dr_min,
+            dr_max: copy.dr_max,
             integrity_status: copy.integrity_status,
             cover_available: copy.cover_available,
             release_group_mbid: copy.release_group_mbid.clone(),

@@ -101,12 +101,14 @@ pub fn generate_fingerprint(at: TrackFile<'_>) -> Result<Fingerprint, TagsError>
     })
 }
 
-/// Channel mean in f64, the reference downmix.
+/// Channel mean in normalized `[-1.0, 1.0)` f64, matching `StreamingFingerprinter`
+/// and `quantize` (`round(x * 32768)`).
 fn downmix_to_mono(samples: &[i16], channels: u32) -> Vec<f64> {
     let channels = channels.max(1) as usize;
+    let scale = 1.0 / (channels as f64 * 32768.0);
     samples
         .chunks(channels)
-        .map(|frame| frame.iter().map(|sample| f64::from(*sample)).sum::<f64>() / channels as f64)
+        .map(|frame| frame.iter().map(|sample| f64::from(*sample)).sum::<f64>() * scale)
         .collect()
 }
 

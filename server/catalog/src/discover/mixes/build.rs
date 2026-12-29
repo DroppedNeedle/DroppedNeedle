@@ -40,6 +40,9 @@ pub(crate) struct LibraryTrack {
     /// Which way its strongest sound tags lean: -1 calm, 1 lively, 0 none
     /// or not analysed.
     pub lean: i8,
+    /// True when the caller's private [`SkipProfile`] currently demotes this
+    /// track; demoted tracks are kept out of the daily top-window shuffle.
+    pub demoted: bool,
 }
 
 /// A track from an album of the person's pool.
@@ -201,6 +204,23 @@ fn for_the_day<T>(mut items: Vec<T>, want: usize, day: &str, parts: &[&str]) -> 
     items
 }
 
+/// Like [`for_the_day`], but keeps skip-demoted tracks strictly behind
+/// non-demoted tracks so daily shuffling never wipes out [`SkipProfile`]
+/// demotion penalties.
+fn for_the_day_library(
+    items: Vec<LibraryTrack>,
+    want: usize,
+    day: &str,
+    parts: &[&str],
+) -> Vec<LibraryTrack> {
+    let (mut clean, demoted): (Vec<LibraryTrack>, Vec<LibraryTrack>) =
+        items.into_iter().partition(|track| !track.demoted);
+    let window = (want * WINDOW).min(clean.len());
+    daily_shuffler(day, parts).shuffle(&mut clean[..window]);
+    clean.extend(demoted);
+    clean
+}
+
 /// The mix for one taste on `day`, or `None` when the library holds too
 /// few of its tracks. `user_id` only seeds the day's shuffle.
 pub(crate) fn mix(user_id: &str, day: &str, inputs: TasteInputs) -> Option<BuiltMix> {
@@ -218,8 +238,8 @@ pub(crate) fn mix(user_id: &str, day: &str, inputs: TasteInputs) -> Option<Built
     let yours_most = MIX_TRACKS - NEW_MOST.min(MIX_TRACKS);
     let sound_room = SOUND_MOST.min(sound.len()).min(yours_most);
     let own_want = yours_most - sound_room;
-    let own = for_the_day(own, own_want, day, &[user_id, &anchor, "own"]);
-    let sound = for_the_day(sound, sound_room, day, &[user_id, &anchor, "sound"]);
+    let own = for_the_day_library(own, own_want, day, &[user_id, &anchor, "own"]);
+    let sound = for_the_day_library(sound, sound_room, day, &[user_id, &anchor, "sound"]);
     let mut own_taken = 0;
     for track in own.iter().cloned() {
         if own_taken >= own_want {
@@ -540,6 +560,7 @@ mod tests {
             weight: 1.0,
             loudness: Some(loudness),
             lean: 0,
+            demoted: false,
         }
     }
 
@@ -592,5 +613,33 @@ mod tests {
                 "{order:?} gave {artists:?}"
             );
         }
+    }
+
+    /// Skip-demoted tracks are partitioned strictly after non-demoted tracks so
+    /// the daily top-window shuffle never promotes a skipped track ahead of
+    /// clean candidates.
+    #[test]
+    fn daily_shuffle_never_promotes_skip_demoted_tracks_into_clean_window() {
+        let mut items: Vec<LibraryTrack> = (0..10)
+            .map(|i| {
+                let mut t = track(&format!("clean-{i}"), &format!("a-{i}"), -14.0);
+                t.demoted = false;
+                t
+            })
+            .collect();
+        for i in 0..4 {
+            let mut t = track(&format!("demoted-{i}"), &format!("d-{i}"), -14.0);
+            t.demoted = true;
+            items.push(t);
+        }
+        let ordered = for_the_day_library(items, 5, "2026-12-28", &["ada", "anchor", "sound"]);
+        let first_demoted = ordered
+            .iter()
+            .position(|t| t.demoted)
+            .expect("demoted present");
+        assert_eq!(
+            first_demoted, 10,
+            "all 10 clean tracks must stay strictly ahead of skip-demoted tracks across daily shuffle"
+        );
     }
 }

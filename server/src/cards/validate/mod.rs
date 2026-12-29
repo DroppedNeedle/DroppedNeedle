@@ -68,8 +68,11 @@ pub const CANONICAL_READS: &[&str] = &[
     "following.releases",
     "requests.mine",
     "player.now",
+    "sound.clock",
+    "sound.tags",
     "admin.downloads",
     "admin.health",
+    "admin.audio_health",
 ];
 
 /// Validation error mapped to `400 INVALID_CARD` or `400 INVALID_CARD_STATE`.

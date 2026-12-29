@@ -39,6 +39,7 @@ fn row(
         is_various_artists: false,
         album_total_tracks: 10,
         art_missing: false,
+        album_year: None,
         duration_seconds: duration_s,
         disc_number: 1,
         track_number: 1,
@@ -448,6 +449,7 @@ fn canonical_artist_idx_and_collab_tokens_preserve_identity_and_diversity() {
             is_various_artists: album_artist_id == "ar_va",
             album_total_tracks: 10,
             art_missing: false,
+            album_year: None,
             duration_seconds: Some(210.0),
             disc_number: 1,
             track_number: 1,
@@ -748,5 +750,230 @@ fn canonical_artist_idx_and_collab_tokens_preserve_identity_and_diversity() {
             index.track_artist_tokens(pos_solo_bm),
         ),
         "in-place overwrite to solo credit must drop stale babymetal collab token"
+    );
+}
+
+fn synth_path_row(id: &str, ar: &str, title: &str, vec: Vec<f32>) -> sql::SearchTrack {
+    let bytes: Vec<u8> = vec.iter().flat_map(|v| v.to_le_bytes()).collect();
+    sql::SearchTrack {
+        track_id: id.to_owned(),
+        vector: bytes,
+        tags: vec![0u8; TAG_COUNT],
+        title: title.to_owned(),
+        artist_name: format!("Artist {ar}"),
+        artist_id: Some(ar.to_owned()),
+        artist_canonical_name: None,
+        artist_mbid: None,
+        recording_mbid: None,
+        album_id: format!("al_{id}"),
+        album_title: format!("Album {id}"),
+        album_artist_name: format!("Artist {ar}"),
+        album_artist_id: ar.to_owned(),
+        album_artist_mbid: None,
+        release_group_mbid: None,
+        is_various_artists: false,
+        album_total_tracks: 2,
+        art_missing: false,
+        album_year: Some(2020),
+        duration_seconds: Some(200.0),
+        disc_number: 1,
+        track_number: 1,
+    }
+}
+
+#[test]
+fn recursive_bisection_preserves_dedup_and_artist_cap_past_30() {
+    let mut rows = Vec::new();
+    for i in 0..45usize {
+        let deg = (i as f32) * 2.0;
+        let rad = deg.to_radians();
+        let mut vec = vec![0.0f32; EMBEDDING];
+        vec[0] = rad.cos();
+        vec[1] = rad.sin();
+        let ar = if i % 4 == 0 && i > 0 && i < 44 {
+            "ar_common".to_owned()
+        } else {
+            format!("ar_{i}")
+        };
+        let title = if i == 10 || i == 30 {
+            "Shared Title".to_owned()
+        } else {
+            format!("Song {i}")
+        };
+        rows.push(synth_path_row(&format!("t_{i}"), &ar, &title, vec));
+    }
+    let idx = SoundIndex::build_for_test(1, rows);
+    let path = idx
+        .path_in("t_0", "t_44", &AlbumAllow::Everything, 34, &|_| false)
+        .expect("34-step bisected path");
+    assert!(path.len() >= 20, "expected long path, got {}", path.len());
+    assert_eq!(path.first().map(String::as_str), Some("t_0"));
+    assert_eq!(path.last().map(String::as_str), Some("t_44"));
+
+    let unique: HashSet<&str> = path.iter().map(String::as_str).collect();
+    assert_eq!(
+        unique.len(),
+        path.len(),
+        "bisection produced duplicate tracks"
+    );
+    let common_count = path
+        .iter()
+        .filter(|id| {
+            idx.artist(idx.track(id).unwrap().artist_idx).name.as_str() == "Artist ar_common"
+        })
+        .count();
+    assert!(
+        common_count <= 2,
+        "artist cap must hold across bisection halves, got {common_count}"
+    );
+}
+
+#[test]
+fn sculptable_journey_reroll_and_alchemy_work_end_to_end() {
+    let make = |id: &str, ar: &str, v0: f32, v1: f32, v2: f32| {
+        let mut vec = vec![0.0f32; EMBEDDING];
+        vec[0] = v0;
+        vec[1] = v1;
+        vec[2] = v2;
+        let norm = vec.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-6);
+        for x in &mut vec {
+            *x /= norm;
+        }
+        synth_path_row(id, ar, &format!("Song {id}"), vec)
+    };
+    let idx = SoundIndex::build_for_test(
+        1,
+        vec![
+            make("a", "ar_a", 1.0, 0.0, 0.0),
+            make("m1", "ar_m1", 0.8, 0.4, 0.0),
+            make("m2", "ar_m2", 0.78, 0.42, 0.05),
+            make("via", "ar_via", 0.5, 0.5, 0.7),
+            make("m3", "ar_m3", 0.3, 0.85, 0.2),
+            make("b", "ar_b", 0.0, 1.0, 0.0),
+            make("c_avoid", "ar_c", 0.0, 0.0, 1.0),
+            make("ab_good", "ar_ab", 0.72, 0.69, 0.0),
+            make("ac_bad", "ar_ac", 0.60, 0.40, 0.69),
+        ],
+    );
+
+    let mut lufs = HashMap::new();
+    lufs.insert("a".to_owned(), -16.0);
+    lufs.insert("m1".to_owned(), -13.0);
+    lufs.insert("m2".to_owned(), -13.0);
+    lufs.insert("via".to_owned(), -11.0);
+    lufs.insert("m3".to_owned(), -9.0);
+    lufs.insert("b".to_owned(), -7.0);
+    let mut opts = crate::sound::JourneyOptions::default();
+    opts.via_track_id = Some("via".to_owned());
+    opts.banned_track_ids.insert("m1".to_owned());
+    opts.bias = crate::sound::JourneyBias::EnergyRise;
+    opts.lufs_by_track = lufs.clone();
+
+    let path = idx
+        .journey_with_options("a", "b", &AlbumAllow::Everything, 5, &|_| false, &opts)
+        .expect("sculpted journey");
+    let ids: Vec<&str> = path.steps.iter().map(|s| s.track_id.as_str()).collect();
+    assert_eq!(ids.first().copied(), Some("a"));
+    assert_eq!(ids.last().copied(), Some("b"));
+    assert!(
+        ids.contains(&"via"),
+        "via track must appear in sculpted journey: {ids:?}"
+    );
+    assert!(
+        !ids.contains(&"m1"),
+        "banned track must be excluded from sculpted journey: {ids:?}"
+    );
+
+    let mut banned = HashSet::new();
+    banned.insert("m1".to_owned());
+    let reroll = crate::sound::reroll_hop(
+        &idx,
+        "a",
+        "via",
+        &AlbumAllow::Everything,
+        &|_| false,
+        &banned,
+        &lufs,
+    )
+    .expect("reroll_hop");
+    assert_eq!(reroll.step.track_id, "m2");
+
+    let alch = idx
+        .alchemy_in(
+            "a",
+            Some(("b", 0.8)),
+            Some(("c_avoid", 0.8)),
+            &AlbumAllow::Everything,
+            5,
+            0.70,
+            &|_| false,
+        )
+        .expect("alchemy_in");
+    let hit_ids: Vec<&str> = alch.hits.iter().map(|h| h.track_id.as_str()).collect();
+    let pos_good = hit_ids.iter().position(|&id| id == "ab_good");
+    let pos_bad = hit_ids.iter().position(|&id| id == "ac_bad");
+    assert!(
+        pos_good.is_some() && pos_bad.is_none_or(|b| pos_good.unwrap() < b),
+        "alchemy A+B-C must rank ab_good ahead of ac_bad: {hit_ids:?}"
+    );
+
+    // Zero-norm cancellation (`A - 1.0 * A`) must return empty hits instead of falling back to +A.
+    let cancelled = idx
+        .alchemy_in(
+            "a",
+            None,
+            Some(("a", 1.0)),
+            &AlbumAllow::Everything,
+            5,
+            0.70,
+            &|_| false,
+        )
+        .expect("alchemy_in zero-norm");
+    assert!(
+        cancelled.hits.is_empty(),
+        "A - 1.0*A must return empty hits, got: {:?}",
+        cancelled.hits
+    );
+
+    // Two-pass reroll shortlist + LUFS continuity steers away from a loud outlier.
+    let idx_lufs = SoundIndex::build_for_test(
+        1,
+        vec![
+            make("p_start", "ar_ps", 1.0, 0.0, 0.0),
+            make("p_end", "ar_pe", 0.0, 1.0, 0.0),
+            make("cand_loud", "ar_cl", 0.707, 0.707, 0.01),
+            make("cand_even", "ar_ce", 0.707, 0.707, 0.02),
+        ],
+    );
+    let empty_ban = HashSet::new();
+    let shortlist = crate::sound::reroll_hop_shortlist(
+        &idx_lufs,
+        "p_start",
+        "p_end",
+        &AlbumAllow::Everything,
+        &|_| false,
+        &empty_ban,
+        16,
+    );
+    assert!(
+        shortlist.contains(&"cand_loud".to_owned()) && shortlist.contains(&"cand_even".to_owned()),
+        "shortlist must include both tied bridge candidates: {shortlist:?}"
+    );
+    let mut reroll_lufs = HashMap::new();
+    reroll_lufs.insert("p_start".to_owned(), -14.0);
+    reroll_lufs.insert("p_end".to_owned(), -14.0);
+    reroll_lufs.insert("cand_loud".to_owned(), -2.0);
+    reroll_lufs.insert("cand_even".to_owned(), -14.0);
+    let hit = crate::sound::reroll_hop_from_shortlist(
+        &idx_lufs,
+        "p_start",
+        "p_end",
+        &shortlist,
+        &reroll_lufs,
+    )
+    .expect("reroll_hop_from_shortlist");
+    assert_eq!(
+        hit.step.track_id, "cand_even",
+        "LUFS continuity must pick loudness-matched candidate over -2 LUFS outlier"
     );
 }

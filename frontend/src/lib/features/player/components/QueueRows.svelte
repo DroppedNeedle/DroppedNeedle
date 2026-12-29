@@ -34,6 +34,8 @@
 		/** Only the songs after the playing one move. */
 		onmove?: (from: number, to: number) => void;
 		onremove?: (position: number) => void;
+		/** Clicking a Queue DJ row's plum trace jumps to its Sound Hub view. */
+		ontraceclick?: (position: number) => void;
 		removable?: (position: number) => boolean;
 		removeLabel?: (position: number) => string;
 		note?: Snippet<[number]>;
@@ -58,6 +60,7 @@
 		onplay,
 		onmove,
 		onremove,
+		ontraceclick,
 		removable = () => true,
 		removeLabel = () => 'Remove from queue',
 		note,
@@ -327,12 +330,26 @@
 					<p class="dn-queue-artist flex min-w-0 items-baseline text-xs text-muted">
 						<span class="truncate">{item.artistName}</span>
 						{#if item.djTrace}
-							<span
-								class="dn-queue-trace shrink-0 max-w-[55%] truncate font-mono text-[0.75rem] tabular-nums"
-								title={item.djTrace}
-							>
-								<span aria-hidden="true">&nbsp;·&nbsp;</span>{item.djTrace}
-							</span>
+							{#if ontraceclick}
+								<button
+									type="button"
+									class="dn-queue-trace dn-queue-trace--link shrink-0 max-w-[55%] truncate font-mono text-[0.75rem] tabular-nums"
+									title="{item.djTrace} - open in Sound"
+									onclick={(e: MouseEvent) => {
+										e.stopPropagation();
+										ontraceclick(position);
+									}}
+								>
+									<span aria-hidden="true">&nbsp;·&nbsp;</span>{item.djTrace}
+								</button>
+							{:else}
+								<span
+									class="dn-queue-trace shrink-0 max-w-[55%] truncate font-mono text-[0.75rem] tabular-nums"
+									title={item.djTrace}
+								>
+									<span aria-hidden="true">&nbsp;·&nbsp;</span>{item.djTrace}
+								</span>
+							{/if}
 						{/if}
 						{@render note?.(position)}
 					</p>
@@ -438,6 +455,22 @@
 	}
 	.dn-queue-trace {
 		color: var(--color-secondary);
+	}
+	.dn-queue-trace--link {
+		padding: 0;
+		border: 0;
+		background: transparent;
+		cursor: pointer;
+	}
+	.dn-queue-trace--link:hover,
+	.dn-queue-trace--link:focus-visible {
+		text-decoration: underline;
+		text-underline-offset: 2px;
+	}
+	.dn-queue-trace--link:focus-visible {
+		outline: 2px solid var(--dn-focus);
+		outline-offset: 1px;
+		border-radius: 2px;
 	}
 	.dn-queue-pos,
 	.dn-queue-handle {

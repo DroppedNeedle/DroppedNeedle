@@ -428,6 +428,7 @@ fn album_curated_mask_uses_hit_share_and_similar_albums_enforces_diversity() {
             is_various_artists: false,
             album_total_tracks: total_tracks,
             art_missing: false,
+            album_year: None,
             duration_seconds: Some(200.0),
             disc_number: 1,
             track_number: 1,
@@ -636,4 +637,297 @@ async fn serving_version_and_analysed_counts_cover_version_matrix() {
     assert_eq!(counts.serving_version, ANALYSIS_VERSION + 1);
     assert_eq!(counts.analysed_tracks, 3);
     assert_eq!(counts.failed_tracks, 0);
+}
+
+#[test]
+fn zero_delta_refresh_preserves_index_without_eviction() {
+    let (_dir, db, _config, changes, full_reloads, search) =
+        seeded_search("sound-zero-delta-refresh");
+    let vec0 = unit_vec_bytes(0);
+    let tags = vec![10u8; TAG_COUNT];
+    db.write_blocking(Lane::Foreground, "seed.zero_delta", move |tx| {
+        tx.execute_batch(
+            "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at)
+               VALUES ('ar1', 'Artist', 'artist', 'person', 1, 1);
+             INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded,
+               album_artist_id, grouping_source, created_at, updated_at)
+               VALUES ('al1', 'r1', 'g1', 'Album 1', 'album 1', 'ar1', 'automatic', 1, 1);
+             INSERT INTO local_tracks
+               (id, local_album_id, root_id, file_path, relative_path, path_hash,
+                file_size_bytes, file_mtime_ns, stat_revision, title, title_folded,
+                album_title, album_title_folded, file_format, ingest_source, imported_at,
+                membership_source)
+               VALUES ('tr1', 'al1', 'r1', 'a.flac', 'a.flac', 'h1', 10, 1, 'sr1', 'Song 1',
+                'song 1', 'Album 1', 'album 1', 'flac', 'scan', 1, 'automatic');",
+        )?;
+        tx.execute(
+            "INSERT INTO library_sound_analyses
+             (local_track_id, analysis_version, stat_revision, model, outcome,
+              vector, tags, analysed_seconds, analysed_at)
+             VALUES ('tr1', ?1, 'sr1', 'MSD_musicnn', 'analysed', ?2, ?3, 10.0, 1)",
+            rusqlite::params![ANALYSIS_VERSION, vec0, tags],
+        )?;
+        Ok::<_, DbError>(())
+    })
+    .unwrap();
+
+    let first = search.index().unwrap().expect("initial index");
+    assert_eq!(search.loads(), 1);
+    assert_eq!(full_reloads.load(Ordering::Relaxed), 0);
+
+    // Simulate a benign `changes` bump with zero new analysed rows (e.g. concurrent
+    // write or mark/changes interleaving): zero-delta refresh must update `entry.mark`
+    // in place without triggering a full reload.
+    changes.fetch_add(1, Ordering::Relaxed);
+    let second = search.index().unwrap().expect("refreshed index");
+    assert!(
+        Arc::ptr_eq(&first, &second),
+        "zero-delta refresh must preserve the resident Arc<SoundIndex> without reload"
+    );
+    assert_eq!(search.loads(), 1);
+    assert_eq!(full_reloads.load(Ordering::Relaxed), 0);
+}
+
+fn synth_search_track(
+    tid: &str,
+    aid: &str,
+    arid: &str,
+    title: &str,
+    total_tracks: i64,
+    vector: Vec<u8>,
+) -> sql::SearchTrack {
+    sql::SearchTrack {
+        track_id: tid.to_owned(),
+        vector,
+        tags: vec![0u8; TAG_COUNT],
+        title: title.to_owned(),
+        artist_name: format!("Artist {arid}"),
+        artist_id: Some(arid.to_owned()),
+        artist_canonical_name: None,
+        artist_mbid: None,
+        recording_mbid: None,
+        album_id: aid.to_owned(),
+        album_title: format!("Album {aid}"),
+        album_artist_name: format!("Artist {arid}"),
+        album_artist_id: arid.to_owned(),
+        album_artist_mbid: None,
+        release_group_mbid: None,
+        is_various_artists: false,
+        album_total_tracks: total_tracks,
+        art_missing: false,
+        album_year: Some(2020),
+        duration_seconds: Some(200.0),
+        disc_number: 1,
+        track_number: 1,
+    }
+}
+
+#[test]
+fn slabbed_vectors_share_full_slabs_across_contended_append() {
+    let make_row = |i: usize| {
+        let mut vec = vec![0.0f32; EMBEDDING];
+        vec[i % EMBEDDING] = 1.0;
+        let bytes: Vec<u8> = vec.iter().flat_map(|v| v.to_le_bytes()).collect();
+        synth_search_track(
+            &format!("tr-{i}"),
+            &format!("al-{}", i / 10),
+            &format!("ar-{}", i / 20),
+            &format!("Song {i}"),
+            10,
+            bytes,
+        )
+    };
+    let rows: Vec<_> = (0..2_050).map(make_row).collect();
+    let base = SoundIndex::build_for_test(1, rows);
+    assert_eq!(base.full_slab_count(), 1);
+
+    let mut extended = base.clone();
+    extended.append_rows_for_test((2_050..2_055).map(make_row).collect());
+    assert_eq!(extended.len(), 2_055);
+    assert!(
+        extended.shares_vector_slab_with(&base, 0),
+        "contended incremental append must share full Arc<[f32]> vector slabs without copying"
+    );
+}
+
+#[test]
+fn dot200_matches_scalar_and_csls_demotes_anisotropic_hub() {
+    let a: Vec<f32> = (0..EMBEDDING).map(|i| ((i as f32) * 0.17).sin()).collect();
+    let b: Vec<f32> = (0..EMBEDDING).map(|i| ((i as f32) * 0.31).cos()).collect();
+    let scalar: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
+    let fast = crate::sound::vectors::dot200(&a, &b);
+    assert!(
+        (scalar - fast).abs() < 1e-4,
+        "8-accumulator dot200 must match scalar sum: scalar={scalar}, fast={fast}"
+    );
+
+    let norm_bytes = |raw: &[f32]| -> Vec<u8> {
+        let mut v = vec![0.0f32; EMBEDDING];
+        for (dst, &src) in v.iter_mut().zip(raw.iter()) {
+            *dst = src;
+        }
+        let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+        for x in &mut v {
+            *x /= n;
+        }
+        v.iter().flat_map(|x| x.to_le_bytes()).collect()
+    };
+    let mut rows = Vec::new();
+    for cluster in 0..6usize {
+        for t in 0..3usize {
+            let mut v = vec![0.0f32; 16];
+            v[0] = 0.85;
+            v[1 + cluster] = 0.52 + 0.01 * (t as f32);
+            rows.push(synth_search_track(
+                &format!("c{cluster}_t{t}"),
+                &format!("al_{cluster}"),
+                &format!("ar_{cluster}"),
+                &format!("Track {cluster}-{t}"),
+                3,
+                norm_bytes(&v),
+            ));
+        }
+    }
+    let mut hub_v = vec![0.0f32; 16];
+    hub_v[0] = 0.96;
+    hub_v[1] = 0.28;
+    rows.push(synth_search_track(
+        "hub_track",
+        "al_hub",
+        "ar_hub",
+        "Hub Song",
+        1,
+        norm_bytes(&hub_v),
+    ));
+    let mut peer_v = vec![0.0f32; 16];
+    peer_v[0] = 0.64;
+    peer_v[1] = 0.77;
+    rows.push(synth_search_track(
+        "peer_c0",
+        "al_peer",
+        "ar_peer",
+        "Peer Song",
+        2,
+        norm_bytes(&peer_v),
+    ));
+
+    let idx = SoundIndex::build_for_test(1, rows);
+    assert!(idx.csls_active(), "anisotropic cone must activate CSLS");
+    // Raw cosine puts `hub_track` (~0.035) closer than `peer_c0` (~0.052),
+    // proving CSLS specifically rescues the cluster peer over the cone hub.
+    assert!(
+        idx.distance("c0_t0", "hub_track").unwrap() < idx.distance("c0_t0", "peer_c0").unwrap(),
+        "fixture requires raw cosine distance of hub < peer"
+    );
+    let hub_pos = idx
+        .tracks()
+        .iter()
+        .position(|t| &*t.track_id == "hub_track")
+        .unwrap();
+    let peer_pos = idx
+        .tracks()
+        .iter()
+        .position(|t| &*t.track_id == "peer_c0")
+        .unwrap();
+    assert!(
+        idx.track_hub_density(hub_pos) > idx.track_hub_density(peer_pos),
+        "central hub must carry higher local hubness density than cluster-specific peer"
+    );
+    let hits = idx
+        .similar_in("c0_t0", &AlbumAllow::Everything, 5, &|t| {
+            t.album_idx == idx.album_index("al_0").unwrap()
+        })
+        .expect("similar_in");
+    assert_eq!(
+        hits.first().map(|h| h.track_id.as_str()),
+        Some("peer_c0"),
+        "CSLS must rank true cluster peer ahead of central cone hub: {hits:?}"
+    );
+}
+
+#[test]
+fn listed_deduplicates_non_adjacent_near_copies() {
+    let make = |id: &str, ar: &str, deg: f32| {
+        let mut vec = vec![0.0f32; EMBEDDING];
+        let rad = deg.to_radians();
+        vec[0] = rad.cos();
+        vec[1] = rad.sin();
+        let bytes: Vec<u8> = vec.iter().flat_map(|v| v.to_le_bytes()).collect();
+        synth_search_track(
+            id,
+            &format!("al_{id}"),
+            ar,
+            &format!("Title {id}"),
+            2,
+            bytes,
+        )
+    };
+    let idx = SoundIndex::build_for_test(
+        1,
+        vec![
+            make("seed", "ar_seed", 0.0),
+            make("a1", "ar_a", 10.0),
+            make("b1", "ar_b", 12.0),
+            make("a2_copy", "ar_a", 10.2),
+        ],
+    );
+    let hits = idx.similar("seed", 5, &|_| false).expect("similar");
+    let ids: Vec<&str> = hits.iter().map(|h| h.track_id.as_str()).collect();
+    assert!(
+        ids.contains(&"a1") && !ids.contains(&"a2_copy"),
+        "listed() must suppress non-adjacent near-copies of already-kept tracks: {ids:?}"
+    );
+}
+
+#[test]
+fn album_track_offsets_large_album_uses_covariance_and_csls_is_bounds_safe() {
+    let mut rows = Vec::with_capacity(240);
+    for i in 0..240usize {
+        let mut vec = vec![0.0f32; EMBEDDING];
+        let a = (i as f32) * 0.025;
+        vec[0] = a.cos();
+        vec[1] = a.sin();
+        vec[2] = ((i % 13) as f32 - 6.0) * 0.04;
+        let norm = vec.iter().map(|v| v * v).sum::<f32>().sqrt();
+        for v in &mut vec {
+            *v /= norm;
+        }
+        let bytes: Vec<u8> = vec.iter().flat_map(|v| v.to_le_bytes()).collect();
+        rows.push(synth_search_track(
+            &format!("big_t{i:03}"),
+            "al_big_boxset",
+            "ar_big",
+            &format!("Track {i}"),
+            240,
+            bytes,
+        ));
+    }
+    let idx = SoundIndex::build_for_test(1, rows);
+    assert_eq!(idx.track_index("big_t000"), Some(0));
+    assert_eq!(idx.track_index("missing"), None);
+    assert_eq!(idx.csls_track_rank_distance(9999, 0), 1.0);
+    assert_eq!(
+        idx.csls_query_rank_distance(&vec![0.0; EMBEDDING], 0.0, 1.0, 9999),
+        (1.0, 1.0)
+    );
+    assert_eq!(
+        idx.csls_query_rank_distance(&[0.0; 4], 0.0, 1.0, 0),
+        (1.0, 1.0)
+    );
+
+    let album_idx = idx.album_index("al_big_boxset").expect("big album");
+    let offsets = crate::sound::album_track_offsets(&idx, album_idx);
+    assert_eq!(offsets.len(), 240);
+    let mut max_abs_x = 0.0f32;
+    let mut max_abs_y = 0.0f32;
+    for (_, dx, dy) in &offsets {
+        assert!(dx.is_finite() && dy.is_finite());
+        assert!((-1.0..=1.0).contains(dx) && (-1.0..=1.0).contains(dy));
+        max_abs_x = max_abs_x.max(dx.abs());
+        max_abs_y = max_abs_y.max(dy.abs());
+    }
+    assert!(
+        max_abs_x > 0.2 && max_abs_y > 0.2,
+        "covariance 2D PCA must preserve spread across both axes: max_x={max_abs_x}, max_y={max_abs_y}"
+    );
 }

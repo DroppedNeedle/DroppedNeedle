@@ -87,7 +87,14 @@ export function levelDecision(loudness: TrackLoudness | null, albumMode: boolean
 		Math.max(LOWEST_DB, pair.gain + TARGET_ABOVE_REFERENCE_DB)
 	);
 	const peak = pair.peak ?? 0;
-	const ceiling = peak > 0 ? CEILING_DBFS - 20 * Math.log10(peak) : 0;
+	const sampleCeiling = peak > 0 ? CEILING_DBFS - 20 * Math.log10(peak) : 0;
+	const truePeakCeiling =
+		loudness.true_peak_dbtp != null && Number.isFinite(loudness.true_peak_dbtp)
+			? CEILING_DBFS - loudness.true_peak_dbtp
+			: Infinity;
+	// Enforce both sample-peak and measured ITU-R BS.1770-4 true-peak ceiling
+	// so ReplayGain never drives inter-sample digital clipping.
+	const ceiling = Math.min(sampleCeiling, truePeakCeiling);
 	const appliedDb = Math.min(requested, ceiling);
 	const peakLimited = appliedDb < requested;
 

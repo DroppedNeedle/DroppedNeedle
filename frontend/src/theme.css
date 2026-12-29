@@ -155,6 +155,9 @@
 	--dn-paper-warning: #855000;
 	/* plum as text on cream paper: 7.06 on #f6f3e8 */
 	--dn-paper-secondary: #6a3d8f;
+	/* forest outline and focus ring on cream paper: 5.9 on #f6f3e8 */
+	--dn-paper-action-edge: #1e6a38;
+	--dn-paper-focus: #1e6a38;
 	/* the matte counter Discover's week lies on, its top and its foot */
 	--dn-mat-hi: #172018;
 	--dn-mat: #0f1610;
@@ -196,6 +199,9 @@
 	--dn-paper-warning: #f4bc65;
 	/* plum as text on midnight dark paper: 8.19 on #222d24 */
 	--dn-paper-secondary: #d7b8f0;
+	/* acid edge and focus ring keep >10:1 contrast on midnight dark paper */
+	--dn-paper-action-edge: #b8ef64;
+	--dn-paper-focus: #d9f69a;
 	--dn-mat-hi: #172018;
 	--dn-mat: #0f1610;
 	--dn-focus: #d9f69a;
@@ -228,6 +234,9 @@
 	--dn-paper-warning: #855000;
 	/* plum as text on light paper: 7.74 on #fffdf5 */
 	--dn-paper-secondary: #6a3d8f;
+	/* forest outline and focus ring on warm paper */
+	--dn-paper-action-edge: #1e6a38;
+	--dn-paper-focus: #1e6a38;
 	/* pale stone */
 	--dn-mat-hi: #f1f2e4;
 	--dn-mat: #e6e9d9;

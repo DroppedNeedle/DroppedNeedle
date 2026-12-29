@@ -63,4 +63,26 @@ Filter 9: ON HS Fc 12 kHz Gain 1 dB
 		const junk = parseEqualizerApo('hello world');
 		expect(junk.ok).toBe(false);
 	});
+
+	it('supports ON None skips, LS/HS 6 dB slope syntax, BW Oct Q conversion, and missing-Preamp headroom warning', () => {
+		const input = `
+Filter 1: ON None Fc 100 Hz Gain 0 dB Q 1.0
+Filter 2: ON LS 6 dB Fc 105 Hz Gain 5.0 dB
+Filter 3: ON HS 6 dB Fc 8000 Hz Gain 2.5 dB
+Filter 4: ON PK Fc 2000 Hz Gain 3.0 dB BW Oct 1.0
+`;
+		const result = parseEqualizerApo(input);
+		expect(result.ok).toBe(true);
+		if (!result.ok) return;
+
+		expect(result.hasExplicitPreamp).toBe(false);
+		expect(result.preampDb).toBe(0);
+		expect(result.suggestedPreampDb).toBeLessThan(-4);
+		expect(result.warnings.some((w) => w.includes('No Preamp line found'))).toBe(true);
+		expect(result.filters).toHaveLength(3);
+		expect(result.filters[0]).toEqual({ type: 'lowshelf', frequency: 105, gain: 5, q: 0.5 });
+		expect(result.filters[1]).toEqual({ type: 'highshelf', frequency: 8000, gain: 2.5, q: 0.5 });
+		expect(result.filters[2].type).toBe('peaking');
+		expect(result.filters[2].q).toBeCloseTo(1.41, 2);
+	});
 });

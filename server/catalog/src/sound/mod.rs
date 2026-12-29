@@ -5,17 +5,21 @@
 //! (never querying raw sound vectors directly). Every library SQL read in
 //! [`sql`] is a `MineRule` family enforcing the caller's view.
 
+pub mod alchemy;
 pub mod dj;
+mod dj_extra;
 mod dj_lineage;
 mod dj_scout;
 pub mod handlers;
 pub mod journey;
 pub mod map;
+pub(crate) mod mastering;
 pub mod models;
 pub(crate) mod sql;
 pub mod tags;
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use axum::http::StatusCode;
 use droppedneedle_auth::Principal;
@@ -30,7 +34,10 @@ use droppedneedle_library::sound::{
 };
 
 use crate::artwork::ArtworkService;
-use crate::discover::clock::{ClockError, ClockSound, read_clock_for_user};
+use crate::discover::clock::{
+    ClockError, ClockSound, read_clock_for_user, read_right_now_for_user, read_taste_drift_for_user,
+};
+use crate::discover::due::Due;
 use crate::local::store::LocalCatalog;
 use crate::local::stores::StoreError;
 use crate::local::view::LibraryView;
@@ -38,21 +45,32 @@ use crate::year::ServerZone;
 
 pub use handlers::routes;
 pub use models::{
-    ClockMixTrackView, ClockTimeMixView, DjDiscoverTrack, DjPick, DjPickKind, DjPicksRequest,
-    DjPicksResponse, JourneyRequest, JourneyResponse, JourneyStepItem, QueueDjMode,
-    SimilarAlbumByEarItem, SimilarAlbumsByEarQuery, SimilarAlbumsByEarResponse, SoundClockQuery,
-    SoundClockResponse, SoundClockSlotView, SoundMapAlbumDetail, SoundMapInspectRequest,
-    SoundMapInspectResponse, SoundMapRegion, SoundMapResponse, SoundMapTracksRequest,
-    SoundMapTracksResponse, SoundStatusResponse, SoundStatusState, SoundTagSummary,
-    SoundTagTracksQuery, SoundTagTracksResponse, SoundTaggedTrackItem, SoundTagsQuery,
-    SoundTagsResponse, SoundTrackItem, SoundViewQuery,
+    AlchemyNovelty, AlchemyRequest, AlchemyResponse, AlchemyTrackItem, ArcDirection,
+    ClockMixTrackView, ClockRightNowRequest, ClockRightNowResponse, ClockTimeMixView,
+    DjDiscoverTrack, DjDrift, DjFamiliarity, DjPick, DjPickKind, DjPicksRequest, DjPicksResponse,
+    JourneyRequest, JourneyResponse, JourneyStepItem, LockedJourneyHop, QueueDjMode,
+    RerollHopRequest, RerollHopResponse, SimilarAlbumByEarItem, SimilarAlbumsByEarQuery,
+    SimilarAlbumsByEarResponse, SoundClockQuery, SoundClockResponse, SoundClockSlotView,
+    SoundMapAlbumDetail, SoundMapAlbumTrackPoint, SoundMapAlbumTracksResponse,
+    SoundMapInspectRequest, SoundMapInspectResponse, SoundMapRegion, SoundMapResponse,
+    SoundMapTracksRequest, SoundMapTracksResponse, SoundStatusResponse, SoundStatusState,
+    SoundTagSummary, SoundTagTracksQuery, SoundTagTracksResponse, SoundTaggedTrackItem,
+    SoundTagsQuery, SoundTagsResponse, SoundTrackItem, SoundViewQuery, TasteDriftEra,
+    TasteDriftResponse,
 };
+
+/// Cached generation-keyed `ALBUM_DR_SCORES` map for instant Sound Map loads.
+pub type AlbumDrCache = Arc<Mutex<Option<(u64, Arc<HashMap<String, f32>>)>>>;
 
 /// Shared concrete dependencies for Sound Hub & Queue DJ routes.
 #[derive(Clone)]
 pub struct SoundDeps {
     /// Application SQLite database.
     pub db: Db,
+    /// Commit-generation watch receiver for invalidating cached aggregates.
+    pub commits: tokio::sync::watch::Receiver<u64>,
+    /// Commit-generation-keyed cache of per-album mean measured DR scores.
+    pub album_dr_cache: AlbumDrCache,
     /// Local catalog queries (`stats`, `current_album`, `release_groups_with_art`).
     pub catalog: LocalCatalog,
     /// Cover artwork service for refined `art_missing` detection.
@@ -67,6 +85,8 @@ pub struct SoundDeps {
     pub clock: Arc<dyn Clock>,
     /// Server default timezone for Listening Clock fallback.
     pub timezone: ServerZone,
+    /// Discover background job scheduler for persisting stale Listening Clock mixes.
+    pub due: Arc<Due>,
 }
 
 impl SoundDeps {
@@ -167,9 +187,11 @@ impl From<SoundApiError> for ApiError {
     }
 }
 
-/// `GET /api/v3/sound/clock?tz=<iana>`: strictly read-only evaluation of
-/// caller's private Listening Clock (`S2-5`), performing zero SQLite writes
-/// and hydrating playable track metadata for top-level `mixes`.
+/// `GET /api/v3/sound/clock?tz=<iana>`: evaluates the caller's strictly private
+/// Listening Clock (`S2-5`), hydrating playable track metadata for top-level
+/// `mixes`, and nudges background `discover.mixes` persistence when
+/// `result.needs_rebuild` is true (never when an explicit `?tz=` preview
+/// override is passed).
 pub(crate) async fn clock(
     deps: &SoundDeps,
     caller: &Principal,
@@ -195,6 +217,12 @@ pub(crate) async fn clock(
         now_ms,
     )
     .await?;
+
+    // Never trigger a SQLite background write on API-key (including `ReadOnly`)
+    // GET requests; interactive sessions use cooled-down `nudge_mixes_from_read`.
+    if result.needs_rebuild && caller.api_key_id().is_none() {
+        deps.due.nudge_mixes_from_read(caller.user_id()).await;
+    }
 
     let mut all_track_ids: Vec<String> = Vec::new();
     for slot in &result.clock.slots {
@@ -230,14 +258,16 @@ pub(crate) async fn clock(
                 })
             })
             .collect();
-        mixes.push(ClockTimeMixView {
-            id: mix.id,
-            slot: mix.slot,
-            name: mix.name,
-            day: mix.day,
-            top_tags: mix.top_tags,
-            tracks,
-        });
+        if !tracks.is_empty() {
+            mixes.push(ClockTimeMixView {
+                id: mix.id,
+                slot: mix.slot,
+                name: mix.name,
+                day: mix.day,
+                top_tags: mix.top_tags,
+                tracks,
+            });
+        }
     }
 
     Ok(SoundClockResponse {
@@ -248,5 +278,148 @@ pub(crate) async fn clock(
         slots,
         mixes,
         rested_track_count: result.clock.rested_track_count,
+    })
+}
+
+/// `POST /api/v3/sound/clock/right-now`: strictly private (`S2-5`) continuous
+/// circadian radio centered on the caller's exact current local hour. Playable
+/// as soon as the caller has >= 20 analysed plays, even in `Steady` state.
+pub(crate) async fn clock_right_now(
+    deps: &SoundDeps,
+    caller: &Principal,
+    body: &ClockRightNowRequest,
+) -> Result<ClockRightNowResponse, SoundApiError> {
+    let limit = match body.limit {
+        None => 25,
+        Some(n) if (10..=50).contains(&n) => n,
+        Some(_) => {
+            return Err(SoundApiError::InvalidInput(
+                "limit must be between 10 and 50".to_owned(),
+            ));
+        }
+    };
+    deps.require_enabled()?;
+    let sound = match deps.sound_search.index_snapshot().await? {
+        Some(index) => ClockSound::Index(index),
+        None => ClockSound::Off,
+    };
+    let view = LibraryView::mine(caller);
+    let now_ms = deps.clock.now_ms();
+    let mix = read_right_now_for_user(
+        &deps.db,
+        &view,
+        sound,
+        &deps.timezone,
+        body.tz.as_deref(),
+        now_ms,
+        limit,
+    )
+    .await?;
+
+    let ids: Vec<String> = mix
+        .tracks
+        .iter()
+        .map(|track| track.local_track_id.clone())
+        .collect();
+    let hydrated = map::hydrate_tracks(deps, caller, SoundViewScope::Mine, &ids).await?;
+    let tracks: Vec<ClockMixTrackView> = mix
+        .tracks
+        .into_iter()
+        .filter_map(|track| {
+            let item = hydrated.get(&track.local_track_id)?;
+            Some(ClockMixTrackView {
+                kind: track.kind,
+                track: item.clone(),
+            })
+        })
+        .collect();
+
+    Ok(ClockRightNowResponse {
+        timezone: mix.timezone,
+        local_hour: mix.local_hour,
+        current_slot: mix.current_slot,
+        top_tags: mix.top_tags,
+        tracks,
+    })
+}
+
+/// `GET /api/v3/sound/clock/drift?tz=<iana>`: strictly private (`S2-5`)
+/// quarterly taste-drift eras projected onto the caller's 2D Sound Map.
+pub(crate) async fn clock_drift(
+    deps: &SoundDeps,
+    caller: &Principal,
+    query: &SoundClockQuery,
+) -> Result<TasteDriftResponse, SoundApiError> {
+    deps.require_enabled()?;
+    let index = deps.sound_search.index_snapshot().await?;
+    let map_albums: Vec<(u32, u16, u16)> = match index.as_ref() {
+        Some(idx) => match deps
+            .sound_search
+            .map_for_view(caller, SoundViewScope::Mine)
+            .await?
+        {
+            Some(proj) => proj
+                .album_ids
+                .iter()
+                .zip(proj.xs.iter().copied())
+                .zip(proj.ys.iter().copied())
+                .filter_map(|((album_id, x), y)| {
+                    let album_idx = idx.album_index(album_id)?;
+                    Some((album_idx, x, y))
+                })
+                .collect(),
+            None => Vec::new(),
+        },
+        None => Vec::new(),
+    };
+    let sound = match index {
+        Some(idx) => ClockSound::Index(idx),
+        None => ClockSound::Off,
+    };
+    let view = LibraryView::mine(caller);
+    let now_ms = deps.clock.now_ms();
+    let trail = read_taste_drift_for_user(
+        &deps.db,
+        &view,
+        sound,
+        map_albums,
+        &deps.timezone,
+        query.tz.as_deref(),
+        now_ms,
+    )
+    .await?;
+
+    let all_sample_ids: Vec<String> = trail
+        .eras
+        .iter()
+        .flat_map(|era| era.sample_track_ids.iter().cloned())
+        .collect();
+    let hydrated = map::hydrate_tracks(deps, caller, SoundViewScope::Mine, &all_sample_ids).await?;
+
+    let eras = trail
+        .eras
+        .into_iter()
+        .map(|era| {
+            let sample_tracks = era
+                .sample_track_ids
+                .into_iter()
+                .filter_map(|id| hydrated.get(&id).cloned())
+                .collect();
+            TasteDriftEra {
+                label: era.label,
+                start_ms: era.start_ms,
+                end_ms: era.end_ms,
+                play_count: era.play_count,
+                x: era.x,
+                y: era.y,
+                top_tags: era.top_tags,
+                sample_tracks,
+            }
+        })
+        .collect();
+
+    Ok(TasteDriftResponse {
+        timezone: trail.timezone,
+        eras,
     })
 }

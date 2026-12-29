@@ -8,6 +8,7 @@
 //! [`read_clock_for_user`] is strictly read-only for `GET /api/v3/sound/clock`.
 
 pub mod build;
+pub(crate) mod live;
 pub(crate) mod sql;
 pub mod store;
 
@@ -163,6 +164,36 @@ pub struct ClockReadResult {
     pub needs_rebuild: bool,
 }
 
+/// Result of a continuous "Play for Right Now" circadian radio evaluation (`S2-5`).
+#[derive(Debug, Clone)]
+pub struct RightNowMix {
+    pub timezone: String,
+    pub local_hour: u8,
+    pub current_slot: TimeSlot,
+    pub top_tags: Vec<String>,
+    pub tracks: Vec<ClockMixTrack>,
+}
+
+/// One quarterly/seasonal private taste-drift era with unhydrated sample track ids (`S2-5`).
+#[derive(Debug, Clone)]
+pub struct DriftEraSummary {
+    pub label: String,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub play_count: u32,
+    pub x: u16,
+    pub y: u16,
+    pub top_tags: Vec<String>,
+    pub sample_track_ids: Vec<String>,
+}
+
+/// Strictly private (`S2-5`) quarterly taste-drift trail projected onto the 2D Sound Map.
+#[derive(Debug, Clone)]
+pub struct TasteDriftTrail {
+    pub timezone: String,
+    pub eras: Vec<DriftEraSummary>,
+}
+
 /// Whether sound analysis is available with a loaded index for a clock build
 /// or read.
 #[derive(Clone)]
@@ -295,8 +326,39 @@ pub(crate) async fn build_for_job(
     }
 
     let all_ids = collect_selection_ids(&selections);
+    let upgraded_ids = crate::sound::mastering::prefer_best_mastered_copies_for_account_where(
+        db,
+        user_id,
+        &all_ids,
+        |cand| {
+            !skips.is_rested(cand.candidate_track_id)
+                && !feedback.hides_album(cand.release_group_mbid, cand.artist_mbid)
+        },
+    )
+    .await?;
+    let swap: HashMap<String, String> = all_ids
+        .iter()
+        .cloned()
+        .zip(upgraded_ids.iter().cloned())
+        .collect();
+    let selections: Vec<build::SlotSelection> = selections
+        .into_iter()
+        .map(|mut sel| {
+            for id in &mut sel.history_ids {
+                if let Some(better) = swap.get(id) {
+                    *id = better.clone();
+                }
+            }
+            for id in &mut sel.sound_ids {
+                if let Some(better) = swap.get(id) {
+                    *id = better.clone();
+                }
+            }
+            sel
+        })
+        .collect();
     let hydrated: HashMap<String, crate::discover::sql::MixLibraryTrack> =
-        mixes::store::tracks_by_id(db, user_id, &all_ids)
+        mixes::store::tracks_by_id(db, user_id, &upgraded_ids)
             .await?
             .into_iter()
             .map(|row| (row.id.clone(), row))
@@ -381,7 +443,9 @@ pub async fn read_clock_for_user(
                                 track.artist_mbid.as_deref(),
                             )
                     });
-                    if let Some(slot_summary) = analyzed.slots.get_mut(build::slot_index(mix.slot))
+                    if !mix.tracks.is_empty()
+                        && let Some(slot_summary) =
+                            analyzed.slots.get_mut(build::slot_index(mix.slot))
                     {
                         slot_summary.mix = Some(mix);
                     }
@@ -408,16 +472,50 @@ pub async fn read_clock_for_user(
                 .await?;
                 analyzed = returned_analyzed;
                 let all_ids = collect_selection_ids(&selections);
+                let upgraded_ids =
+                    crate::sound::mastering::prefer_best_mastered_copies_in_view_where(
+                        db,
+                        view,
+                        &all_ids,
+                        |cand| {
+                            !skips.is_rested(cand.candidate_track_id)
+                                && !feedback.hides_album(cand.release_group_mbid, cand.artist_mbid)
+                        },
+                    )
+                    .await?;
+                let swap: HashMap<String, String> = all_ids
+                    .iter()
+                    .cloned()
+                    .zip(upgraded_ids.iter().cloned())
+                    .collect();
+                let selections: Vec<build::SlotSelection> = selections
+                    .into_iter()
+                    .map(|mut sel| {
+                        for id in &mut sel.history_ids {
+                            if let Some(better) = swap.get(id) {
+                                *id = better.clone();
+                            }
+                        }
+                        for id in &mut sel.sound_ids {
+                            if let Some(better) = swap.get(id) {
+                                *id = better.clone();
+                            }
+                        }
+                        sel
+                    })
+                    .collect();
                 let hydrated: HashMap<String, crate::discover::sql::MixLibraryTrack> =
-                    mixes::store::tracks_by_id_in_view(db, view, &all_ids)
+                    mixes::store::tracks_by_id_in_view(db, view, &upgraded_ids)
                         .await?
                         .into_iter()
                         .map(|row| (row.id.clone(), row))
                         .collect();
+                let mut assembled_slots: HashSet<TimeSlot> = HashSet::new();
                 for sel in &selections {
                     if let Some(built) =
                         build::assemble_slot_mix(sel, &hydrated, Some(idx.as_ref()), &feedback)
                     {
+                        assembled_slots.insert(built.slot);
                         let slot_idx = build::slot_index(built.slot);
                         if let Some(slot_summary) = analyzed.slots.get_mut(slot_idx) {
                             slot_summary.mix = Some(ClockTimeMix {
@@ -431,7 +529,14 @@ pub async fn read_clock_for_user(
                         }
                     }
                 }
-                !has_explicit_tz
+                // Only request a background rebuild when persistence would
+                // actually change what is stored (prevents infinite rebuild
+                // loops if a distinct slot is currently unassemblable).
+                let stored_matches_assembled = stored_slots == assembled_slots
+                    && stored
+                        .iter()
+                        .all(|s| s.mix.day == day && s.timezone == tz_name);
+                !has_explicit_tz && !stored_matches_assembled
             }
         }
         _ => !stored.is_empty() && !has_explicit_tz,
@@ -447,6 +552,216 @@ pub async fn read_clock_for_user(
             rested_track_count: skips.rested_count(),
         },
         needs_rebuild,
+    })
+}
+
+/// Strictly private (`S2-5`) continuous "Play for Right Now" circadian radio
+/// centered on the caller's exact current local hour. Works as soon as the
+/// caller has at least [`NEEDED_PLAYS`] (20) analysed plays, even in `Steady`.
+pub async fn read_right_now_for_user(
+    db: &Db,
+    view: &LibraryView,
+    sound: ClockSound,
+    server_zone: &ServerZone,
+    explicit_tz: Option<&str>,
+    now_ms: i64,
+    limit: usize,
+) -> Result<RightNowMix, ClockError> {
+    let user_id = view.user_id();
+    let stored_tz = store::user_timezone(db, user_id).await?;
+    let (tz, tz_name) = resolve_timezone(explicit_tz, stored_tz.as_deref(), server_zone)
+        .map_err(ClockError::InvalidTimezone)?;
+    let day = local_day(now_ms, &tz);
+    let local_hour = Timestamp::from_millisecond(now_ms)
+        .map(|ts| {
+            u8::try_from(ts.to_zoned(tz.clone()).hour())
+                .unwrap_or(0)
+                .min(23)
+        })
+        .unwrap_or(0);
+    let current_slot = build::slot_of_hour(local_hour);
+
+    let ClockSound::Index(index) = sound else {
+        return Ok(RightNowMix {
+            timezone: tz_name,
+            local_hour,
+            current_slot,
+            top_tags: Vec::new(),
+            tracks: Vec::new(),
+        });
+    };
+
+    let since_ms = now_ms.saturating_sub(CLOCK_PLAYS_WINDOW_MS);
+    let plays = store::user_plays(db, user_id, since_ms).await?;
+    let skips = SkipProfile::load(db, user_id, now_ms).await?;
+    let feedback = Feedback::load(db, user_id, now_ms).await?;
+
+    let scope = if view.kind() == LibraryViewKind::Server {
+        SoundViewScope::Server
+    } else {
+        SoundViewScope::Mine
+    };
+    let allow = resolve_allow(db, user_id, scope, Arc::clone(&index)).await?;
+
+    let idx_for_cpu = Arc::clone(&index);
+    let skips_for_cpu = skips.clone();
+    let feedback_for_cpu = feedback.clone();
+    let user_owned = user_id.to_owned();
+    let day_owned = day.clone();
+    let tz_for_cpu = tz.clone();
+    let selection = SoundSearch::run_cpu(move || {
+        live::select_right_now(
+            &plays,
+            idx_for_cpu.as_ref(),
+            &allow,
+            &skips_for_cpu,
+            &feedback_for_cpu,
+            &tz_for_cpu,
+            &user_owned,
+            &day_owned,
+            now_ms,
+            limit,
+        )
+    })
+    .await?;
+
+    let Some(mut selection) = selection else {
+        return Ok(RightNowMix {
+            timezone: tz_name,
+            local_hour,
+            current_slot,
+            top_tags: Vec::new(),
+            tracks: Vec::new(),
+        });
+    };
+
+    let mut all_ids = Vec::with_capacity(selection.history_ids.len() + selection.sound_ids.len());
+    let mut seen = HashSet::new();
+    for id in selection
+        .history_ids
+        .iter()
+        .chain(selection.sound_ids.iter())
+    {
+        if seen.insert(id.as_str()) {
+            all_ids.push(id.clone());
+        }
+    }
+    let upgraded_ids = crate::sound::mastering::prefer_best_mastered_copies_in_view_where(
+        db,
+        view,
+        &all_ids,
+        |cand| {
+            !skips.is_rested(cand.candidate_track_id)
+                && !feedback.hides_album(cand.release_group_mbid, cand.artist_mbid)
+        },
+    )
+    .await?;
+    let swap: HashMap<String, String> = all_ids
+        .into_iter()
+        .zip(upgraded_ids.iter().cloned())
+        .collect();
+    for id in &mut selection.history_ids {
+        if let Some(better) = swap.get(id) {
+            *id = better.clone();
+        }
+    }
+    for id in &mut selection.sound_ids {
+        if let Some(better) = swap.get(id) {
+            *id = better.clone();
+        }
+    }
+
+    let hydrated: HashMap<String, crate::discover::sql::MixLibraryTrack> =
+        mixes::store::tracks_by_id_in_view(db, view, &upgraded_ids)
+            .await?
+            .into_iter()
+            .map(|row| (row.id.clone(), row))
+            .collect();
+    let tracks = live::assemble_right_now_mix(
+        &selection,
+        &hydrated,
+        Some(index.as_ref()),
+        &feedback,
+        limit,
+    );
+
+    Ok(RightNowMix {
+        timezone: tz_name,
+        local_hour: selection.local_hour,
+        current_slot: selection.current_slot,
+        top_tags: selection.top_tags,
+        tracks,
+    })
+}
+
+/// Strictly private (`S2-5`) quarterly taste-drift trail projected onto the
+/// caller's 2D Sound Map coordinates.
+pub async fn read_taste_drift_for_user(
+    db: &Db,
+    view: &LibraryView,
+    sound: ClockSound,
+    map_albums: Vec<(u32, u16, u16)>,
+    server_zone: &ServerZone,
+    explicit_tz: Option<&str>,
+    now_ms: i64,
+) -> Result<TasteDriftTrail, ClockError> {
+    let user_id = view.user_id();
+    let stored_tz = store::user_timezone(db, user_id).await?;
+    let (tz, tz_name) = resolve_timezone(explicit_tz, stored_tz.as_deref(), server_zone)
+        .map_err(ClockError::InvalidTimezone)?;
+
+    let ClockSound::Index(index) = sound else {
+        return Ok(TasteDriftTrail {
+            timezone: tz_name,
+            eras: Vec::new(),
+        });
+    };
+
+    let since_ms = now_ms.saturating_sub(CLOCK_PLAYS_WINDOW_MS);
+    let plays = store::user_plays(db, user_id, since_ms).await?;
+    let skips = SkipProfile::load(db, user_id, now_ms).await?;
+    let feedback = Feedback::load(db, user_id, now_ms).await?;
+
+    let scope = if view.kind() == LibraryViewKind::Server {
+        SoundViewScope::Server
+    } else {
+        SoundViewScope::Mine
+    };
+    let allow = resolve_allow(db, user_id, scope, Arc::clone(&index)).await?;
+
+    let idx_for_cpu = Arc::clone(&index);
+    let tz_for_cpu = tz.clone();
+    let raw_eras = SoundSearch::run_cpu(move || {
+        live::compute_taste_drift_eras(
+            &plays,
+            idx_for_cpu.as_ref(),
+            &allow,
+            &skips,
+            &feedback,
+            &map_albums,
+            &tz_for_cpu,
+            now_ms,
+        )
+    })
+    .await?;
+
+    let eras = raw_eras
+        .into_iter()
+        .map(|era| DriftEraSummary {
+            label: era.label,
+            start_ms: era.start_ms,
+            end_ms: era.end_ms,
+            play_count: era.play_count,
+            x: era.x,
+            y: era.y,
+            top_tags: era.top_tags,
+            sample_track_ids: era.sample_track_ids,
+        })
+        .collect();
+
+    Ok(TasteDriftTrail {
+        timezone: tz_name,
+        eras,
     })
 }
 

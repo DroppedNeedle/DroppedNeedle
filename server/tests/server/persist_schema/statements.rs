@@ -501,6 +501,12 @@ fn state_columns() -> Vec<StateColumn> {
             &droppedneedle_catalog::local::models::ListOrder::ALL,
             droppedneedle_catalog::local::models::ListOrder::as_str,
         ),
+        state(
+            "library_audio_health_dismissals",
+            "category",
+            &droppedneedle_library::audio_health::AudioHealthDismissalCategory::ALL,
+            droppedneedle_library::audio_health::AudioHealthDismissalCategory::as_str,
+        ),
     ]
 }
 

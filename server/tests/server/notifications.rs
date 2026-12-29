@@ -2118,3 +2118,43 @@ async fn deliver_preserves_busy_record_failure_and_avoids_non_busy_spin() {
     handle.abort();
     app.stop().await;
 }
+
+/// `ImportHeld` notifications surface the forensic hold reason and detail
+/// across ntfy, Discord, and generic webhook payloads.
+#[test]
+fn import_held_notification_includes_forensic_reason_and_detail() {
+    use droppedneedle::notifications::format::{
+        DecodedOutboxItem, format_discord, format_ntfy, format_webhook,
+    };
+
+    let item = DecodedOutboxItem {
+        kind: NotificationEventKind::ImportHeld,
+        payload: NotificationPayload {
+            artist: Some("Test Artist".to_owned()),
+            title: Some("Forensics Album".to_owned()),
+            reason: Some("suspect_transcode".to_owned()),
+            detail: Some("cutoff around 16.0 kHz (88% confidence)".to_owned()),
+            ..Default::default()
+        },
+    };
+    let ntfy = format_ntfy(&[item.clone()]);
+    assert!(
+        ntfy.body.contains("suspect lossy transcode") && ntfy.body.contains("16.0 kHz"),
+        "ntfy body must include forensic reason and detail: {}",
+        ntfy.body
+    );
+
+    let discord = format_discord(&[item.clone()]);
+    assert!(
+        discord.content.contains("suspect lossy transcode") && discord.content.contains("16.0 kHz"),
+        "discord content must include forensic reason and detail: {}",
+        discord.content
+    );
+
+    let webhook = format_webhook(&[item], 1_700_000_000);
+    let summary = webhook["summary"].as_str().unwrap_or_default();
+    assert!(
+        summary.contains("suspect lossy transcode") && summary.contains("16.0 kHz"),
+        "webhook summary must include forensic reason and detail: {summary}"
+    );
+}

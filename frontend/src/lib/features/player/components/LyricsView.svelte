@@ -1,18 +1,22 @@
 <!--
-	The lyrics of the playing track, for the drawer's Lyrics tab and the mobile
-	Now Playing sheet. Timed lines follow the song: the current one rides on
-	DroppedNeedle's acid marker stroke with live word-by-word highlighting when
-	word cues exist, secondary singers align right with quiet mono tags,
-	background vocals tuck beneath in compact italic rows, optional translation
-	or pronunciation layers toggle in the footer, and clicking or activating any
-	timed line seeks straight to it. Plain line-synced and unsynced lyrics stay
-	crisp with zero idle timers.
+	The lyrics of the playing track, for the drawer's Lyrics tab, the Listening
+	Room theater tab, and the mobile Now Playing sheet.
+	- Timed lines follow the song with DAC output-latency auto-compensation plus
+	  a per-track +/-50 ms sync nudge control.
+	- Honors `end_seconds` to show pulsing instrumental interlude dots during
+	  solos/gaps and pre-song lead-ins, and keeps overlapping duet lines active
+	  simultaneously without cutting off the first voice.
+	- Emoji-safe and RTL-safe word-by-word highlight (never uses
+	  `color: transparent; background-clip: text`, uses `dir="auto"` and logical
+	  `inset-inline-start` progress sweep).
+	- Plain line-synced and unsynced lyrics stay crisp with zero idle timers.
 -->
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { CircleAlert, LoaderCircle } from 'lucide-svelte';
+	import { CircleAlert, LoaderCircle, Minus, Plus } from 'lucide-svelte';
 	import { prefersReducedMotion } from 'svelte/motion';
 	import { isValidMbid } from '$lib/utils/formatting';
+	import { tryGetAudioEngine } from '$lib/features/player/playback/audioElement';
 	import { playerStore } from '$lib/features/player/state/player.svelte';
 	import {
 		alignLayerLines,
@@ -25,6 +29,7 @@
 	} from '$lib/features/player/state/lyricsLayer.svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
 	import Button from '$lib/ui/Button.svelte';
+	import IconButton from '$lib/ui/IconButton.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import type {
 		LyricAgent,
@@ -46,7 +51,7 @@
 		isSeekable?: boolean;
 		onseek?: (seconds: number) => void;
 		getPlaybackTime?: () => number;
-		/** Identifies the current play; resets scroll state on track change. */
+		/** Identifies the current play; resets scroll & nudge state on track change. */
 		trackKey?: string | number;
 		trackName?: string;
 		artistName?: string;
@@ -70,6 +75,10 @@
 		artistName = ''
 	}: Props = $props();
 
+	const INTERLUDE_MIN_GAP_S = 3.5;
+	const NUDGE_STEP_MS = 50;
+	const NUDGE_LIMIT_MS = 2000;
+
 	let scroller = $state<HTMLDivElement | undefined>();
 	let userScrolling = false;
 	let scrollTimeout: ReturnType<typeof setTimeout> | undefined;
@@ -78,6 +87,7 @@
 	);
 	let rafRunning = $state(false);
 	let sampledTime = $state(0);
+	let syncNudgeMs = $state(0);
 
 	const nowPlaying = $derived(playerStore.nowPlaying);
 	const reducedMotion = $derived(prefersReducedMotion.current);
@@ -90,7 +100,14 @@
 	// Zero-idle-CPU gate: rAF runs strictly when mounted, word cues exist,
 	// audio is playing, and the document tab is visible.
 	const shouldTick = $derived(hasWordCues && isPlaying && visible);
-	const effectiveTime = $derived(rafRunning ? sampledTime : currentTime);
+	const rawTime = $derived(rafRunning ? sampledTime : currentTime);
+
+	// Compensate for Web Audio DAC output latency (audio is heard slightly after
+	// `<audio>.currentTime`) plus the listener's optional per-track +/-50 ms nudge.
+	const dacLatencySec = $derived(
+		isPlaying ? (tryGetAudioEngine()?.getOutputLatencySeconds() ?? 0) : 0
+	);
+	const effectiveTime = $derived(Math.max(0, rawTime - dacLatencySec + syncNudgeMs / 1000));
 
 	$effect(() => {
 		if (typeof document === 'undefined') return;
@@ -125,13 +142,73 @@
 	const activeLayer = $derived(resolveActiveLayer(layers, lyricsLayerChoice.value));
 	const layerTexts = $derived(alignLayerLines(timedLines, activeLayer));
 
-	const activeLineIndex = $derived.by(() => {
-		let idx = -1;
+	// Compute active line set supporting BOTH overlapping duet lines (using
+	// `end_seconds`) AND instrumental interlude gaps (lead-in or mid-song solos).
+	const timingState = $derived.by(() => {
+		const active: number[] = [];
+		let latestStarted = -1;
 		for (let i = 0; i < timedLines.length; i++) {
-			if ((timedLines[i].start_seconds ?? 0) <= effectiveTime) idx = i;
-			else break;
+			const start = timedLines[i].start_seconds ?? 0;
+			if (start <= effectiveTime) {
+				latestStarted = i;
+			} else {
+				break;
+			}
 		}
-		return idx;
+
+		// Any line with an explicit `end_seconds` stays active while `start <= t <= end`
+		// so overlapping duet voices stay highlighted concurrently.
+		for (let i = 0; i <= latestStarted; i++) {
+			const line = timedLines[i];
+			const start = line.start_seconds ?? 0;
+			const end = line.end_seconds;
+			if (end != null) {
+				if (effectiveTime >= start && effectiveTime <= end) {
+					active.push(i);
+				}
+			} else if (i === latestStarted) {
+				active.push(i);
+			}
+		}
+
+		// Instrumental interlude detection:
+		// 1) Pre-song lead-in (`0:00` until first vocal >= 3.5s)
+		// 2) Gap after `latestStarted`'s `end_seconds` before the next line (>= 3.5s)
+		let interludeAfter: number | 'lead-in' | null = null;
+		let interludeProgress = 0;
+		if (timedLines.length > 0 && latestStarted === -1) {
+			const firstStart = timedLines[0].start_seconds ?? 0;
+			if (firstStart >= INTERLUDE_MIN_GAP_S && effectiveTime < firstStart) {
+				interludeAfter = 'lead-in';
+				interludeProgress = Math.max(0, Math.min(1, effectiveTime / firstStart));
+			}
+		} else if (latestStarted >= 0 && active.length === 0) {
+			const prevEnd = timedLines[latestStarted].end_seconds;
+			const nextStart = timedLines[latestStarted + 1]?.start_seconds ?? null;
+			if (
+				prevEnd != null &&
+				nextStart != null &&
+				nextStart - prevEnd >= INTERLUDE_MIN_GAP_S &&
+				effectiveTime > prevEnd &&
+				effectiveTime < nextStart
+			) {
+				interludeAfter = latestStarted;
+				interludeProgress = Math.max(
+					0,
+					Math.min(1, (effectiveTime - prevEnd) / (nextStart - prevEnd))
+				);
+			}
+		}
+
+		const scrollTarget = active.length > 0 ? active[active.length - 1] : latestStarted;
+
+		return {
+			active,
+			latestStarted,
+			scrollTarget,
+			interludeAfter,
+			interludeProgress
+		};
 	});
 
 	interface PreparedLine {
@@ -173,14 +250,16 @@
 	$effect(() => {
 		if (trackKey === undefined) return;
 		userScrolling = false;
+		syncNudgeMs = 0;
 		clearTimeout(scrollTimeout);
 		if (scroller) scroller.scrollTop = 0;
 	});
 
 	$effect(() => {
-		if (activeLineIndex < 0 || !scroller) return;
+		const target = timingState.scrollTarget;
+		if (target < 0 || !scroller) return;
 		const box = scroller;
-		const line = box.querySelector<HTMLElement>(`[data-line="${activeLineIndex}"]`);
+		const line = box.querySelector<HTMLElement>(`[data-line="${target}"]`);
 		if (!line || userScrolling) return;
 		const offset = line.getBoundingClientRect().top - box.getBoundingClientRect().top;
 		box.scrollTo({
@@ -208,7 +287,10 @@
 		lyricsLayerChoice.set(nextLayerPreference(layers, activeLayer));
 	}
 
-	// A wheel, a touch or a drag on the scrollbar is the listener reading ahead.
+	function nudgeSync(deltaMs: number): void {
+		syncNudgeMs = Math.max(-NUDGE_LIMIT_MS, Math.min(NUDGE_LIMIT_MS, syncNudgeMs + deltaMs));
+	}
+
 	function onUserScroll(): void {
 		userScrolling = true;
 		clearTimeout(scrollTimeout);
@@ -227,54 +309,33 @@
 	}
 </script>
 
+{#snippet interludeIndicator(progress: number)}
+	<div
+		class="dn-interlude"
+		class:dn-interlude--playing={isPlaying && !reducedMotion}
+		aria-label="Instrumental interlude"
+		data-testid="lyrics-interlude"
+	>
+		<span class="dn-interlude__dot" class:dn-interlude__dot--lit={progress >= 0}></span>
+		<span class="dn-interlude__dot" class:dn-interlude__dot--lit={progress >= 0.33}></span>
+		<span class="dn-interlude__dot" class:dn-interlude__dot--lit={progress >= 0.66}></span>
+	</div>
+{/snippet}
+
 {#snippet bgCueRow(bg: LyricCueLine, isActive: boolean)}
-	<span class="dn-lyric__bg" data-lyric-role="bg">
-		{#if isActive}{#each bg.words as word, wi (wi)}{@const cue = evaluateWordCue(
-					word,
-					effectiveTime
-				)}{@const seekableWord = canSeek && word.text.trim().length > 0}<span
-					class="dn-bg-word dn-bg-word--{cue.state}"
-					class:dn-word-hit={seekableWord}
-					data-word-state={cue.state}
-					data-word-seek={seekableWord ? word.start_seconds : undefined}
-				>
-					{word.text}
-				</span>{/each}{:else if bg.words.length > 0}{#each bg.words as word, wi (wi)}{@const seekableWord =
-					canSeek && word.text.trim().length > 0}{#if seekableWord}<span
-						class="dn-word-hit"
-						data-word-seek={word.start_seconds}
-					>
-						{word.text}
-					</span>{:else}{word.text}{/if}{/each}{:else}{bg.text}{/if}
+	<span class="dn-lyric__bg" dir="auto" data-lyric-role="bg">
+		<!-- prettier-ignore -->
+		{#if isActive}{#each bg.words as word, wi (wi)}{@const cue = evaluateWordCue(word, effectiveTime)}{@const seekableWord = canSeek && word.text.trim().length > 0}<span class="dn-bg-word dn-bg-word--{cue.state}" class:dn-word-hit={seekableWord} data-word-state={cue.state} data-word-seek={seekableWord ? word.start_seconds : undefined}>{word.text}</span>{/each}{:else if bg.words.length > 0}{#each bg.words as word, wi (wi)}{@const seekableWord = canSeek && word.text.trim().length > 0}{#if seekableWord}<span class="dn-word-hit" data-word-seek={word.start_seconds}>{word.text}</span>{:else}{word.text}{/if}{/each}{:else}{bg.text}{/if}
 	</span>
 {/snippet}
 
 {#snippet lineContent(entry: PreparedLine, isActive: boolean, layerText: string | null)}
 	{#if entry.hasMarker}
 		<span class="dn-lyric__row">
-			<span class="dn-lyric__marker">
+			<span class="dn-lyric__marker" dir="auto">
 				{#if entry.primaryCues.length > 0}
-					{#each entry.primaryCues as cueLine, ci (ci)}{#if ci > 0}<span>
-								&#32;
-							</span>{/if}{#if isActive}{#each cueLine.words as word, wi (wi)}{@const cue =
-									evaluateWordCue(word, effectiveTime)}{@const seekableWord =
-									canSeek && word.text.trim().length > 0}<span
-									class="dn-word dn-word--{cue.state}"
-									class:dn-word-hit={seekableWord}
-									data-word-state={cue.state}
-									data-word-seek={seekableWord ? word.start_seconds : undefined}
-									style:--word-progress={cue.state === 'active' && !reducedMotion
-										? cue.progress.toFixed(4)
-										: undefined}
-								>
-									{word.text}
-								</span>{/each}{:else if cueLine.words.length > 0}{#each cueLine.words as word, wi (wi)}{@const seekableWord =
-									canSeek && word.text.trim().length > 0}{#if seekableWord}<span
-										class="dn-word-hit"
-										data-word-seek={word.start_seconds}
-									>
-										{word.text}
-									</span>{:else}{word.text}{/if}{/each}{:else}{cueLine.text}{/if}{/each}
+					<!-- prettier-ignore -->
+					{#each entry.primaryCues as cueLine, ci (ci)}{#if ci > 0}<span>&#32;</span>{/if}{#if isActive}{#each cueLine.words as word, wi (wi)}{@const cue = evaluateWordCue(word, effectiveTime)}{@const seekableWord = canSeek && word.text.trim().length > 0}<span class="dn-word dn-word--{cue.state}" class:dn-word-hit={seekableWord} data-word-state={cue.state} data-word-seek={seekableWord ? word.start_seconds : undefined} style:--word-progress={cue.state === 'active' && !reducedMotion ? cue.progress.toFixed(4) : undefined}>{word.text}</span>{/each}{:else if cueLine.words.length > 0}{#each cueLine.words as word, wi (wi)}{@const seekableWord = canSeek && word.text.trim().length > 0}{#if seekableWord}<span class="dn-word-hit" data-word-seek={word.start_seconds}>{word.text}</span>{:else}{word.text}{/if}{/each}{:else}{cueLine.text}{/if}{/each}
 				{:else}
 					{entry.line.text}
 				{/if}
@@ -303,7 +364,7 @@
 	{/if}
 
 	{#if layerText}
-		<span class="dn-lyric__layer" data-lyric-layer={activeLayer?.kind}>
+		<span class="dn-lyric__layer" dir="auto" data-lyric-layer={activeLayer?.kind}>
 			{layerText}
 		</span>
 	{/if}
@@ -347,9 +408,13 @@
 		</div>
 	{:else if preparedLines.length > 0}
 		<div class="dn-lyrics" class:dn-lyrics--reduced={reducedMotion} data-lyrics>
+			{#if timingState.interludeAfter === 'lead-in'}
+				{@render interludeIndicator(timingState.interludeProgress)}
+			{/if}
+
 			{#each preparedLines as entry, i (i)}
-				{@const isActive = i === activeLineIndex}
-				{@const isSung = i < activeLineIndex}
+				{@const isActive = timingState.active.includes(i)}
+				{@const isSung = !isActive && i <= timingState.latestStarted}
 				{#if entry.agentTag}
 					<p
 						class="dn-lyric-agent"
@@ -386,10 +451,14 @@
 						{@render lineContent(entry, isActive, layerTexts[i])}
 					</div>
 				{/if}
+
+				{#if timingState.interludeAfter === i}
+					{@render interludeIndicator(timingState.interludeProgress)}
+				{/if}
 			{/each}
 		</div>
 	{:else if lyricsText.trim()}
-		<pre class="dn-lyrics-plain" data-lyrics>{lyricsText}</pre>
+		<pre class="dn-lyrics-plain" dir="auto" data-lyrics>{lyricsText}</pre>
 	{:else}
 		<p class="py-8 text-center text-muted">Lyrics aren't available for this track.</p>
 	{/if}
@@ -397,9 +466,38 @@
 
 {#if !isLoading && !hasError && (isSynced || hasLayerToggle)}
 	<div class="flex flex-wrap items-center justify-between gap-2 border-t border-line px-4 py-2.5">
-		{#if isSynced}
-			<StatusChip size="xs">{hasWordCues ? 'Word-synced' : 'Synced'}</StatusChip>
-		{/if}
+		<div class="flex flex-wrap items-center gap-1.5">
+			{#if isSynced}
+				<StatusChip size="xs">{hasWordCues ? 'Word-synced' : 'Synced'}</StatusChip>
+				<div
+					class="inline-flex items-center gap-0.5 rounded-field border border-line bg-base-200 px-1 py-0.5"
+					role="group"
+					aria-label="Lyrics sync offset"
+				>
+					<IconButton
+						size="xs"
+						icon={Minus}
+						label="Delay lyrics by 50 ms"
+						onclick={() => nudgeSync(-NUDGE_STEP_MS)}
+					/>
+					<button
+						type="button"
+						class="cursor-pointer px-1 font-mono text-[0.6875rem] text-muted tabular-nums hover:text-base-content"
+						title="Reset lyrics sync nudge"
+						data-testid="lyrics-sync-offset"
+						onclick={() => (syncNudgeMs = 0)}
+					>
+						{syncNudgeMs === 0 ? '0 ms' : `${syncNudgeMs > 0 ? '+' : ''}${syncNudgeMs} ms`}
+					</button>
+					<IconButton
+						size="xs"
+						icon={Plus}
+						label="Advance lyrics by 50 ms"
+						onclick={() => nudgeSync(NUDGE_STEP_MS)}
+					/>
+				</div>
+			{/if}
+		</div>
 		{#if hasLayerToggle}
 			<Button
 				variant="outline"
@@ -428,6 +526,51 @@
 		gap: 0.5rem;
 	}
 
+	.dn-interlude {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.375rem;
+		padding: 0.375rem 0.25rem;
+	}
+
+	.dn-interlude__dot {
+		width: 0.4375rem;
+		height: 0.4375rem;
+		border-radius: 999px;
+		background: var(--dn-line);
+		transition:
+			background-color 220ms,
+			transform 220ms;
+	}
+
+	.dn-interlude__dot--lit {
+		background: var(--dn-title);
+	}
+
+	.dn-interlude--playing .dn-interlude__dot--lit {
+		animation: dn-interlude-pulse 1.4s ease-in-out infinite;
+	}
+
+	.dn-interlude--playing .dn-interlude__dot:nth-child(2) {
+		animation-delay: 0.22s;
+	}
+
+	.dn-interlude--playing .dn-interlude__dot:nth-child(3) {
+		animation-delay: 0.44s;
+	}
+
+	@keyframes dn-interlude-pulse {
+		0%,
+		100% {
+			opacity: 0.55;
+			transform: scale(0.92);
+		}
+		50% {
+			opacity: 1;
+			transform: scale(1.15);
+		}
+	}
+
 	.dn-lyric-agent {
 		margin-top: 0.5rem;
 		margin-bottom: -0.25rem;
@@ -445,7 +588,6 @@
 		text-align: right;
 	}
 
-	/* Upcoming lines stay crisp in primary ink; sung lines settle to muted. */
 	.dn-lyric {
 		display: flex;
 		flex-direction: column;
@@ -533,7 +675,6 @@
 		transition: opacity 150ms;
 	}
 
-	/* Active line: high-contrast acid marker with ragged right (or left for duet voice) edge. */
 	.dn-lyric--now {
 		color: var(--dn-action-content);
 	}
@@ -560,8 +701,9 @@
 		height: 0.75rem;
 	}
 
-	/* Word cues inside the active marker: >= 5.8:1 AA contrast across Dark, Light, and Midnight.
-	   Uniform font-weight: 700 across states keeps glyph widths steady so lines never re-wrap mid-sweep. */
+	/* Emoji-safe & RTL-safe active word highlight: keeps real ink color (never
+	   `color: transparent; background-clip: text`) and sweeps a 2px ink rule
+	   via background-size without injecting pseudo-elements between syllables. */
 	.dn-word--sung {
 		color: var(--dn-action-content);
 		font-weight: 700;
@@ -572,29 +714,19 @@
 	}
 	.dn-word--active {
 		font-weight: 700;
-		color: transparent;
-		background-image: linear-gradient(
-			90deg,
-			var(--dn-action-content) calc(var(--word-progress, 0) * 100%),
-			color-mix(in oklab, var(--dn-action-content) 68%, var(--dn-action))
-				calc(var(--word-progress, 0) * 100%)
-		);
-		-webkit-background-clip: text;
-		background-clip: text;
-		text-decoration: underline;
-		text-decoration-thickness: 2px;
-		text-underline-offset: 0.18em;
-		text-decoration-color: var(--dn-action-content);
+		color: var(--dn-action-content);
+		background-image: linear-gradient(currentColor, currentColor);
+		background-repeat: no-repeat;
+		background-position: 0 100%;
+		background-size: calc(var(--word-progress, 1) * 100%) 2px;
+	}
+	.dn-word--active:dir(rtl) {
+		background-position: 100% 100%;
 	}
 	.dn-lyrics--reduced .dn-word--active {
-		color: var(--dn-action-content);
 		background-image: none;
-		-webkit-background-clip: border-box;
-		background-clip: border-box;
 	}
 
-	/* Background vocal sub-rows: compact italic muted rows tucked beneath the lead line.
-	   Uniform font-weight: 500 prevents width shifts as background cues advance. */
 	.dn-lyric__bg {
 		display: block;
 		font-size: 0.8125rem;
@@ -618,7 +750,6 @@
 		font-weight: 500;
 	}
 
-	/* Optional translation / pronunciation layer sub-line. */
 	.dn-lyric__layer {
 		display: block;
 		font-size: 0.8125rem;
@@ -646,11 +777,8 @@
 	}
 
 	@media (prefers-reduced-motion: reduce) {
-		.dn-word--active {
-			color: var(--dn-action-content);
-			background-image: none;
-			-webkit-background-clip: border-box;
-			background-clip: border-box;
+		.dn-interlude--playing .dn-interlude__dot--lit {
+			animation: none;
 		}
 		.dn-lyric,
 		.dn-lyric__time {
@@ -665,9 +793,7 @@
 		}
 		.dn-word--active {
 			color: CanvasText;
-			background-image: none;
-			-webkit-background-clip: border-box;
-			background-clip: border-box;
+			text-decoration: underline;
 		}
 	}
 </style>

@@ -5,16 +5,19 @@
 //! products, kept strictly separate from session `skip` exclusion so small
 //! `Keep::Mine` libraries are never starved and `same_song` dedup stays intact.
 
-use std::collections::{HashMap, HashSet};
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::models::{
-    ALBUM_CUT_OFF, CUT_OFF, Closeness, EMBEDDING, Neighbour, PER_ARTIST, SAME_SOUND,
-    SimilarAlbumHit, SoundAlbum, SoundArtist, SoundTrack, TAG_COUNT, TagCount, TaggedTrackHit,
+    ALBUM_CUT_OFF, AlchemyHit, AlchemyResult, CUT_OFF, Closeness, EMBEDDING, Neighbour, PER_ARTIST,
+    SAME_SOUND, SimilarAlbumHit, SoundAlbum, SoundArtist, SoundTrack, TAG_COUNT, TagCount,
+    TaggedTrackHit,
 };
-use super::path::{self, JourneyPath};
+use super::path::{self, JourneyOptions, JourneyPath};
 use super::scope::AlbumAllow;
-use super::tags::{self, CuratedSoundTag};
+use super::tags::{self, CuratedSoundTag, TagStats};
+use super::vectors::{CslsStats, CsrIndex, SlabbedVectors, dot200};
 
 #[path = "index_build.rs"]
 mod build;
@@ -50,7 +53,7 @@ fn sample_sort_key(track: &SoundTrack) -> (u16, u16, &str) {
 #[derive(Clone)]
 pub struct SoundIndex {
     analysis_version: i64,
-    vectors: Vec<f32>,
+    vectors: SlabbedVectors,
     raw_tags: Vec<u8>,
     tracks: Vec<SoundTrack>,
     at: HashMap<Arc<str>, usize>,
@@ -78,6 +81,16 @@ pub struct SoundIndex {
     album_tag_hits: Vec<[u16; CURATED_TAG_COUNT]>,
     /// Cached `CuratedSoundTag` bitmask per album (`A`), computed by hit share.
     album_curated_masks: Vec<u16>,
+    /// CSR map `album_idx -> dense track indices` (`O(k)` album track lookup).
+    album_tracks: CsrIndex,
+    /// CSR map `artist_idx -> dense track indices` (`O(k)` track-artist lookup).
+    artist_tracks: CsrIndex,
+    /// CSR map `artist_idx -> dense album indices` (`O(k)` album-artist lookup).
+    artist_albums: CsrIndex,
+    /// Mean-centering + CSLS hubness reduction statistics.
+    csls: CslsStats,
+    /// Library-calibrated tag score statistics (`MapLabelTag` z-scores + p85 floors).
+    tag_stats: TagStats,
 }
 
 impl std::fmt::Debug for SoundIndex {
@@ -122,9 +135,9 @@ impl SoundIndex {
         self.at.get(track_id).map(|at| &self.tracks[*at])
     }
 
-    /// Dense track index for `track_id`.
+    /// Dense track index for `track_id` in O(1).
     #[must_use]
-    pub(crate) fn track_index(&self, track_id: &str) -> Option<usize> {
+    pub fn track_index(&self, track_id: &str) -> Option<usize> {
         self.at.get(track_id).copied()
     }
 
@@ -157,10 +170,104 @@ impl SoundIndex {
     #[cfg(test)]
     pub(in crate::sound) fn storage_capacities(&self) -> (usize, usize, usize) {
         (
-            self.vectors.capacity(),
+            self.vectors.capacity_floats(),
             self.raw_tags.capacity(),
             self.tracks.capacity(),
         )
+    }
+
+    #[cfg(test)]
+    pub(in crate::sound) fn full_slab_count(&self) -> usize {
+        self.vectors.full_slab_count()
+    }
+
+    #[cfg(test)]
+    pub(in crate::sound) fn shares_vector_slab_with(&self, other: &Self, slab_idx: usize) -> bool {
+        self.vectors.slab_ptr_eq(&other.vectors, slab_idx)
+    }
+
+    #[cfg(test)]
+    pub(in crate::sound) fn track_hub_density(&self, pos: usize) -> f32 {
+        self.csls.track_hub_density(pos)
+    }
+
+    /// O(1) dense track indices belonging to `album_idx`.
+    #[inline]
+    #[must_use]
+    pub fn album_track_indices(&self, album_idx: u32) -> &[u32] {
+        self.album_tracks.slice(album_idx)
+    }
+
+    /// O(1) dense track indices credited to `artist_idx` as track artist.
+    #[inline]
+    #[must_use]
+    pub fn artist_track_indices(&self, artist_idx: u32) -> &[u32] {
+        self.artist_tracks.slice(artist_idx)
+    }
+
+    /// O(1) dense album indices led by `artist_idx` as album artist.
+    #[inline]
+    #[must_use]
+    pub fn artist_album_indices(&self, artist_idx: u32) -> &[u32] {
+        self.artist_albums.slice(artist_idx)
+    }
+
+    /// Library-calibrated tag score statistics (`MapLabelTag` mean/std + p85 floors).
+    #[inline]
+    #[must_use]
+    pub fn tag_stats(&self) -> &TagStats {
+        &self.tag_stats
+    }
+
+    /// Whether mean-centered CSLS hubness reduction is active on this index.
+    #[inline]
+    #[must_use]
+    pub fn csls_active(&self) -> bool {
+        self.csls.is_active()
+    }
+
+    /// Precompute `(dot(q, mu), 1 / ||q - mu||)` once for a unit query vector.
+    #[inline]
+    #[must_use]
+    pub fn prepare_query_csls(&self, query_unit: &[f32]) -> (f32, f32) {
+        self.csls.prepare_query(query_unit)
+    }
+
+    /// Hubness-reduced ranking distance between indexed tracks `a` and `b`.
+    /// Returns `1.0` if either index is out of bounds.
+    #[inline]
+    #[must_use]
+    pub fn csls_track_rank_distance(&self, a: usize, b: usize) -> f32 {
+        let (Some(va), Some(vb)) = (self.vector_at(a), self.vector_at(b)) else {
+            return 1.0;
+        };
+        let dot = dot200(va, vb);
+        self.csls.track_rank_distance(a, b, dot)
+    }
+
+    /// Hubness-reduced ranking distance between an arbitrary unit query and track `target`.
+    /// Returns `(1.0, 1.0)` if `target` is out of bounds or `query_unit` has wrong length.
+    #[inline]
+    #[must_use]
+    pub fn csls_query_rank_distance(
+        &self,
+        query_unit: &[f32],
+        query_dm: f32,
+        query_inv_norm: f32,
+        target: usize,
+    ) -> (f32, f32) {
+        if query_unit.len() != EMBEDDING {
+            return (1.0, 1.0);
+        }
+        let Some(vt) = self.vector_at(target) else {
+            return (1.0, 1.0);
+        };
+        let dot = dot200(query_unit, vt);
+        let raw_dist = (1.0 - dot).max(0.0);
+        let rank_dist = self
+            .csls
+            .query_rank_distance(query_dm, query_inv_norm, target, dot);
+        (rank_dist, raw_dist)
     }
 
     /// Lowercased MusicBrainz id of `track`'s interned track artist, when known.
@@ -241,16 +348,14 @@ impl SoundIndex {
     /// Normalised 200-dim embedding vector for track `at`.
     #[inline]
     pub(crate) fn vector(&self, at: usize) -> &[f32] {
-        &self.vectors[at * EMBEDDING..(at + 1) * EMBEDDING]
+        self.vectors.get(at)
     }
 
     /// Normalised 200-dim embedding vector for dense track index `pos`, when in bounds.
     #[inline]
     #[must_use]
     pub fn vector_at(&self, pos: usize) -> Option<&[f32]> {
-        let start = pos.checked_mul(EMBEDDING)?;
-        let end = start.checked_add(EMBEDDING)?;
-        self.vectors.get(start..end)
+        self.vectors.get_checked(pos)
     }
 
     /// Normalised 200-dim embedding vector for `track_id`, when analysed.
@@ -280,6 +385,17 @@ impl SoundIndex {
         &self.album_centroids[album_idx * EMBEDDING..(album_idx + 1) * EMBEDDING]
     }
 
+    /// Normalised 200-dim centroid vector for album `album_idx`, when valid and in bounds.
+    #[inline]
+    #[must_use]
+    pub fn album_centroid_at(&self, album_idx: usize) -> Option<&[f32]> {
+        if album_idx < self.albums.len() && self.album_centroid_norms[album_idx] > 0.0 {
+            Some(self.album_centroid(album_idx))
+        } else {
+            None
+        }
+    }
+
     /// Running norm of album `album_idx`'s centroid (`> 0.0` iff valid).
     #[inline]
     pub(crate) fn album_centroid_norm(&self, album_idx: usize) -> f32 {
@@ -305,13 +421,7 @@ impl SoundIndex {
     /// Cosine distance between two tracks by dense index.
     #[inline]
     pub(crate) fn between_indices(&self, a: usize, b: usize) -> f32 {
-        let dot: f32 = self
-            .vector(a)
-            .iter()
-            .zip(self.vector(b))
-            .map(|(x, y)| x * y)
-            .sum();
-        (1.0 - dot).max(0.0)
+        (1.0 - dot200(self.vector(a), self.vector(b))).max(0.0)
     }
 
     /// Cosine distance between two analysed tracks.
@@ -348,8 +458,9 @@ impl SoundIndex {
 
     /// Up to `n` tracks within `allow` that sound like `seed`, nearest first.
     /// `allow` is checked BEFORE dot products so small `Keep::Mine` libraries
-    /// never starve behind closer disallowed tracks; session `skip` still keeps
-    /// near-copies out of `listed()`.
+    /// never starve behind closer disallowed tracks; single-pass `CUT_OFF`
+    /// filtering + bounded top-K heap keeps RAM O(n) and ranks by CSLS
+    /// hubness-reduced distance while keeping raw cosine `CUT_OFF` intact.
     #[must_use]
     pub fn similar_in(
         &self,
@@ -362,11 +473,32 @@ impl SoundIndex {
         if allow.is_empty() || n == 0 {
             return Some(Vec::new());
         }
-        let nearest = (0..self.tracks.len())
-            .filter(|&at| at != seed_at && allow.allows(self.tracks[at].album_idx))
-            .map(|at| (self.between_indices(seed_at, at), at))
-            .collect();
-        Some(self.listed(nearest, Some(seed_at), n, skip))
+        let seed_vec = self.vector(seed_at);
+        let ask = n + (3 * n).max(20) + 1;
+        let mut heap: BinaryHeap<TopKEntry> = BinaryHeap::with_capacity(ask + 1);
+        let mut skipped_heap: BinaryHeap<TopKEntry> = BinaryHeap::new();
+        for at in 0..self.tracks.len() {
+            if at == seed_at || !allow.allows(self.tracks[at].album_idx) {
+                continue;
+            }
+            let dot = dot200(seed_vec, self.vector(at));
+            let raw_dist = (1.0 - dot).max(0.0);
+            if raw_dist > CUT_OFF {
+                continue;
+            }
+            let rank_dist = self.csls.track_rank_distance(seed_at, at, dot);
+            let entry = TopKEntry {
+                rank_dist,
+                raw_dist,
+                at,
+            };
+            if skip(&self.tracks[at]) {
+                push_bounded_topk(&mut skipped_heap, entry, 256, &self.tracks);
+            } else {
+                push_bounded_topk(&mut heap, entry, ask, &self.tracks);
+            }
+        }
+        Some(self.listed_from_heaps(heap, skipped_heap, Some(seed_at), n))
     }
 
     /// Up to `n` tracks that sound like the weighted mean of `members` across all albums.
@@ -389,7 +521,7 @@ impl SoundIndex {
         n: usize,
         skip: &dyn Fn(&SoundTrack) -> bool,
     ) -> Option<Vec<Neighbour>> {
-        let mut centre = vec![0.0f64; EMBEDDING];
+        let mut centre = [0.0f64; EMBEDDING];
         let mut counted = false;
         for (track_id, weight) in members {
             let Some(at) = self.at.get(track_id.as_str()) else {
@@ -410,52 +542,253 @@ impl SoundIndex {
         if allow.is_empty() || n == 0 {
             return Some(Vec::new());
         }
-        let centre: Vec<f32> = centre.iter().map(|value| (value / norm) as f32).collect();
-        let nearest = (0..self.tracks.len())
-            .filter(|&at| allow.allows(self.tracks[at].album_idx))
-            .map(|at| {
-                let dot: f32 = centre.iter().zip(self.vector(at)).map(|(x, y)| x * y).sum();
-                ((1.0 - dot).max(0.0), at)
-            })
-            .collect();
-        Some(self.listed(nearest, None, n, skip))
+        let centre: [f32; EMBEDDING] = std::array::from_fn(|k| (centre[k] / norm) as f32);
+        let (query_dm, query_inv_norm) = self.csls.prepare_query(&centre);
+        let ask = n + (3 * n).max(20) + 1;
+        let mut heap: BinaryHeap<TopKEntry> = BinaryHeap::with_capacity(ask + 1);
+        let mut skipped_heap: BinaryHeap<TopKEntry> = BinaryHeap::new();
+        for at in 0..self.tracks.len() {
+            if !allow.allows(self.tracks[at].album_idx) {
+                continue;
+            }
+            let dot = dot200(&centre, self.vector(at));
+            let raw_dist = (1.0 - dot).max(0.0);
+            if raw_dist > CUT_OFF {
+                continue;
+            }
+            let rank_dist = self
+                .csls
+                .query_rank_distance(query_dm, query_inv_norm, at, dot);
+            let entry = TopKEntry {
+                rank_dist,
+                raw_dist,
+                at,
+            };
+            if skip(&self.tracks[at]) {
+                push_bounded_topk(&mut skipped_heap, entry, 256, &self.tracks);
+            } else {
+                push_bounded_topk(&mut heap, entry, ask, &self.tracks);
+            }
+        }
+        Some(self.listed_from_heaps(heap, skipped_heap, None, n))
     }
 
-    /// The tracks of `nearest` (already filtered by `AlbumAllow`) kept by
-    /// `same_song`, near-copy, `skip`, and per-artist spread rules.
-    fn listed(
+    /// Sound Alchemy 3-slot vector arithmetic: `v = normalize(w_a * A + w_b * B - w_c * C)`
+    /// scanned in `< 2 ms` over `SoundIndex` using 8-acc `dot200` + CSLS hubness
+    /// reduction, returning ranked hits and top shared curated tags.
+    #[allow(clippy::too_many_arguments)]
+    #[must_use]
+    pub fn alchemy_in(
         &self,
-        mut nearest: Vec<(f32, usize)>,
-        seed: Option<usize>,
-        n: usize,
+        seed_a: &str,
+        seed_b: Option<(&str, f32)>,
+        avoid_c: Option<(&str, f32)>,
+        allow: &AlbumAllow,
+        limit: usize,
+        max_distance: f32,
         skip: &dyn Fn(&SoundTrack) -> bool,
-    ) -> Vec<Neighbour> {
-        let seed_track = seed.map(|at| &self.tracks[at]);
-        // Evaluate `skip` only on tracks within `CUT_OFF` so session skips
-        // keep their near copies out without inflating `ask` over the whole library.
-        let mut skipped_within = HashSet::new();
-        for &(distance, at) in &nearest {
-            if distance <= CUT_OFF && skip(&self.tracks[at]) {
-                skipped_within.insert(at);
+    ) -> Option<AlchemyResult> {
+        let a_at = *self.at.get(seed_a)?;
+        let b_resolved = match seed_b {
+            Some((id, w)) => Some((*self.at.get(id)?, w.clamp(0.0, 2.0))),
+            None => None,
+        };
+        let c_resolved = match avoid_c {
+            Some((id, w)) => Some((*self.at.get(id)?, w.clamp(0.0, 1.5))),
+            None => None,
+        };
+        if allow.is_empty() || limit == 0 {
+            return Some(AlchemyResult {
+                hits: Vec::new(),
+                top_tags: Vec::new(),
+            });
+        }
+
+        let mut blended = [0.0f64; EMBEDDING];
+        for (acc, &x) in blended.iter_mut().zip(self.vector(a_at)) {
+            *acc += f64::from(x);
+        }
+        if let Some((b_at, w_b)) = b_resolved
+            && w_b > 0.0
+        {
+            for (acc, &x) in blended.iter_mut().zip(self.vector(b_at)) {
+                *acc += f64::from(w_b) * f64::from(x);
             }
         }
-        let ask = n + (3 * n).max(20) + 1 + skipped_within.len();
-        let by_distance = |a: &(f32, usize), b: &(f32, usize)| {
-            a.0.total_cmp(&b.0)
-                .then_with(|| self.tracks[a.1].track_id.cmp(&self.tracks[b.1].track_id))
-        };
-        if nearest.len() > ask {
-            nearest.select_nth_unstable_by(ask, by_distance);
-            nearest.truncate(ask);
+        if let Some((c_at, w_c)) = c_resolved
+            && w_c > 0.0
+        {
+            for (acc, &x) in blended.iter_mut().zip(self.vector(c_at)) {
+                *acc -= f64::from(w_c) * f64::from(x);
+            }
         }
-        nearest.sort_by(by_distance);
-        let mut kept: Vec<usize> = Vec::new();
+        let norm = blended.iter().map(|v| v * v).sum::<f64>().sqrt();
+        if !norm.is_normal() || norm <= 1e-6 {
+            return Some(AlchemyResult {
+                hits: Vec::new(),
+                top_tags: Vec::new(),
+            });
+        }
+        let target_vec: [f32; EMBEDDING] = std::array::from_fn(|k| (blended[k] / norm) as f32);
+
+        let (query_dm, query_inv_norm) = self.csls.prepare_query(&target_vec);
+        let cutoff = max_distance.clamp(CUT_OFF, 1.0);
+        let ask = (limit * 6).max(64);
+        let mut heap: BinaryHeap<TopKEntry> = BinaryHeap::with_capacity(ask + 1);
+        let seed_positions: Vec<usize> = [
+            Some(a_at),
+            b_resolved.map(|(at, _)| at),
+            c_resolved.map(|(at, _)| at),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+
+        for at in 0..self.tracks.len() {
+            if seed_positions.contains(&at) || !allow.allows(self.tracks[at].album_idx) {
+                continue;
+            }
+            let track = &self.tracks[at];
+            if seed_positions
+                .iter()
+                .any(|&s| track.same_song(&self.tracks[s]))
+                || skip(track)
+            {
+                continue;
+            }
+            let dot = dot200(&target_vec, self.vector(at));
+            let raw_dist = (1.0 - dot).max(0.0);
+            if raw_dist > cutoff {
+                continue;
+            }
+            let mut rank_dist = self
+                .csls
+                .query_rank_distance(query_dm, query_inv_norm, at, dot);
+            // Extra repulsion away from `avoid_c` so near-copies of C never sneak in.
+            if let Some((c_at, w_c)) = c_resolved
+                && w_c > 0.0
+            {
+                let d_c = self.between_indices(at, c_at);
+                if d_c < SAME_SOUND {
+                    continue;
+                }
+                let prox_c = (0.25 - d_c).max(0.0);
+                rank_dist += w_c * 0.5 * prox_c;
+            }
+            push_bounded_topk(
+                &mut heap,
+                TopKEntry {
+                    rank_dist,
+                    raw_dist,
+                    at,
+                },
+                ask,
+                &self.tracks,
+            );
+        }
+
+        let mut sorted: Vec<TopKEntry> = heap.into_vec();
+        sorted.sort_by(|a, b| {
+            a.rank_dist
+                .total_cmp(&b.rank_dist)
+                .then_with(|| self.tracks[a.at].track_id.cmp(&self.tracks[b.at].track_id))
+        });
+
+        let seed_a_track = &self.tracks[a_at];
+        let mut kept: Vec<usize> = Vec::with_capacity(limit);
         let mut per_artist: HashMap<u32, usize> = HashMap::new();
-        let mut found = Vec::new();
-        for (distance, at) in nearest {
-            if found.len() >= n || distance > CUT_OFF {
+        let mut tag_sums = [0u32; TAG_COUNT];
+        let mut hits = Vec::with_capacity(limit.min(sorted.len()));
+
+        for entry in sorted {
+            if hits.len() >= limit {
                 break;
             }
+            let at = entry.at;
+            let track = &self.tracks[at];
+            if kept
+                .iter()
+                .any(|&other| track.same_song(&self.tracks[other]))
+            {
+                continue;
+            }
+            let near_copy = seed_positions
+                .iter()
+                .copied()
+                .chain(kept.iter().copied())
+                .any(|other_at| {
+                    let other = &self.tracks[other_at];
+                    let different_pieces = track.recording.is_some() && other.recording.is_some();
+                    !different_pieces && self.between_indices(at, other_at) < SAME_SOUND
+                });
+            if near_copy {
+                continue;
+            }
+            let count = per_artist.entry(track.artist_idx).or_default();
+            if *count >= PER_ARTIST {
+                continue;
+            }
+            *count += 1;
+            kept.push(at);
+            for (sum, &b) in tag_sums.iter_mut().zip(self.raw_tags_of(at).iter()) {
+                *sum += u32::from(b);
+            }
+            hits.push(AlchemyHit {
+                track_id: track.track_id.to_string(),
+                distance: entry.raw_dist,
+                closeness: Closeness::of(entry.raw_dist),
+                shared_tags: seed_a_track.shared_tags(track),
+            });
+        }
+
+        let top_tags = if hits.is_empty() {
+            Vec::new()
+        } else {
+            let denom = hits.len() as u32;
+            let mean_raw: [u8; TAG_COUNT] =
+                std::array::from_fn(|i| ((tag_sums[i] + denom / 2) / denom).min(255) as u8);
+            tags::curated_for_raw(&mean_raw)
+                .into_iter()
+                .map(|(tag, _)| tag)
+                .collect()
+        };
+
+        Some(AlchemyResult { hits, top_tags })
+    }
+
+    /// Combine bounded candidate and skipped heaps into final `listed` hits,
+    /// enforcing `same_song`, near-copy against ALL kept tracks + `seed`,
+    /// session skips, and per-artist spread rules.
+    fn listed_from_heaps(
+        &self,
+        cand_heap: BinaryHeap<TopKEntry>,
+        skipped_heap: BinaryHeap<TopKEntry>,
+        seed: Option<usize>,
+        n: usize,
+    ) -> Vec<Neighbour> {
+        let seed_track = seed.map(|at| &self.tracks[at]);
+        let mut skipped_within: HashSet<usize> = HashSet::with_capacity(skipped_heap.len());
+        let mut nearest: Vec<TopKEntry> = Vec::with_capacity(cand_heap.len() + skipped_heap.len());
+        for entry in skipped_heap {
+            skipped_within.insert(entry.at);
+            nearest.push(entry);
+        }
+        nearest.extend(cand_heap);
+        nearest.sort_by(|a, b| {
+            a.rank_dist
+                .total_cmp(&b.rank_dist)
+                .then_with(|| a.raw_dist.total_cmp(&b.raw_dist))
+                .then_with(|| self.tracks[a.at].track_id.cmp(&self.tracks[b.at].track_id))
+        });
+
+        let mut kept: Vec<usize> = Vec::new();
+        let mut per_artist: HashMap<u32, usize> = HashMap::new();
+        let mut found = Vec::with_capacity(n.min(nearest.len()));
+        for entry in nearest {
+            if found.len() >= n || entry.raw_dist > CUT_OFF {
+                break;
+            }
+            let at = entry.at;
             let track = &self.tracks[at];
             if seed_track.is_some_and(|seed| track.same_song(seed))
                 || kept
@@ -464,12 +797,18 @@ impl SoundIndex {
             {
                 continue;
             }
-            if let Some(previous) = kept.last().copied().or(seed) {
-                let other = &self.tracks[previous];
-                let different_pieces = track.recording.is_some() && other.recording.is_some();
-                if self.between_indices(at, previous) < SAME_SOUND && !different_pieces {
-                    continue;
-                }
+            // Compare near-copy (`SAME_SOUND`) against `seed` AND every kept
+            // track (not just `kept.last()`), preventing interleaved duplicates.
+            let near_copy = seed
+                .into_iter()
+                .chain(kept.iter().copied())
+                .any(|other_at| {
+                    let other = &self.tracks[other_at];
+                    let different_pieces = track.recording.is_some() && other.recording.is_some();
+                    !different_pieces && self.between_indices(at, other_at) < SAME_SOUND
+                });
+            if near_copy {
+                continue;
             }
             if skipped_within.contains(&at) {
                 // Kept, not listed: its copies stay out.
@@ -484,8 +823,8 @@ impl SoundIndex {
             kept.push(at);
             found.push(Neighbour {
                 track_id: track.track_id.to_string(),
-                distance,
-                closeness: Closeness::of(distance),
+                distance: entry.raw_dist,
+                closeness: Closeness::of(entry.raw_dist),
                 shared_tags: seed_track.map_or_else(Vec::new, |seed| seed.shared_tags(track)),
             });
         }
@@ -504,6 +843,21 @@ impl SoundIndex {
         skip: &dyn Fn(&SoundTrack) -> bool,
     ) -> Option<JourneyPath> {
         path::journey(self, start, end, allow, count, skip)
+    }
+
+    /// Sculptable A-to-B Sonic Journey with optional midpoint, locked hops,
+    /// bans, bias, and loudness continuity.
+    #[must_use]
+    pub fn journey_with_options(
+        &self,
+        start: &str,
+        end: &str,
+        allow: &AlbumAllow,
+        count: usize,
+        skip: &dyn Fn(&SoundTrack) -> bool,
+        options: &JourneyOptions,
+    ) -> Option<JourneyPath> {
+        path::journey_with_options(self, start, end, allow, count, skip, options)
     }
 
     /// Track-id path delegating to [`Self::journey`] across all albums.
@@ -558,8 +912,8 @@ impl SoundIndex {
         }
         let seed = &self.albums[seed_idx];
         let seed_vec = self.album_centroid(seed_idx);
-        let mut multi_track: Vec<(f32, usize)> = Vec::new();
-        let mut singles: Vec<(f32, usize)> = Vec::new();
+        let mut multi_track: Vec<(f32, f32, usize)> = Vec::new();
+        let mut singles: Vec<(f32, f32, usize)> = Vec::new();
         for (idx, album) in self.albums.iter().enumerate() {
             if idx == seed_idx || !allow.allows(idx as u32) {
                 continue;
@@ -577,23 +931,21 @@ impl SoundIndex {
             {
                 continue;
             }
-            let dot: f32 = seed_vec
-                .iter()
-                .zip(self.album_centroid(idx))
-                .map(|(x, y)| x * y)
-                .sum();
+            let dot = dot200(seed_vec, self.album_centroid(idx));
             let dist = (1.0 - dot).max(0.0);
             if dist <= ALBUM_CUT_OFF {
+                let rank_dist = self.csls.album_rank_distance(seed_idx, idx, dot);
                 if is_multi {
-                    multi_track.push((dist, idx));
+                    multi_track.push((rank_dist, dist, idx));
                 } else {
-                    singles.push((dist, idx));
+                    singles.push((rank_dist, dist, idx));
                 }
             }
         }
-        let cmp = |a: &(f32, usize), b: &(f32, usize)| {
+        let cmp = |a: &(f32, f32, usize), b: &(f32, f32, usize)| {
             a.0.total_cmp(&b.0)
-                .then_with(|| self.albums[a.1].id.cmp(&self.albums[b.1].id))
+                .then_with(|| a.1.total_cmp(&b.1))
+                .then_with(|| self.albums[a.2].id.cmp(&self.albums[b.2].id))
         };
         multi_track.sort_by(cmp);
         singles.sort_by(cmp);
@@ -601,7 +953,7 @@ impl SoundIndex {
         let mut seen_groups: HashSet<&str> = HashSet::new();
         let mut per_artist: HashMap<u32, usize> = HashMap::new();
         let mut hits = Vec::with_capacity(limit.min(multi_track.len() + singles.len()));
-        for (distance, idx) in multi_track.into_iter().chain(singles) {
+        for (_, distance, idx) in multi_track.into_iter().chain(singles) {
             if hits.len() >= limit {
                 break;
             }
@@ -709,7 +1061,7 @@ impl SoundIndex {
             let raw = self.raw_tags_of(at);
             let prod = selected
                 .iter()
-                .map(|&tag| tags::curated_lift(tag, raw).max(1e-3))
+                .map(|&tag| tags::curated_lift_calibrated(tag, raw, &self.tag_stats).max(1e-3))
                 .product::<f32>();
             scored.push((prod.powf(inv_k), at));
         }
@@ -778,5 +1130,65 @@ impl SoundIndex {
             });
         }
         out
+    }
+}
+
+/// Entry held in a bounded max-heap (largest `rank_dist` at the root so the
+/// worst candidate is evicted in O(log K)).
+#[derive(Clone, Copy)]
+struct TopKEntry {
+    rank_dist: f32,
+    raw_dist: f32,
+    at: usize,
+}
+
+impl PartialEq for TopKEntry {
+    fn eq(&self, other: &Self) -> bool {
+        self.at == other.at
+            && self.rank_dist.to_bits() == other.rank_dist.to_bits()
+            && self.raw_dist.to_bits() == other.raw_dist.to_bits()
+    }
+}
+
+impl Eq for TopKEntry {}
+
+impl PartialOrd for TopKEntry {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for TopKEntry {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.rank_dist
+            .total_cmp(&other.rank_dist)
+            .then_with(|| self.raw_dist.total_cmp(&other.raw_dist))
+            .then_with(|| self.at.cmp(&other.at))
+    }
+}
+
+#[inline]
+fn push_bounded_topk(
+    heap: &mut BinaryHeap<TopKEntry>,
+    entry: TopKEntry,
+    cap: usize,
+    tracks: &[SoundTrack],
+) {
+    if cap == 0 {
+        return;
+    }
+    if heap.len() < cap {
+        heap.push(entry);
+    } else if let Some(&worst) = heap.peek() {
+        let better = entry
+            .rank_dist
+            .total_cmp(&worst.rank_dist)
+            .then_with(|| entry.raw_dist.total_cmp(&worst.raw_dist))
+            .then_with(|| tracks[entry.at].track_id.cmp(&tracks[worst.at].track_id))
+            == Ordering::Less;
+        if better {
+            let _ = heap.pop();
+            heap.push(entry);
+        }
     }
 }

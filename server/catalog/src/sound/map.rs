@@ -2,23 +2,29 @@
 //! Similar Albums by Ear, and shared view-scoped track/album hydration helpers.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, PoisonError};
 
 use droppedneedle_auth::Principal;
 use droppedneedle_kernel::db::DbError;
 use droppedneedle_library::holdings::LibraryPlace;
 use droppedneedle_library::sound::path::smoothness_pct;
 use droppedneedle_library::sound::scope::{album_places_on, is_playable_in_library};
-use droppedneedle_library::sound::{CuratedSoundTag, MODEL_LABEL, MapLabelTag, SoundViewScope};
+use droppedneedle_library::sound::{
+    CuratedSoundTag, MODEL_LABEL, MapLabelTag, SoundViewScope, album_track_offsets,
+};
 use droppedneedle_media::stream::local_files::may_play_on;
 use rusqlite::types::Value;
 
+use super::mastering::prefer_best_mastered_copies_where;
 use super::models::{
     SimilarAlbumByEarItem, SimilarAlbumsByEarQuery, SimilarAlbumsByEarResponse,
-    SoundMapAlbumDetail, SoundMapInspectRequest, SoundMapInspectResponse, SoundMapRegion,
-    SoundMapResponse, SoundMapTracksRequest, SoundMapTracksResponse, SoundStatusResponse,
-    SoundStatusState, SoundTrackItem,
+    SoundMapAlbumDetail, SoundMapAlbumTrackPoint, SoundMapAlbumTracksResponse,
+    SoundMapInspectRequest, SoundMapInspectResponse, SoundMapRegion, SoundMapResponse,
+    SoundMapTracksRequest, SoundMapTracksResponse, SoundStatusResponse, SoundStatusState,
+    SoundTrackItem,
 };
 use super::{SoundApiError, SoundDeps, sql};
+use crate::discover::feedback::Feedback;
 use crate::discover::queue::select::Shuffler;
 use crate::discover::skips::SkipProfile;
 use crate::local::view::LibraryView;
@@ -295,7 +301,9 @@ pub(super) async fn status(deps: &SoundDeps) -> Result<SoundStatusResponse, Soun
     })
 }
 
-/// `GET /api/v3/sound/map?view=mine|server`: 100% in-memory 2D Sound Map.
+/// `GET /api/v3/sound/map?view=mine|server`: 100% in-memory 2D Sound Map
+/// enriched with Atlas lenses (Decade Strata, Mastering DR, and strictly
+/// private caller footprint `S2-5`).
 pub(super) async fn sound_map(
     deps: &SoundDeps,
     caller: &Principal,
@@ -307,6 +315,88 @@ pub(super) async fn sound_map(
         .map_for_view(caller, scope)
         .await?
         .ok_or(SoundApiError::SoundOff)?;
+
+    // Fetch Mastering DR lens (`ALBUM_DR_SCORES`) from the commit-generation
+    // cache (rebuilding on `read_long_async` only when SQLite commits move),
+    // and caller's strictly private footprint (`USER_ALBUM_PLAYS`, `S2-5`).
+    let user_id = caller.user_id().to_owned();
+    let dr_by_album: Arc<HashMap<String, f32>> = if proj.album_ids.is_empty() {
+        Arc::new(HashMap::new())
+    } else {
+        let gen_before = *deps.commits.borrow();
+        let cached = deps
+            .album_dr_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .filter(|(g, _)| *g == gen_before)
+            .map(|(_, map)| Arc::clone(map));
+        if let Some(map) = cached {
+            map
+        } else {
+            let map = deps
+                .db
+                .read_long_async("sound.map.album_dr_scores", |conn| {
+                    let rows = conn
+                        .prepare_cached(sql::ALBUM_DR_SCORES.text())?
+                        .query_map([], sql::AlbumDrRow::read)?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    let mut map = HashMap::with_capacity(rows.len());
+                    for row in rows {
+                        if row.mean_dr.is_finite() && row.mean_dr >= 0.0 {
+                            let rounded = ((row.mean_dr * 10.0).round() / 10.0) as f32;
+                            map.insert(row.album_id, rounded);
+                        }
+                    }
+                    Ok::<_, DbError>(map)
+                })
+                .await?;
+            let arc = Arc::new(map);
+            let mut guard = deps
+                .album_dr_cache
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if guard.as_ref().is_none_or(|(g, _)| gen_before >= *g) {
+                *guard = Some((gen_before, Arc::clone(&arc)));
+            }
+            arc
+        }
+    };
+
+    let plays_by_album: HashMap<String, (u32, Option<i64>)> = if proj.album_ids.is_empty() {
+        HashMap::new()
+    } else {
+        deps.db
+            .read("sound.map.user_album_plays", move |conn| {
+                let rows = conn
+                    .prepare_cached(sql::USER_ALBUM_PLAYS.text())?
+                    .query_map([&user_id], sql::UserAlbumPlayRow::read)?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                let mut map = HashMap::with_capacity(rows.len());
+                for row in rows {
+                    map.insert(
+                        row.album_id,
+                        (
+                            u32::try_from(row.plays.max(0)).unwrap_or(u32::MAX),
+                            row.last_played_at.map(|m| m.0),
+                        ),
+                    );
+                }
+                Ok::<_, DbError>(map)
+            })
+            .await?
+    };
+
+    let mut album_dr_scores = Vec::with_capacity(proj.album_ids.len());
+    let mut user_play_counts = Vec::with_capacity(proj.album_ids.len());
+    let mut user_last_played_at = Vec::with_capacity(proj.album_ids.len());
+    for album_id in &proj.album_ids {
+        album_dr_scores.push(dr_by_album.get(album_id).copied());
+        let (plays, last_at) = plays_by_album.get(album_id).copied().unwrap_or((0, None));
+        user_play_counts.push(plays);
+        user_last_played_at.push(last_at);
+    }
+
     let tag_labels = MapLabelTag::ALL
         .into_iter()
         .map(|tag| tag.label().to_owned())
@@ -330,8 +420,62 @@ pub(super) async fn sound_map(
         curated_masks: proj.curated_masks,
         artist_groups: proj.artist_groups,
         track_counts: proj.track_counts,
+        release_years: proj.release_years,
+        album_dr_scores,
+        user_play_counts,
+        user_last_played_at,
         tag_labels,
         regions,
+    })
+}
+
+/// `GET /api/v3/sound/map/album/{id}/tracks?view=mine|server`: expand one
+/// album's analysed tracks into local 2D offsets `(dx, dy)` around the album
+/// centroid in O(k) via CSR `album_track_indices`, hydrated for 10s Needle-Drop.
+pub(super) async fn map_album_tracks(
+    deps: &SoundDeps,
+    caller: &Principal,
+    album_id: &str,
+    scope: SoundViewScope,
+) -> Result<SoundMapAlbumTracksResponse, SoundApiError> {
+    deps.require_enabled()?;
+    let resolved_id = deps
+        .catalog
+        .current_album(album_id)
+        .await?
+        .ok_or(SoundApiError::NotFound)?;
+
+    let resolved_for_cpu = resolved_id.clone();
+    let offsets = deps
+        .sound_search
+        .query_index_for(caller, scope, move |index, allow| {
+            let album_idx = index.album_index(&resolved_for_cpu)?;
+            if scope == SoundViewScope::Mine && !allow.allows(album_idx) {
+                return None;
+            }
+            Some(album_track_offsets(index, album_idx))
+        })
+        .await?
+        .ok_or(SoundApiError::SoundOff)?
+        .ok_or(SoundApiError::NotFound)?;
+
+    let track_ids: Vec<String> = offsets.iter().map(|(id, _, _)| id.clone()).collect();
+    let mut hydrated = hydrate_tracks(deps, caller, scope, &track_ids).await?;
+    let tracks = offsets
+        .into_iter()
+        .filter_map(|(id, dx, dy)| {
+            let item = hydrated.remove(&id)?;
+            Some(SoundMapAlbumTrackPoint {
+                track: item,
+                dx,
+                dy,
+            })
+        })
+        .collect();
+
+    Ok(SoundMapAlbumTracksResponse {
+        album_id: resolved_id,
+        tracks,
     })
 }
 
@@ -480,7 +624,9 @@ pub(super) async fn map_tracks(
     let shuffle = req.shuffle.unwrap_or(false);
 
     deps.require_enabled()?;
-    let skips = SkipProfile::load(&deps.db, caller.user_id(), deps.clock.now_ms()).await?;
+    let now_ms = deps.clock.now_ms();
+    let skips = SkipProfile::load(&deps.db, caller.user_id(), now_ms).await?;
+    let feedback = Feedback::load(&deps.db, caller.user_id(), now_ms).await?;
 
     let asked_ids: HashSet<String> = req
         .album_ids
@@ -494,10 +640,13 @@ pub(super) async fn map_tracks(
         ));
     }
 
+    let asked_for_cpu = asked_ids.clone();
+    let skips_for_cpu = skips.clone();
+    let feedback_for_cpu = feedback.clone();
     let picked_ids: Vec<String> = deps
         .sound_search
         .query_index_for(caller, scope, move |index, allow| {
-            let wanted_albums: HashSet<u32> = asked_ids
+            let wanted_albums: Vec<u32> = asked_for_cpu
                 .iter()
                 .filter_map(|id| index.album_index(id))
                 .filter(|&idx| allow.allows(idx))
@@ -505,11 +654,31 @@ pub(super) async fn map_tracks(
             if wanted_albums.is_empty() {
                 return Vec::new();
             }
+            let tracks = index.tracks();
             let mut by_album: HashMap<u32, Vec<usize>> =
                 HashMap::with_capacity(wanted_albums.len());
-            for (at, track) in index.tracks().iter().enumerate() {
-                if wanted_albums.contains(&track.album_idx) && !skips.is_rested(&track.track_id) {
-                    by_album.entry(track.album_idx).or_default().push(at);
+            // O(k) CSR lookup over only the selected albums (zero 100k scan).
+            for album_idx in wanted_albums {
+                let album = index.album(album_idx);
+                let album_artist_mbid = index.artist(album.artist_idx).mbid.as_deref();
+                if feedback_for_cpu
+                    .hides_album(album.release_group_mbid.as_deref(), album_artist_mbid)
+                {
+                    continue;
+                }
+                for &pos_u32 in index.album_track_indices(album_idx) {
+                    let at = pos_u32 as usize;
+                    let track = &tracks[at];
+                    if skips_for_cpu.is_rested(&track.track_id) {
+                        continue;
+                    }
+                    let track_artist_mbid = index.track_artist_mbid(track).or(album_artist_mbid);
+                    if feedback_for_cpu
+                        .hides_album(album.release_group_mbid.as_deref(), track_artist_mbid)
+                    {
+                        continue;
+                    }
+                    by_album.entry(album_idx).or_default().push(at);
                 }
             }
             let mut ordered_albums: Vec<u32> = by_album.keys().copied().collect();
@@ -578,6 +747,20 @@ pub(super) async fn map_tracks(
         .await?
         .ok_or(SoundApiError::SoundOff)?;
 
+    let picked_ids = prefer_best_mastered_copies_where(
+        &deps.db,
+        caller,
+        scope,
+        now_ms,
+        picked_ids,
+        false,
+        |cand| {
+            asked_ids.contains(cand.local_album_id)
+                && !skips.is_rested(cand.candidate_track_id)
+                && !feedback.hides_album(cand.release_group_mbid, cand.artist_mbid)
+        },
+    )
+    .await?;
     let mut hydrated = hydrate_tracks(deps, caller, scope, &picked_ids).await?;
     let tracks = picked_ids
         .into_iter()
@@ -588,7 +771,8 @@ pub(super) async fn map_tracks(
 
 /// `GET /api/v3/library/albums/{id}/similar-by-ear`: acoustically close albums
 /// for both MusicBrainz-matched and unmatched local-only albums, resolving
-/// `CURRENT_ALBUM` first.
+/// `CURRENT_ALBUM` first and enforcing `Keep::Mine` seed visibility, `Feedback`,
+/// and `may_play_on` for restricted users.
 pub(super) async fn similar_albums_by_ear(
     deps: &SoundDeps,
     caller: &Principal,
@@ -606,6 +790,8 @@ pub(super) async fn similar_albums_by_ear(
     };
     let scope = query.view.unwrap_or(SoundViewScope::Mine);
     deps.require_enabled()?;
+    let now_ms = deps.clock.now_ms();
+    let feedback = Feedback::load(&deps.db, caller.user_id(), now_ms).await?;
 
     let resolved_id = deps
         .catalog
@@ -613,11 +799,48 @@ pub(super) async fn similar_albums_by_ear(
         .await?
         .ok_or(SoundApiError::NotFound)?;
 
-    let Some(hits) = deps
+    // Under `Keep::Mine`, verify the seed album is visible to the caller (close seed-visibility leak).
+    if scope == SoundViewScope::Mine {
+        let visible_seed = hydrate_albums(
+            deps,
+            caller,
+            SoundViewScope::Mine,
+            std::slice::from_ref(&resolved_id),
+        )
+        .await?;
+        if !visible_seed.contains_key(&resolved_id) {
+            return Err(SoundApiError::NotFound);
+        }
+    }
+
+    let resolved_for_cpu = resolved_id.clone();
+    let fetch_limit = (limit * 3).min(90);
+    let hits_opt = deps
         .sound_search
-        .similar_albums(caller, scope, &resolved_id, limit)
+        .query_index_for(caller, scope, move |index, allow| {
+            let hits = index.similar_albums(&resolved_for_cpu, allow, fetch_limit)?;
+            let filtered: Vec<_> = hits
+                .into_iter()
+                .filter(|hit| {
+                    let artist_mbid = index.album_index(&hit.album_id).and_then(|a_idx| {
+                        index.artist(index.album(a_idx).artist_idx).mbid.as_deref()
+                    });
+                    !feedback.hides_album(hit.release_group_mbid.as_deref(), artist_mbid)
+                })
+                .map(|hit| {
+                    let sample = index
+                        .album_index(&hit.album_id)
+                        .and_then(|a_idx| index.album_sample_track_id(a_idx))
+                        .map(str::to_owned);
+                    (hit, sample)
+                })
+                .collect();
+            Some(filtered)
+        })
         .await?
-    else {
+        .ok_or(SoundApiError::SoundOff)?;
+
+    let Some(hits) = hits_opt else {
         // The album exists live, but has no sound centroid yet.
         return Ok(SimilarAlbumsByEarResponse {
             album_id: resolved_id,
@@ -631,17 +854,51 @@ pub(super) async fn similar_albums_by_ear(
         });
     }
 
-    let hit_ids: Vec<String> = hits.iter().map(|h| h.album_id.clone()).collect();
+    let hit_ids: Vec<String> = hits.iter().map(|(h, _)| h.album_id.clone()).collect();
     let mut hydrated = hydrate_albums(deps, caller, scope, &hit_ids).await?;
 
-    let mut albums = Vec::with_capacity(hits.len());
-    for hit in hits {
+    let sample_playable: HashSet<String> = if scope == SoundViewScope::Server && caller.restricted()
+    {
+        let check_ids: Vec<String> = hits
+            .iter()
+            .filter_map(|(hit, sample)| {
+                let (_, place, _) = hydrated.get(&hit.album_id)?;
+                if *place == LibraryPlace::Yours {
+                    return None;
+                }
+                sample.clone()
+            })
+            .collect();
+        if check_ids.is_empty() {
+            HashSet::new()
+        } else {
+            let user_id = caller.user_id().to_owned();
+            deps.db
+                .read("sound.similar_albums.may_play", move |conn| {
+                    Ok::<_, DbError>(may_play_on(conn, &user_id, &check_ids, now_ms)?)
+                })
+                .await?
+        }
+    } else {
+        HashSet::new()
+    };
+
+    let mut albums = Vec::with_capacity(limit.min(hits.len()));
+    for (hit, sample) in hits {
+        if albums.len() >= limit {
+            break;
+        }
         let Some((row, place, art_missing)) = hydrated.remove(&hit.album_id) else {
             continue;
         };
         let playable = match scope {
             SoundViewScope::Mine => true,
-            SoundViewScope::Server => is_playable_in_library(caller, place),
+            SoundViewScope::Server => {
+                is_playable_in_library(caller, place)
+                    || sample
+                        .as_deref()
+                        .is_some_and(|tid| sample_playable.contains(tid))
+            }
         };
         albums.push(SimilarAlbumByEarItem {
             album_id: row.album_id,

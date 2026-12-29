@@ -15,10 +15,12 @@ interface FocusHolder {
 }
 
 let current: FocusHolder | null = null;
+let claimCount = 0;
 
 export const audioFocus = {
 	/** Claim audio focus. Pauses the global player and stops any other holder. */
 	claim(id: string, stop: () => void): void {
+		claimCount += 1;
 		// A song still loading, waiting for the server, or next after one that failed
 		// or ended would burst in.
 		const { isPlaying, isBuffering, playbackState } = playerStore;
@@ -56,5 +58,10 @@ export const audioFocus = {
 
 	get holder(): string | null {
 		return current?.id ?? null;
+	},
+
+	/** Monotonic counter bumped on every claim so async player loads can detect focus steals. */
+	get claimSeq(): number {
+		return claimCount;
 	}
 };

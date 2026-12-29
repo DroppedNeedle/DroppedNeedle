@@ -4,6 +4,7 @@
 	import { beforeNavigate, afterNavigate, goto } from '$app/navigation';
 	import { withoutBasePath } from '$lib/utils/basePath';
 	import { authStore } from '$lib/stores/authStore.svelte';
+	import { hasStoredUserChoice } from '$lib/stores/userChoice.svelte';
 	import { sidebarStore } from '$lib/stores/sidebar.svelte';
 	import {
 		applyAppearance,
@@ -27,6 +28,7 @@
 		resumeAudioEngine,
 		setAudioDecks,
 		setPreviewDeck,
+		tryGetAudioEngine,
 		unlockIdleDecks
 	} from '$lib/features/player/playback/audioElement';
 	import { deckSampler } from '$lib/features/discover/state/deckSampler.svelte';
@@ -52,13 +54,13 @@
 		loadPlaylistModal,
 		loadPreviewWidget,
 		loadSearchDialog,
-		loadShortcutCheatSheetModal
+		loadShortcutCheatSheetModal,
+		loadVersionOverlays
 	} from '$lib/shell/lazyComponentLoaders';
 	import { discographyDownloadStore } from '$lib/features/downloads/state/discographyDownload.svelte';
 	import { batchDownloadStore } from '$lib/features/downloads/state/batchDownloadStatus.svelte';
 	import { syncStatus } from '$lib/stores/syncStatus.svelte';
 	import DegradedBanner from '$lib/shell/DegradedBanner.svelte';
-	import VersionOverlays from '$lib/shell/VersionOverlays.svelte';
 	import Footer from '$lib/shell/Footer.svelte';
 	import FritFrame from '$lib/ui/FritFrame.svelte';
 	import { part } from '$lib/ui/parts';
@@ -93,6 +95,7 @@
 	let showNavigationProgress = $state(false);
 	let currentPath = $state(browser ? withoutBasePath(window.location.pathname) : '/');
 	let versionUpdateAvailable = $state(false);
+	let idleOverlaysReady = $state(false);
 	let searchOpen = $state(false);
 	let moreOpen = $state(false);
 	let shortcutsOpen = $state(false);
@@ -187,6 +190,7 @@
 	});
 
 	let mounted = true;
+	let dspLoaded = false;
 
 	function deferInit(fn: () => void): () => void {
 		if ('requestIdleCallback' in window) {
@@ -215,6 +219,22 @@
 	}
 
 	function replayDspToEngine(): void {
+		if (
+			!dspLoaded &&
+			!tryGetAudioEngine()?.hasActiveDsp() &&
+			!hasStoredUserChoice(
+				[
+					'droppedneedle_player_eq',
+					'droppedneedle_player_autoeq',
+					'droppedneedle_player_tilt',
+					'droppedneedle_player_crossfeed'
+				],
+				['droppedneedle_eq_settings']
+			)
+		) {
+			return;
+		}
+		dspLoaded = true;
 		void import('$lib/features/player/state/replayDsp')
 			.then(({ replayDsp }) => {
 				if (mounted) replayDsp();
@@ -232,6 +252,9 @@
 		if (previewDeck) {
 			setPreviewDeck(previewDeck);
 		}
+		const cancelIdleOverlays = deferInit(() => {
+			if (mounted) idleOverlaysReady = true;
+		});
 
 		const first = { once: true, capture: true };
 		const dropResume = () => {
@@ -254,6 +277,7 @@
 		window.addEventListener('blur', clearChord);
 		document.addEventListener('visibilitychange', onVis);
 		return () => {
+			cancelIdleOverlays();
 			dropResume();
 			document.removeEventListener('keydown', handleShellKeydown);
 			window.removeEventListener('blur', clearChord);
@@ -354,6 +378,7 @@
 		'the preview player'
 	);
 	const CacheSyncIndicator = useLazy(() => syncStatus.showIndicator, loadCacheSyncIndicator);
+	const VersionOverlays = useLazy(() => idleOverlaysReady, loadVersionOverlays);
 	const BatchDownloadIndicator = useLazy(
 		() => batchDownloadStore.hasActive,
 		loadBatchDownloadIndicator
@@ -547,7 +572,9 @@
 	>
 		<TopBar onsearch={openSearch} />
 		<DegradedBanner />
-		<VersionOverlays bind:updateAvailable={versionUpdateAvailable} />
+		{#if VersionOverlays.current}
+			<VersionOverlays.current bind:updateAvailable={versionUpdateAvailable} />
+		{/if}
 		{#if LibraryActivityStrip.current}
 			<LibraryActivityStrip.current activity={libraryActivityQuery.data} />
 		{/if}

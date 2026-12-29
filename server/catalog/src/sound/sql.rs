@@ -103,6 +103,100 @@ droppedneedle_kernel::sql! {
     pub(super) USER_REMOVED_ALBUMS = "SELECT local_album_id \
          FROM library_user_albums \
          WHERE user_id = ?1 AND state = 'removed'";
+
+    /// Caller `?1`'s ratings (with numeric value) for a bounded list of track
+    /// ids (`?2` JSON array), PK-indexed on `(user_id, item_kind, item_id)`.
+    pub(super) TRACK_RATINGS_FOR_IDS = "SELECT item_id, rating \
+         FROM catalog_user_ratings \
+         WHERE user_id = ?1 AND item_kind = 'track' \
+           AND item_id IN (SELECT value FROM json_each(?2))";
+    pub(super) row TrackRatingRow for [TRACK_RATINGS_FOR_IDS] {
+        item_id: String,
+        rating: i64,
+    }
+
+    /// Mean measured DR score per album across live indexed tracks whose
+    /// measurement matches their current `stat_revision` (Mastering DR Atlas lens).
+    pub(super) ALBUM_DR_SCORES = "SELECT t.local_album_id AS album_id, AVG(m.dr_score) AS mean_dr \
+         FROM library_loudness_measurements m \
+         JOIN local_tracks t ON t.id = m.local_track_id AND t.stat_revision = m.stat_revision \
+         WHERE m.outcome = 'measured' AND m.dr_score IS NOT NULL AND +t.availability = 'indexed' \
+         GROUP BY t.local_album_id";
+    pub(super) row AlbumDrRow for [ALBUM_DR_SCORES] {
+        album_id: String,
+        mean_dr: f64,
+    }
+
+    /// Caller `?1`'s strictly private album play counts and last-played timestamps
+    /// (`S2-5`), PK-covered on `library_user_album_plays (user_id, local_album_id)`.
+    pub(super) USER_ALBUM_PLAYS = "SELECT local_album_id AS album_id, plays, last_played_at \
+         FROM library_user_album_plays WHERE user_id = ?1";
+    pub(super) row UserAlbumPlayRow for [USER_ALBUM_PLAYS] {
+        album_id: String,
+        plays: i64,
+        last_played_at: Option<Millis>,
+    }
+
+    /// Bounded loudness lookup for `?1` (JSON array of track ids): measured
+    /// loudness blocks (for current `stat_revision`) + fallback ReplayGain track gain.
+    pub(super) TRACK_LOUDNESS_BY_IDS = "SELECT t.id AS track_id, \
+         t.replaygain_track_gain AS track_gain, \
+         m.blocks AS measured_blocks \
+         FROM json_each(?1) q \
+         JOIN local_tracks t ON t.id = q.value AND +t.availability = 'indexed' \
+         LEFT JOIN library_loudness_measurements m \
+           ON m.local_track_id = t.id AND m.stat_revision = t.stat_revision \
+           AND m.outcome = 'measured'";
+    pub(super) row TrackLoudnessRow for [TRACK_LOUDNESS_BY_IDS] {
+        track_id: String,
+        track_gain: Option<f64>,
+        measured_blocks: Option<Vec<u8>>,
+    }
+
+    /// Track ids in user `?1`'s live Jam (`?2` = now_ms) or readable playlists
+    /// owned by others: candidate extra tracks for restricted users passed to
+    /// canonical `may_play_on`.
+    pub(super) RESTRICTED_EXTRA_CANDIDATES = "SELECT DISTINCT tid FROM ( \
+         SELECT s.track_id AS tid \
+         FROM catalog_jam_people jp \
+         JOIN catalog_jams jj ON jj.id = jp.jam_id AND jj.expires_at > ?2 \
+         JOIN catalog_jam_songs s ON s.jam_id = jj.id AND s.place IS NOT NULL \
+         WHERE jp.user_id = ?1 AND jp.state = 'joined' AND s.track_id IS NOT NULL \
+         UNION \
+         SELECT pt.library_file_id AS tid \
+         FROM catalog_playlists p \
+         JOIN catalog_playlist_tracks pt ON pt.playlist_id = p.id \
+         WHERE pt.library_file_id IS NOT NULL \
+           AND COALESCE(p.user_id, '') <> ?1 \
+           AND (p.is_public = 1 OR EXISTS ( \
+               SELECT 1 FROM catalog_playlist_members pm \
+               WHERE pm.playlist_id = p.id AND pm.user_id = ?1)))";
+
+    /// Distinct track ids user `?1` has ever played (`idx_play_history_user_track`),
+    /// used when `JourneyBias::Unplayed` is requested.
+    pub(super) USER_PLAYED_TRACK_IDS = "SELECT DISTINCT local_track_id \
+         FROM library_play_history INDEXED BY idx_play_history_user_track \
+         WHERE user_id = ?1 AND local_track_id IS NOT NULL";
+
+    /// Sibling live indexed copies sharing `recording_mbid` with any track in
+    /// `?1` (JSON array), filtered by caller's [`MineRule`] view, with codec,
+    /// album/artist identity (for caller invariant checks), and mastering forensics.
+    family MASTERING_COPY_CANDIDATES = mastering_copy_candidates;
+    pub(super) row MasteringCopyRow for family [mastering_copy_candidates] {
+        requested_track_id: String,
+        candidate_track_id: String,
+        local_album_id: String,
+        release_group_mbid: Option<String>,
+        artist_mbid: Option<String>,
+        format: String,
+        bit_depth: Option<i64>,
+        sample_rate: Option<i64>,
+        measurement_outcome: Option<String>,
+        dr_score: Option<f64>,
+        transcode_verdict: Option<String>,
+        flac_md5_status: Option<String>,
+        bit_depth_padded: Option<i64>,
+    }
 }
 
 /// `SOUND_ALBUMS_BY_IDS`.
@@ -121,6 +215,49 @@ pub(super) fn sound_albums_by_ids(rule: MineRule) -> String {
            ON ae.local_album_id = a.id AND {} \
          LEFT JOIN local_album_artwork w ON w.local_album_id = a.id \
          WHERE a.id IN (SELECT value FROM json_each(?1)) AND {}{}",
+        musicbrainz!("ae"),
+        owned_album!("a"),
+        rule.on("a", "id")
+    ))
+}
+
+/// `MASTERING_COPY_CANDIDATES`.
+pub(super) fn mastering_copy_candidates(rule: MineRule) -> String {
+    rule.text(format!(
+        "WITH seeds AS MATERIALIZED ( \
+             SELECT q.value AS requested_track_id, r.recording_mbid AS rec \
+             FROM json_each(?1) q \
+             JOIN library_track_recordings r ON r.local_track_id = q.value \
+             WHERE r.recording_mbid IS NOT NULL AND r.recording_mbid <> '' \
+         ) \
+         SELECT s.requested_track_id, \
+                t.id AS candidate_track_id, \
+                t.local_album_id AS local_album_id, \
+                ae.release_group_mbid AS release_group_mbid, \
+                COALESCE(ar_t.provider_artist_id, ar_a.provider_artist_id) AS artist_mbid, \
+                COALESCE(LOWER({}), '') AS format, \
+                t.bit_depth AS bit_depth, \
+                t.sample_rate AS sample_rate, \
+                m.outcome AS measurement_outcome, \
+                m.dr_score AS dr_score, \
+                m.transcode_verdict AS transcode_verdict, \
+                m.flac_md5_status AS flac_md5_status, \
+                m.bit_depth_padded AS bit_depth_padded \
+         FROM seeds s \
+         JOIN library_track_recordings r2 ON r2.recording_mbid = s.rec \
+         JOIN local_tracks t ON t.id = r2.local_track_id AND +t.availability = 'indexed' \
+         JOIN local_albums a ON a.id = t.local_album_id \
+         LEFT JOIN local_album_external_identities ae \
+           ON ae.local_album_id = a.id AND {} \
+         LEFT JOIN local_track_artists ta ON ta.local_track_id = t.id AND ta.position = 0 \
+         LEFT JOIN local_artist_external_identities ar_t \
+           ON ar_t.local_artist_id = ta.local_artist_id AND ar_t.provider = 'musicbrainz' \
+         LEFT JOIN local_artist_external_identities ar_a \
+           ON ar_a.local_artist_id = a.album_artist_id AND ar_a.provider = 'musicbrainz' \
+         LEFT JOIN library_loudness_measurements m \
+           ON m.local_track_id = t.id AND m.stat_revision = t.stat_revision \
+         WHERE {}{}",
+        track_codec!("t"),
         musicbrainz!("ae"),
         owned_album!("a"),
         rule.on("a", "id")

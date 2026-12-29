@@ -911,5 +911,112 @@ async fn audio_health_remeasure_enforces_validation_and_admin_auth() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["cleared"], Value::from(0));
 
+    // Seed an indexed FLAC track with a corrupt MD5 measurement to verify:
+    // 1. GET /api/v3/admin/problems surfaces `audio_health_attention`.
+    // 2. POST/DELETE /api/v3/library/audio-health/dismissals enforces admin auth
+    //    and records/removes dismissals cleanly.
+    // 3. GET /api/v3/library/tracks/{id}/spectrogram returns 200 for a real file
+    //    and 404 for an unknown track.
+    let music_dir = app.config.root_app_dir.join("music");
+    std::fs::create_dir_all(&music_dir).expect("create music dir");
+    let audio_path = music_dir.join("spec-check.flac");
+    std::fs::copy(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/library/management_full.flac"),
+        &audio_path,
+    )
+    .expect("copy fixture");
+    let audio_path_str = audio_path.to_string_lossy().replace('\'', "''");
+    app.seed(format!(
+        "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) \
+         VALUES ('ah-art', 'AH Artist', 'ah artist', 'group', 1, 1); \
+         INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+             album_artist_id, grouping_source, created_at, updated_at) \
+         VALUES ('ah-alb', 'root-1', 'ah-alb', 'AH Album', 'ah album', 'ah-art', 'automatic', 1, 1); \
+         INSERT INTO local_tracks (id, local_album_id, root_id, file_path, relative_path, \
+             path_hash, file_size_bytes, file_mtime_ns, stat_revision, title, title_folded, \
+             album_title, album_title_folded, availability, file_format, ingest_source, \
+             imported_at, membership_source) \
+         VALUES ('ah-t1', 'ah-alb', 'root-1', '{audio_path_str}', 'spec-check.flac', \
+             'ah-hash-1', 1000, 1, 'rev-1', 'Track One', 'track one', 'AH Album', 'ah album', \
+             'indexed', 'flac', 'scan', 1000, 'automatic'); \
+         INSERT INTO library_loudness_measurements (local_track_id, stat_revision, outcome, \
+             peak, blocks, measure_version, measured_at, flac_md5_status, transcode_verdict) \
+         VALUES ('ah-t1', 'rev-1', 'measured', 0.5, X'01', 3, 2000, 'fail', 'suspect');"
+    ))
+    .await;
+
+    let (status, problems) = app
+        .call("GET", "/api/v3/admin/problems", &admin_headers, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{problems}");
+    let has_ah_problem = problems["problems"]
+        .as_array()
+        .expect("problems array")
+        .iter()
+        .any(|p| p["kind"] == "audio_health_attention");
+    assert!(
+        has_ah_problem,
+        "corrupt MD5 track must surface audio_health_attention in /api/v3/admin/problems: {problems}"
+    );
+
+    // Non-admin dismissal -> 403 Forbidden.
+    let (status, _) = app
+        .call(
+            "POST",
+            "/api/v3/library/audio-health/dismissals",
+            &user_headers,
+            Some(json!({ "track_id": "ah-t1", "category": "suspect_transcode" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Admin dismiss + undismiss suspect_transcode.
+    let (status, dismissed) = app
+        .call(
+            "POST",
+            "/api/v3/library/audio-health/dismissals",
+            &admin_headers,
+            Some(json!({ "track_id": "ah-t1", "category": "suspect_transcode" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{dismissed}");
+    assert!(dismissed["dismissed_at"].as_i64().is_some());
+
+    let (status, removed) = app
+        .call(
+            "DELETE",
+            "/api/v3/library/audio-health/dismissals?track_id=ah-t1&category=suspect_transcode",
+            &admin_headers,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{removed}");
+    assert_eq!(removed["removed"], Value::Bool(true));
+
+    // On-demand spectrogram endpoint: 200 for existing FLAC, 404 for missing track.
+    let (status, spec) = app
+        .call(
+            "GET",
+            "/api/v3/library/tracks/ah-t1/spectrogram",
+            &admin_headers,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{spec}");
+    assert!(spec["width"].as_u64().is_some_and(|w| w > 0));
+    assert!(spec["height"].as_u64().is_some_and(|h| h > 0));
+    assert!(spec["data_base64"].as_str().is_some_and(|s| !s.is_empty()));
+
+    let (status, _) = app
+        .call(
+            "GET",
+            "/api/v3/library/tracks/does-not-exist/spectrogram",
+            &admin_headers,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
     app.stop().await;
 }

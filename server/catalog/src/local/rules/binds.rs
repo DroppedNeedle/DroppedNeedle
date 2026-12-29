@@ -41,6 +41,13 @@ pub(crate) fn seeded_cte_binds(user_id: &str, seed: &SeedBinds, residual_json: &
         Value::Text(album_artists.clone()),
         Value::Text(album_artists),
         Value::Text(serde_json::to_string(&seed.sound_tags).unwrap_or_else(|_| "[]".to_owned())),
+        Value::Text(serde_json::to_string(&seed.dr).unwrap_or_else(|_| "[]".to_owned())),
+        Value::Text(serde_json::to_string(&seed.lra).unwrap_or_else(|_| "[]".to_owned())),
+        Value::Text(serde_json::to_string(&seed.true_peak).unwrap_or_else(|_| "[]".to_owned())),
+        Value::Text(serde_json::to_string(&seed.plr).unwrap_or_else(|_| "[]".to_owned())),
+        Value::Integer(i64::from(seed.corrupt_md5)),
+        Value::Integer(i64::from(seed.suspect_transcode)),
+        Value::Integer(i64::from(seed.padded_bit_depth)),
         Value::Text(residual_json.to_owned()),
     ]
 }

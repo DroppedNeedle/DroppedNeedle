@@ -14,7 +14,7 @@ use symphonia::core::audio::{Audio as _, GenericAudioBufferRef};
 use symphonia::core::codecs::audio::well_known::CODEC_ID_FLAC;
 
 use super::FlacMd5Status;
-use crate::tags::probe::StreamMeta;
+use crate::tags::probe::{StreamMeta, flac_streaminfo};
 
 const CHUNK_BYTES: usize = 16 * 1024;
 
@@ -55,17 +55,12 @@ impl FlacMd5Sink {
                 state: Md5State::NotApplicable,
             };
         }
-        let Some(extra) = meta.extra_data.as_deref() else {
+        let Some(info) = meta.extra_data.as_deref().and_then(flac_streaminfo) else {
             return Self {
                 state: Md5State::Unset,
             };
         };
-        if extra.len() < 34 {
-            return Self {
-                state: Md5State::Unset,
-            };
-        }
-        let Ok(expected) = <[u8; 16]>::try_from(&extra[18..34]) else {
+        let Ok(expected) = <[u8; 16]>::try_from(&info[18..34]) else {
             return Self {
                 state: Md5State::Unset,
             };
@@ -75,7 +70,7 @@ impl FlacMd5Sink {
                 state: Md5State::Unset,
             };
         }
-        let Ok(packed_bytes) = <[u8; 8]>::try_from(&extra[10..18]) else {
+        let Ok(packed_bytes) = <[u8; 8]>::try_from(&info[10..18]) else {
             return Self {
                 state: Md5State::Unset,
             };
@@ -120,13 +115,19 @@ impl FlacMd5Sink {
         };
         let n_channels = audio.spec().channels().count();
         let n_frames = audio.frames();
-        if n_channels == 0 || n_frames == 0 {
+        if n_channels == 0 || n_channels > 8 || n_frames == 0 {
             return;
         }
-        let planes: Vec<&[i32]> = (0..n_channels).filter_map(|ch| audio.plane(ch)).collect();
-        if planes.len() != n_channels {
-            return;
+        // RFC 9639 limits FLAC to 1..=8 channels: keep plane pointers on stack
+        // so the MD5 hot loop allocates zero heap memory per packet.
+        let mut planes: [&[i32]; 8] = [&[]; 8];
+        for (ch, slot) in planes.iter_mut().take(n_channels).enumerate() {
+            let Some(plane) = audio.plane(ch) else {
+                return;
+            };
+            *slot = plane;
         }
+        let planes = &planes[..n_channels];
         let shift = *shift;
         let bps_bytes = *bytes_per_sample;
         let frame_bytes = n_channels * bps_bytes;
@@ -137,7 +138,7 @@ impl FlacMd5Sink {
                         ctx.consume(scratch.as_slice());
                         scratch.clear();
                     }
-                    for plane in &planes {
+                    for plane in planes {
                         let raw = (plane[frame] >> shift) as i16;
                         scratch.extend_from_slice(&raw.to_le_bytes());
                     }
@@ -149,7 +150,7 @@ impl FlacMd5Sink {
                         ctx.consume(scratch.as_slice());
                         scratch.clear();
                     }
-                    for plane in &planes {
+                    for plane in planes {
                         let raw = (plane[frame] >> shift).to_le_bytes();
                         scratch.extend_from_slice(&raw[..3]);
                     }
@@ -161,7 +162,7 @@ impl FlacMd5Sink {
                         ctx.consume(scratch.as_slice());
                         scratch.clear();
                     }
-                    for plane in &planes {
+                    for plane in planes {
                         scratch.push((plane[frame] >> shift) as u8);
                     }
                 }
@@ -172,7 +173,7 @@ impl FlacMd5Sink {
                         ctx.consume(scratch.as_slice());
                         scratch.clear();
                     }
-                    for plane in &planes {
+                    for plane in planes {
                         let raw = plane[frame] >> shift;
                         scratch.extend_from_slice(&raw.to_le_bytes());
                     }
@@ -197,10 +198,15 @@ impl FlacMd5Sink {
                 scratch,
                 ..
             } => {
-                if total_samples > 0 && heard_samples != total_samples {
-                    // Trailing-garbage tolerance dropped the final frame (or
-                    // stream ended short): never report a false MD5 mismatch.
-                    return Some(FlacMd5Status::Unset);
+                if total_samples > 0 {
+                    if heard_samples > total_samples {
+                        return Some(FlacMd5Status::Fail);
+                    }
+                    if heard_samples < total_samples {
+                        // Trailing-garbage tolerance dropped the final frame:
+                        // never report a false MD5 mismatch.
+                        return Some(FlacMd5Status::Unset);
+                    }
                 }
                 if !scratch.is_empty() {
                     ctx.consume(scratch.as_slice());

@@ -4,8 +4,9 @@
 	via one batched map/inspect request.
 -->
 <script lang="ts">
-	import { ArrowRight } from 'lucide-svelte';
+	import { ArrowRight, RefreshCw } from 'lucide-svelte';
 	import AlbumImage from '$lib/media/AlbumImage.svelte';
+	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 
 	export interface JourneyPickedTrack {
@@ -30,9 +31,10 @@
 	interface Props {
 		trips: readonly HydratedSuggestedTrip[];
 		onpick: (trip: HydratedSuggestedTrip) => void;
+		onshuffle?: () => void;
 	}
 
-	let { trips, onpick }: Props = $props();
+	let { trips, onpick, onshuffle }: Props = $props();
 </script>
 
 <section class="space-y-3" aria-label="Suggested sonic journeys">
@@ -42,6 +44,11 @@
 			<span aria-hidden="true">&nbsp;·&nbsp;</span>
 			One-click crossings from your library
 		</p>
+		{#if onshuffle}
+			<Button variant="ghost" size="xs" icon={RefreshCw} onclick={onshuffle}>
+				Shuffle trips
+			</Button>
+		{/if}
 	</div>
 
 	<div class="grid grid-cols-1 gap-3 md:grid-cols-3">

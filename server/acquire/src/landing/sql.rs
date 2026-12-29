@@ -29,6 +29,18 @@ droppedneedle_kernel::sql! {
          lower(COALESCE(ti.release_track_mbid, t.embedded_release_track_mbid, '')), \
          lower(COALESCE(" + (recording_mbid!("ti", "t")) + ", '')), \
          t.file_format, t.bit_rate, t.bit_depth " + OWNED_TRACKS_FROM + IN_ALBUM;
+    /// True when any indexed track of the release group (optionally scoped to
+    /// `?2`) has a failed FLAC MD5 or unmeasurable current-revision loudness
+    /// measurement.
+    pub(super) HAS_CORRUPT_OWNED = "SELECT EXISTS (SELECT 1 \
+         FROM local_tracks t \
+         JOIN local_albums b ON b.id = t.local_album_id \
+         JOIN library_loudness_measurements lm \
+           ON lm.local_track_id = t.id AND lm.stat_revision = t.stat_revision \
+         WHERE +t.availability = 'indexed' \
+           AND (lm.flac_md5_status = 'fail' OR lm.outcome = 'unmeasurable') \
+           AND t.local_album_id IN (SELECT album_id FROM ("
+         + (owns_group!("= ?1")) + "))" + IN_ALBUM + ")";
     /// Every indexed copy in a group, with the album it sits in, that
     /// album's release (sealed identity first, then the file's own tags)
     /// and the release its identity names, the copy's release track and
@@ -54,6 +66,7 @@ droppedneedle_kernel::sql! {
          t.file_format, t.bit_rate, t.bit_depth, \
          CASE WHEN lm.measure_version >= 3 AND lm.outcome = 'measured' THEN lm.dr_score END, \
          lm.outcome, \
+         lm.flac_md5_status, \
          CASE WHEN lm.measure_version >= 3 THEN 1 ELSE 0 END";
     /// Files naming group `?1` on an album identification has not reached
     /// whose other files name another group. Such an album owns nothing, and
@@ -88,6 +101,7 @@ droppedneedle_kernel::sql! {
          t.local_album_id, \
          CASE WHEN lm.measure_version >= 3 AND lm.outcome = 'measured' THEN lm.dr_score END, \
          lm.outcome, \
+         lm.flac_md5_status, \
          CASE WHEN lm.measure_version >= 3 THEN 1 ELSE 0 END \
          FROM local_tracks t \
          LEFT JOIN library_loudness_measurements lm \

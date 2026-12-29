@@ -30,6 +30,7 @@ use droppedneedle_library::management::service::Management;
 use droppedneedle_library::matching::Release;
 use droppedneedle_library::publish::paths::{ResolvedRoot, left_out};
 use droppedneedle_library::scan::EffectivePolicy;
+use droppedneedle_library::tags::forensics::FlacMd5Status;
 use droppedneedle_library::wiring::LibrarySetup;
 use droppedneedle_providers::RequestPriority;
 
@@ -50,6 +51,7 @@ pub struct GroupCopy {
     pub depth: Option<i64>,
     pub dr_score: Option<f64>,
     pub loudness_outcome: Option<LoudnessOutcome>,
+    pub flac_md5_status: Option<FlacMd5Status>,
     pub has_v3_forensics: bool,
 }
 
@@ -67,7 +69,8 @@ impl GroupCopy {
             depth: row.get(8)?,
             dr_score: row.get(9)?,
             loudness_outcome: row.get(10)?,
-            has_v3_forensics: row.get::<_, i64>(11)? != 0,
+            flac_md5_status: row.get(11)?,
+            has_v3_forensics: row.get::<_, i64>(12)? != 0,
         })
     }
 }
@@ -98,6 +101,7 @@ type TrackVersion = (
     String,
     Option<f64>,
     Option<LoudnessOutcome>,
+    Option<FlacMd5Status>,
     bool,
 );
 
@@ -376,6 +380,29 @@ impl LandingLibrary for LibraryLanding {
         })
     }
 
+    fn has_corrupt_owned<'a>(
+        &'a self,
+        release_group_mbid: &'a str,
+        album: Option<&'a str>,
+    ) -> BoxFuture<'a, bool> {
+        let values = (
+            release_group_mbid.to_ascii_lowercase(),
+            album.map(str::to_owned),
+        );
+        Box::pin(async move {
+            self.library
+                .db
+                .read("landing.has_corrupt_owned", move |conn| {
+                    conn.query_row(sql::HAS_CORRUPT_OWNED.text(), values, |row| {
+                        Ok(row.get::<_, i64>(0)? != 0)
+                    })
+                    .map_err(DbError::from)
+                })
+                .await
+                .unwrap_or(false)
+        })
+    }
+
     fn owned_copies<'a>(
         &'a self,
         release_group_mbid: &'a str,
@@ -444,6 +471,7 @@ impl LandingLibrary for LibraryLanding {
                     replace_refused,
                     dr_score: row.dr_score,
                     loudness_outcome: row.loudness_outcome,
+                    flac_md5_status: row.flac_md5_status,
                     has_v3_forensics: row.has_v3_forensics,
                 });
             }
@@ -491,7 +519,8 @@ impl LandingLibrary for LibraryLanding {
                                 row.get(7)?,
                                 row.get(8)?,
                                 row.get(9)?,
-                                row.get::<_, i64>(10)? != 0,
+                                row.get(10)?,
+                                row.get::<_, i64>(11)? != 0,
                             ))
                         },
                     )
@@ -511,6 +540,7 @@ impl LandingLibrary for LibraryLanding {
                 album,
                 dr_score,
                 loudness_outcome,
+                flac_md5_status,
                 has_v3_forensics,
             )) = row
             else {
@@ -528,6 +558,7 @@ impl LandingLibrary for LibraryLanding {
                 tier: tier_of(&format, bitrate, depth),
                 dr_score,
                 loudness_outcome,
+                flac_md5_status,
                 has_v3_forensics,
             }))
         })

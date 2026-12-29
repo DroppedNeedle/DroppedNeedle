@@ -121,10 +121,10 @@ Entries are kept for 90 days after they were made, or after their newest file ar
 Under **Settings > Quality and upgrades > Audio verification**, admins can opt in to three independent checks on incoming downloads and automatic upgrades. All three are **Off** by default, and each can be set to **Off**, **Hold** (send to **Held files** for review), or **Reject** (skip that source and fail over to the next candidate; uploads and import-folder drops never reject):
 
 - **Fake-FLAC / transcode check**: inspects lossless downloads for sharp spectral cutoffs typical of 128 kbps or 192 kbps MP3 transcodes and dead-ceiling hi-res upsamples, using album-level consensus and abstaining on dark or acoustic recordings. It does not claim to catch 320 kbps LAME MP3 or high-bitrate Opus transcodes. Held files show a spectral cutoff slip with an inline audio preview and **Use anyway** / **Discard** actions.
-- **Corrupt FLAC checksum (MD5)**: verifies decoded FLAC frames against the embedded `STREAMINFO` MD5 checksum before placing files into the library.
+- **Corrupt FLAC checksum (MD5)**: verifies decoded FLAC frames against the embedded `STREAMINFO` MD5 checksum before placing files into the library. When a track already in your library has a failed FLAC MD5 checksum, upgrades allow an equal-tier verified FLAC copy to replace the damaged file automatically (sending the corrupt copy to the recycle bin).
 - **Protect dynamic range on upgrades**: stops a heavily compressed remaster from silently replacing a more dynamic copy you already own, comparing album median DR14 drops (with a per-track backstop) against your configurable **Max allowed drop** threshold (1 to 10 DR, default 3 DR). Held upgrades show side-by-side DR comparison bars for your existing library copy and the incoming files; **Use anyway** overrides the guard in one step and sends your old files to the recycle bin.
 
-Manual overrides from **Held files** always bypass these guards.
+**Hold vs Reject**: choosing **Hold** keeps the downloaded files in **Held files** so you can inspect the spectral cutoff or DR receipt and decide whether to import or discard them. Choosing **Reject** skips the failed source immediately and fails over to the next candidate automatically (drop imports and import-folder drops never reject, and always hold instead). Manual overrides from **Held files** always bypass these guards.
 
 ## Upgrades
 

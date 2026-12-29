@@ -55,6 +55,16 @@ fn code_manifest_requires_dn_card_script_and_validates_fields() {
     let smart = validate_code_html(smart_read, None).expect("snake_case smart_playlists.list");
     assert!(smart.capabilities.uses_personal_sources);
 
+    // Accept Sound & Audio Health reads; sound.clock is strictly caller-private.
+    let sound_clock_read = r#"<script type="application/json" id="dn-card">{"api":1,"name":"Clock","reads":["sound.clock"]}</script>"#;
+    let sound_clock = validate_code_html(sound_clock_read, None).expect("sound.clock read");
+    assert!(sound_clock.capabilities.uses_personal_sources);
+
+    let sound_tags_health = r#"<script type="application/json" id="dn-card">{"api":1,"name":"Tags","reads":["sound.tags","admin.audio_health"]}</script>"#;
+    let parsed_tags =
+        validate_code_html(sound_tags_health, None).expect("sound.tags + audio_health");
+    assert!(!parsed_tags.capabilities.uses_personal_sources);
+
     // Reject control characters other than \t, \r, \n.
     let with_nul = "<script type=\"application/json\" id=\"dn-card\">{\"api\":1,\"name\":\"X\"}</script>\u{0007}";
     assert!(validate_code_html(with_nul, None).is_err());

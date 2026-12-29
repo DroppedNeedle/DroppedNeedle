@@ -70,6 +70,7 @@ fn track_view(track: PlayerTrack, album_image_tag: Option<String>) -> TrackView 
         last_played: None,
         album_image_tag,
         has_lyrics: track.has_lyrics,
+        tags: Vec::new(),
     }
 }
 
@@ -230,7 +231,11 @@ impl JellyfinLibrary {
             )
             .await?;
         let album_credits = self.library.album_artist_credits(&album_ids).await?;
+        let sound_tags = self.library.track_sound_tags(&ids).await?;
         for view in &mut views {
+            if let Some(tags) = sound_tags.get(&view.file_id) {
+                view.tags = tags.clone();
+            }
             if let Some(album_id) = view.album_id.as_ref() {
                 if let Some(album) = player_ids.albums.get(album_id) {
                     view.release_group_mbid = album.release_group_mbid.clone();

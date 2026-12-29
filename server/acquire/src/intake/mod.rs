@@ -68,6 +68,9 @@ pub enum Origin {
         task_id: String,
         /// The task asked for a better copy of what the library holds.
         upgrade: bool,
+        /// A person explicitly picked this source from "Pick a source":
+        /// forensic and DR guards cap to `Hold` and never silently discard.
+        picked_by_person: bool,
         /// Name of the import's staging folder when it must differ from
         /// the task id (a held file imported while its task may land
         /// again).

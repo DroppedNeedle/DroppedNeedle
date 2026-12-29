@@ -229,6 +229,7 @@ droppedneedle_kernel::sql! {
          (a.is_compilation = 1 OR aar.kind = 'various_artists') AS is_various_artists, \
          a.indexed_track_count AS album_total_tracks, \
          (w.local_album_id IS NULL) AS art_missing, \
+         COALESCE(CAST(substr(NULLIF(a.release_sort_date, ''), 1, 4) AS INTEGER), a.year) AS album_year, \
          t.duration_seconds AS duration_seconds, \
          t.disc_number AS disc_number, \
          t.track_number AS track_number \
@@ -286,6 +287,7 @@ droppedneedle_kernel::sql! {
         is_various_artists: bool,
         album_total_tracks: i64,
         art_missing: bool,
+        album_year: Option<i64>,
         duration_seconds: Option<f64>,
         disc_number: i64,
         track_number: i64,
@@ -441,6 +443,87 @@ droppedneedle_kernel::sql! {
     /// [`INVALIDATE_STAT`].
     pub(super) INVALIDATE_TAG_STAT = "DELETE FROM library_track_sound_tags \
                                       WHERE local_track_id = ?1 AND stat_revision = ?2";
+    /// Total analysed indexed tracks at version `?1` (matching `stat_revision`),
+    /// driven from `idx_library_sound_analyses_serving` with unary `+` on
+    /// `t.availability` so SQLite joins via `local_tracks` PK.
+    pub(super) ANALYSED_TRACKS_ALL = "SELECT COUNT(*) FROM library_sound_analyses s \
+                                      JOIN local_tracks t ON t.id = s.local_track_id \
+                                      JOIN local_albums a ON a.id = t.local_album_id \
+                                      WHERE s.analysis_version = ?1 AND s.outcome = 'analysed' \
+                                        AND +t.availability = 'indexed' \
+                                        AND a.retired_into_album_id IS NULL \
+                                        AND s.stat_revision = t.stat_revision";
+    /// Analysed indexed tracks at version `?1` whose `local_album_id` is in JSON array `?2`,
+    /// driven from `json_each` -> `idx_local_tracks_album_availability` -> PK `library_sound_analyses`.
+    pub(super) ANALYSED_TRACKS_IN_ALBUMS = "SELECT COUNT(*) \
+                                            FROM json_each(?2) q \
+                                            JOIN local_albums a ON a.id = q.value AND a.retired_into_album_id IS NULL \
+                                            JOIN local_tracks t INDEXED BY idx_local_tracks_album_availability \
+                                              ON t.local_album_id = a.id AND t.availability = 'indexed' \
+                                            JOIN library_sound_analyses s \
+                                              ON s.local_track_id = t.id AND s.analysis_version = ?1 \
+                                            WHERE s.outcome = 'analysed' \
+                                              AND s.stat_revision = t.stat_revision";
+    /// Mastering and audio-health aggregates across all measured indexed tracks on
+    /// live albums (every output term requires a matching `library_loudness_measurements`
+    /// row, so driving from `m` reaches `local_tracks` and `local_albums` by PK).
+    pub(super) MASTERING_STATS_ALL = "SELECT \
+        COALESCE(SUM(CASE \
+            WHEN m.outcome = 'measured' \
+             AND (CASE WHEN LOWER(COALESCE(t.file_format, '')) = 'm4a' AND t.bit_depth IS NOT NULL THEN 'alac' ELSE LOWER(COALESCE(t.file_format, '')) END) IN ('flac','alac','wav','aiff','aif','ape','wv','dsf','dff') \
+             AND m.transcode_verdict IS NOT 'suspect' \
+             AND m.flac_md5_status IS NOT 'fail' \
+             AND COALESCE(m.bit_depth_padded, 0) = 0 \
+            THEN 1 ELSE 0 END), 0) AS verified_lossless, \
+        COALESCE(SUM(CASE WHEN m.outcome = 'measured' AND m.dr_score IS NOT NULL THEN m.dr_score ELSE 0.0 END), 0.0) AS dr_sum, \
+        COALESCE(SUM(CASE WHEN m.outcome = 'measured' AND m.dr_score IS NOT NULL THEN 1 ELSE 0 END), 0) AS dr_count, \
+        COALESCE(SUM(CASE \
+            WHEN m.flac_md5_status = 'fail' \
+              OR m.outcome = 'unmeasurable' \
+              OR m.transcode_verdict = 'suspect' \
+              OR m.bit_depth_padded = 1 \
+            THEN 1 ELSE 0 END), 0) AS audio_health_issues \
+        FROM library_loudness_measurements m \
+        JOIN local_tracks t ON t.id = m.local_track_id \
+          AND t.stat_revision = m.stat_revision \
+          AND +t.availability = 'indexed' \
+        JOIN local_albums a ON a.id = t.local_album_id \
+          AND a.retired_into_album_id IS NULL";
+    /// Mastering and audio-health aggregates for indexed tracks whose `local_album_id` is in JSON array `?1`,
+    /// driven from `json_each` -> `idx_local_tracks_album_availability` (used both for `Own` libraries
+    /// and exact `ALL - IN(hidden)` subtraction in `Whole` mode without correlated `NOT IN`).
+    pub(super) MASTERING_STATS_IN_ALBUMS = "SELECT \
+        COALESCE(SUM(CASE \
+            WHEN m.outcome = 'measured' \
+             AND (CASE WHEN LOWER(COALESCE(t.file_format, '')) = 'm4a' AND t.bit_depth IS NOT NULL THEN 'alac' ELSE LOWER(COALESCE(t.file_format, '')) END) IN ('flac','alac','wav','aiff','aif','ape','wv','dsf','dff') \
+             AND m.transcode_verdict IS NOT 'suspect' \
+             AND m.flac_md5_status IS NOT 'fail' \
+             AND COALESCE(m.bit_depth_padded, 0) = 0 \
+            THEN 1 ELSE 0 END), 0) AS verified_lossless, \
+        COALESCE(SUM(CASE WHEN m.outcome = 'measured' AND m.dr_score IS NOT NULL THEN m.dr_score ELSE 0.0 END), 0.0) AS dr_sum, \
+        COALESCE(SUM(CASE WHEN m.outcome = 'measured' AND m.dr_score IS NOT NULL THEN 1 ELSE 0 END), 0) AS dr_count, \
+        COALESCE(SUM(CASE \
+            WHEN m.local_track_id IS NOT NULL AND ( \
+                m.flac_md5_status = 'fail' \
+                OR m.outcome = 'unmeasurable' \
+                OR m.transcode_verdict = 'suspect' \
+                OR m.bit_depth_padded = 1 \
+            ) THEN 1 ELSE 0 END), 0) AS audio_health_issues \
+        FROM json_each(?1) q \
+        JOIN local_albums a ON a.id = q.value AND a.retired_into_album_id IS NULL \
+        JOIN local_tracks t INDEXED BY idx_local_tracks_album_availability \
+          ON t.local_album_id = a.id AND t.availability = 'indexed' \
+        LEFT JOIN library_loudness_measurements m \
+          ON m.local_track_id = t.id AND m.stat_revision = t.stat_revision";
+    pub(super) row MasteringStatsRow for [
+        MASTERING_STATS_ALL,
+        MASTERING_STATS_IN_ALBUMS
+    ] {
+        verified_lossless: i64,
+        dr_sum: f64,
+        dr_count: i64,
+        audio_health_issues: i64,
+    }
 }
 
 /// Silence unused import warning when `CuratedSoundTag` is only referenced via

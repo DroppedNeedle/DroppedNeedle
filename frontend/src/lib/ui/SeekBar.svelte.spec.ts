@@ -127,4 +127,53 @@ describe('SeekBar', () => {
 		});
 		await expect.element(wave).not.toBeInTheDocument();
 	});
+
+	it('renders 160-bin dual-envelope waveforms, keeps silent tracks flat, and shows Smart Fade even without peaks', async () => {
+		const onseek = vi.fn();
+		const peaks = Array.from({ length: 80 }, () => 220);
+		const rms = Array.from({ length: 80 }, () => 90);
+		const { rerender } = await render(SeekBar, {
+			trackKey: 'dual-1',
+			value: 40,
+			duration: 200,
+			peaks: [...peaks, ...rms],
+			fadeZone: { start: 185, end: 195 },
+			class: 'w-64',
+			onseek
+		});
+
+		const wave = page.getByTestId('seek-waveform');
+		await expect.element(wave).toHaveAttribute('data-dual-envelope', 'true');
+		expect(wave.element().querySelectorAll('path')).toHaveLength(4);
+		await expect.element(page.getByTestId('seek-fade-zone')).toBeVisible();
+
+		// Silent ambient track ([0, 1, 0, 1...]) must stay flat instead of scaling to full height.
+		const silent = Array.from({ length: 80 }, (_, i) => (i % 2 === 0 ? 0 : 1));
+		await rerender({
+			trackKey: 'silent-1',
+			value: 0,
+			duration: 200,
+			peaks: silent,
+			fadeZone: null,
+			class: 'w-64',
+			onseek
+		});
+		const pathD = wave.element().querySelector('path')?.getAttribute('d') ?? '';
+		// Every bar in a silent track should sit within the 3px flat baseline (y near 14.5..17.5 on VIEW_H=32).
+		expect(pathD).not.toContain('v-26');
+		expect(pathD).not.toContain('v-28');
+
+		// Peakless track with a Smart Fade zone still renders the fade zone indicator on the rail.
+		await rerender({
+			trackKey: 'peakless-fade',
+			value: 10,
+			duration: 200,
+			peaks: null,
+			fadeZone: { start: 185, end: 195 },
+			class: 'w-64',
+			onseek
+		});
+		await expect.element(wave).not.toBeInTheDocument();
+		await expect.element(page.getByTestId('seek-fade-zone')).toBeVisible();
+	});
 });

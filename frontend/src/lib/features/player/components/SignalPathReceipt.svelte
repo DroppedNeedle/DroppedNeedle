@@ -3,41 +3,44 @@
 	audio chain (01 Source -> 02 Transport -> 03 Browser DSP -> 04 Output) from
 	already-fetched player stores with zero extra network requests.
 
-	Desktop (`placement="popover"` at >= 640px): anchored floating PaperPanel.
-	Phone (< 640px) or `placement="sheet"`: paper bottom-sheet Modal.
+	100% honest status reporting:
+	- Browser resampling (source sampleRate != AudioContext sampleRate) -> amber Resampled
+	- Digital volume attenuation (< 100%) -> explicitly noted, never Bit-transparent
+	- Lossless-to-lossless transcode (e.g. ALAC -> FLAC) -> teal/neutral Lossless transcode
+	- Forensic provenance (`upsampled_hires`, `bit_depth_padded`, `Corrupt MD5`, `Suspect`)
+	- Suspended/uninitialized AudioContext -> honest state
+	- Vertical audio bus line connecting stages + "Open Sound DSP ->" link.
+
+	Desktop (`inline` inside kit `Popover`): renders PaperPanel directly.
+	Phone (< 640px) or `placement="sheet"`: renders paper bottom-sheet Modal.
 -->
 <script lang="ts">
-	import { onMount } from 'svelte';
-	import { X } from 'lucide-svelte';
+	import { ArrowRight, X } from 'lucide-svelte';
+	import Button from '$lib/ui/Button.svelte';
 	import IconButton from '$lib/ui/IconButton.svelte';
 	import Modal from '$lib/ui/Modal.svelte';
 	import PaperPanel from '$lib/ui/PaperPanel.svelte';
 	import { formatSampleRate } from '$lib/utils/formatting';
+	import { isLosslessCodec } from '$lib/utils/losslessCodecs';
 	import { playerStore } from '../state/player.svelte';
+	import { playerDrawer } from '../state/playerDrawer.svelte';
 	import { playbackTelemetry } from '../state/playbackTelemetry.svelte';
 	import { crossfade } from '../state/crossfade.svelte';
 	import { eqStore } from '../state/eq.svelte';
 	import { autoEqStore } from '../state/autoEq.svelte';
 	import { crossfeedStore } from '../state/crossfeed.svelte';
+	import { gearProfilesStore } from '../state/gearProfiles.svelte';
 	import type { Bs2bPreset } from '../playback/bs2b';
 
 	interface Props {
-		open: boolean;
-		placement?: 'popover' | 'sheet';
-		side?: 'above' | 'below';
-		anchor?: HTMLElement | null;
+		open?: boolean;
+		/** `'inline'` renders inside kit `Popover`; `'sheet'` renders inside bottom-sheet `Modal`. */
+		placement?: 'inline' | 'popover' | 'sheet';
 		onclose: () => void;
 	}
 
-	let {
-		open = $bindable(false),
-		placement = 'popover',
-		side = 'above',
-		anchor = null,
-		onclose
-	}: Props = $props();
+	let { open = $bindable(true), placement = 'inline', onclose }: Props = $props();
 
-	const LOSSLESS_CODECS = new Set(['flac', 'alac', 'wav', 'aiff', 'dsd', 'ape', 'wv', 'pcm']);
 	const BS2B_NAMES: Record<Exclude<Bs2bPreset, 'off'>, string> = {
 		default: 'Default (700 Hz, 4.5 dB)',
 		cmoy: 'Chu Moy (700 Hz, 6.0 dB)',
@@ -49,86 +52,8 @@
 		plex: 'Plex'
 	};
 
-	let isPhone = $state(
-		typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-			? window.matchMedia('(max-width: 639px)').matches
-			: false
-	);
-	let popoverEl = $state<HTMLDivElement | null>(null);
-	let popLeft = $state(16);
-	let popTop = $state(16);
-	let popWidth = $state(344);
+	const useModal = $derived(placement === 'sheet');
 	const titleId = $props.id();
-
-	const useModal = $derived(placement === 'sheet' || isPhone || !anchor);
-
-	onMount(() => {
-		if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-		const mq = window.matchMedia('(max-width: 639px)');
-		isPhone = mq.matches;
-		const onChange = (e: MediaQueryListEvent) => {
-			isPhone = e.matches;
-		};
-		mq.addEventListener('change', onChange);
-		return () => mq.removeEventListener('change', onChange);
-	});
-
-	function positionPopover(): void {
-		if (!anchor || typeof window === 'undefined') return;
-		const rect = anchor.getBoundingClientRect();
-		const vw = document.documentElement.clientWidth;
-		const vh = document.documentElement.clientHeight;
-		const gutter = 12;
-		const width = Math.min(352, vw - gutter * 2);
-		popWidth = width;
-		const left = Math.max(gutter, Math.min(rect.left, vw - gutter - width));
-		popLeft = left;
-
-		const maxPanelHeight = Math.max(200, vh - gutter * 2);
-		const estHeight = Math.min(popoverEl?.offsetHeight || 360, maxPanelHeight);
-		const preferAbove = side === 'above';
-		if (preferAbove && rect.top - estHeight - 10 >= gutter) {
-			popTop = rect.top - estHeight - 10;
-		} else if (!preferAbove && rect.bottom + estHeight + 10 <= vh - gutter) {
-			popTop = rect.bottom + 10;
-		} else if (rect.top >= vh - rect.bottom) {
-			popTop = Math.max(gutter, rect.top - estHeight - 10);
-		} else {
-			popTop = Math.max(gutter, Math.min(vh - gutter - estHeight, rect.bottom + 10));
-		}
-	}
-
-	$effect(() => {
-		if (!open || useModal) return;
-		positionPopover();
-		const frame = requestAnimationFrame(positionPopover);
-		const onResize = () => positionPopover();
-		const onKey = (e: KeyboardEvent) => {
-			if (e.key === 'Escape') {
-				e.preventDefault();
-				e.stopPropagation();
-				onclose();
-				anchor?.focus();
-			}
-		};
-		const onPointerDown = (e: PointerEvent) => {
-			const target = e.target as Node | null;
-			if (!target) return;
-			if (popoverEl?.contains(target) || anchor?.contains(target)) return;
-			onclose();
-		};
-		window.addEventListener('resize', onResize);
-		window.addEventListener('scroll', onResize, true);
-		document.addEventListener('keydown', onKey, true);
-		document.addEventListener('pointerdown', onPointerDown, true);
-		return () => {
-			cancelAnimationFrame(frame);
-			window.removeEventListener('resize', onResize);
-			window.removeEventListener('scroll', onResize, true);
-			document.removeEventListener('keydown', onKey, true);
-			document.removeEventListener('pointerdown', onPointerDown, true);
-		};
-	});
 
 	const np = $derived(playerStore.nowPlaying);
 	const loudness = $derived(playbackTelemetry.currentLoudness);
@@ -138,6 +63,7 @@
 	const ctxRate = $derived(playbackTelemetry.audioContextSampleRate);
 	const ctxState = $derived(playbackTelemetry.audioContextState);
 	const shared = $derived(playerStore.shared);
+	const masterVolume = $derived(playerStore.volume);
 
 	const sourceType = $derived(np?.sourceType ?? 'local');
 	const isYouTube = $derived(sourceType === 'youtube');
@@ -145,27 +71,63 @@
 	const isRemote = $derived(
 		sourceType === 'jellyfin' || sourceType === 'navidrome' || sourceType === 'plex'
 	);
-	const isLossless = $derived(np?.format ? LOSSLESS_CODECS.has(np.format.toLowerCase()) : false);
+	const isLossless = $derived(isLosslessCodec(np?.format));
 	const dspBypassed = $derived(isYouTube || isPreview);
+	const userDspDry = $derived(gearProfilesStore.dspBypassed);
+
+	const isLosslessTranscode = $derived(
+		isLossless && (playerStore.converting || transcodeFormat !== null) && transcodeFormat === 'flac'
+	);
+	const isLossyTranscode = $derived(
+		(playerStore.converting || transcodeFormat !== null) && !isLosslessTranscode
+	);
+
+	const isResampled = $derived(
+		!dspBypassed &&
+			ctxRate != null &&
+			ctxRate > 0 &&
+			np?.sampleRate != null &&
+			np.sampleRate > 0 &&
+			Math.abs(ctxRate - np.sampleRate) >= 10
+	);
+	const isDigitalVolumeAttenuated = $derived(!dspBypassed && masterVolume < 100);
+	const isCtxNotRunning = $derived(!dspBypassed && ctxState !== 'running');
 
 	const eqHasCurve = $derived(eqStore.enabled && eqStore.gains.some((g) => Math.abs(g) > 0.01));
 
 	const anyDspModifying = $derived.by(() => {
 		if (dspBypassed) return false;
 		const rgActive = crossfade.evenOutVolume && replayGain !== null && replayGain.mode !== 'none';
-		const autoEqActive = autoEqStore.active;
-		const bs2bActive = crossfeedStore.active && !playbackTelemetry.monoSource;
-		return rgActive || eqHasCurve || autoEqActive || bs2bActive;
+		const autoEqActive =
+			!userDspDry && (autoEqStore.active || autoEqStore.hasTilt || autoEqStore.hasHeadroomTrim);
+		const graphicActive = !userDspDry && eqHasCurve;
+		const bs2bActive = !userDspDry && crossfeedStore.active && !playbackTelemetry.monoSource;
+		return rgActive || graphicActive || autoEqActive || bs2bActive;
 	});
+
+	const isBitTransparent = $derived(
+		!dspBypassed &&
+			!anyDspModifying &&
+			!isResampled &&
+			!isDigitalVolumeAttenuated &&
+			!isCtxNotRunning &&
+			!isLossyTranscode
+	);
 
 	const purityBadge = $derived.by((): { label: string; tone: 'ok' | 'warn' | 'neutral' } => {
 		if (isYouTube) return { label: 'YouTube', tone: 'warn' };
 		if (isPreview) return { label: '30s Preview', tone: 'warn' };
 		if (loudness?.flac_md5_status === 'fail') return { label: 'Corrupt MD5', tone: 'warn' };
 		if (loudness?.transcode_verdict === 'suspect') return { label: 'Suspect', tone: 'warn' };
-		if (playerStore.converting || transcodeFormat) return { label: 'Transcoded', tone: 'warn' };
+		if (isLossyTranscode) return { label: 'Transcoded', tone: 'warn' };
+		if (isResampled) return { label: 'Resampled', tone: 'warn' };
+		if (loudness?.transcode_verdict === 'upsampled_hires') {
+			return { label: 'Upsampled', tone: 'warn' };
+		}
+		if (loudness?.bit_depth_padded) return { label: 'Padded 24-bit', tone: 'neutral' };
+		if (isLosslessTranscode) return { label: 'Lossless transcode', tone: 'ok' };
 		if (isRemote) return { label: REMOTE_NAMES[sourceType] ?? 'Remote', tone: 'neutral' };
-		if (isLossless && !anyDspModifying) return { label: 'Lossless', tone: 'ok' };
+		if (isLossless && isBitTransparent) return { label: 'Lossless', tone: 'ok' };
 		if (isLossless) return { label: 'Enhanced', tone: 'ok' };
 		return { label: 'Lossy', tone: 'neutral' };
 	});
@@ -180,6 +142,8 @@
 		if (!ch || ch <= 0) return null;
 		if (ch === 1) return 'Mono';
 		if (ch === 2) return 'Stereo';
+		if (ch === 6) return '5.1';
+		if (ch === 8) return '7.1';
 		return `${ch}ch`;
 	});
 
@@ -217,7 +181,9 @@
 				const kbps = transcodeBitrates?.mp3_kbps;
 				return kbps ? `Server transcode -> MP3 ${kbps} kbps` : 'Server transcode -> MP3';
 			}
-			if (target === 'flac') return 'Server transcode -> FLAC';
+			if (target === 'flac') {
+				return isLossless ? 'Lossless server transcode -> FLAC' : 'Server transcode -> FLAC';
+			}
 			return 'Server transcode for browser';
 		}
 		if (isRemote) {
@@ -232,6 +198,8 @@
 			parts.push('Streamed directly by YouTube outside DroppedNeedle');
 		} else if (isPreview) {
 			parts.push('Unrouted <audio> element (cross-origin preview)');
+		} else if (isLosslessTranscode) {
+			parts.push('Lossless PCM re-packed to FLAC for browser playback (zero lossy compression)');
 		} else if (playerStore.converting || transcodeFormat) {
 			parts.push('Converted on the fly for browser compatibility');
 		} else if (isRemote) {
@@ -241,6 +209,16 @@
 		}
 		if (shared) parts.push(`Jam: ${shared.line}`);
 		return parts.join(' · ');
+	});
+
+	const dspSummaryHeadline = $derived.by(() => {
+		if (dspBypassed) return 'Browser DSP bypassed';
+		if (isCtxNotRunning) return `AudioContext ${ctxState ?? 'not started'}`;
+		if (userDspDry) return 'DSP bypassed (Dry A/B active)';
+		if (anyDspModifying) return 'Web Audio processing active';
+		if (isDigitalVolumeAttenuated) return `Digital volume attenuation (${masterVolume}%)`;
+		if (isResampled) return 'Browser mixer resampling active';
+		return 'Bit-transparent pass-through';
 	});
 
 	const replayGainLine = $derived.by(() => {
@@ -254,18 +232,32 @@
 	});
 
 	const autoEqLine = $derived.by(() => {
-		if (!autoEqStore.active || !autoEqStore.profile) return 'AutoEQ: Off';
-		const p = autoEqStore.profile;
-		return `AutoEQ: ${p.name} (${p.preampDb.toFixed(1)} dB preamp, ${p.filters.length} bands)`;
+		if (userDspDry) return 'AutoEQ / Tilt: Bypassed (Dry)';
+		const parts: string[] = [];
+		if (autoEqStore.active && autoEqStore.profile) {
+			const p = autoEqStore.profile;
+			parts.push(`${p.name} (${p.preampDb.toFixed(1)} dB, ${p.filters.length} bands)`);
+		}
+		if (autoEqStore.hasTilt) {
+			parts.push(
+				`Tilt W:${autoEqStore.warmthDb > 0 ? '+' : ''}${autoEqStore.warmthDb.toFixed(1)} / A:${autoEqStore.airDb > 0 ? '+' : ''}${autoEqStore.airDb.toFixed(1)} dB`
+			);
+		}
+		if (autoEqStore.hasHeadroomTrim) {
+			parts.push(`Headroom trim ${autoEqStore.headroomTrimDb.toFixed(1)} dB`);
+		}
+		return parts.length > 0 ? `AutoEQ: ${parts.join(' · ')}` : 'AutoEQ: Off';
 	});
 
 	const graphicEqLine = $derived.by(() => {
+		if (userDspDry) return '10-band EQ: Bypassed (Dry)';
 		if (!eqHasCurve) return '10-band EQ: Flat';
 		return `10-band EQ: ${eqStore.activePreset ?? 'Custom'}`;
 	});
 
 	const crossfeedLine = $derived.by(() => {
 		if (crossfeedStore.preset === 'off') return 'BS2B Crossfeed: Off';
+		if (userDspDry) return 'BS2B Crossfeed: Bypassed (Dry)';
 		if (!crossfeedStore.supported) return 'BS2B Crossfeed: Unavailable in this browser';
 		if (playbackTelemetry.monoSource) return 'BS2B Crossfeed: Auto-bypassed on mono';
 		return `BS2B Crossfeed: ${BS2B_NAMES[crossfeedStore.preset]}`;
@@ -280,14 +272,19 @@
 	});
 
 	const outputResampleNote = $derived.by(() => {
-		if (dspBypassed || !ctxRate || !np?.sampleRate || np.sampleRate <= 0) return null;
-		if (Math.abs(ctxRate - np.sampleRate) < 10) return null;
+		if (!isResampled || !ctxRate || !np?.sampleRate) return null;
 		return `Browser resamples ${(np.sampleRate / 1000).toFixed(1)} kHz -> ${(ctxRate / 1000).toFixed(1)} kHz`;
 	});
 
 	const outputSuspendedWarning = $derived(
 		!dspBypassed && (ctxState === 'suspended' || ctxState === 'interrupted')
 	);
+
+	function openSoundDsp(): void {
+		playerDrawer.tab = 'eq';
+		playerDrawer.open = true;
+		onclose();
+	}
 </script>
 
 {#snippet receiptBody()}
@@ -306,26 +303,22 @@
 						purityBadge.tone === 'ok' && 'dn-sig__badge--ok',
 						purityBadge.tone === 'warn' && 'dn-sig__badge--warn'
 					]}
+					data-testid="signal-path-purity"
 				>
 					{purityBadge.label}
 				</span>
 				{#if !useModal}
-					<IconButton
-						icon={X}
-						size="xs"
-						label="Close signal path"
-						onclick={() => {
-							onclose();
-							anchor?.focus();
-						}}
-					/>
+					<IconButton icon={X} size="xs" label="Close signal path" onclick={onclose} />
 				{/if}
 			</div>
 		</div>
 
 		<ol class="dn-sig__chain">
 			<li class="dn-sig__step">
-				<span class="dn-sig__num" aria-hidden="true">01</span>
+				<span class="dn-sig__rail" aria-hidden="true">
+					<span class="dn-sig__num">01</span>
+					<span class="dn-sig__bus"></span>
+				</span>
 				<div class="min-w-0">
 					<p class="dn-sig__label">Source</p>
 					<p class="dn-sig__main">{sourceMain}</p>
@@ -358,10 +351,13 @@
 										: ''}
 								</span>
 							{:else if loudness.transcode_verdict === 'upsampled_hires'}
-								<span class="dn-sig__warn">Upsampled hi-res</span>
+								<span class="dn-sig__warn">Upsampled hi-res (band-limited)</span>
 							{/if}
 							{#if loudness.dr_score != null}
 								<span>DR{Math.round(loudness.dr_score)}</span>
+							{/if}
+							{#if loudness.plr_db != null}
+								<span>PLR {loudness.plr_db.toFixed(1)} dB</span>
 							{/if}
 							{#if sourceLufs}
 								<span>{sourceLufs}</span>
@@ -373,35 +369,41 @@
 								<span>LRA {loudness.lra_lu.toFixed(1)} LU</span>
 							{/if}
 						{:else}
-							<span>Awaiting background measurement</span>
+							<span>Awaiting background analysis</span>
 						{/if}
 					</div>
 				</div>
 			</li>
 
 			<li class="dn-sig__step">
-				<span class="dn-sig__num" aria-hidden="true">02</span>
+				<span class="dn-sig__rail" aria-hidden="true">
+					<span class="dn-sig__num">02</span>
+					<span class="dn-sig__bus"></span>
+				</span>
 				<div class="min-w-0">
-					<p class="dn-sig__label">Transport</p>
+					<p class="dn-sig__label">Server / Transport</p>
 					<p class="dn-sig__main">{transportMain}</p>
 					<p class="dn-sig__facts">{transportFact}</p>
 				</div>
 			</li>
 
 			<li class="dn-sig__step">
-				<span class="dn-sig__num" aria-hidden="true">03</span>
+				<span class="dn-sig__rail" aria-hidden="true">
+					<span class="dn-sig__num">03</span>
+					<span class="dn-sig__bus"></span>
+				</span>
 				<div class="min-w-0">
 					<p class="dn-sig__label">Browser DSP</p>
 					{#if dspBypassed}
-						<p class="dn-sig__main dn-sig__warn">Browser DSP bypassed</p>
+						<p class="dn-sig__main dn-sig__warn">{dspSummaryHeadline}</p>
 						<p class="dn-sig__facts">
 							{isYouTube
 								? 'YouTube embeds play inside an iframe outside Web Audio'
 								: '30s previews play on an unrouted element outside Web Audio'}
 						</p>
 					{:else}
-						<p class="dn-sig__main">
-							{anyDspModifying ? 'Web Audio processing active' : 'Bit-transparent pass-through'}
+						<p class="dn-sig__main" class:dn-sig__warn={isCtxNotRunning || userDspDry}>
+							{dspSummaryHeadline}
 						</p>
 						<ul class="dn-sig__dsp-list">
 							<li>{replayGainLine}</li>
@@ -413,13 +415,18 @@
 							>
 								{crossfeedLine}
 							</li>
+							{#if isDigitalVolumeAttenuated}
+								<li>Master volume: {masterVolume}% (post-meter gain stage)</li>
+							{/if}
 						</ul>
 					{/if}
 				</div>
 			</li>
 
-			<li class="dn-sig__step">
-				<span class="dn-sig__num" aria-hidden="true">04</span>
+			<li class="dn-sig__step dn-sig__step--last">
+				<span class="dn-sig__rail" aria-hidden="true">
+					<span class="dn-sig__num">04</span>
+				</span>
 				<div class="min-w-0">
 					<p class="dn-sig__label">Output</p>
 					<p class="dn-sig__main">{outputMain}</p>
@@ -431,40 +438,44 @@
 								AudioContext {ctxState} - tap Play to resume Web Audio DSP
 							</span>
 						{:else}
-							<span>Web Audio {ctxState ?? 'ready'}</span>
+							<span>Web Audio {ctxState ?? 'not initialized'}</span>
 							{#if outputResampleNote}
-								<span>{outputResampleNote}</span>
+								<span class="dn-sig__warn">{outputResampleNote}</span>
 							{/if}
 						{/if}
 					</div>
 				</div>
 			</li>
 		</ol>
+
+		{#if !dspBypassed}
+			<div class="dn-sig__foot">
+				<Button
+					variant="paper"
+					size="xs"
+					icon={ArrowRight}
+					iconPosition="end"
+					onclick={openSoundDsp}
+				>
+					Open Sound DSP
+				</Button>
+			</div>
+		{/if}
 	</div>
 {/snippet}
 
-{#if open}
-	{#if useModal}
+{#if useModal}
+	{#if open}
 		<Modal bind:open paper bottomSheet closeButton size="sm" title="Signal path" {onclose}>
 			{@render receiptBody()}
 		</Modal>
-	{:else}
-		<div
-			bind:this={popoverEl}
-			role="dialog"
-			aria-labelledby={titleId}
-			class="fixed z-90 shadow-lg"
-			style:left="{popLeft}px"
-			style:top="{popTop}px"
-			style:width="{popWidth}px"
-		>
-			<PaperPanel scrollBody class="max-h-[calc(100dvh-1.5rem)]">
-				<div class="p-3.5">
-					{@render receiptBody()}
-				</div>
-			</PaperPanel>
-		</div>
 	{/if}
+{:else}
+	<PaperPanel scrollBody class="max-h-[calc(100dvh-2rem)]">
+		<div class="p-3.5">
+			{@render receiptBody()}
+		</div>
+	</PaperPanel>
 {/if}
 
 <style>
@@ -541,9 +552,23 @@
 		border-bottom: 1px dashed var(--dn-paper-border);
 	}
 
-	.dn-sig__step:last-child {
+	.dn-sig__step--last {
 		border-bottom: none;
-		padding-bottom: 0;
+		padding-bottom: 0.25rem;
+	}
+
+	.dn-sig__rail {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 0.25rem;
+	}
+
+	.dn-sig__bus {
+		width: 1.5px;
+		flex: 1;
+		min-height: 1rem;
+		background: var(--dn-paper-border);
 	}
 
 	.dn-sig__num {
@@ -552,6 +577,7 @@
 		font-weight: 600;
 		color: var(--dn-muted);
 		padding-top: 0.0625rem;
+		line-height: 1;
 	}
 
 	.dn-sig__label {
@@ -591,6 +617,14 @@
 		font-size: 0.6875rem;
 		line-height: 1.35;
 		color: var(--dn-muted);
+	}
+
+	.dn-sig__foot {
+		margin-top: 0.5rem;
+		padding-top: 0.5rem;
+		border-top: 1px solid var(--dn-paper-border);
+		display: flex;
+		justify-content: flex-end;
 	}
 
 	.dn-sig__ok {

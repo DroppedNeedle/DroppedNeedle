@@ -33,7 +33,7 @@ Each admin target chooses any combination of three server events:
 | Event | When it fires |
 |---|---|
 | `approval_waiting` | A request, batch, or restricted-library add needs approval. |
-| `import_held` | A download or drop import lands in Held for review. |
+| `import_held` | A download or drop import lands in Held for review (including plain-English forensic hold reasons when Audio Verification holds a suspect transcode, corrupt FLAC MD5 checksum, or dynamic range regression). |
 | `album_upgraded` | An automatic upgrade replaces an album with a better copy. |
 
 ## Personal notifications

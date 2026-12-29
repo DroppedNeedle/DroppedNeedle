@@ -12,26 +12,32 @@ use droppedneedle_kernel::mount::{Routes, routes};
 use droppedneedle_library::sound::SoundViewScope;
 
 use super::models::{
-    DjPicksRequest, DjPicksResponse, JourneyRequest, JourneyResponse, SimilarAlbumsByEarQuery,
-    SimilarAlbumsByEarResponse, SoundClockQuery, SoundClockResponse, SoundMapInspectRequest,
-    SoundMapInspectResponse, SoundMapResponse, SoundMapTracksRequest, SoundMapTracksResponse,
-    SoundStatusResponse, SoundTagTracksQuery, SoundTagTracksResponse, SoundTagsQuery,
-    SoundTagsResponse, SoundViewQuery,
+    AlchemyRequest, AlchemyResponse, ClockRightNowRequest, ClockRightNowResponse, DjPicksRequest,
+    DjPicksResponse, JourneyRequest, JourneyResponse, RerollHopRequest, RerollHopResponse,
+    SimilarAlbumsByEarQuery, SimilarAlbumsByEarResponse, SoundClockQuery, SoundClockResponse,
+    SoundMapAlbumTracksResponse, SoundMapInspectRequest, SoundMapInspectResponse, SoundMapResponse,
+    SoundMapTracksRequest, SoundMapTracksResponse, SoundStatusResponse, SoundTagTracksQuery,
+    SoundTagTracksResponse, SoundTagsQuery, SoundTagsResponse, SoundViewQuery, TasteDriftResponse,
 };
-use super::{SoundDeps, dj, journey, map, tags};
+use super::{SoundDeps, alchemy, dj, journey, map, tags};
 
 /// Mount all Sound Hub, Similar Albums by Ear, and Queue DJ routes (`User` posture).
 pub fn routes() -> Routes<SoundDeps> {
     Routes::new()
         .user(routes!(get_sound_status))
         .user(routes!(get_sound_map))
+        .user(routes!(get_sound_map_album_tracks))
         .user(routes!(inspect_sound_map))
         .user(routes!(sound_map_tracks))
         .user(routes!(create_sound_journey))
+        .user(routes!(reroll_sound_journey_hop))
+        .user(routes!(post_sound_alchemy))
         .user(routes!(get_sound_tags))
         .user(routes!(get_sound_tag_tracks))
         .user(routes!(get_similar_albums_by_ear))
         .user(routes!(get_sound_clock))
+        .user(routes!(post_sound_clock_right_now))
+        .user(routes!(get_sound_clock_drift))
         .user(routes!(post_sound_dj_picks))
 }
 
@@ -75,6 +81,40 @@ pub async fn get_sound_map(
         .await
         .map(Json)
         .map_err(ApiError::from)
+}
+
+/// Expand one album's tracks in local 2D acoustic space around its sleeve for Needle-Drop audition.
+#[utoipa::path(
+    get,
+    tag = "sound",
+    path = "/api/v3/sound/map/album/{id}/tracks",
+    params(
+        ("id" = String, Path, description = "Local album id or alias"),
+        SoundViewQuery,
+    ),
+    responses(
+        (status = 200, description = "Tracks expanded around an album centroid on the 2D Sound Map", body = SoundMapAlbumTracksResponse),
+        (status = 400, description = "Bad query string"),
+        (status = 401, description = "Not authenticated"),
+        (status = 404, description = "Unknown album or not visible in caller scope"),
+        (status = 409, description = "SOUND_ANALYSIS_OFF or SOUND_ANALYSIS_UNREADABLE"),
+    )
+)]
+pub async fn get_sound_map_album_tracks(
+    State(deps): State<SoundDeps>,
+    User(caller): User,
+    Path(album_id): Path<String>,
+    ValidQuery(query): ValidQuery<SoundViewQuery>,
+) -> Result<Json<SoundMapAlbumTracksResponse>, ApiError> {
+    map::map_album_tracks(
+        &deps,
+        &caller,
+        &album_id,
+        query.view.unwrap_or(SoundViewScope::Mine),
+    )
+    .await
+    .map(Json)
+    .map_err(ApiError::from)
 }
 
 /// Inspect metadata for 1 to 20 albums on the 2D Sound Map.
@@ -145,6 +185,56 @@ pub async fn create_sound_journey(
     ValidJson(body): ValidJson<JourneyRequest>,
 ) -> Result<Json<JourneyResponse>, ApiError> {
     journey::journey(&deps, &caller, &body)
+        .await
+        .map(Json)
+        .map_err(ApiError::from)
+}
+
+/// Instant single-hop reroll finding the best alternative bridge between two neighbouring steps.
+#[utoipa::path(
+    post,
+    tag = "sound",
+    path = "/api/v3/sound/journey/reroll-hop",
+    request_body = RerollHopRequest,
+    responses(
+        (status = 200, description = "Alternative bridge track between prev and next steps", body = RerollHopResponse),
+        (status = 400, description = "Invalid track ids or banned list"),
+        (status = 401, description = "Not authenticated"),
+        (status = 404, description = "Neighbour track not found or not analysed"),
+        (status = 409, description = "SOUND_ANALYSIS_OFF or SOUND_ANALYSIS_UNREADABLE"),
+    )
+)]
+pub async fn reroll_sound_journey_hop(
+    State(deps): State<SoundDeps>,
+    User(caller): User,
+    ValidJson(body): ValidJson<RerollHopRequest>,
+) -> Result<Json<RerollHopResponse>, ApiError> {
+    journey::reroll_hop(&deps, &caller, &body)
+        .await
+        .map(Json)
+        .map_err(ApiError::from)
+}
+
+/// 3-slot Sound Alchemy vector mixer (`A + w_b*B - w_c*C`) with novelty steering.
+#[utoipa::path(
+    post,
+    tag = "sound",
+    path = "/api/v3/sound/alchemy",
+    request_body = AlchemyRequest,
+    responses(
+        (status = 200, description = "Ranked tracks matching the blended Sound Alchemy vector", body = AlchemyResponse),
+        (status = 400, description = "Invalid seed ids, weights, or limit"),
+        (status = 401, description = "Not authenticated"),
+        (status = 404, description = "Seed track not found or not analysed"),
+        (status = 409, description = "SOUND_ANALYSIS_OFF or SOUND_ANALYSIS_UNREADABLE"),
+    )
+)]
+pub async fn post_sound_alchemy(
+    State(deps): State<SoundDeps>,
+    User(caller): User,
+    ValidJson(body): ValidJson<AlchemyRequest>,
+) -> Result<Json<AlchemyResponse>, ApiError> {
+    alchemy::alchemy(&deps, &caller, &body)
         .await
         .map(Json)
         .map_err(ApiError::from)
@@ -246,6 +336,54 @@ pub async fn get_sound_clock(
     ValidQuery(query): ValidQuery<SoundClockQuery>,
 ) -> Result<Json<SoundClockResponse>, ApiError> {
     super::clock(&deps, &caller, &query)
+        .await
+        .map(Json)
+        .map_err(ApiError::from)
+}
+
+/// Continuous "Play for Right Now" circadian radio centered on the caller's exact current local hour.
+#[utoipa::path(
+    post,
+    tag = "sound",
+    path = "/api/v3/sound/clock/right-now",
+    request_body = ClockRightNowRequest,
+    responses(
+        (status = 200, description = "Private current-hour circadian radio mix", body = ClockRightNowResponse),
+        (status = 400, description = "Invalid timezone or limit"),
+        (status = 401, description = "Not authenticated"),
+        (status = 409, description = "SOUND_ANALYSIS_OFF or SOUND_ANALYSIS_UNREADABLE"),
+    )
+)]
+pub async fn post_sound_clock_right_now(
+    State(deps): State<SoundDeps>,
+    User(caller): User,
+    ValidJson(body): ValidJson<ClockRightNowRequest>,
+) -> Result<Json<ClockRightNowResponse>, ApiError> {
+    super::clock_right_now(&deps, &caller, &body)
+        .await
+        .map(Json)
+        .map_err(ApiError::from)
+}
+
+/// Strictly private quarterly taste-drift eras projected onto the caller's 2D Sound Map.
+#[utoipa::path(
+    get,
+    tag = "sound",
+    path = "/api/v3/sound/clock/drift",
+    params(SoundClockQuery),
+    responses(
+        (status = 200, description = "Private quarterly taste-drift eras on the 2D Sound Map", body = TasteDriftResponse),
+        (status = 400, description = "Invalid IANA timezone"),
+        (status = 401, description = "Not authenticated"),
+        (status = 409, description = "SOUND_ANALYSIS_OFF or SOUND_ANALYSIS_UNREADABLE"),
+    )
+)]
+pub async fn get_sound_clock_drift(
+    State(deps): State<SoundDeps>,
+    User(caller): User,
+    ValidQuery(query): ValidQuery<SoundClockQuery>,
+) -> Result<Json<TasteDriftResponse>, ApiError> {
+    super::clock_drift(&deps, &caller, &query)
         .await
         .map(Json)
         .map_err(ApiError::from)

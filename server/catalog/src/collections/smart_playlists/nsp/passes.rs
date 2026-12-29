@@ -393,6 +393,7 @@ fn parse_sort_key(raw: &str) -> Option<(SmartPlaylistSort, bool)> {
         "playcount" => SmartPlaylistSort::PlayCount,
         "rating" => SmartPlaylistSort::Rating,
         "lastplayed" => SmartPlaylistSort::LastPlayed,
+        "dynamicrange" | "dynamic_range" => SmartPlaylistSort::DynamicRange,
         _ => return None,
     };
     Some((sort, descending))

@@ -1029,6 +1029,7 @@ droppedneedle_kernel::sql! {
     }
     /// Person `?1`'s plays of library tracks since `?2`.
     pub(super) MIX_PLAYS = "SELECT local_track_id, played_at FROM library_play_history \
+         INDEXED BY idx_play_history_user_played_track \
          WHERE user_id = ?1 AND local_track_id IS NOT NULL AND played_at >= ?2";
     pub(super) row MixPlay for [MIX_PLAYS] {
         local_track_id: String,

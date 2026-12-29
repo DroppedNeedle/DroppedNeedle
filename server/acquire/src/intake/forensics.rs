@@ -121,14 +121,37 @@ impl EffectiveModes {
                 transcode: ForensicGateMode::Off,
                 dr: ForensicGateMode::Off,
             },
-            // Curator Match caps DR protection to Hold (never Reject).
-            Gate::PersonChoseAlbum => Self {
-                md5: ForensicGateMode::Off,
-                transcode: ForensicGateMode::Off,
-                dr: cap_hold(policy.protect_dynamic_range),
+            // Curator Match caps all active checks to Hold for downloads so
+            // matching an album never silently bypasses MD5 or Fake-FLAC checks,
+            // while uploads and import-folder batches only guard DR.
+            Gate::PersonChoseAlbum => match origin {
+                Origin::Download { .. } => Self {
+                    md5: cap_hold(policy.flac_md5_check),
+                    transcode: cap_hold(policy.lossless_transcode_check),
+                    dr: cap_hold(policy.protect_dynamic_range),
+                },
+                Origin::Upload { .. } | Origin::Folder { .. } => Self {
+                    md5: ForensicGateMode::Off,
+                    transcode: ForensicGateMode::Off,
+                    dr: cap_hold(policy.protect_dynamic_range),
+                },
             },
             Gate::Automatic => match origin {
-                Origin::Download { .. } => Self {
+                // Hand-picked sources from "Pick a source" cap forensic and DR
+                // guards to Hold so the person's explicit pick is never silently
+                // rejected and discarded.
+                Origin::Download {
+                    picked_by_person: true,
+                    ..
+                } => Self {
+                    md5: cap_hold(policy.flac_md5_check),
+                    transcode: cap_hold(policy.lossless_transcode_check),
+                    dr: cap_hold(policy.protect_dynamic_range),
+                },
+                Origin::Download {
+                    picked_by_person: false,
+                    ..
+                } => Self {
                     md5: policy.flac_md5_check,
                     transcode: policy.lossless_transcode_check,
                     dr: policy.protect_dynamic_range,
@@ -275,12 +298,12 @@ pub(super) async fn evaluate(
         if remaining.is_zero() {
             tracing::warn!(
                 file = %landed.path.display(),
-                "landing forensics album timeout reached; remaining files skipped"
+                "landing forensics album timeout reached; holding batch for review"
             );
             cache
                 .entries
                 .insert(file_idx, (merged_options, Err(Unanalysed::OutOfTime)));
-            continue;
+            return Ok(hold_all_timeout(import));
         }
         let budget = remaining.min(TRACK_FORENSICS_TIMEOUT);
         let result = library
@@ -301,12 +324,25 @@ pub(super) async fn evaluate(
                 outage: false,
             });
         }
+        if matches!(result, Err(Unanalysed::OutOfTime)) {
+            cache.entries.insert(file_idx, (merged_options, result));
+            return Ok(hold_all_timeout(import));
+        }
         cache.entries.insert(file_idx, (merged_options, result));
     }
 
-    // Check 1: Corrupt FLAC MD5 verification.
+    // Check 1: Corrupt FLAC MD5 verification (and decode-integrity failures
+    // when MD5 is active).
     if !matches!(modes.md5, ForensicGateMode::Off)
         && let Some(outcome) = check_flac_md5(batch, import, cache, modes.md5)
+    {
+        return Ok(outcome);
+    }
+
+    // Check 1b: Truncated or undecodable files must never slip past transcode
+    // or DR checks when `flac_md5_check == Off`.
+    if let Some(decode_mode) = decode_integrity_mode(modes, has_replaces)
+        && let Some(outcome) = check_decode_integrity(import, cache, decode_mode)
     {
         return Ok(outcome);
     }
@@ -347,40 +383,51 @@ pub(super) async fn evaluate(
     Ok(ForensicGateOutcome::Pass { precomputed_prints })
 }
 
-fn check_flac_md5(
-    batch: &IntakeBatch,
+fn hold_all_timeout(import: &[(usize, usize)]) -> ForensicGateOutcome {
+    let detail = "Audio verification timed out before every track finished".to_owned();
+    let holds = import
+        .iter()
+        .map(|&(file_idx, track_idx)| ForensicHold {
+            file: file_idx,
+            track: track_idx,
+            reason: Reason::LibraryUnavailable,
+            detail: detail.clone(),
+            forensics: ForensicEvidence::default(),
+        })
+        .collect();
+    ForensicGateOutcome::Hold(holds)
+}
+
+fn decode_integrity_mode(modes: EffectiveModes, has_replaces: bool) -> Option<ForensicGateMode> {
+    if !matches!(modes.transcode, ForensicGateMode::Off) {
+        Some(modes.transcode)
+    } else if has_replaces && !matches!(modes.dr, ForensicGateMode::Off) {
+        Some(modes.dr)
+    } else {
+        None
+    }
+}
+
+fn check_decode_integrity(
     import: &[(usize, usize)],
     cache: &AnalysisCache,
     mode: ForensicGateMode,
 ) -> Option<ForensicGateOutcome> {
-    let mut flac_count = 0usize;
-    let mut failed: HashSet<usize> = HashSet::new();
+    let mut bad: HashMap<usize, Unanalysed> = HashMap::new();
     for &(file_idx, _) in import {
-        if batch.files[file_idx].file.format != AudioFormat::Flac {
-            continue;
-        }
-        flac_count += 1;
-        match cache.get(file_idx) {
-            Some(Ok(analysis)) => {
-                if analysis.forensics.as_ref().and_then(|f| f.flac_md5_status)
-                    == Some(FlacMd5Status::Fail)
-                {
-                    failed.insert(file_idx);
-                }
-            }
-            Some(Err(Unanalysed::Truncated | Unanalysed::Undecodable)) => {
-                failed.insert(file_idx);
-            }
-            _ => {}
+        if let Some(Err(reason @ (Unanalysed::Truncated | Unanalysed::Undecodable))) =
+            cache.get(file_idx)
+        {
+            bad.insert(file_idx, reason.clone());
         }
     }
-    if failed.is_empty() {
+    if bad.is_empty() {
         return None;
     }
     let summary = format!(
-        "{} of {} FLAC file(s) failed STREAMINFO MD5 verification",
-        failed.len(),
-        flac_count
+        "{} of {} audio file(s) are truncated or undecodable",
+        bad.len(),
+        import.len()
     );
     match mode {
         ForensicGateMode::Reject => Some(ForensicGateOutcome::Reject(Rejection {
@@ -393,12 +440,96 @@ fn check_flac_md5(
             let holds = import
                 .iter()
                 .map(|&(file_idx, track_idx)| {
+                    let detail = match bad.get(&file_idx) {
+                        Some(Unanalysed::Truncated) => "Audio file is truncated".to_owned(),
+                        Some(Unanalysed::Undecodable) => "Audio file is undecodable".to_owned(),
+                        _ => format!("Held with album: {summary}"),
+                    };
+                    ForensicHold {
+                        file: file_idx,
+                        track: track_idx,
+                        reason: Reason::Corrupt,
+                        detail,
+                        forensics: ForensicEvidence::default(),
+                    }
+                })
+                .collect();
+            Some(ForensicGateOutcome::Hold(holds))
+        }
+        ForensicGateMode::Off => None,
+    }
+}
+
+fn check_flac_md5(
+    batch: &IntakeBatch,
+    import: &[(usize, usize)],
+    cache: &AnalysisCache,
+    mode: ForensicGateMode,
+) -> Option<ForensicGateOutcome> {
+    let mut flac_count = 0usize;
+    let mut md5_failed: HashSet<usize> = HashSet::new();
+    let mut decode_failed: HashMap<usize, Unanalysed> = HashMap::new();
+    for &(file_idx, _) in import {
+        if batch.files[file_idx].file.format != AudioFormat::Flac {
+            continue;
+        }
+        flac_count += 1;
+        match cache.get(file_idx) {
+            Some(Ok(analysis)) => {
+                if analysis.forensics.as_ref().and_then(|f| f.flac_md5_status)
+                    == Some(FlacMd5Status::Fail)
+                {
+                    md5_failed.insert(file_idx);
+                }
+            }
+            Some(Err(reason @ (Unanalysed::Truncated | Unanalysed::Undecodable))) => {
+                decode_failed.insert(file_idx, reason.clone());
+            }
+            _ => {}
+        }
+    }
+    let bad_total = md5_failed.len() + decode_failed.len();
+    if bad_total == 0 {
+        return None;
+    }
+    let summary = if md5_failed.is_empty() {
+        format!("{bad_total} of {flac_count} FLAC file(s) are truncated or undecodable")
+    } else if decode_failed.is_empty() {
+        format!("{bad_total} of {flac_count} FLAC file(s) failed STREAMINFO MD5 verification")
+    } else {
+        format!(
+            "{bad_total} of {flac_count} FLAC file(s) failed MD5 verification or could not be decoded"
+        )
+    };
+    match mode {
+        ForensicGateMode::Reject => Some(ForensicGateOutcome::Reject(Rejection {
+            code: Reason::Corrupt,
+            disposition: Disposition::Permanent,
+            quarantine: None,
+            detail: summary,
+        })),
+        ForensicGateMode::Hold => {
+            let holds = import
+                .iter()
+                .map(|&(file_idx, track_idx)| {
                     let is_flac = batch.files[file_idx].file.format == AudioFormat::Flac;
-                    let is_bad = failed.contains(&file_idx);
-                    let detail = if is_bad {
+                    let is_md5_bad = md5_failed.contains(&file_idx);
+                    let decode_err = decode_failed.get(&file_idx);
+                    let detail = if is_md5_bad {
                         "FLAC audio failed STREAMINFO MD5 verification".to_owned()
+                    } else if let Some(Unanalysed::Truncated) = decode_err {
+                        "FLAC audio file is truncated".to_owned()
+                    } else if let Some(Unanalysed::Undecodable) = decode_err {
+                        "FLAC audio file is undecodable".to_owned()
                     } else {
                         format!("Held with album: {summary}")
+                    };
+                    let md5_mismatch = if is_md5_bad {
+                        Some(true)
+                    } else if decode_err.is_some() {
+                        None
+                    } else {
+                        is_flac.then_some(false)
                     };
                     ForensicHold {
                         file: file_idx,
@@ -406,7 +537,7 @@ fn check_flac_md5(
                         reason: Reason::Corrupt,
                         detail,
                         forensics: ForensicEvidence {
-                            md5_mismatch: is_flac.then_some(is_bad),
+                            md5_mismatch,
                             ..ForensicEvidence::default()
                         },
                     }
@@ -460,9 +591,12 @@ fn check_transcode_consensus(
             let holds = import
                 .iter()
                 .map(|&(file_idx, track_idx)| {
-                    let flagged = by_file
-                        .get(&file_idx)
-                        .filter(|f| f.transcode_verdict == Some(TranscodeVerdict::Suspect));
+                    let analysed = by_file.get(&file_idx).copied();
+                    let profile = analysed
+                        .filter(|f| !f.spectral_profile.is_empty())
+                        .map(|f| f.spectral_profile.clone());
+                    let flagged =
+                        analysed.filter(|f| f.transcode_verdict == Some(TranscodeVerdict::Suspect));
                     let (detail, forensics) = match flagged {
                         Some(f) => {
                             let track_cutoff = f
@@ -476,13 +610,17 @@ fn check_transcode_consensus(
                                 ForensicEvidence {
                                     cutoff_hz: f.spectral_cutoff_hz,
                                     confidence: f.transcode_confidence.map(round2),
+                                    spectral_profile: profile,
                                     ..ForensicEvidence::default()
                                 },
                             )
                         }
                         None => (
                             format!("Held with album: {summary}"),
-                            ForensicEvidence::default(),
+                            ForensicEvidence {
+                                spectral_profile: profile,
+                                ..ForensicEvidence::default()
+                            },
                         ),
                     };
                     ForensicHold {

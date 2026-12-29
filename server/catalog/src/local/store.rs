@@ -725,6 +725,12 @@ pub(crate) fn album_row(row: &Row<'_>) -> rusqlite::Result<AlbumRecord> {
         dr_score: row
             .get::<_, Option<f64>>("dr_score")?
             .map(|v| (v * 100.0).round() / 100.0),
+        dr_min: row
+            .get::<_, Option<f64>>("dr_min")?
+            .map(|v| (v * 100.0).round() / 100.0),
+        dr_max: row
+            .get::<_, Option<f64>>("dr_max")?
+            .map(|v| (v * 100.0).round() / 100.0),
         integrity_status: row.get("integrity_status")?,
     })
 }
@@ -763,6 +769,7 @@ pub(crate) fn track_row(row: &Row<'_>) -> rusqlite::Result<TrackRecord> {
         dr_score: row.get::<_, Option<f64>>("dr_score")?.map(round2),
         lra_lu: row.get::<_, Option<f64>>("lra_lu")?.map(round2),
         true_peak_dbtp: row.get::<_, Option<f64>>("true_peak_dbtp")?.map(round2),
+        plr_db: row.get::<_, Option<f64>>("plr_db")?.map(round2),
         effective_bit_depth: row
             .get::<_, Option<i64>>("effective_bit_depth")?
             .and_then(|v| u8::try_from(v).ok()),

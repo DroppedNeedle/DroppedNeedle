@@ -18,10 +18,19 @@ use super::scope::AlbumAllow;
 use super::search::SoundIndex;
 use super::tags::MapLabelTag;
 
+#[path = "map_layout.rs"]
+mod layout;
+
+pub use layout::album_track_offsets;
+
 /// Overlap repulsion iterations.
 const REPULSION_ITERS: usize = 15;
-/// Spatial grid resolution for per-caller TF-IDF region labels (`6 x 6`).
-const LABEL_GRID: usize = 6;
+/// Overlapping density-kernel grid resolution for per-caller z-score region labels (`10 x 10`).
+const KERNEL_GRID: usize = 10;
+/// Spatial Gaussian kernel radius in normalized `[0, 1]^2` map coordinates.
+const KERNEL_RADIUS: f64 = 0.14;
+/// Spatial Gaussian kernel sigma in normalized `[0, 1]^2` map coordinates.
+const KERNEL_SIGMA: f64 = 0.075;
 /// Maximum collision-culled organic region labels per caller view.
 const MAX_REGION_LABELS: usize = 12;
 /// Minimum normalized distance between accepted region label centers (`~0.16`).
@@ -69,7 +78,9 @@ pub struct SoundMapProjection {
     pub artist_groups: Vec<u32>,
     /// Analysed track count per album (capped at `u16::MAX`).
     pub track_counts: Vec<u16>,
-    /// Collision-culled TF-IDF region labels over caller-visible albums only.
+    /// Release year per album (`0` = unknown), for Decade Strata Atlas lens.
+    pub release_years: Vec<u16>,
+    /// Collision-culled z-score density region labels over caller-visible albums only.
     pub labels: Vec<MapRegionLabel>,
 }
 
@@ -188,17 +199,23 @@ impl AlbumMap2D {
             ys[i] = s2 as f32;
         }
 
-        // 4. Deterministic axis sign canonicalization.
+        // 4. Refine PCA initial coordinates with deterministic 12-NN nonlinear
+        //    force layout (UMAP/PaCMAP-lite) so distinct sonic continents
+        //    separate cleanly instead of collapsing into a dense center blob.
+        layout::refine_nonlinear_2d(index, &eligible, &mut xs, &mut ys);
+
+        // 5. Deterministic axis sign canonicalization.
         canonicalize_axis_sign(&mut xs, &eligible, index, true);
         canonicalize_axis_sign(&mut ys, &eligible, index, false);
 
-        // 5. [p2, p98] percentile scaling into [0.05, 0.95].
+        // 6. [p2, p98] percentile scaling into [0.05, 0.95].
         normalize_percentile(&mut xs);
         normalize_percentile(&mut ys);
 
-        // 6. 15-iteration adaptive spatial-grid overlap repulsion.
+        // 7. 15-iteration symmetric spatial-grid overlap repulsion.
         repel_overlaps(&mut xs, &mut ys);
 
+        let tag_stats = index.tag_stats();
         let points: Vec<MapPoint> = eligible
             .into_iter()
             .enumerate()
@@ -206,8 +223,9 @@ impl AlbumMap2D {
                 album_idx,
                 x: (xs[i].clamp(0.0, 1.0) * 65_535.0).round() as u16,
                 y: (ys[i].clamp(0.0, 1.0) * 65_535.0).round() as u16,
-                primary_tag: MapLabelTag::primary_for_raw(
+                primary_tag: MapLabelTag::primary_for_raw_calibrated(
                     index.album_mean_tags(album_idx as usize),
+                    tag_stats,
                 ),
             })
             .collect();
@@ -219,20 +237,21 @@ impl AlbumMap2D {
 }
 
 /// Top 2 eigenpairs `(lambda, eigenvector)` of symmetric `m x m` matrix `a`
-/// using deterministic block-4 subspace iteration + exact symmetric Jacobi.
+/// using deterministic block-6 subspace iteration with residual convergence
+/// check + exact symmetric Jacobi and stable sign canonicalization.
 fn top_two_eigenpairs(a: &[f64], m: usize) -> ((f64, Vec<f64>), (f64, Vec<f64>)) {
-    if m <= 4 {
+    if m <= 6 {
         let (vals, vecs) = jacobi_symmetric(a, m);
-        let first = (vals[0].max(0.0), vecs[0].clone());
+        let first = (vals[0].max(0.0), canonical_eigvec_sign(vecs[0].clone()));
         let second = if m >= 2 {
-            (vals[1].max(0.0), vecs[1].clone())
+            (vals[1].max(0.0), canonical_eigvec_sign(vecs[1].clone()))
         } else {
             (0.0, vec![0.0; m])
         };
         return (first, second);
     }
 
-    let k = 4usize.min(m);
+    let k = 6usize.min(m);
     let mut q: Vec<Vec<f64>> = (0..k)
         .map(|col| {
             (0..m)
@@ -246,7 +265,7 @@ fn top_two_eigenpairs(a: &[f64], m: usize) -> ((f64, Vec<f64>), (f64, Vec<f64>))
     orthonormalize(&mut q, m);
 
     let mut z = vec![vec![0.0f64; m]; k];
-    for _ in 0..40 {
+    for iter in 0..80 {
         for col in 0..k {
             for row in 0..m {
                 let mut sum = 0.0f64;
@@ -255,6 +274,26 @@ fn top_two_eigenpairs(a: &[f64], m: usize) -> ((f64, Vec<f64>), (f64, Vec<f64>))
                     sum += a_row[j] * q[col][j];
                 }
                 z[col][row] = sum;
+            }
+        }
+        // Check subspace convergence residual every 8 iterations after warmup.
+        if iter >= 16 && iter % 8 == 0 {
+            let mut max_res = 0.0f64;
+            for col in 0..2 {
+                let rayleigh: f64 = q[col].iter().zip(&z[col]).map(|(x, y)| x * y).sum();
+                let res_sq: f64 = q[col]
+                    .iter()
+                    .zip(&z[col])
+                    .map(|(qi, zi)| {
+                        let d = zi - rayleigh * qi;
+                        d * d
+                    })
+                    .sum();
+                let denom = rayleigh.abs().max(1.0);
+                max_res = max_res.max(res_sq.sqrt() / denom);
+            }
+            if max_res < 1e-10 {
+                break;
             }
         }
         orthonormalize(&mut z, m);
@@ -297,10 +336,25 @@ fn top_two_eigenpairs(a: &[f64], m: usize) -> ((f64, Vec<f64>), (f64, Vec<f64>))
                 *v /= norm;
             }
         }
-        out
+        canonical_eigvec_sign(out)
     };
 
     ((h_vals[0].max(0.0), lift(0)), (h_vals[1].max(0.0), lift(1)))
+}
+
+/// Stabilize eigenvector sign by making its largest-magnitude coordinate positive.
+fn canonical_eigvec_sign(mut v: Vec<f64>) -> Vec<f64> {
+    if let Some((_, &best)) = v
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs()))
+        && best < 0.0
+    {
+        for x in &mut v {
+            *x = -*x;
+        }
+    }
+    v
 }
 
 fn orthonormalize(cols: &mut [Vec<f64>], m: usize) {
@@ -505,7 +559,9 @@ fn repel_overlaps(xs: &mut [f32], ys: &mut [f32]) {
             for ny in (cy - 1).max(0)..=(cy + 1).min(grid_max) {
                 for nx in (cx - 1).max(0)..=(cx + 1).min(grid_max) {
                     for &j in &cells[ny as usize * grid_dim + nx as usize] {
-                        if i == j {
+                        // Symmetric `j > i` pairing guarantees exact equal-and-opposite
+                        // repulsion even on exact-overlap ties (`d2 < 1e-12`).
+                        if j <= i {
                             continue;
                         }
                         let dx = xs[i] - xs[j];
@@ -523,6 +579,8 @@ fn repel_overlaps(xs: &mut [f32], ys: &mut [f32]) {
                             let push = (r_min - dist) * 0.5 * alpha;
                             dx_acc[i] += ux * push;
                             dy_acc[i] += uy * push;
+                            dx_acc[j] -= ux * push;
+                            dy_acc[j] -= uy * push;
                         }
                     }
                 }
@@ -555,6 +613,7 @@ pub fn project_with_map(
     let mut curated_masks = Vec::with_capacity(cap);
     let mut artist_groups = Vec::with_capacity(cap);
     let mut track_counts = Vec::with_capacity(cap);
+    let mut release_years = Vec::with_capacity(cap);
     let mut visible_points: Vec<MapPoint> = Vec::with_capacity(cap);
     let mut artist_remap: HashMap<u32, u32> = HashMap::new();
 
@@ -572,6 +631,7 @@ pub fn project_with_map(
         curated_masks.push(index.album_curated_mask(pt.album_idx as usize));
         artist_groups.push(group);
         track_counts.push(u16::try_from(album.analysed_count).unwrap_or(u16::MAX));
+        release_years.push(album.year.and_then(|y| u16::try_from(y).ok()).unwrap_or(0));
         visible_points.push(pt);
     }
 
@@ -586,6 +646,7 @@ pub fn project_with_map(
         curated_masks,
         artist_groups,
         track_counts,
+        release_years,
         labels,
     }
 }
@@ -600,19 +661,24 @@ fn empty_projection(analysis_version: i64) -> SoundMapProjection {
         curated_masks: Vec::new(),
         artist_groups: Vec::new(),
         track_counts: Vec::new(),
+        release_years: Vec::new(),
         labels: Vec::new(),
     }
 }
 
-/// Compute organic collision-culled region labels via spatial TF-IDF over ONLY
-/// the caller's visible albums.
+/// Compute organic collision-culled region labels via overlapping spatial
+/// Gaussian density kernels + z-score normalized [`MapLabelTag`] prominence
+/// (excluding `is_vocal_gender()`) over ONLY the caller's visible albums.
 fn compute_region_labels(index: &SoundIndex, points: &[MapPoint]) -> Vec<MapRegionLabel> {
     if points.len() < 5 {
         return Vec::new();
     }
-    let n = points.len() as f32;
-    let mut global_sums = [0.0f32; 26];
-    let mut cell_points: Vec<Vec<&MapPoint>> = vec![Vec::new(); LABEL_GRID * LABEL_GRID];
+    let n = points.len() as f64;
+    let mut global_sums = [0.0f64; 26];
+    let mut global_sq = [0.0f64; 26];
+    // Bin points into a `KERNEL_GRID x KERNEL_GRID` spatial index so overlapping
+    // circular kernels check only their 3 x 3 neighboring bins in O(N).
+    let mut bins: Vec<Vec<(f64, f64, &MapPoint)>> = vec![Vec::new(); KERNEL_GRID * KERNEL_GRID];
 
     for pt in points {
         let raw = index.album_mean_tags(pt.album_idx as usize);
@@ -620,77 +686,122 @@ fn compute_region_labels(index: &SoundIndex, points: &[MapPoint]) -> Vec<MapRegi
             if tag.is_vocal_gender() {
                 continue;
             }
-            global_sums[usize::from(tag.index())] += f32::from(tag.raw_score(raw));
+            let v = f64::from(tag.raw_score(raw));
+            let idx = usize::from(tag.index());
+            global_sums[idx] += v;
+            global_sq[idx] += v * v;
         }
-        let cx =
-            ((u32::from(pt.x) * LABEL_GRID as u32) / 65_536).min(LABEL_GRID as u32 - 1) as usize;
-        let cy =
-            ((u32::from(pt.y) * LABEL_GRID as u32) / 65_536).min(LABEL_GRID as u32 - 1) as usize;
-        cell_points[cy * LABEL_GRID + cx].push(pt);
+        let fx = f64::from(pt.x) / 65_535.0;
+        let fy = f64::from(pt.y) / 65_535.0;
+        let bx = ((fx * KERNEL_GRID as f64).floor() as usize).min(KERNEL_GRID - 1);
+        let by = ((fy * KERNEL_GRID as f64).floor() as usize).min(KERNEL_GRID - 1);
+        bins[by * KERNEL_GRID + bx].push((fx, fy, pt));
     }
-    let global_mean: [f32; 26] = std::array::from_fn(|i| global_sums[i] / n);
-    let min_cell_count = if points.len() < 20 { 2usize } else { 3usize };
 
-    let mut candidates: Vec<(f32, u32, MapLabelTag, u16, u16)> = Vec::new();
-    for cell in &cell_points {
-        if cell.len() < min_cell_count {
-            continue;
-        }
-        let count = cell.len() as f32;
-        let mut cell_sums = [0.0f32; 26];
-        for pt in cell {
-            let raw = index.album_mean_tags(pt.album_idx as usize);
+    let global_mean: [f64; 26] = std::array::from_fn(|i| global_sums[i] / n);
+    let global_std: [f64; 26] = std::array::from_fn(|i| {
+        let m = global_mean[i];
+        (global_sq[i] / n - m * m).max(0.0).sqrt().max(6.0)
+    });
+    let min_kernel_count = if points.len() < 20 { 2u32 } else { 3u32 };
+    let r2_max = KERNEL_RADIUS * KERNEL_RADIUS;
+    let inv_two_sigma2 = 1.0 / (2.0 * KERNEL_SIGMA * KERNEL_SIGMA);
+    let max_bin = KERNEL_GRID as isize - 1;
+
+    let mut candidates: Vec<(f64, u32, MapLabelTag, u16, u16)> = Vec::new();
+    for ky in 0..KERNEL_GRID {
+        for kx in 0..KERNEL_GRID {
+            let cx_f = (kx as f64 + 0.5) / KERNEL_GRID as f64;
+            let cy_f = (ky as f64 + 0.5) / KERNEL_GRID as f64;
+            let mut kernel_pts: Vec<(f64, &MapPoint)> = Vec::new();
+            let mut weight_sum = 0.0f64;
+            let mut tag_sums = [0.0f64; 26];
+
+            for by in (ky as isize - 1).max(0)..=(ky as isize + 1).min(max_bin) {
+                for bx in (kx as isize - 1).max(0)..=(kx as isize + 1).min(max_bin) {
+                    for &(px, py, pt) in &bins[by as usize * KERNEL_GRID + bx as usize] {
+                        let dx = px - cx_f;
+                        let dy = py - cy_f;
+                        let d2 = dx * dx + dy * dy;
+                        if d2 > r2_max {
+                            continue;
+                        }
+                        let gw = (-d2 * inv_two_sigma2).exp();
+                        weight_sum += gw;
+                        kernel_pts.push((gw, pt));
+                        let raw = index.album_mean_tags(pt.album_idx as usize);
+                        for tag in MapLabelTag::ALL {
+                            if tag.is_vocal_gender() {
+                                continue;
+                            }
+                            tag_sums[usize::from(tag.index())] +=
+                                gw * f64::from(tag.raw_score(raw));
+                        }
+                    }
+                }
+            }
+
+            if (kernel_pts.len() as u32) < min_kernel_count || weight_sum <= 1e-6 {
+                continue;
+            }
+
+            let mut best: Option<(f64, MapLabelTag)> = None;
+            let density_boost = weight_sum.sqrt();
             for tag in MapLabelTag::ALL {
                 if tag.is_vocal_gender() {
                     continue;
                 }
-                cell_sums[usize::from(tag.index())] += f32::from(tag.raw_score(raw));
+                let idx = usize::from(tag.index());
+                let k_mean = tag_sums[idx] / weight_sum;
+                let floor = f64::from(tag.min_label_score());
+                if k_mean < floor * 0.85 {
+                    continue;
+                }
+                let z = (k_mean - global_mean[idx]) / global_std[idx];
+                let lift = k_mean / floor;
+                // Require either clear z-score prominence or strong local lift
+                // (handles small single-genre libraries where z ~ 0 everywhere).
+                let prominence = if z > 0.25 {
+                    (z + 0.35 * lift) * density_boost
+                } else if lift >= 1.25 {
+                    0.35 * lift * density_boost
+                } else {
+                    continue;
+                };
+                if best.is_none_or(|(s, t)| prominence > s || (prominence == s && tag < t)) {
+                    best = Some((prominence, tag));
+                }
             }
-        }
-        let mut best: Option<(f32, MapLabelTag)> = None;
-        for tag in MapLabelTag::ALL {
-            if tag.is_vocal_gender() {
-                continue;
+
+            if let Some((score, tag)) = best {
+                let mut w_sum = 0.0f64;
+                let mut wx = 0.0f64;
+                let mut wy = 0.0f64;
+                for &(gw, pt) in &kernel_pts {
+                    let w =
+                        gw * f64::from(tag.raw_score(index.album_mean_tags(pt.album_idx as usize)));
+                    w_sum += w;
+                    wx += w * f64::from(pt.x);
+                    wy += w * f64::from(pt.y);
+                }
+                let (lx, ly) = if w_sum > 0.0 {
+                    (
+                        (wx / w_sum).round().clamp(0.0, 65_535.0) as u16,
+                        (wy / w_sum).round().clamp(0.0, 65_535.0) as u16,
+                    )
+                } else {
+                    let inv = 1.0 / kernel_pts.len() as f64;
+                    (
+                        (kernel_pts.iter().map(|(_, p)| f64::from(p.x)).sum::<f64>() * inv)
+                            .round()
+                            .clamp(0.0, 65_535.0) as u16,
+                        (kernel_pts.iter().map(|(_, p)| f64::from(p.y)).sum::<f64>() * inv)
+                            .round()
+                            .clamp(0.0, 65_535.0) as u16,
+                    )
+                };
+                candidates.push((score, kernel_pts.len() as u32, tag, lx, ly));
             }
-            let idx = usize::from(tag.index());
-            let cell_mean = cell_sums[idx] / count;
-            if cell_mean < tag.min_label_score() {
-                continue;
-            }
-            let tfidf = cell_mean * (cell_mean / (global_mean[idx] + 8.0));
-            if best.is_none_or(|(s, t)| tfidf > s || (tfidf == s && tag < t)) {
-                best = Some((tfidf, tag));
-            }
-        }
-        if let Some((score, tag)) = best {
-            // Weight the cell centroid by `tag.raw_score` so region labels
-            // land on the core of the genre island rather than cell midpoints.
-            let mut w_sum = 0.0f64;
-            let mut wx = 0.0f64;
-            let mut wy = 0.0f64;
-            for pt in cell {
-                let w = f64::from(tag.raw_score(index.album_mean_tags(pt.album_idx as usize)));
-                w_sum += w;
-                wx += w * f64::from(pt.x);
-                wy += w * f64::from(pt.y);
-            }
-            let (cx, cy) = if w_sum > 0.0 {
-                (
-                    (wx / w_sum).round().clamp(0.0, 65_535.0) as u16,
-                    (wy / w_sum).round().clamp(0.0, 65_535.0) as u16,
-                )
-            } else {
-                let inv = 1.0 / cell.len() as f64;
-                (
-                    (cell.iter().map(|p| f64::from(p.x)).sum::<f64>() * inv)
-                        .round()
-                        .clamp(0.0, 65_535.0) as u16,
-                    (cell.iter().map(|p| f64::from(p.y)).sum::<f64>() * inv)
-                        .round()
-                        .clamp(0.0, 65_535.0) as u16,
-                )
-            };
-            candidates.push((score, cell.len() as u32, tag, cx, cy));
         }
     }
 
@@ -794,6 +905,7 @@ mod tests {
             is_various_artists: false,
             album_total_tracks: 4,
             art_missing: false,
+            album_year: Some(2005 + cluster as i64 * 10),
             duration_seconds: Some(200.0),
             disc_number: 1,
             track_number: 1,
@@ -959,6 +1071,38 @@ mod tests {
         assert!(
             (rx[0] - rx[1]).hypot(ry[0] - ry[1]) > 1e-4,
             "coincident points must be separated by overlap repulsion"
+        );
+
+        // 4. Symmetric overlap repulsion moves coincident pairs in opposite directions.
+        let mut sx = vec![0.5f32, 0.5f32];
+        let mut sy = vec![0.5f32, 0.5f32];
+        repel_overlaps(&mut sx, &mut sy);
+        assert!(
+            ((sx[0] + sx[1]) * 0.5 - 0.5).abs() < 1e-4
+                && ((sy[0] + sy[1]) * 0.5 - 0.5).abs() < 1e-4,
+            "symmetric overlap repulsion must preserve pair midpoint: sx={sx:?}, sy={sy:?}"
+        );
+
+        // 5. album_track_offsets expands multi-track albums into bounded [-1, 1]^2 offsets
+        //    and projection preserves release_years.
+        let mut multi_rows = Vec::new();
+        for t in 0..4usize {
+            let mut r = synth_row(&format!("mt_{t}"), "al_multi", "ar_multi", t % 3, t);
+            r.album_year = Some(1997);
+            multi_rows.push(r);
+        }
+        let multi_idx = SoundIndex::build_for_test(1, multi_rows);
+        let multi_proj = project_for_caller(&multi_idx, &AlbumAllow::Everything);
+        assert_eq!(multi_proj.release_years, vec![1997]);
+        let album_idx = multi_idx.album_index("al_multi").unwrap();
+        let offsets = album_track_offsets(&multi_idx, album_idx);
+        assert_eq!(offsets.len(), 4);
+        assert!(
+            offsets.iter().all(|(_, dx, dy)| dx.is_finite()
+                && dy.is_finite()
+                && (-1.0..=1.0).contains(dx)
+                && (-1.0..=1.0).contains(dy)),
+            "album track offsets must stay finite and bounded in [-1, 1]^2: {offsets:?}"
         );
     }
 }

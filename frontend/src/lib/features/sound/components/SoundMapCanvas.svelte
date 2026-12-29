@@ -7,7 +7,7 @@
 	Next vector, surveyor coordinate grid, hover loupe, pinch-zoom, and arrow keys.
 -->
 <script lang="ts">
-	import { Crosshair, Minus, Plus, RotateCcw } from 'lucide-svelte';
+	import { Crosshair, Headphones, Minus, Plus, RotateCcw, Square } from 'lucide-svelte';
 	import { onMount, untrack } from 'svelte';
 	import { readonlyMap, readonlySet } from '$lib/utils/collections';
 	import { hasShortcutModifier } from '$lib/utils/keyboard';
@@ -21,7 +21,9 @@
 	import type {
 		CuratedSoundTag,
 		SoundMapAlbumDetail,
-		SoundMapResponse
+		SoundMapAlbumTrackPoint,
+		SoundMapResponse,
+		TasteDriftEra
 	} from '../queries/soundQueries.svelte';
 	import {
 		buildTagColorSlots,
@@ -33,13 +35,16 @@
 		easeOutCubic,
 		findDirectionalAlbumIndex,
 		findNearestAlbumIndex,
+		findNearestExplodedTrack,
 		findNearestJourneyStopId,
 		MAP_SLEEVE_ZOOM_THRESHOLD,
 		matchesMapSpotlight,
 		prefersReducedMotion,
 		regionCentroidForTag,
 		resolveMapPalette,
-		type MapCamera
+		type MapCamera,
+		type MapLens,
+		type MapSpotlightFilter
 	} from './soundMapAtlas';
 	import {
 		albumScreenPos,
@@ -51,6 +56,7 @@
 		type MapPalette,
 		type MapViewport
 	} from './soundMapDraw';
+	import SoundMapLegend, { type MapLegendSwatch } from './SoundMapLegend.svelte';
 
 	export type MapInteractionMode = 'pan' | 'lasso' | 'pin';
 
@@ -58,6 +64,7 @@
 		map: SoundMapResponse;
 		albumIndexById?: ReadonlyMap<string, number>;
 		mode: MapInteractionMode;
+		lens?: MapLens;
 		selectedAlbumId: string | null;
 		spotlightTags: readonly CuratedSoundTag[];
 		spotlightArtistGroup: number | null;
@@ -65,9 +72,18 @@
 		pinAAlbumId: string | null;
 		pinBAlbumId: string | null;
 		journeyAlbumIds: readonly string[];
+		driftEras?: readonly TasteDriftEra[];
+		explodedAlbumId?: string | null;
+		explodedTracks?: readonly SoundMapAlbumTrackPoint[];
+		auditioningTrackId?: string | null;
+		auditioningTitle?: string | null;
+		auditionProgress?: number;
 		detailByAlbumId: ReadonlyMap<string, SoundMapAlbumDetail>;
 		focusAlbumRequest: { albumId: string; seq: number } | null;
 		onselectalbum: (albumId: string) => void;
+		onselectexplodedtrack?: (track: SoundMapAlbumTrackPoint) => void;
+		onneedledropstart?: (target: { albumId: string; track?: SoundMapAlbumTrackPoint }) => void;
+		onneedledropstop?: () => void;
 		onpinclick: (albumId: string) => void;
 		onlassoselect: (albumIds: string[], totalTracks: number) => void;
 		onrequestlabels: (albumIds: string[]) => void;
@@ -79,6 +95,7 @@
 		map,
 		albumIndexById: passedAlbumIndexById,
 		mode,
+		lens = 'terrain',
 		selectedAlbumId,
 		spotlightTags,
 		spotlightArtistGroup,
@@ -86,9 +103,18 @@
 		pinAAlbumId,
 		pinBAlbumId,
 		journeyAlbumIds,
+		driftEras = [],
+		explodedAlbumId = null,
+		explodedTracks = [],
+		auditioningTrackId = null,
+		auditioningTitle = null,
+		auditionProgress = 0,
 		detailByAlbumId,
 		focusAlbumRequest,
 		onselectalbum,
+		onselectexplodedtrack,
+		onneedledropstart,
+		onneedledropstop,
 		onpinclick,
 		onlassoselect,
 		onrequestlabels,
@@ -134,7 +160,10 @@
 	const activePointers: Array<{ id: number; x: number; y: number }> = [];
 	let pinchStartDist = 0;
 	let pinchStartZoom = 1;
+	let multiTouchGesture = false;
 	let hoveredIndex = $state<number | null>(null);
+	let hoveredExplodedTrackId = $state<string | null>(null);
+	let spaceAuditionHeld = false;
 	let pinPreviewPoint = $state<{ x: number; y: number } | null>(null);
 	// Plain array: scheduleDraw() drives canvas repaints with zero proxy or copy churn.
 	let lassoPath: { x: number; y: number }[] = [];
@@ -159,6 +188,11 @@
 			mask |= CURATED_SOUND_TAG_BITS[tag] ?? 0;
 		}
 		return mask;
+	});
+
+	const spotlightFilter = $derived<MapSpotlightFilter>({
+		requiredTagMask,
+		spotlightArtistGroup
 	});
 
 	const nowPlayingIndex = $derived.by<number | null>(() => {
@@ -338,7 +372,7 @@
 		statusText = 'Centered on currently playing album';
 	}
 
-	function handleLegendFocus(item: (typeof legendSwatches)[number]) {
+	function handleLegendFocus(item: MapLegendSwatch) {
 		const alreadyActive =
 			item.curatedTag !== null &&
 			spotlightTags.length === 1 &&
@@ -387,6 +421,7 @@
 			albumIndexById,
 			tagSlotByIdx: tagColorSlots.slotByTag,
 			mode,
+			lens,
 			selectedAlbumId,
 			requiredTagMask,
 			spotlightArtistGroup,
@@ -394,6 +429,11 @@
 			pinAAlbumId,
 			pinBAlbumId,
 			journeyAlbumIds,
+			driftEras,
+			explodedAlbumId,
+			explodedTracks,
+			hoveredExplodedTrackId,
+			auditioningTrackId,
 			detailByAlbumId,
 			sleeveAlbumIds: visibleSleeveIds,
 			getSleeveImage: (id) => sleeveCache.getLoaded(id),
@@ -522,6 +562,25 @@
 		};
 		mq?.addEventListener('change', onContrastChange);
 
+		// Watch dynamic window.devicePixelRatio changes (e.g. moving across monitors).
+		let dprMq: MediaQueryList | null = null;
+		let removeDprListener = () => {};
+		const watchDpr = () => {
+			removeDprListener();
+			if (typeof window.matchMedia !== 'function') return;
+			const cur = window.devicePixelRatio || 1;
+			dpr = Math.min(2, cur);
+			const nextMq = window.matchMedia(`(resolution: ${cur}dppx)`);
+			const onDprChange = () => watchDpr();
+			nextMq.addEventListener('change', onDprChange, { once: true });
+			dprMq = nextMq;
+			removeDprListener = () => {
+				dprMq?.removeEventListener('change', onDprChange);
+				dprMq = null;
+			};
+		};
+		watchDpr();
+
 		let observer: ResizeObserver | null = null;
 		if (plateEl) {
 			const updateSize = () => {
@@ -542,6 +601,7 @@
 
 		return () => {
 			mq?.removeEventListener('change', onContrastChange);
+			removeDprListener();
 			observer?.disconnect();
 			cancelCameraTween();
 			sleeveCache.destroy();
@@ -560,6 +620,7 @@
 		void map;
 		void tagColorSlots;
 		void mode;
+		void lens;
 		void selectedAlbumId;
 		void requiredTagMask;
 		void spotlightArtistGroup;
@@ -567,6 +628,11 @@
 		void pinAAlbumId;
 		void pinBAlbumId;
 		void journeyAlbumIds;
+		void driftEras;
+		void explodedAlbumId;
+		void explodedTracks;
+		void hoveredExplodedTrackId;
+		void auditioningTrackId;
 		void detailByAlbumId.size;
 		void visibleSleeveIds;
 		void nowPlayingIndex;
@@ -597,14 +663,34 @@
 		if (idx !== -1) activePointers.splice(idx, 1);
 	}
 
+	function hitExplodedTrack(px: number, py: number, maxRadius: number): SoundMapAlbumTrackPoint | null {
+		if (!explodedAlbumId || explodedTracks.length === 0) return null;
+		const expIdx = albumIndexById.get(explodedAlbumId);
+		if (expIdx === undefined) return null;
+		const center = albumScreenPos(map, expIdx, viewport);
+		return findNearestExplodedTrack(center, explodedTracks, viewport.zoom, px, py, maxRadius);
+	}
+
 	function handlePointerDown(event: PointerEvent) {
 		if (!canvasEl) return;
+		// Guard right-click / non-primary mouse buttons so context menu never starts pan/lasso/pin.
+		if (event.pointerType === 'mouse' && event.button !== 0) return;
+
 		cancelCameraTween();
 		canvasEl.setPointerCapture(event.pointerId);
 		const pt = canvasCoords(event);
 		upsertPointer(event.pointerId, pt.x, pt.y);
 
+		// 3+ finger touch gestures cancel active pinch/drag cleanly without clobbering or submitting a lasso.
+		if (activePointers.length > 2) {
+			multiTouchGesture = true;
+			dragging = false;
+			pinchStartDist = 0;
+			return;
+		}
+
 		if (activePointers.length === 2) {
+			multiTouchGesture = true;
 			const [a, b] = activePointers;
 			pinchStartDist = Math.hypot(b.x - a.x, b.y - a.y);
 			pinchStartZoom = zoom;
@@ -616,6 +702,7 @@
 			return;
 		}
 
+		multiTouchGesture = false;
 		dragging = true;
 		dragMoved = false;
 		downX = pt.x;
@@ -633,6 +720,10 @@
 
 		if (activePointers.some((p) => p.id === event.pointerId)) {
 			upsertPointer(event.pointerId, pt.x, pt.y);
+		}
+
+		if (activePointers.length > 2) {
+			return;
 		}
 
 		if (activePointers.length === 2) {
@@ -680,7 +771,16 @@
 		}
 
 		if (event.pointerType !== 'touch') {
-			const hit = findNearestAlbumIndex(map, viewport, pt.x, pt.y, 16);
+			const explodedHit = hitExplodedTrack(pt.x, pt.y, 12);
+			const nextExplodedId = explodedHit?.track_id ?? null;
+			if (nextExplodedId !== hoveredExplodedTrackId) {
+				hoveredExplodedTrackId = nextExplodedId;
+			}
+			if (explodedHit) {
+				if (hoveredIndex !== null) hoveredIndex = null;
+				return;
+			}
+			const hit = findNearestAlbumIndex(map, viewport, pt.x, pt.y, 16, spotlightFilter);
 			if (hit !== hoveredIndex) hoveredIndex = hit;
 		}
 	}
@@ -691,6 +791,11 @@
 		if (canvasEl?.hasPointerCapture(event.pointerId)) {
 			canvasEl.releasePointerCapture(event.pointerId);
 		}
+		if (multiTouchGesture) {
+			if (activePointers.length === 0) multiTouchGesture = false;
+			dragging = false;
+			return;
+		}
 		if (!dragging) return;
 		dragging = false;
 
@@ -699,9 +804,16 @@
 			lassoPath = [];
 			scheduleDraw();
 			if (poly.length >= 3) {
+				const hasSpotlight = requiredTagMask !== 0 || spotlightArtistGroup !== null;
 				const selectedIds: string[] = [];
 				let totalTracks = 0;
 				for (let i = 0; i < map.album_ids.length; i++) {
+					if (
+						hasSpotlight &&
+						!matchesMapSpotlight(map, i, requiredTagMask, spotlightArtistGroup)
+					) {
+						continue;
+					}
 					const dot = albumScreenPos(map, i, viewport);
 					if (pointInPolygon(dot.x, dot.y, poly)) {
 						selectedIds.push(map.album_ids[i]);
@@ -721,6 +833,13 @@
 
 		if (mode === 'pin' || !dragMoved) {
 			const hitRadius = event.pointerType === 'touch' ? 28 : 16;
+			if (mode === 'pan') {
+				const explodedHit = hitExplodedTrack(pt.x, pt.y, event.pointerType === 'touch' ? 22 : 12);
+				if (explodedHit) {
+					onselectexplodedtrack?.(explodedHit);
+					return;
+				}
+			}
 			if (journeyAlbumIds.length > 0) {
 				const stopId = findNearestJourneyStopId(
 					map,
@@ -740,7 +859,7 @@
 					return;
 				}
 			}
-			const idx = findNearestAlbumIndex(map, viewport, pt.x, pt.y, hitRadius);
+			const idx = findNearestAlbumIndex(map, viewport, pt.x, pt.y, hitRadius, spotlightFilter);
 			if (idx !== null) {
 				const albumId = map.album_ids[idx];
 				if (mode === 'pin') {
@@ -754,6 +873,7 @@
 
 	function handlePointerCancel(event: PointerEvent) {
 		removePointer(event.pointerId);
+		if (activePointers.length === 0) multiTouchGesture = false;
 		dragging = false;
 		if (lassoPath.length > 0) {
 			lassoPath = [];
@@ -763,6 +883,7 @@
 
 	function handlePointerLeave() {
 		if (hoveredIndex !== null) hoveredIndex = null;
+		if (hoveredExplodedTrackId !== null) hoveredExplodedTrackId = null;
 		if (pinPreviewPoint !== null) pinPreviewPoint = null;
 	}
 
@@ -778,6 +899,26 @@
 
 	function handleKeydown(event: KeyboardEvent) {
 		if (event.defaultPrevented || hasShortcutModifier(event) || map.album_ids.length === 0) return;
+
+		// Hold Spacebar for 10-second non-destructive Needle-Drop audition.
+		if (event.key === ' ') {
+			event.preventDefault();
+			event.stopPropagation();
+			if (event.repeat || spaceAuditionHeld) return;
+			const explodedTrack = hoveredExplodedTrackId
+				? explodedTracks.find((t) => t.track_id === hoveredExplodedTrackId)
+				: undefined;
+			const targetAlbumId =
+				explodedTrack?.album_id ??
+				(hoveredIndex !== null ? map.album_ids[hoveredIndex] : null) ??
+				selectedAlbumId;
+			if (targetAlbumId) {
+				spaceAuditionHeld = true;
+				onneedledropstart?.({ albumId: targetAlbumId, track: explodedTrack });
+			}
+			return;
+		}
+
 		if (event.key === 'Enter' && selectedAlbumId) {
 			event.preventDefault();
 			event.stopPropagation();
@@ -796,12 +937,41 @@
 		event.stopPropagation();
 
 		const curIdx = selectedAlbumId ? (albumIndexById.get(selectedAlbumId) ?? 0) : 0;
-		const targetIdx = findDirectionalAlbumIndex(map, curIdx, vec[0], vec[1]);
+		const targetIdx = findDirectionalAlbumIndex(map, curIdx, vec[0], vec[1], spotlightFilter);
 		onselectalbum(map.album_ids[targetIdx]);
+
+		// Pan camera smoothly when keyboard navigation moves selection near/off viewport edge while zoomed.
+		if (zoom > 1.01) {
+			const pt = albumScreenPos(map, targetIdx, viewport);
+			const edgeMargin = 48;
+			if (
+				pt.x < edgeMargin ||
+				pt.x > width - edgeMargin ||
+				pt.y < edgeMargin ||
+				pt.y > height - edgeMargin
+			) {
+				centerOnIndex(targetIdx);
+			}
+		}
+
 		const title = detailByAlbumId.get(map.album_ids[targetIdx])?.title;
 		statusText = title
 			? `Focused ${title}`
 			: `Focused album ${targetIdx + 1} of ${map.album_ids.length}`;
+	}
+
+	function handleKeyup(event: KeyboardEvent) {
+		if (event.key === ' ' && spaceAuditionHeld) {
+			spaceAuditionHeld = false;
+			onneedledropstop?.();
+		}
+	}
+
+	function handleCanvasBlur() {
+		if (spaceAuditionHeld) {
+			spaceAuditionHeld = false;
+			onneedledropstop?.();
+		}
 	}
 </script>
 
@@ -820,7 +990,7 @@
 			tabindex="0"
 			aria-label="2D Sound Map showing {map.album_ids.length} mapped {map.album_ids.length === 1
 				? 'album'
-				: 'albums'}. Use arrow keys to step between albums and Enter to open actions."
+				: 'albums'}. Use arrow keys to step between albums, hold Space to audition, and Enter to open actions."
 			onpointerdown={handlePointerDown}
 			onpointermove={handlePointerMove}
 			onpointerup={handlePointerUp}
@@ -828,7 +998,30 @@
 			onpointerleave={handlePointerLeave}
 			onwheel={handleWheel}
 			onkeydown={handleKeydown}
+			onkeyup={handleKeyup}
+			onblur={handleCanvasBlur}
 		></canvas>
+
+		{#if auditioningTitle}
+			<div class="dn-map-audition" role="status" aria-live="polite">
+				<Headphones class="size-3.5 shrink-0 text-secondary" aria-hidden="true" />
+				<span class="min-w-0 truncate">{auditioningTitle}</span>
+				<span class="dn-map-audition__bar" aria-hidden="true">
+					<span
+						class="dn-map-audition__fill"
+						style:transform={`scaleX(${Math.max(0, Math.min(1, auditionProgress))})`}
+					></span>
+				</span>
+				<button
+					type="button"
+					class="dn-map-audition__stop"
+					aria-label="Stop needle-drop preview"
+					onclick={() => onneedledropstop?.()}
+				>
+					<Square class="size-3 fill-current" aria-hidden="true" />
+				</button>
+			</div>
+		{/if}
 
 		<!-- Kit surveyor zoom & view controls (44px min touch target on coarse pointers) -->
 		<div class="dn-map-controls" role="group" aria-label="Map zoom and view controls">
@@ -874,29 +1067,7 @@
 		</div>
 	</div>
 
-	<div class="dn-map-legend">
-		<span aria-hidden="true">Dot size = analysed tracks</span>
-		{#if legendSwatches.length > 0}
-			<div class="dn-map-legend__swatches" role="group" aria-label="Focus map region">
-				{#each legendSwatches as item (item.tagIdx)}
-					{@const isActive =
-						item.curatedTag !== null &&
-						spotlightTags.length === 1 &&
-						spotlightTags[0] === item.curatedTag}
-					<button
-						type="button"
-						class="dn-map-legend__item"
-						class:is-active={isActive}
-						aria-pressed={item.curatedTag !== null ? isActive : undefined}
-						onclick={() => handleLegendFocus(item)}
-					>
-						<span class="size-2 shrink-0 rounded-full {item.swatchClass}" aria-hidden="true"></span>
-						<span>{item.label}</span>
-					</button>
-				{/each}
-			</div>
-		{/if}
-	</div>
+	<SoundMapLegend {lens} {legendSwatches} {spotlightTags} onfocusregion={handleLegendFocus} />
 
 	<span class="sr-only" role="status" aria-live="polite">{statusText}</span>
 </div>
@@ -906,7 +1077,11 @@
 		display: flex;
 		flex-direction: column;
 		width: 100%;
-		height: 26rem;
+		height: clamp(
+			19rem,
+			calc(100dvh - var(--ms-player-clearance, 5.5rem) - var(--ms-bottom-nav-offset, 0px) - 16rem),
+			26rem
+		);
 		overflow: hidden;
 		border: 1px solid var(--dn-line);
 		border-radius: var(--radius-box);
@@ -914,7 +1089,7 @@
 	}
 	@media (min-width: 1024px) {
 		.dn-map-stage {
-			height: 34rem;
+			height: clamp(24rem, calc(100dvh - var(--ms-player-clearance, 5.5rem) - 15rem), 34rem);
 		}
 	}
 	.dn-map-plate {
@@ -950,65 +1125,55 @@
 		flex-direction: column;
 		gap: 0.25rem;
 	}
+	.dn-map-audition {
+		position: absolute;
+		left: 0.75rem;
+		bottom: 0.75rem;
+		max-width: calc(100% - 4.75rem);
+		display: inline-flex;
+		align-items: center;
+		gap: 0.5rem;
+		padding: 0.375rem 0.625rem;
+		border: 1px solid var(--color-secondary);
+		border-radius: var(--radius-field);
+		background-color: var(--color-base-100);
+		color: var(--color-base-content);
+		font-family: var(--font-mono);
+		font-size: 0.75rem;
+	}
+	.dn-map-audition__bar {
+		width: 3rem;
+		height: 3px;
+		flex: none;
+		overflow: hidden;
+		background-color: var(--dn-line);
+	}
+	.dn-map-audition__fill {
+		display: block;
+		width: 100%;
+		height: 100%;
+		transform-origin: left center;
+		background-color: var(--color-secondary);
+	}
+	.dn-map-audition__stop {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 1.375rem;
+		height: 1.375rem;
+		flex: none;
+		border: 1px solid var(--dn-edge);
+		border-radius: var(--radius-field);
+		color: var(--color-base-content);
+		cursor: pointer;
+	}
+	.dn-map-audition__stop:hover {
+		border-color: var(--color-secondary);
+	}
 	@media (pointer: coarse) {
 		.dn-map-controls :global(.dn-map-ctrl) {
 			min-width: 2.75rem;
 			min-height: 2.75rem;
-		}
-	}
-
-	.dn-map-legend {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		justify-content: space-between;
-		gap: 0.375rem 0.75rem;
-		border-top: 1px solid var(--dn-line);
-		background-color: var(--color-base-200);
-		padding: 0.375rem 0.75rem;
-		font-family: var(--font-mono);
-		font-size: 0.75rem;
-		letter-spacing: 0.06em;
-		text-transform: uppercase;
-		color: var(--dn-muted);
-	}
-	.dn-map-legend__swatches {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 0.25rem 0.375rem;
-	}
-	.dn-map-legend__item {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.3125rem;
-		padding: 0.125rem 0.4375rem;
-		border: 1px solid transparent;
-		border-radius: 9999px;
-		font: inherit;
-		letter-spacing: inherit;
-		text-transform: inherit;
-		color: inherit;
-		background: transparent;
-		cursor: pointer;
-	}
-	.dn-map-legend__item:hover {
-		border-color: var(--dn-edge);
-		color: var(--color-base-content);
-	}
-	.dn-map-legend__item.is-active {
-		border-color: var(--color-secondary);
-		background-color: var(--color-base-300);
-		color: var(--color-base-content);
-	}
-	.dn-map-legend__item:focus-visible {
-		outline: 2px solid var(--dn-focus);
-		outline-offset: 2px;
-	}
-	@media (pointer: coarse) {
-		.dn-map-legend__item {
-			min-height: 2.25rem;
-			padding: 0.25rem 0.5rem;
 		}
 	}
 </style>

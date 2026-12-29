@@ -1,58 +1,92 @@
 import { untrack } from 'svelte';
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import { api } from '$lib/api/client';
-import { getApiUrl } from '$lib/api/api-utils';
 import { v3 } from '$lib/api/v3/endpoint';
 import type { components } from '$lib/api/v3/openapi';
 import { readIntegrationStatus } from '$lib/features/home/queries/home.svelte';
-import { libraryCoverPath } from '$lib/features/library/queries/LocalV3Adapters';
-import { followsOnAlbum } from '$lib/features/player/playback/albumOrder';
 import type {
 	PlaybackState,
 	QueueDjMode,
 	QueueDjSelection,
 	QueueItem
 } from '$lib/features/player/playback/types';
+import { toastStore } from '$lib/stores/toast';
 import { createUserChoice, type UserChoice } from '$lib/stores/userChoice.svelte';
-import { getCoverUrl } from '$lib/utils/errorHandling';
 import { registerUserSessionReset } from '$lib/utils/userSessionCleanup';
 import { playerStore } from './player.svelte';
 import type { QueueEdit, QueueEditResult } from './playerQueueMethods';
+import {
+	buildDjSeedKey,
+	DJ_DEFER_WINDOW_S,
+	findBridgeBoundary,
+	formatQueueDjInsertedNote,
+	formatQueueDjStatusLine,
+	isBridgeBoundaryStillAdjacentInQueue,
+	isInTransitionFence,
+	localTrackId,
+	pickToQueueItem,
+	playOrder,
+	scanBridgeAhead,
+	youtubeCacheKey,
+	type BridgeBoundary,
+	type DjPick
+} from './queueDjHelpers';
 import {
 	createQueueDjModeChoice,
 	isQueueDjMode,
 	parseQueueDjMode,
 	QUEUE_DJ_MODE_KEY_PREFIX,
-	QUEUE_DJ_MODES,
 	queueDjLabel,
-	queueDjModeChoice,
-	type QueueDjOption
+	queueDjModeChoice
 } from './queueDjMode.svelte';
+import {
+	createQueueDjArcDirectionChoice,
+	createQueueDjDriftChoice,
+	createQueueDjFamiliarityChoice,
+	DJ_ARC_DIRECTION_OPTIONS,
+	DJ_DRIFT_OPTIONS,
+	DJ_FAMILIARITY_OPTIONS,
+	djTraceHref,
+	QUEUE_DJ_MODES,
+	queueDjArcDirectionChoice,
+	queueDjDriftChoice,
+	queueDjFamiliarityChoice,
+	type ArcDirection,
+	type DjDrift,
+	type DjFamiliarity,
+	type QueueDjOption
+} from './queueDjSteering.svelte';
 import { radioSession } from './radioSession.svelte';
 import type { RepeatMode } from './repeat.svelte';
 import type { SharedQueue } from './sharedQueue.svelte';
 import { skipByRating } from './skipByRating.svelte';
 
 export {
+	DJ_ARC_DIRECTION_OPTIONS,
+	DJ_DEFER_WINDOW_S,
+	DJ_DRIFT_OPTIONS,
+	DJ_FAMILIARITY_OPTIONS,
+	djTraceHref,
+	findBridgeBoundary,
+	isInTransitionFence,
 	isQueueDjMode,
 	parseQueueDjMode,
+	pickToQueueItem,
 	QUEUE_DJ_MODE_KEY_PREFIX,
 	QUEUE_DJ_MODES,
 	queueDjLabel,
+	type ArcDirection,
+	type BridgeBoundary,
+	type DjDrift,
+	type DjFamiliarity,
 	type QueueDjOption
 };
 
-type DjPick = components['schemas']['DjPick'];
 type DjPicksRequest = components['schemas']['DjPicksRequest'];
 type DjPicksResponse = components['schemas']['DjPicksResponse'];
 
 export const QUEUE_DJ_SCOUT_PREVIEWS_KEY_PREFIX = 'droppedneedle_queue_dj_scout_previews';
 
-/** Seconds before `transition.earliestStart(duration)` during which DJs hold off. */
-export const DJ_DEFER_WINDOW_S = 5.0;
-
-/** Maximum queue positions ahead Bridge scans for the next album boundary. */
-const BRIDGE_SCAN_AHEAD = 20;
 /** Replenish non-Bridge DJs when fewer than this many tracks remain ahead. */
 const REPLENISH_THRESHOLD = 2;
 /** Server hard cap on `exclude_track_ids`. */
@@ -63,12 +97,6 @@ const MAX_FAILED_HYDRATIONS_PER_PLAY = 2;
 const BACKOFF_MS = [5_000, 15_000, 30_000, 60_000];
 /** Poll cadence (ms) ONLY while a DJ call is deferred inside the transition fence. */
 const DEFER_CHECK_MS = 1_000;
-
-export interface BridgeBoundary {
-	tail: QueueItem;
-	head: QueueItem;
-	key: string;
-}
 
 export interface QueueDjPlayer {
 	readonly queue: readonly QueueItem[];
@@ -94,209 +122,29 @@ export interface QueueDjDeps {
 	isSoundEnabled: () => boolean;
 	isRadioActive: () => boolean;
 	getMinRating: () => number | undefined;
+	getPlayUnrated?: () => boolean | undefined;
 	fetchPicks: (req: DjPicksRequest, signal: AbortSignal) => Promise<DjPicksResponse>;
 	resolveYouTubeVideo: (
 		artist: string,
 		title: string,
 		signal: AbortSignal
 	) => Promise<string | null>;
-	/** Optional shared mode choice store (defaults to an isolated per-instance choice). */
+	/** Optional shared choice stores (default to isolated per-instance choices). */
 	modeChoice?: UserChoice<QueueDjSelection>;
+	driftChoice?: UserChoice<DjDrift>;
+	familiarityChoice?: UserChoice<DjFamiliarity>;
+	arcDirectionChoice?: UserChoice<ArcDirection>;
+	/** Optional toast Undo callback fired on mode-swap cleanup. */
+	notifyWithUndo?: (message: string, onUndo: () => void) => void;
 	/** Run a reactive `$effect.root` watcher automatically (disable in Node unit tests). */
 	autoEffect?: boolean;
 }
 
-/** Play order as queue indices (matching `shuffleOrder` when shuffle is active). */
-function playOrder(
-	queue: readonly QueueItem[],
-	shuffleEnabled: boolean,
-	shuffleOrder: readonly number[]
-): number[] {
-	if (shuffleEnabled && shuffleOrder.length === queue.length) {
-		return [...shuffleOrder];
-	}
-	return queue.map((_, i) => i);
-}
-
-/** Local library track id for `item`, or null when it is not a local track. */
-function localTrackId(item: QueueItem | null | undefined): string | null {
-	if (!item) return null;
-	if (item.sourceIds?.local) return item.sourceIds.local;
-	if (item.sourceType === 'local' && item.trackSourceId) return item.trackSourceId;
-	return null;
-}
-
-/**
- * True when playback is actively running within `DJ_DEFER_WINDOW_S` (5.0s) of
- * the earliest point a crossfade or Smart Fade could start.
- */
-export function isInTransitionFence(
-	playbackState: PlaybackState,
-	duration: number,
-	progress: number,
-	earliestStart: number
-): boolean {
-	if (playbackState !== 'playing' && playbackState !== 'buffering') return false;
-	if (!Number.isFinite(duration) || duration <= 0) return false;
-	const start = Number.isFinite(earliestStart) && earliestStart > 0 ? earliestStart : duration;
-	return start - progress <= DJ_DEFER_WINDOW_S;
-}
-
-type BridgeScanResult =
-	{ kind: 'boundary'; boundary: BridgeBoundary } | { kind: 'staged' } | { kind: 'none' };
-
-function scanBridgeAhead(
-	queue: readonly QueueItem[],
-	currentIndex: number,
-	shuffleEnabled: boolean,
-	shuffleOrder: readonly number[],
-	evaluatedKeys?: ReadonlySet<string>
-): BridgeScanResult {
-	if (queue.length < 2 || currentIndex < 0 || currentIndex >= queue.length) {
-		return { kind: 'none' };
-	}
-	const order = playOrder(queue, shuffleEnabled, shuffleOrder);
-	const curPos = order.indexOf(currentIndex);
-	if (curPos < 0) return { kind: 'none' };
-
-	const endPos = Math.min(order.length - 1, curPos + BRIDGE_SCAN_AHEAD);
-	for (let pos = curPos; pos < endPos; pos++) {
-		const tail = queue[order[pos]];
-		const head = queue[order[pos + 1]];
-		if (!tail || !head) continue;
-		if (head.djMode === 'bridge') return { kind: 'staged' };
-		if (tail.djMode === 'bridge') continue;
-		if (followsOnAlbum(tail, head)) continue;
-		const tailId = localTrackId(tail);
-		const headId = localTrackId(head);
-		if (!tailId || !headId || !tail.entryId || !head.entryId) continue;
-		const key = `${tail.entryId}->${head.entryId}`;
-		if (evaluatedKeys?.has(key)) continue;
-		return { kind: 'boundary', boundary: { tail, head, key } };
-	}
-	return { kind: 'none' };
-}
-
-/**
- * Scans up to `BRIDGE_SCAN_AHEAD` upcoming pairs in play order for the first
- * real album boundary where both sides are local tracks, neither is already a
- * bridge track, and `!followsOnAlbum(tail, head)`. Never splits gapless albums,
- * and stops immediately if an upcoming bridge track is encountered ahead so
- * Bridge calmly stages one boundary at a time.
- */
-export function findBridgeBoundary(
-	queue: readonly QueueItem[],
-	currentIndex: number,
-	shuffleEnabled: boolean,
-	shuffleOrder: readonly number[],
-	evaluatedKeys?: ReadonlySet<string>
-): BridgeBoundary | null {
-	const scan = scanBridgeAhead(queue, currentIndex, shuffleEnabled, shuffleOrder, evaluatedKeys);
-	return scan.kind === 'boundary' ? scan.boundary : null;
-}
-
-/** Converts one `POST /api/v3/sound/dj/picks` entry into a playable `QueueItem`. */
-export function pickToQueueItem(
-	pick: DjPick,
-	mode: QueueDjMode,
-	batchId: string,
-	resolvedVideoId?: string | null
-): QueueItem | null {
-	if (pick.kind === 'local' || pick.kind === 'server_track') {
-		const track = pick.track;
-		if (!track) return null;
-		const coverPath = track.art_missing ? null : libraryCoverPath(track.album_id, false);
-		return {
-			trackSourceId: track.track_id,
-			trackName: track.title,
-			artistName: track.artist_name,
-			trackNumber: track.track_number ?? 0,
-			discNumber: track.disc_number ?? undefined,
-			albumId: track.album_id,
-			albumName: track.album_title ?? '',
-			coverUrl: coverPath ? getApiUrl(coverPath) : null,
-			sourceType: 'local',
-			artistId: track.artist_id ?? undefined,
-			duration: track.duration_seconds ?? undefined,
-			format: track.format || undefined,
-			bitDepth: track.bit_depth ?? undefined,
-			bitRate: track.bit_rate ?? undefined,
-			sampleRate: track.sample_rate ?? undefined,
-			audioChannels: track.channels ?? undefined,
-			queueOrigin: 'context',
-			playedFrom: { kind: 'radio', id: `dj:${mode}` },
-			djMode: mode,
-			djTrace: pick.trace,
-			djBatchId: batchId,
-			libraryPlace:
-				pick.kind === 'server_track' || track.place === 'on_server' ? 'on_server' : 'in_library',
-			localAlbumId: track.album_id,
-			artMissing: track.art_missing
-		};
-	}
-
-	const discover = pick.discover;
-	if (!discover) return null;
-	const albumId = discover.release_group_mbid ?? '';
-	const coverUrl = discover.cover_url
-		? getApiUrl(discover.cover_url)
-		: albumId
-			? getCoverUrl(null, albumId)
-			: null;
-
-	if (pick.kind === 'discover_preview') {
-		return {
-			trackSourceId: albumId || `preview:${discover.artist_name}:${discover.title}`,
-			trackName: discover.title,
-			artistName: discover.artist_name,
-			trackNumber: 0,
-			albumId,
-			albumName: discover.album_title ?? '',
-			coverUrl,
-			sourceType: 'preview',
-			isPreview: true,
-			artistId: discover.artist_mbid ?? undefined,
-			duration: discover.duration_seconds ?? 30,
-			queueOrigin: 'context',
-			playedFrom: { kind: 'radio', id: `dj:${mode}` },
-			djMode: mode,
-			djTrace: pick.trace,
-			djBatchId: batchId,
-			discoverPreviewQuery: { artist: discover.artist_name, title: discover.title },
-			libraryPlace: 'not_held'
-		};
-	}
-
-	// `discover_youtube`: never insert without a resolved non-empty YouTube video id.
-	const videoId = resolvedVideoId?.trim();
-	if (!videoId) return null;
-	return {
-		trackSourceId: videoId,
-		trackName: discover.title,
-		artistName: discover.artist_name,
-		trackNumber: 0,
-		albumId,
-		albumName: discover.album_title ?? '',
-		coverUrl,
-		sourceType: 'youtube',
-		artistId: discover.artist_mbid ?? undefined,
-		duration: discover.duration_seconds ?? undefined,
-		queueOrigin: 'context',
-		playedFrom: { kind: 'radio', id: `dj:${mode}` },
-		djMode: mode,
-		djTrace: pick.trace,
-		djBatchId: batchId,
-		discoverPreviewQuery: { artist: discover.artist_name, title: discover.title },
-		libraryPlace: 'not_held'
-	};
-}
-
-function youtubeCacheKey(artist: string, title: string): string {
-	return `${artist.trim().toLowerCase()}::${title.trim().toLowerCase()}`;
-}
-
 export function createQueueDj(deps: QueueDjDeps) {
 	const modeChoice = deps.modeChoice ?? createQueueDjModeChoice();
+	const driftChoice = deps.driftChoice ?? createQueueDjDriftChoice();
+	const familiarityChoice = deps.familiarityChoice ?? createQueueDjFamiliarityChoice();
+	const arcDirectionChoice = deps.arcDirectionChoice ?? createQueueDjArcDirectionChoice();
 
 	const scoutPreviewsChoice = createUserChoice<boolean>({
 		keyPrefix: QUEUE_DJ_SCOUT_PREVIEWS_KEY_PREFIX,
@@ -306,6 +154,7 @@ export function createQueueDj(deps: QueueDjDeps) {
 	});
 
 	let busy = $state(false);
+	let swappingEntryId = $state<string | null>(null);
 	let deferred = $state(false);
 	let statusNote = $state<string | null>(null);
 	let freezeAnchorTrackId = $state<string | null>(null);
@@ -460,21 +309,7 @@ export function createQueueDj(deps: QueueDjDeps) {
 	}
 
 	function formatInsertedNote(mode: QueueDjMode, count: number): string {
-		const plural = count === 1 ? '' : 's';
-		switch (mode) {
-			case 'bridge':
-				return `Inserted ${count} bridge track${plural}`;
-			case 'freeze':
-				return freezeAnchorTitle
-					? `Locked to ${freezeAnchorTitle}`
-					: `Added ${count} locked track${plural}`;
-			case 'deep_cut':
-				return `Added ${count} deep cut${plural}`;
-			case 'lineage':
-				return `Added ${count} lineage pick${plural}`;
-			case 'scout':
-				return `Added ${count} scout pick${plural}`;
-		}
+		return formatQueueDjInsertedNote(mode, count, freezeAnchorTitle, arcDirectionChoice.value);
 	}
 
 	function recordFailedYouTube(artist: string, title: string, playId: number): void {
@@ -549,7 +384,12 @@ export function createQueueDj(deps: QueueDjDeps) {
 	}
 
 	function isBlockedByPlaybackState(): boolean {
-		return deps.player.shared !== null || deps.isRadioActive() || deps.player.repeatMode === 'one';
+		return (
+			deps.player.shared !== null ||
+			deps.isRadioActive() ||
+			deps.player.repeatMode === 'one' ||
+			deps.player.repeatMode === 'queue'
+		);
 	}
 
 	function shouldDeferForTransition(): boolean {
@@ -566,16 +406,13 @@ export function createQueueDj(deps: QueueDjDeps) {
 
 	function isBridgeBoundaryStillAdjacent(boundary: BridgeBoundary): boolean {
 		const { queue, currentIndex, shuffleEnabled, shuffleOrder } = deps.player;
-		if (currentIndex < 0 || currentIndex >= queue.length) return false;
-		const order = playOrder(queue, shuffleEnabled, shuffleOrder);
-		const curPos = order.indexOf(currentIndex);
-		if (curPos < 0) return false;
-		const tailIdx = queue.findIndex((item) => item.entryId === boundary.tail.entryId);
-		const headIdx = queue.findIndex((item) => item.entryId === boundary.head.entryId);
-		if (tailIdx < 0 || headIdx < 0) return false;
-		const tailPos = order.indexOf(tailIdx);
-		const headPos = order.indexOf(headIdx);
-		return tailPos >= curPos && headPos === tailPos + 1;
+		return isBridgeBoundaryStillAdjacentInQueue(
+			queue,
+			currentIndex,
+			shuffleEnabled,
+			shuffleOrder,
+			boundary
+		);
 	}
 
 	async function evaluate(): Promise<void> {
@@ -623,6 +460,10 @@ export function createQueueDj(deps: QueueDjDeps) {
 		let insertAfterEntryId: string | undefined;
 		let bridgeBoundary: BridgeBoundary | null = null;
 		const minRating = deps.getMinRating();
+		const playUnrated = minRating !== undefined ? deps.getPlayUnrated?.() : undefined;
+		const drift = driftChoice.value;
+		const familiarity = familiarityChoice.value;
+		const arcDirection = arcDirectionChoice.value;
 
 		if (activeMode === 'bridge') {
 			if (suppressedBridgePlayId === currentPlayId) return;
@@ -650,7 +491,7 @@ export function createQueueDj(deps: QueueDjDeps) {
 				return;
 			}
 			bridgeBoundary = scan.boundary;
-			seedKey = `bridge:${bridgeBoundary.key}`;
+			seedKey = `bridge:${bridgeBoundary.key}:${playUnrated ?? ''}:${drift}:${familiarity}`;
 			if (suppressedSeedKey === seedKey) return;
 			insertAfterEntryId = bridgeBoundary.tail.entryId;
 			request = {
@@ -658,7 +499,10 @@ export function createQueueDj(deps: QueueDjDeps) {
 				current_track_id: localTrackId(bridgeBoundary.tail)!,
 				next_track_id: localTrackId(bridgeBoundary.head)!,
 				exclude_track_ids: buildExcludes(),
-				min_rating: minRating ?? null
+				min_rating: minRating ?? null,
+				play_unrated: playUnrated ?? null,
+				drift,
+				familiarity
 			};
 		} else {
 			const upcoming = upcomingItems();
@@ -682,7 +526,17 @@ export function createQueueDj(deps: QueueDjDeps) {
 			const anchorId = activeMode === 'freeze' ? (freezeAnchorTrackId ?? seed.id) : undefined;
 			const prevTailId = activeMode === 'freeze' ? findFreezePrevTailId(upcoming) : null;
 			const currentTrackId = prevTailId ?? seed.id;
-			seedKey = `${activeMode}:${currentPlayId}:${anchorId ?? seed.id}:${currentTrackId}:${scoutPreviewsChoice.value}`;
+			seedKey = buildDjSeedKey({
+				mode: activeMode,
+				playId: currentPlayId,
+				anchorId: anchorId ?? seed.id,
+				currentTrackId,
+				includePreviews: scoutPreviewsChoice.value,
+				playUnrated: playUnrated ?? null,
+				drift,
+				familiarity,
+				arcDirection
+			});
 			if (suppressedSeedKey === seedKey || emptySeedKeys.has(seedKey)) return;
 
 			request = {
@@ -692,6 +546,10 @@ export function createQueueDj(deps: QueueDjDeps) {
 				exclude_track_ids: buildExcludes(),
 				include_previews: activeMode === 'scout' ? scoutPreviewsChoice.value : null,
 				min_rating: minRating ?? null,
+				play_unrated: playUnrated ?? null,
+				drift,
+				familiarity,
+				arc_direction: activeMode === 'arc' ? arcDirection : null,
 				limit: Math.max(1, REPLENISH_THRESHOLD - upcoming.length)
 			};
 		}
@@ -699,6 +557,9 @@ export function createQueueDj(deps: QueueDjDeps) {
 		const reqPlayId = currentPlayId;
 		const reqPreviews = scoutPreviewsChoice.value;
 		const reqAnchor = freezeAnchorTrackId;
+		const reqDrift = drift;
+		const reqFamiliarity = familiarity;
+		const reqArcDirection = arcDirection;
 		const gen = ++generation;
 		const ctrl = new AbortController();
 		inFlight = ctrl;
@@ -711,6 +572,9 @@ export function createQueueDj(deps: QueueDjDeps) {
 			deps.player.playId !== reqPlayId ||
 			(activeMode === 'scout' && scoutPreviewsChoice.value !== reqPreviews) ||
 			(activeMode === 'freeze' && freezeAnchorTrackId !== reqAnchor) ||
+			driftChoice.value !== reqDrift ||
+			familiarityChoice.value !== reqFamiliarity ||
+			(activeMode === 'arc' && arcDirectionChoice.value !== reqArcDirection) ||
 			!deps.isSoundEnabled() ||
 			isBlockedByPlaybackState() ||
 			deps.player.queue.length === 0 ||
@@ -805,6 +669,11 @@ export function createQueueDj(deps: QueueDjDeps) {
 				const playbackState = deps.player.playbackState;
 				const previews = scoutPreviewsChoice.value;
 				const anchor = freezeAnchorTrackId;
+				const drift = driftChoice.value;
+				const familiarity = familiarityChoice.value;
+				const arcDir = arcDirectionChoice.value;
+				const minRating = deps.getMinRating();
+				const playUnrated = deps.getPlayUnrated?.();
 				void [
 					activeMode,
 					enabled,
@@ -819,10 +688,22 @@ export function createQueueDj(deps: QueueDjDeps) {
 					shuffleOrder,
 					playbackState,
 					previews,
-					anchor
+					anchor,
+					drift,
+					familiarity,
+					arcDir,
+					minRating,
+					playUnrated
 				];
 
-				if (activeMode === 'off' || !enabled || shared !== null || radio || repeat === 'one') {
+				if (
+					activeMode === 'off' ||
+					!enabled ||
+					shared !== null ||
+					radio ||
+					repeat === 'one' ||
+					repeat === 'queue'
+				) {
 					cancelPending();
 					return;
 				}
@@ -833,9 +714,7 @@ export function createQueueDj(deps: QueueDjDeps) {
 		});
 	}
 
-	function setMode(next: QueueDjSelection): void {
-		if (!isQueueDjMode(next)) return;
-		if (next === modeChoice.value) return;
+	function applyModeInternal(next: QueueDjSelection): void {
 		cancelPending();
 		failures = 0;
 		retryAt = 0;
@@ -860,6 +739,223 @@ export function createQueueDj(deps: QueueDjDeps) {
 
 		modeChoice.set(next);
 		if (next !== 'off') ensureRunning();
+	}
+
+	function setMode(next: QueueDjSelection): void {
+		if (!isQueueDjMode(next)) return;
+		const prev = modeChoice.value;
+		if (next === prev) return;
+
+		// Cleanly remove unplayed auto-queued picks from the previous DJ mode, with Undo.
+		const removedSnapshots: Array<{ item: QueueItem; afterEntryId?: string }> = [];
+		const swapPlayId = deps.player.playId;
+		if (prev !== 'off' && deps.player.shared === null) {
+			const { queue, currentIndex, shuffleEnabled, shuffleOrder } = deps.player;
+			const order = playOrder(queue, shuffleEnabled, shuffleOrder);
+			const curPos = order.indexOf(currentIndex);
+			if (curPos >= 0) {
+				const removeIds: string[] = [];
+				let lastKeptEntryId = queue[order[curPos]]?.entryId;
+				for (let pos = curPos + 1; pos < order.length; pos++) {
+					const item = queue[order[pos]];
+					if (item && item.djMode === prev && item.entryId) {
+						removeIds.push(item.entryId);
+						removedSnapshots.push({ item, afterEntryId: lastKeptEntryId });
+					} else if (item?.entryId) {
+						lastKeptEntryId = item.entryId;
+					}
+				}
+				if (removeIds.length > 0) {
+					deps.player.applyQueueEdit({ removeEntryIds: removeIds, recordUndo: false });
+				}
+			}
+		}
+
+		applyModeInternal(next);
+
+		if (removedSnapshots.length > 0 && deps.notifyWithUndo) {
+			const prevLabel = queueDjLabel(prev);
+			const message =
+				next === 'off'
+					? `Cleared ${removedSnapshots.length} ${prevLabel} ${removedSnapshots.length === 1 ? 'pick' : 'picks'}`
+					: `Switched DJ to ${queueDjLabel(next)} (cleared ${removedSnapshots.length} ${prevLabel} ${removedSnapshots.length === 1 ? 'pick' : 'picks'})`;
+			const snapshots = removedSnapshots;
+			deps.notifyWithUndo(message, () => {
+				if (
+					deps.player.playId !== swapPlayId ||
+					deps.player.queue.length === 0 ||
+					deps.player.shared !== null
+				) {
+					return;
+				}
+				// Remove any newly inserted upcoming picks from `next` before restoring `prev`'s picks.
+				if (next !== 'off') {
+					const newNextIds = upcomingItems()
+						.filter((item) => item.djMode === next && item.entryId)
+						.map((item) => item.entryId!);
+					if (newNextIds.length > 0) {
+						deps.player.applyQueueEdit({ removeEntryIds: newNextIds, recordUndo: false });
+					}
+				}
+				// Reinsert each removed snapshot in order right after its surviving predecessor.
+				for (let i = snapshots.length - 1; i >= 0; i--) {
+					const snap = snapshots[i];
+					deps.player.applyQueueEdit({
+						...(snap.afterEntryId ? { insertAfterEntryId: snap.afterEntryId } : { insertAt: 1 }),
+						insert: [snap.item],
+						recordUndo: false
+					});
+				}
+				applyModeInternal(prev);
+				lastFilledPlayId = deps.player.playId;
+			});
+		}
+	}
+
+	function setDrift(next: DjDrift): void {
+		if (driftChoice.value === next) return;
+		cancelPending();
+		driftChoice.set(next);
+		emptySeedKeys.clear();
+		suppressedSeedKey = null;
+		lastFilledPlayId = null;
+	}
+
+	function setFamiliarity(next: DjFamiliarity): void {
+		if (familiarityChoice.value === next) return;
+		cancelPending();
+		familiarityChoice.set(next);
+		emptySeedKeys.clear();
+		suppressedSeedKey = null;
+		lastFilledPlayId = null;
+	}
+
+	function setArcDirection(next: ArcDirection): void {
+		if (arcDirectionChoice.value === next) return;
+		cancelPending();
+		arcDirectionChoice.set(next);
+		emptySeedKeys.clear();
+		suppressedSeedKey = null;
+		lastFilledPlayId = null;
+	}
+
+	/**
+	 * Replaces one upcoming DJ-picked track in place without resetting the queue.
+	 * Defaults to the first upcoming DJ pick when `targetEntryId` is omitted.
+	 */
+	async function swapNextPick(targetEntryId?: string): Promise<boolean> {
+		if (busy || swappingEntryId !== null) return false;
+		if (!deps.isSoundEnabled() || deps.player.shared !== null || deps.isRadioActive()) return false;
+		const { queue, currentIndex, shuffleEnabled, shuffleOrder } = deps.player;
+		if (queue.length === 0 || currentIndex < 0 || currentIndex >= queue.length) return false;
+
+		const order = playOrder(queue, shuffleEnabled, shuffleOrder);
+		const curPos = order.indexOf(currentIndex);
+		if (curPos < 0) return false;
+
+		let targetPos = -1;
+		for (let pos = curPos + 1; pos < order.length; pos++) {
+			const item = queue[order[pos]];
+			if (!item?.entryId || !item.djMode) continue;
+			if (!targetEntryId || item.entryId === targetEntryId) {
+				targetPos = pos;
+				break;
+			}
+		}
+		if (targetPos < 0) return false;
+
+		const target = queue[order[targetPos]];
+		if (!target?.entryId || !target.djMode) return false;
+		const prevItem = queue[order[targetPos - 1]];
+		const nextItem = targetPos + 1 < order.length ? queue[order[targetPos + 1]] : null;
+		const pickMode: QueueDjMode = modeChoice.value !== 'off' ? modeChoice.value : target.djMode;
+
+		const seed =
+			(prevItem && localTrackId(prevItem)
+				? { id: localTrackId(prevItem)!, title: prevItem.trackName }
+				: null) ?? resolveLocalSeed();
+		if (!seed) return false;
+
+		const excludes = buildExcludes();
+		const targetKey = localTrackId(target) ?? (target.albumId || null);
+		if (targetKey && !excludes.includes(targetKey)) {
+			excludes.unshift(targetKey);
+		}
+		rememberPicks([target]);
+
+		const minRating = deps.getMinRating();
+		const playUnrated = minRating !== undefined ? deps.getPlayUnrated?.() : undefined;
+		const reqPlayId = deps.player.playId;
+		const gen = ++generation;
+		const ctrl = new AbortController();
+		inFlight = ctrl;
+		busy = true;
+		swappingEntryId = target.entryId;
+
+		try {
+			const request: DjPicksRequest = {
+				mode: pickMode,
+				current_track_id: seed.id,
+				anchor_track_id: pickMode === 'freeze' ? (freezeAnchorTrackId ?? seed.id) : null,
+				next_track_id:
+					pickMode === 'bridge' && nextItem ? (localTrackId(nextItem) ?? null) : null,
+				exclude_track_ids: excludes.slice(0, MAX_EXCLUDES),
+				include_previews: pickMode === 'scout' ? scoutPreviewsChoice.value : null,
+				min_rating: minRating ?? null,
+				play_unrated: playUnrated ?? null,
+				drift: driftChoice.value,
+				familiarity: familiarityChoice.value,
+				arc_direction: pickMode === 'arc' ? arcDirectionChoice.value : null,
+				limit: 1
+			};
+			const response = await deps.fetchPicks(request, ctrl.signal);
+			if (gen !== generation || ctrl.signal.aborted || deps.player.playId !== reqPlayId) {
+				return false;
+			}
+			const batchId = `dj-swap-${++batchCounter}`;
+			const resolved = await resolvePickItems(
+				(response.picks ?? []).slice(0, 1),
+				pickMode,
+				batchId,
+				reqPlayId,
+				scoutPreviewsChoice.value,
+				ctrl.signal,
+				gen
+			);
+			if (resolved.aborted || gen !== generation || deps.player.playId !== reqPlayId) {
+				return false;
+			}
+			const replacement = resolved.items[0];
+			if (!replacement) {
+				statusNote = response.status_note ?? 'No alternative pick available right now.';
+				return false;
+			}
+
+			const result = deps.player.applyQueueEdit({
+				removeEntryIds: [target.entryId],
+				...(prevItem?.entryId ? { insertAfterEntryId: prevItem.entryId } : { insertAt: targetPos }),
+				insert: [replacement],
+				label: 'Swapped DJ pick'
+			});
+			if (result && result.insertedEntryIds.length > 0) {
+				rememberPicks([replacement]);
+				statusNote = `Swapped for ${replacement.trackName}`;
+				return true;
+			}
+			return false;
+		} catch (error) {
+			if (!ctrl.signal.aborted && gen === generation) {
+				statusNote = 'Could not swap that pick right now.';
+				console.warn('Queue DJ swap pick failed', error);
+			}
+			return false;
+		} finally {
+			if (inFlight === ctrl) inFlight = null;
+			if (gen === generation) {
+				busy = false;
+				swappingEntryId = null;
+			}
+		}
 	}
 
 	function relockFreeze(): void {
@@ -919,7 +1015,19 @@ export function createQueueDj(deps: QueueDjDeps) {
 			const anchorId = activeMode === 'freeze' ? (freezeAnchorTrackId ?? seedId) : seedId;
 			const prevTailId = activeMode === 'freeze' ? findFreezePrevTailId(upcomingItems()) : null;
 			const currentTrackId = prevTailId ?? seedId;
-			suppressedSeedKey = `${activeMode}:${deps.player.playId}:${anchorId}:${currentTrackId}:${scoutPreviewsChoice.value}`;
+			const minRating = deps.getMinRating();
+			const playUnrated = minRating !== undefined ? (deps.getPlayUnrated?.() ?? null) : null;
+			suppressedSeedKey = buildDjSeedKey({
+				mode: activeMode,
+				playId: deps.player.playId,
+				anchorId,
+				currentTrackId,
+				includePreviews: scoutPreviewsChoice.value,
+				playUnrated,
+				drift: driftChoice.value,
+				familiarity: familiarityChoice.value,
+				arcDirection: arcDirectionChoice.value
+			});
 		}
 		statusNote = 'Undid last DJ picks.';
 		return true;
@@ -954,6 +1062,10 @@ export function createQueueDj(deps: QueueDjDeps) {
 	const jamPaused = $derived(modeChoice.value !== 'off' && deps.player.shared !== null);
 	const radioPaused = $derived(modeChoice.value !== 'off' && deps.isRadioActive());
 	const repeatOnePaused = $derived(modeChoice.value !== 'off' && deps.player.repeatMode === 'one');
+	const repeatQueuePaused = $derived(
+		modeChoice.value !== 'off' && deps.player.repeatMode === 'queue'
+	);
+	const hasUpcomingDjPick = $derived(upcomingItems().some((item) => Boolean(item.djMode)));
 
 	const canRelockFreeze = $derived.by(() => {
 		if (modeChoice.value !== 'freeze' || jamPaused) return false;
@@ -961,21 +1073,20 @@ export function createQueueDj(deps: QueueDjDeps) {
 		return Boolean(curId && freezeAnchorTrackId && curId !== freezeAnchorTrackId);
 	});
 
-	const statusLine = $derived.by(() => {
-		const activeMode = modeChoice.value;
-		if (activeMode === 'off') return QUEUE_DJ_MODES[0].hint;
-		if (jamPaused) return 'Paused during Jam';
-		if (radioPaused) return 'Paused while Radio is playing';
-		if (repeatOnePaused) return 'Paused while Repeat One is on';
-		if (busy) {
-			return activeMode === 'bridge' ? 'Finding bridge tracks...' : 'Picking next tracks...';
-		}
-		if (statusNote) return statusNote;
-		if (activeMode === 'freeze' && freezeAnchorTitle) {
-			return `Locked to ${freezeAnchorTitle}`;
-		}
-		return QUEUE_DJ_MODES.find((m) => m.id === activeMode)?.hint ?? '';
-	});
+	const statusLine = $derived(
+		formatQueueDjStatusLine({
+			mode: modeChoice.value,
+			jamPaused,
+			radioPaused,
+			repeatOnePaused,
+			repeatQueuePaused,
+			busy,
+			swappingEntryId,
+			statusNote,
+			freezeAnchorTitle,
+			defaultHint: QUEUE_DJ_MODES.find((m) => m.id === modeChoice.value)?.hint ?? ''
+		})
+	);
 
 	return {
 		get mode(): QueueDjSelection {
@@ -984,8 +1095,23 @@ export function createQueueDj(deps: QueueDjDeps) {
 		get activeLabel(): string {
 			return queueDjLabel(modeChoice.value);
 		},
+		get drift(): DjDrift {
+			return driftChoice.value;
+		},
+		get familiarity(): DjFamiliarity {
+			return familiarityChoice.value;
+		},
+		get arcDirection(): ArcDirection {
+			return arcDirectionChoice.value;
+		},
 		get busy(): boolean {
 			return busy;
+		},
+		get swappingEntryId(): string | null {
+			return swappingEntryId;
+		},
+		get hasUpcomingDjPick(): boolean {
+			return hasUpcomingDjPick;
 		},
 		get deferred(): boolean {
 			return deferred;
@@ -998,6 +1124,9 @@ export function createQueueDj(deps: QueueDjDeps) {
 		},
 		get repeatOnePaused(): boolean {
 			return repeatOnePaused;
+		},
+		get repeatQueuePaused(): boolean {
+			return repeatQueuePaused;
 		},
 		get scoutIncludePreviews(): boolean {
 			return scoutPreviewsChoice.value;
@@ -1018,6 +1147,10 @@ export function createQueueDj(deps: QueueDjDeps) {
 			return statusLine;
 		},
 		setMode,
+		setDrift,
+		setFamiliarity,
+		setArcDirection,
+		swapNextPick,
 		relockFreeze,
 		setScoutIncludePreviews,
 		undo,
@@ -1031,9 +1164,14 @@ export function createQueueDj(deps: QueueDjDeps) {
 export const queueDj = createQueueDj({
 	player: playerStore,
 	modeChoice: queueDjModeChoice,
+	driftChoice: queueDjDriftChoice,
+	familiarityChoice: queueDjFamiliarityChoice,
+	arcDirectionChoice: queueDjArcDirectionChoice,
 	isSoundEnabled: () => Boolean(readIntegrationStatus()?.sound_analysis),
 	isRadioActive: () => radioSession.active,
 	getMinRating: () => (skipByRating.on ? skipByRating.floor.minStars : undefined),
+	getPlayUnrated: () => (skipByRating.on ? skipByRating.floor.playUnrated : undefined),
+	notifyWithUndo: (message, onUndo) => toastStore.notifyWithUndo(message, onUndo),
 	fetchPicks: (req, signal) => api.v3.POST(v3('/api/v3/sound/dj/picks'), req, { signal }),
 	resolveYouTubeVideo: async (artist, title, signal) => {
 		const data = await api.v3.GET(

@@ -75,7 +75,6 @@ const TRACK_WALKS: &[&str] = &[
     "droppedneedle_library::management::sql::OVERVIEW_STALE_RULES_ALBUMS",
     "droppedneedle_library::management::sql::LIVE_GENRE_CATALOG_ALBUMS",
     "droppedneedle_library::management::sql::LIVE_GENRE_CATALOG_ALBUMS_ROOT",
-    "droppedneedle_library::loudness::sql::DUE",
     "droppedneedle_library::loudness::sql::DUE_UNMEASURED",
     "droppedneedle_library::sound::sql::DUE",
     "droppedneedle_library::sound::sql::ANY_DUE",
@@ -254,9 +253,12 @@ const TRACK_ROOT_LONG_READS: &[&str] = &[
 ];
 
 /// Admin reads over whole roots on the read pool: the held folders' track
-/// counts, and Library Management's overview and activation sample over
-/// the roots its rules cover. An admin opens these by hand.
+/// counts, Library Management's overview and activation sample over the roots
+/// its rules cover, and Audio Health's `MEASURED_V3` subtraction over the
+/// sparse `idx_local_tracks_non_indexed` partial covering index
+/// (`availability != 'indexed'`). An admin opens these by hand.
 const TRACK_ROOT_ADMIN_READS: &[&str] = &[
+    "droppedneedle_library::audio_health::sql::MEASURED_V3",
     "droppedneedle_library::scan::sql::LIST_HELD_SCOPES",
     "droppedneedle_library::management::sql::OVERVIEW_RULED_ALBUMS",
     "droppedneedle_library::management::sql::OVERVIEW_RULED_ALBUM_TRACKS",
@@ -1727,14 +1729,21 @@ fn audio_health_and_mastering_query_plans_stay_indexed_with_and_without_stat1() 
     let app = rusqlite::Connection::open(&path).expect("template copy opens");
 
     let mut statements: BTreeMap<&str, String> = BTreeMap::new();
+    let mut families: BTreeMap<&str, Vec<(String, String)>> = BTreeMap::new();
     for (_, list) in REGISTRIES {
         for file in list() {
             if !matches!(file.schema, Schema::App) {
                 continue;
             }
             for declared in file.declared {
-                if let Declared::Statement(one) = declared {
-                    statements.insert(one.name(), one.text().to_owned());
+                match declared {
+                    Declared::Statement(one) => {
+                        statements.insert(one.name(), one.text().to_owned());
+                    }
+                    Declared::Family(family) => {
+                        families.insert(family.name(), family.combinations().unwrap_or_default());
+                    }
+                    Declared::Fragment(_) | Declared::Row(_) => {}
                 }
             }
         }
@@ -1756,7 +1765,7 @@ fn audio_health_and_mastering_query_plans_stay_indexed_with_and_without_stat1() 
         for (name, expected_idx) in [
             (
                 "droppedneedle_library::audio_health::sql::MEASURED_V3",
-                "idx_loudness_version_outcome",
+                "USING COVERING INDEX idx_loudness_version_outcome",
             ),
             (
                 "droppedneedle_library::audio_health::sql::COUNT_CORRUPT_MD5",
@@ -1846,6 +1855,26 @@ fn audio_health_and_mastering_query_plans_stay_indexed_with_and_without_stat1() 
                 "droppedneedle_library::audio_health::sql::LIST_PLAYBACK_FAILED_ALL_CURSOR",
                 "idx_media_playback_events_failed_track",
             ),
+            (
+                "droppedneedle_library::audio_health::sql::COUNT_UPSAMPLED_HIRES",
+                "idx_loudness_issues_upsampled",
+            ),
+            (
+                "droppedneedle_library::audio_health::sql::LIST_UPSAMPLED_HIRES_FIRST",
+                "idx_loudness_issues_upsampled",
+            ),
+            (
+                "droppedneedle_library::audio_health::sql::LIST_UPSAMPLED_HIRES_CURSOR",
+                "idx_loudness_issues_upsampled",
+            ),
+            (
+                "droppedneedle_library::audio_health::sql::COUNT_PLAYBACK_FAILED_ATTENTION",
+                "idx_media_playback_events_failed_track",
+            ),
+            (
+                "droppedneedle_library::loudness::sql::DUE_UPGRADE",
+                "idx_loudness_version_outcome",
+            ),
         ] {
             let text = statements
                 .get(name)
@@ -1856,9 +1885,12 @@ fn audio_health_and_mastering_query_plans_stay_indexed_with_and_without_stat1() 
                 "[{phase}] {name} must use {expected_idx}: {plan:?}"
             );
             assert!(
-                plan.iter()
-                    .all(|d| !d.contains("SCAN local_tracks") && !d.contains("SCAN local_albums")),
-                "[{phase}] {name} must not scan local_tracks or local_albums: {plan:?}"
+                plan.iter().all(|d| {
+                    let raw_scan =
+                        d.contains("SCAN local_tracks") || d.contains("SCAN local_albums");
+                    !raw_scan || d.contains("USING COVERING INDEX")
+                }),
+                "[{phase}] {name} must not table-scan local_tracks or local_albums: {plan:?}"
             );
             if !name.contains("PLAYBACK_FAILED") {
                 assert!(
@@ -1866,6 +1898,42 @@ fn audio_health_and_mastering_query_plans_stay_indexed_with_and_without_stat1() 
                     "[{phase}] {name} must not use a TEMP B-TREE: {plan:?}"
                 );
             }
+        }
+
+        // Mastering Smart Playlist covering-index seed probes (0248 indexes).
+        let seed_probes = families
+            .get("droppedneedle_catalog::local::rules::sql::TRACK_SEED_PROBE")
+            .expect("TRACK_SEED_PROBE family registered");
+        for (variant, expected_idx) in [
+            ("DynamicRange", "idx_loudness_dr"),
+            ("LoudnessRange", "idx_loudness_lra"),
+            ("TruePeak", "idx_loudness_true_peak"),
+            ("Plr", "idx_loudness_plr"),
+            ("CorruptMd5", "idx_loudness_issues_corrupt_md5"),
+            ("SuspectTranscode", "idx_loudness_issues_transcode"),
+            ("PaddedBitDepth", "idx_loudness_issues_padded"),
+        ] {
+            let text = seed_probes
+                .iter()
+                .find_map(|(label, sql_text)| label.contains(variant).then_some(sql_text.as_str()))
+                .unwrap_or_else(|| {
+                    let labels: Vec<&str> = seed_probes.iter().map(|(l, _)| l.as_str()).collect();
+                    panic!("missing TRACK_SEED_PROBE variant {variant} in {labels:?}")
+                });
+            let plan = plan_of(&app, text);
+            assert!(
+                plan.iter()
+                    .any(|d| d.contains(&format!("USING COVERING INDEX {expected_idx}"))),
+                "[{phase}] TRACK_SEED_PROBE::{variant} must use USING COVERING INDEX {expected_idx}: {plan:?}"
+            );
+            assert!(
+                plan.iter().all(|d| {
+                    let raw_scan =
+                        d.contains("SCAN library_loudness_measurements") || d.contains("SCAN lm");
+                    !raw_scan || d.contains("USING COVERING INDEX") || d.contains("USING INDEX")
+                }),
+                "[{phase}] TRACK_SEED_PROBE::{variant} must not table-scan loudness: {plan:?}"
+            );
         }
 
         // Catalog & duplicates hydration joins library_loudness_measurements by PK.
@@ -1897,6 +1965,7 @@ fn audio_health_and_mastering_query_plans_stay_indexed_with_and_without_stat1() 
          INSERT INTO sqlite_stat1 VALUES \
            ('local_tracks', 'sqlite_autoindex_local_tracks_1', '100000 1'), \
            ('local_tracks', 'idx_local_tracks_album_availability', '100000 10 10'), \
+           ('local_tracks', 'idx_local_tracks_non_indexed', '15 1'), \
            ('local_albums', 'sqlite_autoindex_local_albums_1', '10000 1'), \
            ('library_loudness_measurements', 'sqlite_autoindex_library_loudness_measurements_1', '100000 1'), \
            ('library_loudness_measurements', 'idx_loudness_version_outcome', '100000 50000 50000'), \
@@ -1904,7 +1973,13 @@ fn audio_health_and_mastering_query_plans_stay_indexed_with_and_without_stat1() 
            ('library_loudness_measurements', 'idx_loudness_issues_unmeasurable', '40 1 1 1'), \
            ('library_loudness_measurements', 'idx_loudness_issues_transcode', '150 1 1 1'), \
            ('library_loudness_measurements', 'idx_loudness_issues_padded', '300 1 1 1'), \
-           ('media_playback_events', 'idx_media_playback_events_failed_track', '120 3 1'); \
+           ('library_loudness_measurements', 'idx_loudness_issues_upsampled', '500 1 1 1'), \
+           ('library_loudness_measurements', 'idx_loudness_dr', '100000 1000 1 1 1 1'), \
+           ('library_loudness_measurements', 'idx_loudness_lra', '100000 1000 1 1 1 1'), \
+           ('library_loudness_measurements', 'idx_loudness_true_peak', '100000 1000 1 1 1 1'), \
+           ('library_loudness_measurements', 'idx_loudness_plr', '100000 1000 1 1 1 1'), \
+           ('media_playback_events', 'idx_media_playback_events_failed_track', '120 3 1'), \
+           ('media_playback_events', 'idx_media_playback_events_finished_track', '500000 5 1'); \
          ANALYZE sqlite_schema;",
     )
     .expect("100k stat1 loads");

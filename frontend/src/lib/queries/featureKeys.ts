@@ -202,7 +202,8 @@ export const LayoutQueryKeyFactory = {
 	// What the caller's board falls back to once their own is dropped.
 	inherited: (userId: UserId, page: string) => key(userScope(userId), 'layouts', page, 'inherited'),
 	shared: (page: string) => key(ADMIN, 'layouts', 'house', page),
-	personalization: () => key(ADMIN, 'layouts', 'personalization')
+	personalization: () => key(ADMIN, 'layouts', 'personalization'),
+	statMetrics: (userId: UserId) => key(userScope(userId), 'layouts', 'stat-metrics')
 };
 
 // Reusable custom cards (personal and house), card-private per-user KV state,
@@ -291,12 +292,16 @@ export const SoundQueryKeyFactory = {
 	root: (userId: UserId) => key(userScope(userId), 'sound'),
 	status: (userId: UserId) => key(userScope(userId), 'sound', 'status'),
 	map: (userId: UserId, view: string) => key(userScope(userId), 'sound', 'map', view),
+	mapAlbumTracks: (userId: UserId, albumId: string, view: string) =>
+		key(userScope(userId), 'sound', 'map-album-tracks', albumId, view),
 	tags: (userId: UserId, view: string, selected: readonly string[]) =>
 		key(userScope(userId), 'sound', 'tags', view, [...selected].sort().join(',')),
 	tagTracks: (userId: UserId, tags: readonly string[], view: string, limit?: number) =>
 		key(userScope(userId), 'sound', 'tag-tracks', [...tags].sort().join(','), view, limit ?? 50),
 	clockPrefix: (userId: UserId) => key(userScope(userId), 'sound', 'clock'),
 	clock: (userId: UserId, tz?: string | null) => key(userScope(userId), 'sound', 'clock', tz ?? ''),
+	clockDrift: (userId: UserId, tz?: string | null) =>
+		key(userScope(userId), 'sound', 'clock-drift', tz ?? ''),
 	similarAlbums: (userId: UserId, albumId: string, view: string) =>
 		key(userScope(userId), 'sound', 'similar-albums', albumId, view)
 };

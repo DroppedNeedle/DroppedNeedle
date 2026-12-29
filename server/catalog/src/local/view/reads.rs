@@ -244,6 +244,7 @@ fn seen_suggestion_pools_on_conn(
             mode: TrackMatch::All,
             residual_json: "[]".to_owned(),
             complement: None,
+            sound_tag: None,
         };
         let mut walk = build_walk_binds(
             &everything,

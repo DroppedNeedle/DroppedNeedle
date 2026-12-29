@@ -52,6 +52,10 @@ use crate::discover::sql;
 
 /// A day, ms.
 const DAY_MS: i64 = 86_400_000;
+/// Minimum interval between read-triggered Listening Clock rebuild nudges per user (10 min).
+const CLOCK_NUDGE_COOLDOWN_MS: i64 = 10 * 60 * 1_000;
+/// Maximum entries kept in the per-user clock nudge cooldown map.
+const MAX_CLOCK_NUDGE_ENTRIES: usize = 4096;
 /// The day the clock has passed before its first pass: none.
 const NOT_YET: i64 = i64::MIN;
 
@@ -76,6 +80,8 @@ pub struct Due {
     /// The UTC day each person's mixes were last queued, and whether they
     /// had a pool build then.
     mixes: Mutex<HashMap<String, (i64, bool)>>,
+    /// Unix ms when a read-side clock view last nudged `discover.mixes` per user.
+    clock_nudges: Mutex<HashMap<String, i64>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -110,6 +116,7 @@ impl Due {
             queued: Mutex::new(HashMap::new()),
             lists_queued: Mutex::new(HashMap::new()),
             mixes: Mutex::new(HashMap::new()),
+            clock_nudges: Mutex::new(HashMap::new()),
         }
     }
 
@@ -131,11 +138,37 @@ impl Due {
     }
 
     /// Ask `discover.mixes` to rebuild for `user_id` immediately (for example
-    /// after their stored timezone changed or when a read-only clock view sees
-    /// stale rows). Clears today's in-memory dedupe stamp and enqueues the job
-    /// on the background lane. Failures are logged and retried on the next pass.
+    /// after their stored timezone changed). Clears today's in-memory dedupe
+    /// stamp and read-nudge cooldown, then enqueues the job on the background
+    /// lane. Failures are logged and retried on the next pass.
     pub async fn nudge_mixes(&self, user_id: &str) {
         lock(&self.mixes).remove(user_id);
+        lock(&self.clock_nudges).remove(user_id);
+        self.enqueue_mixes_nudge(user_id).await;
+    }
+
+    /// Cooled-down variant of [`Self::nudge_mixes`] used when `GET /api/v3/sound/clock`
+    /// detects stale stored mixes. Enforces a per-user 10-minute cooldown so
+    /// repeated GET requests never storm SQLite with background writes.
+    pub async fn nudge_mixes_from_read(&self, user_id: &str) {
+        let now_ms = self.clock.now_ms();
+        {
+            let mut nudges = lock(&self.clock_nudges);
+            if let Some(&last_ms) = nudges.get(user_id)
+                && now_ms.saturating_sub(last_ms) < CLOCK_NUDGE_COOLDOWN_MS
+            {
+                return;
+            }
+            if nudges.len() >= MAX_CLOCK_NUDGE_ENTRIES {
+                nudges.retain(|_, ts| now_ms.saturating_sub(*ts) < CLOCK_NUDGE_COOLDOWN_MS);
+            }
+            nudges.insert(user_id.to_owned(), now_ms);
+        }
+        lock(&self.mixes).remove(user_id);
+        self.enqueue_mixes_nudge(user_id).await;
+    }
+
+    async fn enqueue_mixes_nudge(&self, user_id: &str) {
         let queue = self.queue.clone();
         let user = user_id.to_owned();
         let queued = self

@@ -6,6 +6,10 @@ import { fakeApi } from '$lib/test/api';
 import { renderWithQuery } from '$lib/test/render';
 import HeldFileRow from './HeldFileRow.svelte';
 
+function makeProfileBands(cutoffBand = 48): number[] {
+	return Array.from({ length: 68 }, (_, i) => (i < cutoffBand ? 210 : 14));
+}
+
 function makeFile(overrides: Partial<HeldFile> = {}): HeldFile {
 	return {
 		id: 11,
@@ -27,6 +31,7 @@ function makeFile(overrides: Partial<HeldFile> = {}): HeldFile {
 		track_title: 'Archangel',
 		forensic_cutoff_hz: 16100,
 		forensic_confidence: 0.82,
+		forensic_spectral_profile: makeProfileBands(50),
 		...overrides
 	};
 }
@@ -41,6 +46,7 @@ function makeEntry(file: HeldFile): HeldEntry {
 		created_at: 1_700_000_000,
 		expires_at: 1_707_776_000,
 		is_loose_unit: false,
+		bulk_importable: false,
 		files: [file]
 	};
 }
@@ -63,9 +69,24 @@ describe('HeldFileRow forensic slips', () => {
 		await expect.element(slip).toHaveTextContent('Sharp spectral cliff at 16.1 kHz');
 		await expect.element(slip).toHaveTextContent('82% confidence');
 		await expect.element(page.getByTestId('spectral-cliff-svg')).toBeVisible();
+		expect(
+			page.getByTestId('spectral-cliff-svg').element().querySelectorAll('rect').length
+		).toBeGreaterThanOrEqual(68);
 
 		await page.getByRole('button', { name: 'Use anyway' }).click();
+		const confirmBtn = page.getByRole('dialog').getByRole('button', { name: 'Use anyway' });
+		await expect.element(confirmBtn).toBeVisible();
+		await confirmBtn.click();
 		await expect.poll(() => api.calls('POST /api/v3/held/{entry_id}/import').length).toBe(1);
+	});
+
+	it('shows an honest text fallback when spectral_profile is absent instead of a fake ramp', async () => {
+		const file = makeFile({ forensic_spectral_profile: null });
+		await renderWithQuery(HeldFileRow, { entry: makeEntry(file), file });
+		await expect.element(page.getByTestId('spectral-cliff-svg')).not.toBeInTheDocument();
+		await expect
+			.element(page.getByTestId('held-forensic-slip'))
+			.toHaveTextContent(/No 68-band spectral curve/i);
 	});
 
 	it('renders the lower_dynamic_range comparison slip and confirms Use anyway before replacing', async () => {

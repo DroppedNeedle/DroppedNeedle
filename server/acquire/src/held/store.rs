@@ -195,6 +195,10 @@ impl<'c> HeldRows<'c> {
                     file.forensics.cutoff_hz,
                     file.forensics.confidence,
                     file.forensics.md5_mismatch.map(i64::from),
+                    file.forensics
+                        .spectral_profile
+                        .as_deref()
+                        .filter(|p| !p.is_empty()),
                 ],
             )?;
             held.push(Some(self.conn.last_insert_rowid()));
@@ -571,6 +575,10 @@ impl<'c> HeldRows<'c> {
                 forensics.cutoff_hz,
                 forensics.confidence,
                 forensics.md5_mismatch.map(i64::from),
+                forensics
+                    .spectral_profile
+                    .as_deref()
+                    .filter(|p| !p.is_empty()),
             ],
         )?;
         Ok(())
@@ -934,10 +942,35 @@ pub fn record_import_held(
     files: &[NewFile],
     recorded: &[Option<i64>],
 ) -> Result<(), DbError> {
-    let added_count = recorded.iter().filter(|r| r.is_some()).count();
+    let newly_held: Vec<&NewFile> = files
+        .iter()
+        .zip(recorded)
+        .filter_map(|(file, rec)| rec.map(|_| file))
+        .collect();
+    let added_count = newly_held.len();
     if added_count == 0 || !notifications.accepts(NotificationEventKind::ImportHeld) {
         return Ok(());
     }
+    let representative = newly_held
+        .iter()
+        .copied()
+        .find(|f| {
+            matches!(
+                f.reason,
+                Reason::SuspectTranscode | Reason::LowerDynamicRange | Reason::Corrupt
+            ) && (f.forensics.cutoff_hz.is_some()
+                || f.forensics.md5_mismatch == Some(true)
+                || f.forensics.existing_dr_score.is_some())
+        })
+        .or_else(|| {
+            newly_held.iter().copied().find(|f| {
+                matches!(
+                    f.reason,
+                    Reason::SuspectTranscode | Reason::LowerDynamicRange | Reason::Corrupt
+                )
+            })
+        })
+        .or_else(|| newly_held.first().copied());
     notifications.record(
         tx,
         NotificationEvent {
@@ -949,7 +982,8 @@ pub fn record_import_held(
                 title: entry.album_title.clone(),
                 release_group_mbid: entry.release_group_mbid.clone(),
                 count: Some(u32::try_from(added_count).unwrap_or(u32::MAX)),
-                reason: files.first().map(|f| f.reason.code().to_owned()),
+                reason: representative.map(|f| f.reason.code().to_owned()),
+                detail: representative.and_then(|f| f.reason_detail.clone()),
                 ..Default::default()
             },
         },

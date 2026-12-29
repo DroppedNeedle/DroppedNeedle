@@ -98,6 +98,7 @@
 		switch (entry.widget) {
 			case 'your_music_card':
 			case 'import_card':
+			case 'listening_clock':
 				return { available: true };
 			case 'now_playing_card':
 				return playing
