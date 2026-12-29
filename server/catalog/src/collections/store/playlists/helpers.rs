@@ -125,12 +125,21 @@ pub(super) fn playlist_from_row(row: &Row<'_>) -> rusqlite::Result<PlaylistRow> 
     })
 }
 
-/// Derive the most pressing attention badge for one owner's enabled Spotify
-/// sync row, matching `GET /api/v3/playlists/{playlist_id}/sync` and `syncLine`.
-fn sync_attention_for(row: &sql::OwnedSyncRow, spotify_off: bool) -> Option<PlaylistSyncAttention> {
-    if spotify_off {
+/// Derive the most pressing attention badge for one owner's enabled sync row,
+/// matching `GET /api/v3/playlists/{playlist_id}/sync` and `syncLine`.
+fn sync_attention_for(
+    row: &sql::OwnedSyncRow,
+    spotify_off: bool,
+    listenbrainz_off: bool,
+) -> Option<PlaylistSyncAttention> {
+    let source_off = if row.source_ref.starts_with("listenbrainz:") {
+        listenbrainz_off
+    } else {
+        spotify_off
+    };
+    if source_off {
         return Some(PlaylistSyncAttention {
-            kind: PlaylistSyncAttentionKind::SpotifyOff,
+            kind: PlaylistSyncAttentionKind::SourceOff,
             stopped: true,
         });
     }
@@ -185,19 +194,21 @@ fn sync_attention_for(row: &sql::OwnedSyncRow, spotify_off: bool) -> Option<Play
     }
 }
 
-/// Populate `sync_attention` on the caller's own Spotify playlists in one
-/// batched read inside the list's WAL snapshot. Non-owned rows are untouched.
+/// Populate `sync_attention` on the caller's own Spotify and ListenBrainz
+/// playlists in one batched read inside the list's WAL snapshot. Non-owned rows
+/// are untouched.
 pub(super) fn fill_sync_attention<'a>(
     conn: &Connection,
     user_id: &str,
     spotify_off: bool,
+    listenbrainz_off: bool,
     rows: impl Iterator<Item = &'a mut PlaylistRow>,
 ) -> rusqlite::Result<()> {
     let mut stmt = conn.prepare_cached(sql::OWNED_SYNC_ROWS.text())?;
     let mut by_id: HashMap<String, PlaylistSyncAttention> = HashMap::new();
     for sync_row in stmt.query_map(params![user_id], sql::OwnedSyncRow::read)? {
         let sync_row = sync_row?;
-        if let Some(attention) = sync_attention_for(&sync_row, spotify_off) {
+        if let Some(attention) = sync_attention_for(&sync_row, spotify_off, listenbrainz_off) {
             by_id.insert(sync_row.playlist_id, attention);
         }
     }

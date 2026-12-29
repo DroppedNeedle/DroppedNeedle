@@ -641,7 +641,14 @@ async fn finish_spotify_link(
     }
     // Best effort: a sync held for want of a link runs at its next due
     // check anyway.
-    if let Err(error) = deps.syncs.wake_unlinked(&pending.user_id).await {
+    if let Err(error) = deps
+        .syncs
+        .wake_unlinked(
+            &pending.user_id,
+            crate::spotify_sync::models::SyncSource::Spotify,
+        )
+        .await
+    {
         tracing::warn!(%error, "spotify syncs not woken after a reconnect");
     }
     spotify_redirect(&deps.base_path, "/profile?spotify=connected", true)

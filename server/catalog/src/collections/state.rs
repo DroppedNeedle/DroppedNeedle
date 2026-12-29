@@ -3,6 +3,9 @@
 use droppedneedle_kernel::jobs::queue::JobQueue;
 use droppedneedle_kernel::runtime_config::Live;
 use droppedneedle_kernel::runtime_config::secret_sections::SpotifySettings;
+use droppedneedle_kernel::runtime_config::sections::{
+    ListenBrainzSettings, listenbrainz_reads_on,
+};
 
 use super::db::CollectionsDb;
 use super::store::Stores;
@@ -58,29 +61,42 @@ pub struct CollectionsState {
     /// Live Spotify settings for inline sync attention badges on playlist
     /// summaries.
     spotify_settings: Live<SpotifySettings>,
+    /// Live ListenBrainz settings for inline sync attention badges on playlist
+    /// summaries.
+    listenbrainz_settings: Live<ListenBrainzSettings>,
 }
 
 impl CollectionsState {
     /// State over one database, the local catalog, the jobs table, and live
-    /// Spotify settings.
+    /// Spotify and ListenBrainz settings.
     pub fn new(
         db: CollectionsDb,
         items: LocalCatalog,
         jobs: JobQueue,
         spotify_settings: Live<SpotifySettings>,
+        listenbrainz_settings: Live<ListenBrainzSettings>,
     ) -> Self {
         let stores = Stores::new(&db);
-        Self::over(db, stores, items, jobs, spotify_settings)
+        Self::over(
+            db,
+            stores,
+            items,
+            jobs,
+            spotify_settings,
+            listenbrainz_settings,
+        )
     }
 
     /// The production state over the stores acquisition was built with,
-    /// the one local catalog, the jobs table, and live Spotify settings.
+    /// the one local catalog, the jobs table, and live Spotify and
+    /// ListenBrainz settings.
     pub fn over(
         db: CollectionsDb,
         stores: Stores,
         items: LocalCatalog,
         jobs: JobQueue,
         spotify_settings: Live<SpotifySettings>,
+        listenbrainz_settings: Live<ListenBrainzSettings>,
     ) -> Self {
         Self {
             db,
@@ -88,6 +104,7 @@ impl CollectionsState {
             items,
             jobs,
             spotify_settings,
+            listenbrainz_settings,
         }
     }
 
@@ -99,5 +116,10 @@ impl CollectionsState {
                 && !settings.client_id.is_empty()
                 && !settings.client_secret.expose().is_empty())
         })
+    }
+
+    /// True when ListenBrainz reads are turned off or unreadable.
+    pub(crate) fn listenbrainz_off(&self) -> bool {
+        !listenbrainz_reads_on(&self.listenbrainz_settings)
     }
 }

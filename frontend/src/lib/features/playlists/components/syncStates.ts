@@ -30,7 +30,10 @@ export function syncFailure(source: SyncSourceV3, failure: SyncFailureV3): strin
 		case 'not_linked':
 			return `${name} isn't connected. Connect it in Profile > ${LINKED_IN[source]}.`;
 		case 'needs_reconnect':
-			return 'Reconnect Spotify in Profile > Linked accounts to sync Liked Songs.';
+			if (source === 'spotify') {
+				return 'Reconnect Spotify in Profile > Linked accounts to sync Liked Songs.';
+			}
+			return `Reconnect ${name} in Profile > ${LINKED_IN[source]}.`;
 		case 'playlist_gone':
 			return `This playlist is no longer on your ${name} account.`;
 		case 'unavailable':
@@ -127,21 +130,24 @@ export function syncLine(sync: PlaylistSyncV3, isOwner = true): SyncLine | null 
 }
 
 /** Warning label and full tooltip for an inline `PlaylistSummary.sync_attention`. */
-export function syncAttentionLine(attention: PlaylistSyncAttentionV3): {
+export function syncAttentionLine(
+	attention: PlaylistSyncAttentionV3,
+	source: SyncSourceV3
+): {
 	text: string;
 	short: string;
 } {
 	const short = attention.stopped ? 'Sync stopped' : 'Sync held';
 	switch (attention.kind) {
-		case 'spotify_off':
-			return { text: 'Spotify is turned off on this server.', short };
+		case 'source_off':
+			return { text: `${getSourceLabel(source)} is turned off on this server.`, short };
 		case 'not_linked':
 		case 'needs_reconnect':
 		case 'playlist_gone':
 		case 'unavailable':
 		case 'rate_limited':
 		case 'save_failed':
-			return { text: syncFailure('spotify', attention.kind), short };
+			return { text: syncFailure(source, attention.kind), short };
 		case 'grant_rejected':
 			return {
 				text: 'An admin turned down requests for this playlist. New songs are still added.',

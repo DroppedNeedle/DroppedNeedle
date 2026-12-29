@@ -45,8 +45,8 @@ droppedneedle_kernel::sql! {
     /// The next pass of playlist `?1` is due at `?2`.
     pub(super) SET_NEXT_CHECK = "UPDATE acquire_playlist_syncs SET next_check_at = ?2 \
          WHERE playlist_id = ?1";
-    /// Playlist `?1`'s songs were read in full at `?3`, at Spotify's
-    /// version `?2`.
+    /// Playlist `?1`'s songs were read in full at `?3`, at source version
+    /// `?2` (none when the source keeps none).
     pub(super) SET_READ = "UPDATE acquire_playlist_syncs SET snapshot_id = ?2, read_at = ?3 \
          WHERE playlist_id = ?1";
     /// Playlist `?1`'s pass finished at `?2`, its requests waiting for
@@ -56,23 +56,29 @@ droppedneedle_kernel::sql! {
     /// Playlist `?1`'s pass failed with `?2`; the next is due at `?3`.
     pub(super) FAIL_PASS = "UPDATE acquire_playlist_syncs SET failure = ?2, \
          failures = failures + 1, next_check_at = ?3 WHERE playlist_id = ?1";
-    /// The synced playlists due by `?1`, soonest first, with Spotify's only
-    /// while `?2`.
+    /// The synced playlists due by `?1`, soonest first: Spotify's while `?2`
+    /// and ListenBrainz's while `?3`. `CROSS JOIN` drives from
+    /// `idx_acquire_playlist_syncs_due` into `catalog_playlists` by primary key.
     pub(super) DUE = "SELECT s.playlist_id FROM acquire_playlist_syncs s \
-         JOIN catalog_playlists p ON p.id = s.playlist_id \
+         CROSS JOIN catalog_playlists p ON p.id = s.playlist_id \
          WHERE s.enabled = 1 AND s.next_check_at <= ?1 \
-         AND (?2 OR p.source_ref NOT LIKE 'spotify:%') \
-         ORDER BY s.next_check_at, s.playlist_id";
+         AND ((?2 AND p.source_ref >= 'spotify:' AND p.source_ref < 'spotify;') \
+           OR (?3 AND p.source_ref >= 'listenbrainz:' AND p.source_ref < 'listenbrainz;')) \
+         ORDER BY s.next_check_at";
     /// The Spotify sources of user `?1`'s synced playlists.
     pub(super) SYNCED_SOURCES = "SELECT p.source_ref FROM acquire_playlist_syncs s \
          JOIN catalog_playlists p ON p.id = s.playlist_id \
          WHERE p.user_id = ?1 AND s.enabled = 1 AND p.source_ref LIKE 'spotify:%'";
-    /// Make user `?1`'s syncs that failed for want of a working link due at
-    /// `?2`, answering their playlists.
+    /// Make user `?1`'s syncs for source prefix `[?3, ?4)` that failed for
+    /// want of a working link due at `?2`, answering their playlists.
     pub(super) WAKE_UNLINKED = "UPDATE acquire_playlist_syncs SET next_check_at = ?2 \
-         WHERE enabled = 1 AND failure IN ('not_linked', 'needs_reconnect') \
-         AND playlist_id IN (SELECT id FROM catalog_playlists WHERE user_id = ?1) \
-         RETURNING playlist_id";
+         FROM catalog_playlists p \
+         WHERE acquire_playlist_syncs.playlist_id = p.id \
+           AND p.user_id = ?1 AND p.source_ref IS NOT NULL \
+           AND p.source_ref >= ?3 AND p.source_ref < ?4 \
+           AND acquire_playlist_syncs.enabled = 1 \
+           AND acquire_playlist_syncs.failure IN ('not_linked', 'needs_reconnect') \
+         RETURNING acquire_playlist_syncs.playlist_id";
     /// The synced playlists whose plain-user owner's grant is in state
     /// `?1`, oldest ask first, with the songs on each.
     pub(super) GRANTS = "SELECT s.playlist_id AS playlist_id, p.name AS playlist_name, \

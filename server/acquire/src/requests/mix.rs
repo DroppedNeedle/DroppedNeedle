@@ -1081,16 +1081,21 @@ fn store_fault(error: droppedneedle_catalog::collections::db::StoreError) -> Req
     RequestsError::internal(&error)
 }
 
-/// The scrobble-settings hooks over the mix builder: the toggle feeds the
-/// approval queue and the prefs response reads the real grant state.
+/// The scrobble-settings hooks over the mix builder and playlist sync rows:
+/// the toggle feeds the approval queue, the prefs response reads the real
+/// grant state, and ListenBrainz reconnects wake unlinked playlist syncs.
 pub struct MixGrantHooks {
     mixer: Arc<PersonalMixBuilder>,
+    syncs: crate::spotify_sync::store::SyncStore,
 }
 
 impl MixGrantHooks {
-    /// Hooks over the mix builder.
-    pub fn new(mixer: Arc<PersonalMixBuilder>) -> Self {
-        Self { mixer }
+    /// Hooks over the mix builder and playlist sync store.
+    pub fn new(
+        mixer: Arc<PersonalMixBuilder>,
+        syncs: crate::spotify_sync::store::SyncStore,
+    ) -> Self {
+        Self { mixer, syncs }
     }
 }
 
@@ -1109,6 +1114,26 @@ impl droppedneedle_media::playback::listening_routes::MixGrants for MixGrantHook
             self.mixer
                 .auto_request_state(user_id, role, toggle_on)
                 .await
+        })
+    }
+
+    fn on_listenbrainz_linked<'a>(&'a self, user_id: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if !self.mixer.reads_on() {
+                return;
+            }
+            // Best effort: a sync held for want of a link runs at its next due
+            // check anyway.
+            if let Err(error) = self
+                .syncs
+                .wake_unlinked(
+                    user_id,
+                    crate::spotify_sync::models::SyncSource::Listenbrainz,
+                )
+                .await
+            {
+                tracing::warn!(%error, "listenbrainz syncs not woken after a reconnect");
+            }
         })
     }
 }

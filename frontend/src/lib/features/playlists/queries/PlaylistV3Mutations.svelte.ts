@@ -93,8 +93,8 @@ export const createRequestPlaylistSongMutation = () =>
 	}));
 
 /**
- * Turns a playlist's Spotify sync on or off, for its owner. The answer is
- * the sync as the switch left it.
+ * Turns a playlist's sync (Spotify or ListenBrainz) on or off, for its owner.
+ * The answer is the sync as the switch left it.
  */
 export function createSetPlaylistSyncMutation() {
 	const client = useQueryClient();

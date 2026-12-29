@@ -572,6 +572,9 @@ pub struct Collections {
     pub spotify_settings: droppedneedle_kernel::runtime_config::Live<
         droppedneedle_kernel::runtime_config::secret_sections::SpotifySettings,
     >,
+    pub listenbrainz_settings: droppedneedle_kernel::runtime_config::Live<
+        droppedneedle_kernel::runtime_config::sections::ListenBrainzSettings,
+    >,
 }
 
 /// The collections over the platform's database.
@@ -584,6 +587,7 @@ pub fn collections_at(platform: &Platform) -> Collections {
         catalog: LocalCatalog::new(platform.db.clone()),
         jobs: JobQueue::new(platform.db.clone(), platform.clock.clone()),
         spotify_settings: platform.settings.live(),
+        listenbrainz_settings: platform.settings.live(),
     }
 }
 
@@ -596,6 +600,7 @@ impl Collections {
             self.catalog.clone(),
             self.jobs.clone(),
             self.spotify_settings.clone(),
+            self.listenbrainz_settings.clone(),
         )
     }
 }
@@ -694,6 +699,7 @@ pub fn media_at(
         &providers,
         Arc::new(droppedneedle_acquire::requests::mix::MixGrantHooks::new(
             acquire.mixer.clone(),
+            acquire.spotify_sync.store().clone(),
         )),
         Arc::new(droppedneedle_media::playback::listening_routes::NoTimezoneHooks),
         playback,

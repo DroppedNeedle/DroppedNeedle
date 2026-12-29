@@ -1,7 +1,7 @@
 <!--
 	One playlist in the Playlists page's lists: a small cover, the name, the
 	song count, where it came from when it was imported, the owner on a
-	shared one, and a warning only while its Spotify sync needs a look. The
+	shared one, and a warning only while its sync needs a look. The
 	whole row opens the playlist. Play and Shuffle show on hover and on
 	keyboard focus; a touch screen leaves them to the playlist's page.
 -->
@@ -32,9 +32,13 @@
 	let sourceLabel = $derived(sourceType ? getSourceLabel(sourceType) : null);
 	let sourceColor = $derived(sourceType ? getSourceColor(sourceType) : null);
 
-	// Only the owner's Spotify lists carry inline sync attention from the list read.
+	// Only the owner's Spotify and ListenBrainz lists carry inline sync attention from the list read.
 	let syncWarning = $derived(
-		playlist.is_owner && playlist.sync_attention ? syncAttentionLine(playlist.sync_attention) : null
+		playlist.is_owner &&
+			playlist.sync_attention &&
+			(sourceType === 'spotify' || sourceType === 'listenbrainz')
+			? syncAttentionLine(playlist.sync_attention, sourceType)
+			: null
 	);
 
 	let songs = $derived(`${playlist.track_count} song${playlist.track_count === 1 ? '' : 's'}`);
@@ -156,16 +160,18 @@
 	.pl-row__meta {
 		display: flex;
 		min-width: 0;
+		flex-wrap: wrap;
 		align-items: center;
-		gap: 0.625rem;
-		overflow: hidden;
+		gap: 0.25rem 0.625rem;
 		font-family: var(--font-mono);
 		font-size: 0.625rem;
 		font-weight: 700;
 		letter-spacing: 0.12em;
 		text-transform: uppercase;
-		white-space: nowrap;
 		color: var(--dn-muted);
+	}
+	.pl-row__meta > span {
+		white-space: nowrap;
 	}
 	.pl-row__source,
 	.pl-row__warn {

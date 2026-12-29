@@ -474,7 +474,7 @@ pub struct FollowedArtistsImported {
     pub event_id: String,
 }
 
-/// `playlist_sync_changed`: a synced playlist took new songs from Spotify
+/// `playlist_sync_changed`: a synced playlist took new songs from its source
 /// or requested some.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct PlaylistSyncChanged {

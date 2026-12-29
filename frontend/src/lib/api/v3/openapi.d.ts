@@ -9232,12 +9232,12 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * A playlist's Spotify sync: whether it is on, whether its songs are
+         * A playlist's sync: whether it is on, whether its songs are
          *     requested by themselves, and how far it has got.
          */
         get: operations["get_sync_handler"];
         /**
-         * Turn a playlist's Spotify sync on or off, for its owner. Turning it on
+         * Turn a playlist's sync on or off, for its owner. Turning it on
          *     as a plain user asks an admin to approve its requests.
          */
         put: operations["put_sync_handler"];
@@ -29916,8 +29916,8 @@ export interface components {
             /** @description Import provenance (`<source>:<id>`), when the playlist was imported. */
             source_ref?: string | null;
             /**
-             * @description Why an enabled Spotify sync on this playlist needs attention, when it
-             *     does. Strictly owner-only; omitted for non-owners and healthy/off syncs.
+             * @description Why an enabled sync on this playlist needs attention, when it does.
+             *     Strictly owner-only; omitted for non-owners and healthy/off syncs.
              */
             sync_attention?: null | components["schemas"]["PlaylistSyncAttention"];
             /**
@@ -29955,10 +29955,10 @@ export interface components {
              * @description Songs the sync still has to request or look an album up for.
              */
             songs_left: number;
-            /** @description Spotify is turned off on this server. */
-            spotify_off: boolean;
-            /** @description The playlist came from Spotify (a playlist or Liked Songs). */
-            syncable: boolean;
+            /** @description Where the playlist came from; `None` when it cannot be synced. */
+            source?: null | components["schemas"]["SyncSource"];
+            /** @description The source is turned off on this server. */
+            source_off: boolean;
             /** @description New songs are asked for as whole albums. */
             whole_albums: boolean;
         };
@@ -29998,7 +29998,7 @@ export interface components {
             items: components["schemas"]["PlaylistSyncApprovalItem"][];
         };
         /**
-         * @description Summary attention badge for an owner's enabled Spotify playlist sync.
+         * @description Summary attention badge for an owner's enabled playlist sync.
          *     Strictly owner-only; omitted when sync is off, healthy, or the caller does
          *     not own the playlist.
          */
@@ -30006,17 +30006,16 @@ export interface components {
             /** @description Most pressing reason the sync needs attention. */
             kind: components["schemas"]["PlaylistSyncAttentionKind"];
             /**
-             * @description True when syncing itself stopped (`spotify_off` or a pass failure),
+             * @description True when syncing itself stopped (`source_off` or a pass failure),
              *     false when only requests are held (`grant` or `hold`).
              */
             stopped: boolean;
         };
         /**
-         * @description Why an owner's enabled Spotify playlist sync needs attention on the
-         *     playlists list.
+         * @description Why an owner's enabled playlist sync needs attention on the playlists list.
          * @enum {string}
          */
-        PlaylistSyncAttentionKind: "spotify_off" | "not_linked" | "needs_reconnect" | "playlist_gone" | "unavailable" | "rate_limited" | "save_failed" | "grant_rejected" | "grant_revoked" | "hold_quota" | "hold_storage";
+        PlaylistSyncAttentionKind: "source_off" | "not_linked" | "needs_reconnect" | "playlist_gone" | "unavailable" | "rate_limited" | "save_failed" | "grant_rejected" | "grant_revoked" | "hold_quota" | "hold_storage";
         /** @description Turn a playlist's sync on or off. */
         PlaylistSyncBody: {
             /** @description Sync on. */
@@ -30025,7 +30024,7 @@ export interface components {
             whole_albums?: boolean;
         };
         /**
-         * @description `playlist_sync_changed`: a synced playlist took new songs from Spotify
+         * @description `playlist_sync_changed`: a synced playlist took new songs from its source
          *     or requested some.
          */
         PlaylistSyncChanged: {
@@ -36377,7 +36376,7 @@ export interface components {
             version: string;
         };
         /**
-         * @description Why the last pass did not reach Spotify or could not save: the values
+         * @description Why the last pass did not reach the source or could not save: the values
          *     of `acquire_playlist_syncs.failure`. The web UI words each one; the
          *     cause goes to the log only.
          * @enum {string}
@@ -36398,6 +36397,11 @@ export interface components {
          * @enum {string}
          */
         SyncProgress: "off" | "starting" | "catching_up" | "caught_up";
+        /**
+         * @description Where a synced playlist gets its songs.
+         * @enum {string}
+         */
+        SyncSource: "spotify" | "listenbrainz";
         /**
          * @description Degraded services, empty when everything is healthy (v2
          *     `SystemHealthResponse`).
@@ -65955,7 +65959,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Not a Spotify playlist (PLAYLIST_NOT_SYNCABLE), Spotify not connected (SPOTIFY_NOT_LINKED), Liked Songs needs a reconnect (SPOTIFY_RECONNECT_NEEDED) or Spotify is off (SPOTIFY_OFF) */
+            /** @description Not a Spotify or ListenBrainz playlist (PLAYLIST_NOT_SYNCABLE), Spotify not connected (SPOTIFY_NOT_LINKED), Liked Songs needs a reconnect (SPOTIFY_RECONNECT_NEEDED), Spotify is off (SPOTIFY_OFF), ListenBrainz not connected (LISTENBRAINZ_NOT_LINKED) or ListenBrainz is off (LISTENBRAINZ_OFF) */
             409: {
                 headers: {
                     [name: string]: unknown;

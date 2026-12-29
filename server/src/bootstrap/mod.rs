@@ -461,6 +461,7 @@ pub(crate) async fn build_on(
         local.clone(),
         queues.queue().clone(),
         config_store.live(),
+        config_store.live(),
     );
     // The artist and album pages, with the follow state, plugin purchase
     // links and details. The artwork service names artist images through
@@ -574,6 +575,7 @@ pub(crate) async fn build_on(
     // loop and the listening-settings toggle.
     let mix_hooks = Arc::new(droppedneedle_acquire::requests::mix::MixGrantHooks::new(
         acquire.mixer.clone(),
+        acquire.spotify_sync.store().clone(),
     ));
     let timezone_hooks = Arc::new(DiscoverTimezoneHooks(catalog_setup.discover.due.clone()));
     let (media, media_workers) = MediaSetup::build(

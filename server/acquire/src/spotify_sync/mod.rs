@@ -9,7 +9,7 @@
 //! Each synced playlist has one row in `acquire_playlist_syncs` and one job
 //! key, `spotify:sync:{playlist_id}`, of kind [`KIND`]. A pass is queued only
 //! by the due tick ([`due`]), the playlist's switch, a grant decision, a
-//! Spotify reconnect and the import route; a pass never queues the next, so
+//! Spotify or ListenBrainz reconnect and the import route; a pass never queues the next, so
 //! a pass that fails for good cannot end a sync. Its first write moves the
 //! next check an hour on, so the tick does not queue it again while it runs.
 //!
@@ -30,7 +30,7 @@
 //! or a trusted user, else by an admin's approval of that playlist. Without
 //! it songs are still added and nothing is requested.
 //!
-//! A pass that cannot reach Spotify, or cannot save, records one closed
+//! A pass that cannot reach its source, or cannot save, records one closed
 //! reason ([`models::SyncFailure`]) and when to try again, and finishes; a
 //! busy database puts it back without spending anything. Every step is safe
 //! to repeat after a restart.

@@ -27,8 +27,8 @@ use crate::requests::mix::import::SyncReadError;
 const PASS_INTERVAL: Duration = Duration::from_secs(3600);
 /// The spread added to each next pass, at most.
 const PASS_SPREAD: Duration = Duration::from_secs(600);
-/// The songs are read in full at least this often, whatever Spotify's
-/// version says, in case the version lags a change.
+/// The songs are read in full at least this often, whatever the source's
+/// version says (or every day when the source keeps none).
 const FULL_READ: Duration = Duration::from_secs(24 * 3600);
 /// The wait after a failure that only a person can fix: a link, a
 /// permission, a playlist taken away. A reconnect queues a pass at once.
@@ -48,12 +48,12 @@ const SETTINGS_RECHECK: Duration = Duration::from_secs(300);
 enum Ended {
     /// Finished: songs added and requested this pass.
     Done { added: usize, requested: usize },
-    /// Spotify or the store failed; the row says why.
+    /// The source or the store failed; the row says why.
     Failed {
         failure: SyncFailure,
         retry_after: Option<u64>,
     },
-    /// Nothing to do: the sync is off, the playlist is gone, Spotify is
+    /// Nothing to do: the sync is off, the playlist is gone, its source is
     /// turned off on this server, or an import of the playlist is waiting.
     Idle,
     /// The database was busy, or the pass was stopped: put the job back.
@@ -399,9 +399,9 @@ impl SpotifySync {
                 tracing::warn!(%error, "playlist sync could not read listenbrainz");
                 return Err(match &error {
                     // A refused token reads as no link: linking again fixes it.
-                    ProviderError::Unauthorized { .. } | ProviderError::Forbidden { .. } => {
-                        failed(SyncFailure::NotLinked)
-                    }
+                    ProviderError::Unauthorized { .. }
+                    | ProviderError::Rejected { .. }
+                    | ProviderError::Forbidden { .. } => failed(SyncFailure::NotLinked),
                     ProviderError::RateLimited { .. } => Ended::Failed {
                         failure: SyncFailure::RateLimited,
                         retry_after: error.retry_after_secs(),

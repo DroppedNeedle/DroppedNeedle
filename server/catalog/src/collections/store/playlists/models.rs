@@ -51,8 +51,8 @@ pub struct PlaylistRow {
     pub cover_urls: Vec<String>,
     /// The list on rotation it is, when it is one.
     pub rotation: Option<RotationMark>,
-    /// Why an enabled Spotify sync on this playlist needs attention, when it
-    /// does. Populated only for the owner in [`VisiblePlaylists::list_with_sync`].
+    /// Why an enabled sync on this playlist needs attention, when it does.
+    /// Populated only for the owner in [`VisiblePlaylists::list_with_sync`].
     pub sync_attention: Option<PlaylistSyncAttention>,
 }
 

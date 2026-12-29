@@ -1,7 +1,7 @@
 //! The due tick: the one scheduler of sync passes. Every few minutes it
 //! queues a pass for each synced playlist whose next check has come. It
-//! re-reads the Spotify app settings each turn and queues no Spotify
-//! playlist while they cannot be read or Spotify is turned off.
+//! re-reads Spotify and ListenBrainz settings each turn and skips the
+//! database query entirely while both are turned off or unreadable.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,7 +31,15 @@ impl SpotifySync {
             .settings
             .get_raw()
             .is_ok_and(|settings| app_ready(&settings));
-        let due = match self.store.due(self.store.now_ms(), spotify).await {
+        let listenbrainz = self.listenbrainz.reads_on();
+        if !spotify && !listenbrainz {
+            return Ok(0);
+        }
+        let due = match self
+            .store
+            .due(self.store.now_ms(), spotify, listenbrainz)
+            .await
+        {
             Ok(due) => due,
             Err(DbError::Busy { .. }) => return Ok(0),
             Err(error) => return Err(TickError::new("SPOTIFY_SYNC_DUE_READ", error)),

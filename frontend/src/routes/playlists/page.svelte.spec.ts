@@ -689,4 +689,22 @@ describe('the Playlists page', () => {
 			.element(page.getByRole('heading', { name: 'Made for you' }))
 			.not.toBeInTheDocument();
 	});
+
+	it('shows inline Sync stopped wording for a ListenBrainz playlist', async () => {
+		routes([
+			playlist('lb-sync', 'LB Mix', {
+				kind: 'imported',
+				source_ref: 'listenbrainz:11111111-1111-4111-8111-111111111111',
+				sync_attention: { kind: 'not_linked', stopped: true }
+			})
+		]);
+		await renderWithQuery(PlaylistsPage, {});
+
+		const yours = region('Your playlists');
+		await expect.element(yours.getByText('LB Mix')).toBeVisible();
+		await expect.element(yours.getByText('Sync stopped', { exact: true })).toBeVisible();
+		await expect
+			.element(yours.getByText(": ListenBrainz isn't connected. Connect it in Profile > Scrobbling."))
+			.toBeInTheDocument();
+	});
 });

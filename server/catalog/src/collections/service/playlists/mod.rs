@@ -516,10 +516,11 @@ impl CollectionsService<'_> {
     ) -> Result<PlaylistListResponse, CollectionsError> {
         let now = self.state.db.now_ms();
         let spotify_off = self.state.spotify_off();
+        let listenbrainz_off = self.state.listenbrainz_off();
         let playlists = self
             .playlists()
             .visible_to(user_id)
-            .list_with_sync(admin, spotify_off)
+            .list_with_sync(admin, spotify_off, listenbrainz_off)
             .await?
             .into_iter()
             // The lists Discover keeps for apps are for apps alone.

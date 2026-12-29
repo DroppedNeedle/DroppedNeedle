@@ -104,8 +104,8 @@ export type SyncFailureV3 = components['schemas']['SyncFailure'];
 export type SyncSourceV3 = components['schemas']['SyncSource'];
 
 /**
- * A playlist's Spotify sync, for its owner and editors. Sync events
- * refresh it; nothing polls.
+ * A playlist's sync (Spotify or ListenBrainz), for its owner and editors.
+ * Sync events refresh it; nothing polls.
  */
 export const getPlaylistSyncQuery = (getId: Getter<string>, getEnabled: Getter<boolean>) =>
 	createQuery(() => ({

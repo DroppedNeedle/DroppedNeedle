@@ -224,7 +224,7 @@ pub async fn revoke_sync_handler(
     )))
 }
 
-/// A playlist's Spotify sync: whether it is on, whether its songs are
+/// A playlist's sync: whether it is on, whether its songs are
 /// requested by themselves, and how far it has got.
 #[utoipa::path(
     get,
@@ -245,7 +245,7 @@ pub async fn get_sync_handler(
     Ok(Json(sync.state(&user, &playlist_id).await?))
 }
 
-/// Turn a playlist's Spotify sync on or off, for its owner. Turning it on
+/// Turn a playlist's sync on or off, for its owner. Turning it on
 /// as a plain user asks an admin to approve its requests.
 #[utoipa::path(
     put,
@@ -257,7 +257,7 @@ pub async fn get_sync_handler(
         (status = 200, description = "The playlist's sync", body = PlaylistSync),
         (status = 401, description = "Not authenticated"),
         (status = 404, description = "No such playlist the caller owns"),
-        (status = 409, description = "Not a Spotify playlist (PLAYLIST_NOT_SYNCABLE), Spotify not connected (SPOTIFY_NOT_LINKED), Liked Songs needs a reconnect (SPOTIFY_RECONNECT_NEEDED) or Spotify is off (SPOTIFY_OFF)"),
+        (status = 409, description = "Not a Spotify or ListenBrainz playlist (PLAYLIST_NOT_SYNCABLE), Spotify not connected (SPOTIFY_NOT_LINKED), Liked Songs needs a reconnect (SPOTIFY_RECONNECT_NEEDED), Spotify is off (SPOTIFY_OFF), ListenBrainz not connected (LISTENBRAINZ_NOT_LINKED) or ListenBrainz is off (LISTENBRAINZ_OFF)"),
     )
 )]
 pub async fn put_sync_handler(

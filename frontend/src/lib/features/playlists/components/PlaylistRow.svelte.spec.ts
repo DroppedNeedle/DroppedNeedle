@@ -85,4 +85,23 @@ describe('PlaylistRow inline sync attention', () => {
 		await expect.element(page.getByText('Sync stopped')).not.toBeInTheDocument();
 		expect(api.calls('GET /api/v3/playlists/{playlist_id}/sync')).toHaveLength(0);
 	});
+
+	it('renders ListenBrainz inline sync_attention wording with zero per-row sync GETs', async () => {
+		const api = fakeApi({});
+		await renderWithQuery(PlaylistRow, {
+			playlist: makePlaylist({
+				id: 'pl-lb-1',
+				name: 'Crate Picks',
+				source_ref: 'listenbrainz:11111111-1111-4111-8111-111111111111',
+				sync_attention: { kind: 'source_off', stopped: true }
+			})
+		});
+
+		await expect.element(page.getByText('Crate Picks')).toBeVisible();
+		await expect.element(page.getByText('Sync stopped')).toBeVisible();
+		await expect
+			.element(page.getByText(': ListenBrainz is turned off on this server.'))
+			.toBeInTheDocument();
+		expect(api.calls('GET /api/v3/playlists/{playlist_id}/sync')).toHaveLength(0);
+	});
 });

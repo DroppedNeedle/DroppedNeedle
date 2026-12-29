@@ -65,6 +65,10 @@ pub trait MixGrants: Send + Sync {
         role: Role,
         toggle_on: bool,
     ) -> BoxFuture<'a, MixGrantState>;
+    /// The user linked or replaced their ListenBrainz credentials.
+    fn on_listenbrainz_linked<'a>(&'a self, _user_id: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
 }
 
 /// Notified when a user's stored timezone changes so Discover can rebuild
@@ -357,6 +361,7 @@ pub async fn connect_listenbrainz_route(
             {
                 tracing::warn!(%error, "a new link's listening history update not started");
             }
+            deps.mix.on_listenbrainz_linked(user.user_id()).await;
             Ok(Json(linked(link)))
         }
         Err(ConnectError::UsernameRequired) => Err(ApiError::invalid_input(

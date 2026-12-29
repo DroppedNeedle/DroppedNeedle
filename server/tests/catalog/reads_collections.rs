@@ -119,6 +119,7 @@ impl Rig {
     }
 
     fn state(&self) -> CollectionsState {
+        let settings = crate::common::config_store(&self.dir);
         CollectionsState::new(
             CollectionsDb::new(
                 self.runtime.db().clone(),
@@ -129,7 +130,8 @@ impl Rig {
                 self.runtime.db().clone(),
                 std::sync::Arc::new(droppedneedle_kernel::clock::SystemClock),
             ),
-            crate::common::config_store(&self.dir).live(),
+            settings.live(),
+            settings.live(),
         )
     }
 
@@ -2344,6 +2346,7 @@ async fn recent_releases_and_unseen_count_exclude_future_releases() {
         droppedneedle_catalog::local::store::LocalCatalog::new(rig.runtime.db().clone()),
         droppedneedle_kernel::jobs::queue::JobQueue::new(rig.runtime.db().clone(), clock.clone()),
         crate::common::config_store(&rig.dir).live(),
+        crate::common::config_store(&rig.dir).live(),
     );
     let app = collections::routes().with_state(state).into_router();
 
@@ -2914,9 +2917,9 @@ async fn playlist_folders_are_each_persons_own() {
 }
 
 /// `PlaylistSummary.sync_attention` is populated in one batched read for the
-/// owner's enabled Spotify playlists that need attention (stopped or held),
-/// omitted for healthy or disabled syncs, and strictly never leaked to
-/// non-owners (including admins) viewing the same public playlists.
+/// owner's enabled Spotify and ListenBrainz playlists that need attention
+/// (stopped or held), omitted for healthy or disabled syncs, and strictly never
+/// leaked to non-owners (including admins) viewing the same public playlists.
 #[tokio::test]
 async fn playlist_summary_sync_attention_is_owner_only() {
     let rig = Rig::open().await;
@@ -2970,14 +2973,18 @@ async fn playlist_summary_sync_attention_is_owner_only() {
         create_public("Pending Grant Held", Some("spotify:pl-pending-held")).await;
     let pl_ok = create_public("Healthy Sync", Some("spotify:pl-ok")).await;
     let pl_off = create_public("Off Sync", Some("spotify:pl-off")).await;
+    let pl_lb_failed = create_public("LB Failed Sync", Some("listenbrainz:pl-lb-failed")).await;
+    let pl_lb_ok = create_public("LB Healthy Sync", Some("listenbrainz:pl-lb-ok")).await;
     let pl_local = create_public("Local List", None).await;
 
-    let (f_id, h_id, ph_id, ok_id, off_id) = (
+    let (f_id, h_id, ph_id, ok_id, off_id, lb_f_id, lb_ok_id) = (
         pl_failed.clone(),
         pl_held.clone(),
         pl_pending_held.clone(),
         pl_ok.clone(),
         pl_off.clone(),
+        pl_lb_failed.clone(),
+        pl_lb_ok.clone(),
     );
     rig.runtime
         .db()
@@ -2993,8 +3000,10 @@ async fn playlist_summary_sync_attention_is_owner_only() {
                             (?2, 1, 0, 100, 200, 'approved', 'quota', NULL), \
                             (?3, 1, 0, 100, 200, 'pending', 'quota', NULL), \
                             (?4, 1, 0, 100, 200, 'approved', NULL, NULL), \
-                            (?5, 0, 0, 100, 200, 'approved', NULL, 'not_linked')",
-                    rusqlite::params![f_id, h_id, ph_id, ok_id, off_id],
+                            (?5, 0, 0, 100, 200, 'approved', NULL, 'not_linked'), \
+                            (?6, 1, 0, 100, 200, 'approved', NULL, 'not_linked'), \
+                            (?7, 1, 0, 100, 200, 'approved', NULL, NULL)",
+                    rusqlite::params![f_id, h_id, ph_id, ok_id, off_id, lb_f_id, lb_ok_id],
                 )?;
                 Ok::<_, droppedneedle_kernel::db::DbError>(())
             },
@@ -3020,10 +3029,14 @@ async fn playlist_summary_sync_attention_is_owner_only() {
         json!({"kind": "not_linked", "stopped": true})
     );
     assert_eq!(
+        by_id(&ada_list, &pl_lb_failed)["sync_attention"],
+        json!({"kind": "not_linked", "stopped": true})
+    );
+    assert_eq!(
         by_id(&ada_list, &pl_held)["sync_attention"],
         json!({"kind": "hold_quota", "stopped": false})
     );
-    for clean in [&pl_pending_held, &pl_ok, &pl_off, &pl_local] {
+    for clean in [&pl_pending_held, &pl_ok, &pl_off, &pl_lb_ok, &pl_local] {
         assert!(
             by_id(&ada_list, clean).get("sync_attention").is_none(),
             "clean/pending-grant/disabled/local playlist {clean} must omit sync_attention"
@@ -3041,6 +3054,8 @@ async fn playlist_summary_sync_attention_is_owner_only() {
             &pl_pending_held,
             &pl_ok,
             &pl_off,
+            &pl_lb_failed,
+            &pl_lb_ok,
             &pl_local,
         ] {
             assert!(
@@ -3050,6 +3065,75 @@ async fn playlist_summary_sync_attention_is_owner_only() {
             );
         }
     }
+
+    // Turning Spotify off marks Spotify playlists as source_off without masking ListenBrainz.
+    settings
+        .save_secret_blocking(
+            droppedneedle_kernel::runtime_config::secret_sections::SpotifySettings {
+                client_id: "cid".to_owned(),
+                client_secret: droppedneedle_kernel::runtime_config::Secret::new("csec"),
+                enabled: false,
+                spotify_redirect_origin: String::new(),
+            },
+        )
+        .expect("spotify settings disable");
+    let app = rig.app();
+    let (status, sp_off_list) = call(&app, Method::GET, "/api/v3/playlists", Some(ADA), None).await;
+    assert_eq!(status, StatusCode::OK, "{sp_off_list}");
+    assert_eq!(
+        by_id(&sp_off_list, &pl_failed)["sync_attention"],
+        json!({"kind": "source_off", "stopped": true})
+    );
+    assert_eq!(
+        by_id(&sp_off_list, &pl_ok)["sync_attention"],
+        json!({"kind": "source_off", "stopped": true})
+    );
+    assert_eq!(
+        by_id(&sp_off_list, &pl_lb_failed)["sync_attention"],
+        json!({"kind": "not_linked", "stopped": true})
+    );
+    assert!(
+        by_id(&sp_off_list, &pl_lb_ok).get("sync_attention").is_none(),
+        "spotify off must not mark healthy ListenBrainz playlist"
+    );
+
+    // Turning Spotify back on and ListenBrainz off marks only ListenBrainz playlists as source_off.
+    settings
+        .save_secret_blocking(
+            droppedneedle_kernel::runtime_config::secret_sections::SpotifySettings {
+                client_id: "cid".to_owned(),
+                client_secret: droppedneedle_kernel::runtime_config::Secret::new("csec"),
+                enabled: true,
+                spotify_redirect_origin: String::new(),
+            },
+        )
+        .expect("spotify settings re-enable");
+    settings
+        .save_blocking(
+            droppedneedle_kernel::runtime_config::sections::ListenBrainzSettings {
+                reads_enabled: false,
+            },
+        )
+        .expect("listenbrainz settings disable");
+    let app = rig.app();
+    let (status, lb_off_list) = call(&app, Method::GET, "/api/v3/playlists", Some(ADA), None).await;
+    assert_eq!(status, StatusCode::OK, "{lb_off_list}");
+    assert_eq!(
+        by_id(&lb_off_list, &pl_lb_failed)["sync_attention"],
+        json!({"kind": "source_off", "stopped": true})
+    );
+    assert_eq!(
+        by_id(&lb_off_list, &pl_lb_ok)["sync_attention"],
+        json!({"kind": "source_off", "stopped": true})
+    );
+    assert_eq!(
+        by_id(&lb_off_list, &pl_failed)["sync_attention"],
+        json!({"kind": "not_linked", "stopped": true})
+    );
+    assert!(
+        by_id(&lb_off_list, &pl_ok).get("sync_attention").is_none(),
+        "listenbrainz off must not mark healthy Spotify playlist"
+    );
 }
 
 #[tokio::test]

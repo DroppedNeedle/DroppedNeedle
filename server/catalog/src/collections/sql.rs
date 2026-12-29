@@ -176,21 +176,23 @@ droppedneedle_kernel::sql! {
          AND " + PLAYLIST_ENTRY_HAS_COVER
         + " GROUP BY t.playlist_id, resolved_cover_url) d) r \
          WHERE r.rank <= ?2 ORDER BY r.playlist_id, r.rank";
-    /// Enabled Spotify sync rows for playlists owned by caller `?1` only.
-    /// Scoped strictly to `p.user_id = ?1` so non-owners never read sync state.
-    /// `CROSS JOIN` drives from `idx_catalog_playlists_user_source_ref` on the
-    /// `spotify:` prefix range into `acquire_playlist_syncs` by primary key.
+    /// Enabled Spotify or ListenBrainz sync rows for playlists owned by caller
+    /// `?1` only. Scoped strictly to `p.user_id = ?1` so non-owners never read
+    /// sync state. `CROSS JOIN` drives from `idx_catalog_playlists_user_source_ref`
+    /// into `acquire_playlist_syncs` by primary key.
     pub(super) OWNED_SYNC_ROWS = "SELECT s.playlist_id AS playlist_id, \
-         s.failure AS failure, s.hold AS hold, s.grant_state AS grant_state, \
-         u.role AS owner_role \
+         p.source_ref AS source_ref, s.failure AS failure, s.hold AS hold, \
+         s.grant_state AS grant_state, u.role AS owner_role \
          FROM catalog_playlists p \
          CROSS JOIN acquire_playlist_syncs s ON s.playlist_id = p.id \
          LEFT JOIN auth_users u ON u.id = p.user_id \
          WHERE p.user_id = ?1 AND p.source_ref IS NOT NULL \
-           AND p.source_ref >= 'spotify:' AND p.source_ref < 'spotify;' \
+           AND ((p.source_ref >= 'spotify:' AND p.source_ref < 'spotify;') \
+             OR (p.source_ref >= 'listenbrainz:' AND p.source_ref < 'listenbrainz;')) \
            AND s.enabled = 1";
     pub(super) row OwnedSyncRow for [OWNED_SYNC_ROWS] {
         playlist_id: String,
+        source_ref: String,
         failure: Option<String>,
         hold: Option<String>,
         grant_state: Option<String>,
@@ -1308,6 +1310,31 @@ mod plan_tests {
                 && !album_covered_plan.contains("TEMP B-TREE"),
             "ALBUM_COVERED_SOURCE_SONGS must drive from idx_catalog_playlist_tracks_missing_album into idx_catalog_playlist_source_songs_entry without a temp B-tree:\n{album_covered_plan}"
         );
+        // Seed Spotify, ListenBrainz, non-sync (jellyfin), and local playlists.
+        runtime
+            .db()
+            .write(
+                droppedneedle_kernel::db::Lane::Foreground,
+                "test.plan.seed_syncs",
+                |tx| {
+                    tx.execute_batch(
+                        "INSERT INTO auth_users (id, display_name, role, created_at) \
+                         VALUES ('u1', 'Ada', 'user', 1); \
+                         INSERT INTO catalog_playlists (id, user_id, name, source_ref, is_public, created_at, updated_at) \
+                         VALUES ('pl-sp', 'u1', 'SP', 'spotify:sp1', 0, 1, 1), \
+                                ('pl-lb', 'u1', 'LB', 'listenbrainz:lb1', 0, 1, 1), \
+                                ('pl-jf', 'u1', 'JF', 'jellyfin:x', 0, 1, 1), \
+                                ('pl-loc', 'u1', 'Local', NULL, 0, 1, 1); \
+                         INSERT INTO acquire_playlist_syncs (playlist_id, enabled, whole_albums, enabled_at, next_check_at) \
+                         VALUES ('pl-sp', 1, 0, 1, 2), \
+                                ('pl-lb', 1, 0, 1, 2), \
+                                ('pl-jf', 1, 0, 1, 2);",
+                    )?;
+                    Ok::<_, droppedneedle_kernel::db::DbError>(())
+                },
+            )
+            .await
+            .unwrap();
         // Check OWNED_SYNC_ROWS with and without sqlite_stat1.
         for analyzed in [false, true] {
             if analyzed {
@@ -1324,17 +1351,21 @@ mod plan_tests {
                     .await
                     .unwrap();
             }
-            let sync_plan = runtime
+            let (sync_plan, mut ids) = runtime
                 .db()
                 .read("test.plan.owned_sync", |conn| {
-                    Ok::<_, droppedneedle_kernel::db::DbError>(explain(
-                        conn,
-                        OWNED_SYNC_ROWS.text(),
-                        &[&"u1"],
-                    ))
+                    let plan = explain(conn, OWNED_SYNC_ROWS.text(), &[&"u1"]);
+                    let rows = conn
+                        .prepare(OWNED_SYNC_ROWS.text())?
+                        .query_map([&"u1"], OwnedSyncRow::read)?
+                        .map(|row| row.map(|r| r.playlist_id))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok::<_, droppedneedle_kernel::db::DbError>((plan, rows))
                 })
                 .await
                 .unwrap();
+            ids.sort();
+            assert_eq!(ids, vec!["pl-lb", "pl-sp"]);
             assert!(
                 sync_plan.contains("idx_catalog_playlists_user_source_ref")
                     && !sync_plan.contains("SCAN p")

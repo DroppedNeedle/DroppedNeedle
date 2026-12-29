@@ -223,15 +223,16 @@ impl VisiblePlaylists<'_> {
     /// cover tiles, other users' private ones as existence only. A private
     /// playlist with no owner is listed only when `with_private_strays`.
     pub async fn list(&self, with_private_strays: bool) -> Result<Vec<Listed>, StoreError> {
-        self.list_with_sync(with_private_strays, false).await
+        self.list_with_sync(with_private_strays, false, false).await
     }
 
-    /// [`Self::list`], also populating owner-only Spotify sync attention in one
+    /// [`Self::list`], also populating owner-only sync attention in one
     /// batched read within the same WAL snapshot.
     pub async fn list_with_sync(
         &self,
         with_private_strays: bool,
         spotify_off: bool,
+        listenbrainz_off: bool,
     ) -> Result<Vec<Listed>, StoreError> {
         let user_id = self.user_id.to_owned();
         self.store
@@ -265,6 +266,7 @@ impl VisiblePlaylists<'_> {
                     conn,
                     &user_id,
                     spotify_off,
+                    listenbrainz_off,
                     listed.iter_mut().filter_map(|item| match item {
                         Listed::Readable(row) => Some(row),
                         Listed::Hidden { .. } => None,

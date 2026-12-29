@@ -1572,6 +1572,7 @@ impl Rig {
                     platform.clock.clone(),
                 ),
                 platform.settings.live(),
+                platform.settings.live(),
             ),
             None,
             playback.clone(),

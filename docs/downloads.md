@@ -58,7 +58,7 @@ Turn on auto-download for an artist and new releases are downloaded on their rel
 
 A regular user's request waits for an admin under Requests > Approvals; trusted users and admins are never asked. A playlist's Request missing from a regular user waits there as one card: the playlist's name, who asked, and Approve all or Reject all. Show the albums lists them with a tick each; Approve then takes only the ticked ones and rejects the rest in the same step. A rejected album stays rejected, and the person who asked hears how many were approved. The tab's count counts a card once.
 
-A regular user's synced Spotify playlist asks once, under Requests > Auto-downloads: the playlist, who asked, how many songs and whether it asks for whole albums. Approve lets the sync request that playlist's new songs by itself, inside the owner's quota; Reject, or Revoke later, stops its requests while new songs are still added. See [Keep in sync](discovery.md#keep-in-sync).
+A regular user's synced Spotify or ListenBrainz playlist asks once, under Requests > Auto-downloads: the playlist, who asked, how many songs and whether it asks for whole albums. Approve lets the sync request that playlist's new songs by itself, inside the owner's quota; Reject, or Revoke later, stops its requests while new songs are still added. See [Keep in sync](discovery.md#keep-in-sync).
 
 ## When a download finishes
 

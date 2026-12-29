@@ -181,22 +181,21 @@ pub struct RotationPinBody {
     pub pinned: bool,
 }
 
-/// Why an owner's enabled Spotify playlist sync needs attention on the
-/// playlists list.
+/// Why an owner's enabled playlist sync needs attention on the playlists list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PlaylistSyncAttentionKind {
-    /// Spotify is turned off on this server.
-    SpotifyOff,
-    /// No Spotify link, a link that no longer opens, or a refused refresh.
+    /// The playlist's sync source is turned off on this server.
+    SourceOff,
+    /// No link, a link that no longer opens, or a credential the source refused.
     NotLinked,
     /// Liked Songs without the permission to read them.
     NeedsReconnect,
-    /// Spotify no longer has the playlist, or no longer gives its songs.
+    /// The source no longer has the playlist, or no longer gives its songs.
     PlaylistGone,
-    /// Spotify could not be reached, failed, or answered something unreadable.
+    /// The source could not be reached, failed, or answered something unreadable.
     Unavailable,
-    /// Spotify asked to slow down.
+    /// The source asked to slow down.
     RateLimited,
     /// New songs could not be saved.
     SaveFailed,
@@ -210,14 +209,14 @@ pub enum PlaylistSyncAttentionKind {
     HoldStorage,
 }
 
-/// Summary attention badge for an owner's enabled Spotify playlist sync.
+/// Summary attention badge for an owner's enabled playlist sync.
 /// Strictly owner-only; omitted when sync is off, healthy, or the caller does
 /// not own the playlist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct PlaylistSyncAttention {
     /// Most pressing reason the sync needs attention.
     pub kind: PlaylistSyncAttentionKind,
-    /// True when syncing itself stopped (`spotify_off` or a pass failure),
+    /// True when syncing itself stopped (`source_off` or a pass failure),
     /// false when only requests are held (`grant` or `hold`).
     pub stopped: bool,
 }
@@ -265,8 +264,8 @@ pub struct PlaylistSummary {
     pub kind: PlaylistKind,
     /// The list on rotation it is, when it is one.
     pub rotation: Option<RotationInfo>,
-    /// Why an enabled Spotify sync on this playlist needs attention, when it
-    /// does. Strictly owner-only; omitted for non-owners and healthy/off syncs.
+    /// Why an enabled sync on this playlist needs attention, when it does.
+    /// Strictly owner-only; omitted for non-owners and healthy/off syncs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_attention: Option<PlaylistSyncAttention>,
 }

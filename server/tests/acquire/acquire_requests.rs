@@ -1647,7 +1647,14 @@ async fn standing_grants_wait_for_an_admin_and_follow_the_role() {
         requests: state.clone(),
         mixer: builder.clone(),
     };
-    let hooks = MixGrantHooks::new(builder.clone());
+    let hooks = MixGrantHooks::new(
+        builder.clone(),
+        droppedneedle_acquire::spotify_sync::store::SyncStore::new(
+            db.db().clone(),
+            db.clock().clone(),
+            droppedneedle_kernel::jobs::queue::JobQueue::new(db.db().clone(), db.clock().clone()),
+        ),
+    );
 
     prefs
         .update_prefs(

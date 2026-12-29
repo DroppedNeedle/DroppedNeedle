@@ -37963,7 +37963,7 @@
         "tags": [
           "playlists"
         ],
-        "summary": "A playlist's Spotify sync: whether it is on, whether its songs are\nrequested by themselves, and how far it has got.",
+        "summary": "A playlist's sync: whether it is on, whether its songs are\nrequested by themselves, and how far it has got.",
         "operationId": "get_sync_handler",
         "parameters": [
           {
@@ -38020,7 +38020,7 @@
         "tags": [
           "playlists"
         ],
-        "summary": "Turn a playlist's Spotify sync on or off, for its owner. Turning it on\nas a plain user asks an admin to approve its requests.",
+        "summary": "Turn a playlist's sync on or off, for its owner. Turning it on\nas a plain user asks an admin to approve its requests.",
         "operationId": "put_sync_handler",
         "parameters": [
           {
@@ -38075,7 +38075,7 @@
             }
           },
           "409": {
-            "description": "Not a Spotify playlist (PLAYLIST_NOT_SYNCABLE), Spotify not connected (SPOTIFY_NOT_LINKED), Liked Songs needs a reconnect (SPOTIFY_RECONNECT_NEEDED) or Spotify is off (SPOTIFY_OFF)",
+            "description": "Not a Spotify or ListenBrainz playlist (PLAYLIST_NOT_SYNCABLE), Spotify not connected (SPOTIFY_NOT_LINKED), Liked Songs needs a reconnect (SPOTIFY_RECONNECT_NEEDED), Spotify is off (SPOTIFY_OFF), ListenBrainz not connected (LISTENBRAINZ_NOT_LINKED) or ListenBrainz is off (LISTENBRAINZ_OFF)",
             "content": {
               "application/json": {
                 "schema": {
@@ -89335,7 +89335,7 @@
                 "$ref": "#/components/schemas/PlaylistSyncAttention"
               }
             ],
-            "description": "Why an enabled Spotify sync on this playlist needs attention, when it\ndoes. Strictly owner-only; omitted for non-owners and healthy/off syncs."
+            "description": "Why an enabled sync on this playlist needs attention, when it does.\nStrictly owner-only; omitted for non-owners and healthy/off syncs."
           },
           "total_duration": {
             "type": [
@@ -89362,13 +89362,12 @@
         "type": "object",
         "description": "A playlist's sync, as its owner or an editor sees it.",
         "required": [
-          "syncable",
           "enabled",
           "whole_albums",
           "grant",
           "progress",
           "songs_left",
-          "spotify_off"
+          "source_off"
         ],
         "properties": {
           "checked_at": {
@@ -89419,13 +89418,20 @@
             "description": "Songs the sync still has to request or look an album up for.",
             "minimum": 0
           },
-          "spotify_off": {
-            "type": "boolean",
-            "description": "Spotify is turned off on this server."
+          "source": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SyncSource"
+              }
+            ],
+            "description": "Where the playlist came from; `None` when it cannot be synced."
           },
-          "syncable": {
+          "source_off": {
             "type": "boolean",
-            "description": "The playlist came from Spotify (a playlist or Liked Songs)."
+            "description": "The source is turned off on this server."
           },
           "whole_albums": {
             "type": "boolean",
@@ -89513,7 +89519,7 @@
       },
       "PlaylistSyncAttention": {
         "type": "object",
-        "description": "Summary attention badge for an owner's enabled Spotify playlist sync.\nStrictly owner-only; omitted when sync is off, healthy, or the caller does\nnot own the playlist.",
+        "description": "Summary attention badge for an owner's enabled playlist sync.\nStrictly owner-only; omitted when sync is off, healthy, or the caller does\nnot own the playlist.",
         "required": [
           "kind",
           "stopped"
@@ -89525,15 +89531,15 @@
           },
           "stopped": {
             "type": "boolean",
-            "description": "True when syncing itself stopped (`spotify_off` or a pass failure),\nfalse when only requests are held (`grant` or `hold`)."
+            "description": "True when syncing itself stopped (`source_off` or a pass failure),\nfalse when only requests are held (`grant` or `hold`)."
           }
         }
       },
       "PlaylistSyncAttentionKind": {
         "type": "string",
-        "description": "Why an owner's enabled Spotify playlist sync needs attention on the\nplaylists list.",
+        "description": "Why an owner's enabled playlist sync needs attention on the playlists list.",
         "enum": [
-          "spotify_off",
+          "source_off",
           "not_linked",
           "needs_reconnect",
           "playlist_gone",
@@ -89565,7 +89571,7 @@
       },
       "PlaylistSyncChanged": {
         "type": "object",
-        "description": "`playlist_sync_changed`: a synced playlist took new songs from Spotify\nor requested some.",
+        "description": "`playlist_sync_changed`: a synced playlist took new songs from its source\nor requested some.",
         "required": [
           "playlist_id",
           "added",
@@ -104055,7 +104061,7 @@
       },
       "SyncFailure": {
         "type": "string",
-        "description": "Why the last pass did not reach Spotify or could not save: the values\nof `acquire_playlist_syncs.failure`. The web UI words each one; the\ncause goes to the log only.",
+        "description": "Why the last pass did not reach the source or could not save: the values\nof `acquire_playlist_syncs.failure`. The web UI words each one; the\ncause goes to the log only.",
         "enum": [
           "not_linked",
           "needs_reconnect",
@@ -104092,6 +104098,14 @@
           "starting",
           "catching_up",
           "caught_up"
+        ]
+      },
+      "SyncSource": {
+        "type": "string",
+        "description": "Where a synced playlist gets its songs.",
+        "enum": [
+          "spotify",
+          "listenbrainz"
         ]
       },
       "SystemHealthResponse": {

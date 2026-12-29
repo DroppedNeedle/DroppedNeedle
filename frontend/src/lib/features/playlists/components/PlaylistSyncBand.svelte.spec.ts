@@ -92,29 +92,109 @@ describe('the sync band', () => {
 	it.each([
 		{
 			source: 'spotify',
+			failure: 'not_linked',
+			text: "Spotify isn't connected. Connect it in Profile > Linked accounts.",
+			profileHref: '/profile#my-spotify'
+		},
+		{
+			source: 'spotify',
 			failure: 'needs_reconnect',
-			text: 'Reconnect Spotify in Profile > Linked accounts to sync Liked Songs.'
+			text: 'Reconnect Spotify in Profile > Linked accounts to sync Liked Songs.',
+			profileHref: '/profile#my-spotify'
 		},
 		{
 			source: 'spotify',
 			failure: 'playlist_gone',
-			text: 'This playlist is no longer on your Spotify account.'
+			text: 'This playlist is no longer on your Spotify account.',
+			profileHref: null
+		},
+		{
+			source: 'spotify',
+			failure: 'unavailable',
+			text: "Spotify couldn't be reached. Trying again later.",
+			profileHref: null
+		},
+		{
+			source: 'spotify',
+			failure: 'rate_limited',
+			text: 'Spotify asked to slow down. Trying again later.',
+			profileHref: null
+		},
+		{
+			source: 'spotify',
+			failure: 'save_failed',
+			text: "New songs couldn't be saved. Trying again later.",
+			profileHref: null
 		},
 		{
 			source: 'listenbrainz',
 			failure: 'not_linked',
-			text: "ListenBrainz isn't connected. Connect it in Profile > Scrobbling."
+			text: "ListenBrainz isn't connected. Connect it in Profile > Scrobbling.",
+			profileHref: '/profile#my-listenbrainz'
+		},
+		{
+			source: 'listenbrainz',
+			failure: 'needs_reconnect',
+			text: 'Reconnect ListenBrainz in Profile > Scrobbling.',
+			profileHref: '/profile#my-listenbrainz'
+		},
+		{
+			source: 'listenbrainz',
+			failure: 'playlist_gone',
+			text: 'This playlist is no longer on your ListenBrainz account.',
+			profileHref: null
 		},
 		{
 			source: 'listenbrainz',
 			failure: 'unavailable',
-			text: "ListenBrainz couldn't be reached. Trying again later."
+			text: "ListenBrainz couldn't be reached. Trying again later.",
+			profileHref: null
+		},
+		{
+			source: 'listenbrainz',
+			failure: 'rate_limited',
+			text: 'ListenBrainz asked to slow down. Trying again later.',
+			profileHref: null
+		},
+		{
+			source: 'listenbrainz',
+			failure: 'save_failed',
+			text: "New songs couldn't be saved. Trying again later.",
+			profileHref: null
 		}
-	] as const)('says $source $failure in its own words', async ({ source, failure, text }) => {
-		fakeApi({ 'GET /api/v3/playlists/{playlist_id}/sync': { ...ON, source, failure } });
+	] as const)(
+		'says $source $failure in its own words',
+		async ({ source, failure, text, profileHref }) => {
+			fakeApi({ 'GET /api/v3/playlists/{playlist_id}/sync': { ...ON, source, failure } });
+			await renderWithQuery(PlaylistSyncBand, { playlistId: 'pl-1', isOwner: true });
+
+			await expect.element(page.getByText(text)).toBeVisible();
+			if (profileHref) {
+				await expect
+					.element(page.getByRole('link', { name: 'Open Profile' }))
+					.toHaveAttribute('href', profileHref);
+			} else {
+				await expect
+					.element(page.getByRole('link', { name: 'Open Profile' }))
+					.not.toBeInTheDocument();
+			}
+		}
+	);
+
+	it('disables the toggle and names the turned-off source', async () => {
+		fakeApi({
+			'GET /api/v3/playlists/{playlist_id}/sync': {
+				...OFF,
+				source: 'listenbrainz',
+				source_off: true
+			}
+		});
 		await renderWithQuery(PlaylistSyncBand, { playlistId: 'pl-1', isOwner: true });
 
-		await expect.element(page.getByText(text)).toBeVisible();
+		await expect
+			.element(page.getByText('ListenBrainz is turned off on this server.'))
+			.toBeVisible();
+		await expect.element(page.getByRole('checkbox', { name: 'Keep in sync' })).toBeDisabled();
 	});
 
 	it('shows an editor the line and no switches, and nothing while sync is off', async () => {
@@ -149,24 +229,40 @@ describe('the sync band', () => {
 		await expect.element(page.getByRole('link', { name: 'Open Profile' })).not.toBeInTheDocument();
 	});
 
-	it('tells the owner why the switch was refused, in its own words', async () => {
-		fakeApi({
-			'GET /api/v3/playlists/{playlist_id}/sync': OFF,
-			'PUT /api/v3/playlists/{playlist_id}/sync': apiError(
-				409,
-				'SPOTIFY_NOT_LINKED',
-				'The owner has no Spotify link stored.'
-			)
-		});
-		await renderWithQuery(PlaylistSyncBand, { playlistId: 'pl-1', isOwner: true });
+	it.each([
+		{
+			source: 'spotify',
+			code: 'SPOTIFY_NOT_LINKED',
+			upstream: 'The owner has no Spotify link stored.',
+			message: "Spotify isn't connected. Connect it in Profile > Linked accounts."
+		},
+		{
+			source: 'listenbrainz',
+			code: 'LISTENBRAINZ_NOT_LINKED',
+			upstream: 'The owner has no ListenBrainz link stored.',
+			message: "ListenBrainz isn't connected. Connect it in Profile > Scrobbling."
+		},
+		{
+			source: 'listenbrainz',
+			code: 'LISTENBRAINZ_OFF',
+			upstream: 'ListenBrainz reads are disabled.',
+			message: 'ListenBrainz is turned off on this server.'
+		}
+	] as const)(
+		'tells the owner why $code was refused, in its own words',
+		async ({ source, code, upstream, message }) => {
+			fakeApi({
+				'GET /api/v3/playlists/{playlist_id}/sync': { ...OFF, source },
+				'PUT /api/v3/playlists/{playlist_id}/sync': apiError(409, code, upstream)
+			});
+			await renderWithQuery(PlaylistSyncBand, { playlistId: 'pl-1', isOwner: true });
 
-		await page.getByRole('checkbox', { name: 'Keep in sync' }).click();
+			await page.getByRole('checkbox', { name: 'Keep in sync' }).click();
 
-		await expect
-			.poll(() => toast.mock.calls.at(-1)?.[0])
-			.toEqual({
-				message: "Spotify isn't connected. Connect it in Profile > Linked accounts.",
+			await expect.poll(() => toast.mock.calls.at(-1)?.[0]).toEqual({
+				message,
 				type: 'error'
 			});
-	});
+		}
+	);
 });

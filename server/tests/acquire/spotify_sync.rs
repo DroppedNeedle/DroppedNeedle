@@ -1,8 +1,9 @@
 //! Playlist sync: a playlist imported from Spotify, or Liked Songs, takes
-//! Spotify's new songs by itself, and one from ListenBrainz ListenBrainz's. A pass asks Spotify for the playlist's
-//! version first and reads its songs only when it changed; new songs are
-//! added once, at the end (Liked Songs at the top), and nothing is ever
-//! removed, moved or added back.
+//! Spotify's new songs by itself, and one from ListenBrainz takes
+//! ListenBrainz's. A Spotify pass asks for the playlist's version first and
+//! reads its songs only when it changed; a ListenBrainz pass reads once a day.
+//! New songs are added once, at the end (Liked Songs at the top), and nothing
+//! is ever removed, moved or added back.
 
 use axum::http::StatusCode;
 use droppedneedle_acquire::imports::spotify_albums::{
@@ -1203,11 +1204,61 @@ async fn a_listenbrainz_playlist_takes_new_songs_once_a_day(rig: &Rig, ada: &Log
         ))
         .await;
     let now = store.now_ms();
-    let due = store.due(now, false).await.expect("due reads");
+    let due = store.due(now, false, true).await.expect("due reads");
     assert_eq!(
         due,
         std::slice::from_ref(&playlist_id),
         "due with Spotify turned off"
+    );
+    let skipped = store.due(now, true, false).await.expect("due reads");
+    assert!(
+        skipped.is_empty(),
+        "ListenBrainz playlist skipped while ListenBrainz reads are off: {skipped:?}"
+    );
+
+    // Reconnecting ListenBrainz wakes a not_linked ListenBrainz sync without
+    // waking a not_linked Spotify sync.
+    let far_future = now + 24 * 3600 * 1000;
+    let spotify_pl = "pl-sp-unlinked-wake";
+    rig.app
+        .seed(format!(
+            "INSERT INTO catalog_playlists (id, user_id, name, source_ref, is_public, created_at, updated_at) \
+             VALUES ('{spotify_pl}', '{}', 'Spotify Unlinked', 'spotify:unlinked-wake', 0, 1, 1); \
+             INSERT INTO acquire_playlist_syncs \
+             (playlist_id, enabled, whole_albums, enabled_at, next_check_at, failures, failure) \
+             VALUES ('{spotify_pl}', 1, 0, 100, {far_future}, 1, 'not_linked'); \
+             UPDATE acquire_playlist_syncs SET failure = 'not_linked', next_check_at = {far_future} \
+             WHERE playlist_id = '{playlist_id}'",
+            ada.user_id
+        ))
+        .await;
+    let (status, body) = rig
+        .call(
+            ada,
+            "PUT",
+            "/api/v3/me/connections/listenbrainz",
+            Some(json!({"username": "ada-lb", "user_token": "ada-token", "import_history": false})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let next_of = |id: &str| -> i64 {
+        rig.app
+            .db()
+            .query_row(
+                "SELECT next_check_at FROM acquire_playlist_syncs WHERE playlist_id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    assert!(
+        next_of(&playlist_id) < far_future,
+        "reconnecting ListenBrainz must wake its not_linked sync"
+    );
+    assert_eq!(
+        next_of(spotify_pl),
+        far_future,
+        "reconnecting ListenBrainz must not wake a not_linked Spotify sync"
     );
 
     let (status, body) = rig
