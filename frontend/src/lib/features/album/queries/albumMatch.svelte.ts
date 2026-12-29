@@ -20,7 +20,7 @@ type UserId = string | null | undefined;
 // read; a remote answer is the contract's match view.
 
 const localMatchUrl = (mbid: string) =>
-	v3('/api/v3/library/albums/match/{mbid}', { path: { mbid }, query: { limit: 500 } });
+	v3('/api/v3/library/albums/match/{mbid}', { path: { mbid }, query: { limit: 1000 } });
 
 function toLocalTrack(track: components['schemas']['TrackView']): LocalTrackInfo {
 	return {

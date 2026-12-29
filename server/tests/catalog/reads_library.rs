@@ -3243,6 +3243,13 @@ async fn album_detail_and_copies_carry_copy_hints_while_list_omits_them() {
             );
         }
 
+        let (status, one_track) = get(router.clone(), "/api/v3/library/tracks/t1").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            one_track.get("relative_path").is_none(),
+            "non-admin must not receive single-track relative_path: {one_track}"
+        );
+
         let (status, album_status) = get(router.clone(), "/api/v3/library/albums/al1/status").await;
         assert_eq!(status, StatusCode::OK);
         for item in album_status["tracks"].as_array().expect("status tracks") {
@@ -3315,6 +3322,13 @@ async fn album_detail_and_copies_carry_copy_hints_while_list_omits_them() {
     assert_eq!(
         t1["relative_path"], "Aurora/First Light/01 Opener.flac",
         "{t1}"
+    );
+
+    let (status, one_track) = get(admin.clone(), "/api/v3/library/tracks/t1").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        one_track["relative_path"], "Aurora/First Light/01 Opener.flac",
+        "{one_track}"
     );
 
     let (status, album_status) = get(admin, "/api/v3/library/albums/al1/status").await;

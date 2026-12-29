@@ -6,7 +6,7 @@
 -->
 <script lang="ts">
 	import { playerStore } from '$lib/features/player/state/player.svelte';
-	import { playingTrackId } from '$lib/features/player/state/playingTrack';
+	import { playingTrackId } from '$lib/features/player/queries/playingTrack.svelte';
 	import { getTrackFavoriteQuery } from '$lib/features/player/queries/favoriteTrack.svelte';
 	import FavoriteHeart from '$lib/features/library/components/FavoriteHeart.svelte';
 	import { createSetFavoriteMutation } from '$lib/features/library/queries/FavoriteMutations.svelte';

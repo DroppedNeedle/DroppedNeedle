@@ -654,3 +654,94 @@ describe('the player bar opens the Listening Room', () => {
 		await expect.poll(() => toRoom().length).toBe(0);
 	});
 });
+
+describe("the desktop player bar's genre chip", () => {
+	const longGenre = 'Experimental Post-Industrial Ambient Shoegaze';
+
+	beforeEach(async () => {
+		authStore.setUser(
+			toAuthUser({
+				id: 'user-1',
+				display_name: 'Ada',
+				role: 'user',
+				email: null,
+				avatar_url: null,
+				username: 'ada',
+				username_display: 'Ada'
+			})
+		);
+		await playSeekableTrack();
+		fakeApi({
+			'GET /api/v3/library/tracks/{id}/loudness': {},
+			'GET /api/v3/library/tracks/{id}/lyrics': { is_synced: false, lines: [], text: '' },
+			'GET /api/v3/me/section-prefs': { pages: {} },
+			'GET /api/v3/library/tracks': { total: 0, next: null, items: [] },
+			'GET /api/v3/library/tracks/{id}': {
+				id: 't1',
+				title: 'Track',
+				album_id: 'album-1',
+				album_title: 'Album',
+				artist_id: 'artist-1',
+				artist_name: 'Artist',
+				album_artist_id: 'artist-1',
+				album_artist_name: 'Artist',
+				row_revision: 1,
+				disc_number: 1,
+				track_number: 1,
+				year: 2024,
+				genre: longGenre,
+				duration_seconds: 200,
+				format: 'flac',
+				bit_rate: null,
+				sample_rate: 44100,
+				bit_depth: 16,
+				channels: 2,
+				file_size_bytes: 1024,
+				date_added: 1,
+				cover_available: true,
+				art_missing: false,
+				favorite: false,
+				place: 'yours'
+			},
+			'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} }
+		});
+	});
+
+	afterEach(() => {
+		playerStore.stop();
+		authStore.clear();
+		vi.restoreAllMocks();
+	});
+
+	it('hides below 1024px and truncates only the genre pill without crushing Track 1 of 1', async () => {
+		const prevWidth = window.innerWidth;
+		const prevHeight = window.innerHeight;
+		try {
+			await page.viewport(768, 800);
+			await renderWithQuery(Player, {});
+			const hiddenLink = page.getByRole('link', { name: longGenre, includeHidden: true });
+			await expect.element(hiddenLink).toBeInTheDocument();
+			await expect.element(hiddenLink).not.toBeVisible();
+
+			for (const width of [1024, 1280]) {
+				await page.viewport(width, 800);
+				const link = page.getByRole('link', { name: longGenre });
+				const queue = page.getByText('Track 1 of 1', { exact: true });
+				await expect.element(link).toBeVisible();
+				await expect.element(queue).toBeVisible();
+				await expect
+					.poll(() => {
+						const queueEl = queue.element();
+						const queueRect = queueEl.getBoundingClientRect();
+						const linkRect = link.element().getBoundingClientRect();
+						return (
+							queueEl.scrollWidth <= queueEl.clientWidth + 1 && linkRect.right <= queueRect.left + 1
+						);
+					})
+					.toBe(true);
+			}
+		} finally {
+			await page.viewport(prevWidth, prevHeight);
+		}
+	});
+});

@@ -60,6 +60,7 @@ it('sits still between mixes and loads the next one every 35 seconds, a failed o
 		'GET /api/v3/me/section-prefs': LOADING,
 		'GET /api/v3/library/tracks/{id}/loudness': {},
 		'GET /api/v3/library/tracks/{id}/lyrics': { is_synced: false, lines: [], text: '' },
+		'GET /api/v3/library/tracks/{id}': apiError(404, 'NOT_FOUND'),
 		'GET /api/v3/library/suggestions': () => {
 			const n = api.calls('GET /api/v3/library/suggestions').length;
 			return n === 3 ? apiError(500, 'INTERNAL_ERROR') : mix(n);

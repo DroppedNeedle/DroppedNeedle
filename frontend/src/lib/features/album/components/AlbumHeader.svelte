@@ -475,27 +475,23 @@
 			{album.artist_name}
 		</button>
 		{#if album.year}
-			<span class="opacity-50" aria-hidden="true">•</span>
+			<span class="text-muted" aria-hidden="true">•</span>
 			<span title="First released">{album.year}</span>
 		{/if}
 		{#if tracksInfo && tracksInfo.total_tracks > 0}
-			<span class="opacity-50" aria-hidden="true">•</span>
+			<span class="text-muted" aria-hidden="true">•</span>
 			<span>{tracksInfo.total_tracks} {tracksInfo.total_tracks === 1 ? 'track' : 'tracks'}</span>
 		{:else if loadingTracks}
-			<span class="opacity-50" aria-hidden="true">•</span>
+			<span class="text-muted" aria-hidden="true">•</span>
 			<span class="skeleton inline-block h-4 w-16"></span>
 		{/if}
 		{#if tracksInfo?.total_length}
-			<span class="opacity-50" aria-hidden="true">•</span>
+			<span class="text-muted" aria-hidden="true">•</span>
 			<span>{formatTotalDuration(tracksInfo.total_length)}</span>
 		{/if}
 		{#if formats && techReceiptParts.length === 0}
 			<span class="text-muted" aria-hidden="true">•</span>
 			<span>{formats}</span>
-		{/if}
-		{#if genres.length > 0}
-			<span class="opacity-50" aria-hidden="true">•</span>
-			<GenreLinks {genres} />
 		{/if}
 		{#if onrate}
 			<span class="flex items-center">
@@ -508,6 +504,9 @@
 	{/snippet}
 
 	{#snippet details()}
+		{#if genres.length > 0}
+			<GenreLinks {genres} />
+		{/if}
 		{#if noLocalFiles || (localCopies.length > 0 && localCopies.every((copy) => copy.track_count === 0))}
 			<NoFilesBadge />
 		{/if}

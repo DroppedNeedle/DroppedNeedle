@@ -288,21 +288,27 @@ fn album_artist(track: &ViewTrack) -> &str {
         .unwrap_or(&track.artist_name)
 }
 
-/// The genre most of the songs are tagged with first, the earlier song's when
-/// two are level; empty when none has one.
+/// The genre most of the songs are tagged with first, folding case and
+/// skipping blank tags while keeping the first-seen display casing; the
+/// earlier song's wins a tie, and empty when none has a genre.
 fn genre<'a>(tracks: &[(usize, &'a ViewTrack)]) -> &'a str {
-    let mut counts: Vec<(&str, usize)> = Vec::new();
-    for name in tracks.iter().filter_map(|(_, track)| track.genres.first()) {
-        match counts.iter_mut().find(|(seen, _)| seen == name) {
-            Some((_, count)) => *count += 1,
-            None => counts.push((name, 1)),
+    let mut counts: Vec<(String, &'a str, usize)> = Vec::new();
+    for raw in tracks.iter().filter_map(|(_, track)| track.genres.first()) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = trimmed.to_lowercase();
+        match counts.iter_mut().find(|(seen, _, _)| *seen == key) {
+            Some((_, _, count)) => *count += 1,
+            None => counts.push((key, trimmed, 1)),
         }
     }
     counts
         .iter()
         .rev()
-        .max_by_key(|(_, count)| *count)
-        .map_or("", |(name, _)| name)
+        .max_by_key(|(_, _, count)| *count)
+        .map_or("", |(_, name, _)| name)
 }
 
 /// The non-empty parts joined with a middle dot.
@@ -699,5 +705,66 @@ mod tests {
             escape("<script>\"a\" & 'b'</script>"),
             "&lt;script&gt;&quot;a&quot; &amp; &#39;b&#39;&lt;/script&gt;"
         );
+    }
+
+    #[test]
+    fn genre_folds_case_skips_blanks_and_keeps_first_seen_casing() {
+        let make = |genres: &[&str]| ViewTrack {
+            genres: genres.iter().map(|g| (*g).to_owned()).collect(),
+            ..ViewTrack::default()
+        };
+        let t0 = make(&["   "]);
+        let t1 = make(&[""]);
+        let t2 = make(&[" Post-Punk "]);
+        let t3 = make(&["Rock"]);
+        let t4 = make(&["post-punk"]);
+        let tracks = [(0, &t0), (1, &t1), (2, &t2), (3, &t3), (4, &t4)];
+        assert_eq!(genre(&tracks), "Post-Punk");
+
+        let tie_a = make(&["Jazz"]);
+        let tie_b = make(&["Dub"]);
+        assert_eq!(genre(&[(0, &tie_a), (1, &tie_b)]), "Jazz");
+        assert_eq!(genre(&[(0, &t0), (1, &t1)]), "");
+    }
+
+    #[test]
+    fn genre_is_html_escaped_in_album_preview_and_caption() {
+        let raw_genre = "Alt <Rock> & \"Roll\"";
+        let track = ViewTrack {
+            title: "Song".to_owned(),
+            artist_name: "Artist".to_owned(),
+            album_title: Some("Album".to_owned()),
+            year: Some(2025),
+            genres: vec![raw_genre.to_owned()],
+            duration_seconds: 180.0,
+            ..ViewTrack::default()
+        };
+        let row = ShareRow {
+            id: 1,
+            user_id: "u1".to_owned(),
+            description: String::new(),
+            created_at: 1,
+            expires_at: 2,
+            last_visited_at: None,
+            visit_count: 0,
+            owner_role: "trusted".to_owned(),
+            kind: Some(ShareKind::Album),
+        };
+        let rendered = render(&row, &[(0, &track)], None, "sig");
+        let html = String::from_utf8(rendered.body).expect("utf-8 html");
+        let escaped = "Alt &lt;Rock&gt; &amp; &quot;Roll&quot;";
+        assert!(
+            html.contains(&format!(
+                "<meta property=\"og:description\" content=\"Album \u{b7} Artist \u{b7} 2025 \u{b7} {escaped}\">"
+            )),
+            "{html}"
+        );
+        assert!(
+            html.contains(&format!(
+                "<p class=cap>Album \u{b7} 2025 \u{b7} {escaped} \u{b7} 1 song \u{b7} 3 min</p>"
+            )),
+            "{html}"
+        );
+        assert!(!html.contains(raw_genre), "{html}");
     }
 }

@@ -287,15 +287,38 @@ async fn a_share_link_plays_only_its_songs_until_it_closes() {
     .await;
     // With no description, the album's preview is named after it; the
     // page knows what kind of share it shows.
-    let album_title = album["shares"]["share"][0]["entry"][0]["album"]
-        .as_str()
-        .expect("album title");
+    let album_entries = album["shares"]["share"][0]["entry"]
+        .as_array()
+        .expect("album entries");
+    let album_title = album_entries[0]["album"].as_str().expect("album title");
+    let album_genre = album_entries
+        .iter()
+        .filter_map(|entry| entry["genre"].as_str().map(str::trim))
+        .filter(|g| !g.is_empty())
+        .fold(Vec::<(&str, usize)>::new(), |mut counts, name| {
+            if let Some((_, count)) = counts
+                .iter_mut()
+                .find(|(seen, _)| seen.eq_ignore_ascii_case(name))
+            {
+                *count += 1;
+            } else {
+                counts.push((name, 1));
+            }
+            counts
+        })
+        .into_iter()
+        .rev()
+        .max_by_key(|(_, count)| *count)
+        .map(|(name, _)| name)
+        .expect("an album genre");
     for (made, tags) in [
         (
             &album,
             vec![
                 "<meta property=\"og:type\" content=\"music.album\">".to_owned(),
                 format!("<meta property=\"og:title\" content=\"{album_title}\">"),
+                format!(" \u{b7} {album_genre}\">"),
+                format!("\u{b7} {album_genre} \u{b7}"),
                 "<body class=k-album>".to_owned(),
             ],
         ),

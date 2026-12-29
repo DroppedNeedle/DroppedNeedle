@@ -11,6 +11,6 @@ body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.45 Inter,system-u
 .top{display:flex;align-items:center;justify-content:space-between;gap:1rem;height:3.75rem}
 .brand{display:flex;align-items:center;gap:.5rem;font:1.125rem var(--d);letter-spacing:.02em;text-transform:uppercase}
 .cap{margin:0;font:600 .75rem/1.4 var(--m);letter-spacing:.16em;text-transform:uppercase;color:var(--mute)}
-h1,h2,.tt,.by{overflow-wrap:anywhere}
+h1,h2,.tt,.by,.cap{overflow-wrap:anywhere}
 button{font:inherit;color:inherit}
 :focus-visible{outline:2px solid var(--focus);outline-offset:2px}

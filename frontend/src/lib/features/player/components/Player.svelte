@@ -596,21 +596,23 @@
 							{:else}
 								<div class="dn-player__marks flex items-center gap-1.5">
 									<PlayerTrackMarks class="-ml-1.5 shrink-0" />
-									<SignalPathBadge
-										codec={np.format}
-										bitDepth={np.bitDepth}
-										bitrate={np.bitRate}
-										sampleRate={np.sampleRate}
-										audioChannels={np.audioChannels}
-										converted={playerStore.converting}
-										sourceType={np.sourceType}
-										{isPreview}
-										compact
-										side="above"
-									/>
-									<PlayerGenre />
+									<span class="inline-flex shrink-0">
+										<SignalPathBadge
+											codec={np.format}
+											bitDepth={np.bitDepth}
+											bitrate={np.bitRate}
+											sampleRate={np.sampleRate}
+											audioChannels={np.audioChannels}
+											converted={playerStore.converting}
+											sourceType={np.sourceType}
+											{isPreview}
+											compact
+											side="above"
+										/>
+									</span>
+									<span class="hidden min-w-0 empty:hidden lg:inline-flex"><PlayerGenre /></span>
 									{#if scrobbleManager.enabled && scrobbleManager.status !== 'idle'}
-										<span class="inline-flex" title={scrobbleManager.tooltip}>
+										<span class="inline-flex shrink-0" title={scrobbleManager.tooltip}>
 											{#if scrobbleManager.status === 'scrobbled'}
 												<StatusChip size="xs" tone="success" icon={Check}>Scrobbled</StatusChip>
 											{:else if scrobbleManager.status === 'error'}
@@ -1008,18 +1010,20 @@
 		min-width: 0;
 		align-items: center;
 		gap: 0.375rem;
-		margin-top: 0.125rem;
-		overflow: hidden;
+		margin: -0.125rem -0.25rem -0.25rem;
+		padding: 0.25rem;
+		overflow-x: clip;
 	}
 	.dn-player__meta--inline .dn-player__queue {
-		min-width: 0;
+		flex-shrink: 0;
 		margin-top: 0;
 	}
 	.dn-player__meta--inline .dn-player__marks {
 		order: -1;
-		flex-shrink: 0;
+		min-width: 0;
+		flex-shrink: 1;
 	}
-	.dn-player__meta--inline .dn-player__marks:not(:has(*)) {
+	.dn-player__meta--inline .dn-player__marks:not(:has(> :not(:empty))) {
 		display: none;
 	}
 

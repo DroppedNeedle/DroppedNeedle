@@ -454,7 +454,9 @@
 								{:else}
 									<StartJam />
 								{/if}
-								<div class="ml-auto flex max-w-full flex-wrap items-center gap-1.5">
+								<div
+									class="ml-auto flex max-w-full flex-wrap items-center gap-1.5 pointer-coarse:gap-y-5"
+								>
 									<SignalPathBadge
 										codec={format}
 										{bitDepth}

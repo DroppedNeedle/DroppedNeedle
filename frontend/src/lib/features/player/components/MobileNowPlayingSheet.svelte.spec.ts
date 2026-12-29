@@ -67,6 +67,7 @@ describe('MobileNowPlayingSheet and calm mobile mini-bar', () => {
 			},
 			'GET /api/v3/me/section-prefs': { pages: {} },
 			'GET /api/v3/library/tracks': { total: 0, next: null, items: [] },
+			'GET /api/v3/library/tracks/{id}': apiError(404, 'NOT_FOUND'),
 			'PUT /api/v3/me/play-queue': { changed_at: 1 },
 			'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} }
 		});
@@ -386,6 +387,50 @@ describe('MobileNowPlayingSheet and calm mobile mini-bar', () => {
 		await expect.poll(() => document.querySelector('.dn-mobile-sheet')).toBeNull();
 		await expect.poll(() => document.querySelector('.dn-side-drawer')).not.toBeNull();
 		await expect.element(page.getByRole('button', { name: 'Close player' })).toBeVisible();
+	});
+
+	it('shows the genre chip in the Playing sheet and closes the sheet when tapped', async () => {
+		api.use({
+			'GET /api/v3/library/tracks/{id}': {
+				id: 't1',
+				title: 'Track',
+				album_id: 'album-1',
+				album_title: 'Album',
+				artist_id: 'artist-1',
+				artist_name: 'Artist',
+				album_artist_id: 'artist-1',
+				album_artist_name: 'Artist',
+				row_revision: 1,
+				disc_number: 1,
+				track_number: 1,
+				year: 2024,
+				genre: 'Post-Punk',
+				duration_seconds: 200,
+				format: 'flac',
+				bit_rate: null,
+				sample_rate: 44100,
+				bit_depth: 16,
+				channels: 2,
+				file_size_bytes: 1024,
+				date_added: 1,
+				cover_available: true,
+				art_missing: false,
+				favorite: false,
+				place: 'yours'
+			}
+		});
+		await renderWithQuery(Player, {});
+		// Mini-bar stays calm without the genre chip.
+		expect(page.getByRole('link', { name: 'Post-Punk' }).query()).toBeNull();
+
+		await page.getByRole('button', { name: 'Open Now Playing' }).click();
+		const sheet = page.getByRole('dialog');
+		await expect.element(sheet).toBeVisible();
+		const genreLink = sheet.getByRole('link', { name: 'Post-Punk' });
+		await expect.element(genreLink).toHaveAttribute('href', '/genre?name=Post-Punk');
+		genreLink.element().addEventListener('click', (event) => event.preventDefault());
+		await genreLink.click();
+		await expect.element(sheet).not.toBeInTheDocument();
 	});
 
 	it('closes cleanly without resetting jamDrawer when JamDrawer opens from Up Next', async () => {

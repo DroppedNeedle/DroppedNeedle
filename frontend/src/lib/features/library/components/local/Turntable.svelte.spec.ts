@@ -108,4 +108,54 @@ describe('the Listening Room deck', () => {
 		await new Promise((r) => setTimeout(r, 40));
 		expect(rafSpy).not.toHaveBeenCalled();
 	});
+
+	it('links the genre of the playing library track beside audio quality', async () => {
+		authStore.setUser({
+			id: 'deck-user',
+			display_name: 'Deck',
+			role: 'user',
+			email: null,
+			avatar_url: null,
+			username: 'deck',
+			username_display: 'Deck',
+			providers: ['local']
+		});
+		fakeApi({
+			'GET /api/v3/library/tracks/{id}/loudness': {},
+			'GET /api/v3/library/tracks/{id}/lyrics': { is_synced: false, lines: [], text: '' },
+			'GET /api/v3/library/tracks': { total: 0, next: null, items: [] },
+			'GET /api/v3/library/tracks/{id}': {
+				id: 't1',
+				title: 'Track',
+				album_id: 'album-1',
+				album_title: 'Album',
+				artist_id: 'artist-1',
+				artist_name: 'Artist',
+				album_artist_id: 'artist-1',
+				album_artist_name: 'Artist',
+				row_revision: 1,
+				disc_number: 1,
+				track_number: 1,
+				year: 2024,
+				genre: 'Post-Punk',
+				duration_seconds: 200,
+				format: 'flac',
+				bit_rate: null,
+				sample_rate: 44100,
+				bit_depth: 16,
+				channels: 2,
+				file_size_bytes: 1024,
+				date_added: 1,
+				cover_available: true,
+				art_missing: false,
+				favorite: false,
+				place: 'yours'
+			},
+			'POST /api/v3/ratings/lookup': { albums: {}, artists: {}, tracks: {} }
+		});
+		await renderWithQuery(Turntable, props);
+		await expect
+			.element(page.getByRole('link', { name: 'Post-Punk' }))
+			.toHaveAttribute('href', '/genre?name=Post-Punk');
+	});
 });

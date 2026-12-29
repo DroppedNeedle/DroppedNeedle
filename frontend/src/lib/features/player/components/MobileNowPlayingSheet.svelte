@@ -43,6 +43,7 @@
 	import SignalPathBadge from '$lib/features/player/components/SignalPathBadge.svelte';
 	import EqView from '$lib/features/player/components/EqView.svelte';
 	import LyricsView from '$lib/features/player/components/LyricsView.svelte';
+	import PlayerGenre from '$lib/features/player/components/PlayerGenre.svelte';
 	import PlayerSourcePill from '$lib/features/player/components/PlayerSourcePill.svelte';
 	import PlayerStationBar from '$lib/features/player/components/PlayerStationBar.svelte';
 	import PlayerTrackMarks from '$lib/features/player/components/PlayerTrackMarks.svelte';
@@ -366,7 +367,7 @@
 						{@render titleMeta()}
 					{/if}
 
-					<div class="flex flex-wrap items-center gap-1.5">
+					<div class="flex flex-wrap items-center gap-1.5 pointer-coarse:gap-y-5">
 						<SignalPathBadge
 							codec={np.format}
 							bitDepth={np.bitDepth}
@@ -380,6 +381,7 @@
 							placement="sheet"
 						/>
 						<PlayerSourcePill nowPlaying={np} {isPreview} layout="sheet" />
+						<PlayerGenre onnavigate={onclose} />
 						{#if scrobbleManager.enabled && scrobbleManager.status !== 'idle'}
 							<span class="inline-flex" title={scrobbleManager.tooltip}>
 								{#if scrobbleManager.status === 'scrobbled'}

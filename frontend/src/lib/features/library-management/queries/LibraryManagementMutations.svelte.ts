@@ -1,5 +1,6 @@
 import { v3 } from '$lib/api/v3/endpoint';
 import {
+	albumMatchesChanged,
 	catalogChanged,
 	createAppMutation,
 	libraryOperationsChanged,
@@ -543,6 +544,6 @@ export const createApplyAlbumGenresMutation = () =>
 				}),
 				input.request
 			),
-		effects: catalog,
+		effects: () => [catalogChanged(authStore.user?.id), albumMatchesChanged(authStore.user?.id)],
 		onError: showActionError('Could not save album genres')
 	}));

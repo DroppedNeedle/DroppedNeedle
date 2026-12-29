@@ -36,7 +36,8 @@ import PlayerTrackMarks from './PlayerTrackMarks.svelte';
 import { authStore } from '$lib/stores/authStore.svelte';
 import { toAuthUser } from '$lib/features/auth/queries/types';
 import { LibraryQueryKeyFactory } from '$lib/features/library/queries/LibraryQueryKeyFactory';
-import { queryClient } from '$lib/queries/QueryClient';
+import { applyEffects, catalogChanged } from '$lib/queries/effects';
+import { queryClient, setQueryDataWithPersister } from '$lib/queries/QueryClient';
 
 type TrackPage = RouteData<'GET /api/v3/library/tracks'>;
 
@@ -215,5 +216,70 @@ describe("the player's genre", () => {
 			.element(page.getByRole('link', { name: 'Dream Pop' }))
 			.toHaveAttribute('href', '/genre?name=Dream%20Pop');
 		expect(api.calls('GET /api/v3/library/tracks/{id}')[0].params.id).toBe('track-1');
+	});
+
+	it('uses warm albumTracks cache without fetching and updates live on catalogChanged', async () => {
+		let serverGenre = 'Dream Pop';
+		const api = fakeApi({
+			'GET /api/v3/library/tracks/{id}': () => ({ ...track, genre: serverGenre })
+		});
+		const albumTracksKey = LibraryQueryKeyFactory.catalog.albumTracks('user-1', 'album-1', {
+			limit: 1000
+		});
+		await setQueryDataWithPersister(albumTracksKey, {
+			items: [{ ...track, genre: 'Dream Pop' }],
+			total: 1,
+			offset: 0,
+			limit: 1000,
+			verified_track_ids: []
+		});
+
+		const onnavigate = vi.fn();
+		await renderWithQuery(PlayerGenre, { onnavigate }, { client: queryClient });
+
+		const link = page.getByRole('link', { name: 'Dream Pop' });
+		await expect.element(link).toHaveAttribute('href', '/genre?name=Dream%20Pop');
+		await flushQueryAndSvelte();
+		expect(api.calls('GET /api/v3/library/tracks/{id}')).toHaveLength(0);
+
+		link.element().addEventListener('click', (event) => event.preventDefault());
+		await link.click();
+		expect(onnavigate).toHaveBeenCalledTimes(1);
+
+		serverGenre = 'Shoegaze';
+		await applyEffects(catalogChanged('user-1'));
+		await expect
+			.element(page.getByRole('link', { name: 'Shoegaze' }))
+			.toHaveAttribute('href', '/genre?name=Shoegaze');
+		expect(api.calls('GET /api/v3/library/tracks/{id}')).toHaveLength(1);
+	});
+
+	it('uses warm infinite tracks and trackBlock caches without fetching, including untagged null', async () => {
+		const api = fakeApi({
+			'GET /api/v3/library/tracks/{id}': { ...track, genre: 'Ambient' }
+		});
+		await setQueryDataWithPersister(FAVORITES_KEY, {
+			pages: [{ ...favorites(true), items: [{ ...track, genre: null }] }],
+			pageParams: [null]
+		});
+		const view = await renderWithQuery(PlayerGenre, {}, { client: queryClient });
+		await flushQueryAndSvelte();
+		expect(page.getByRole('link').query()).toBeNull();
+		expect(api.calls('GET /api/v3/library/tracks/{id}')).toHaveLength(0);
+		view.unmount();
+
+		queryClient.clear();
+		const blockKey = LibraryQueryKeyFactory.catalog.trackBlock('user-1', { limit: 50 }, 0);
+		await setQueryDataWithPersister(blockKey, {
+			items: [{ ...track, genre: 'Ambient' }],
+			total: 1,
+			next: null
+		});
+		await renderWithQuery(PlayerGenre, {}, { client: queryClient });
+		await expect
+			.element(page.getByRole('link', { name: 'Ambient' }))
+			.toHaveAttribute('href', '/genre?name=Ambient');
+		await flushQueryAndSvelte();
+		expect(api.calls('GET /api/v3/library/tracks/{id}')).toHaveLength(0);
 	});
 });

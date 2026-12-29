@@ -565,7 +565,9 @@
 			formats={albumState.libraryInLibrary
 				? (albumState.localMatch?.primary_format?.toUpperCase() ?? null)
 				: null}
-			genres={albumGenres(albumState.localMatch?.tracks ?? [])}
+			genres={albumState.libraryInLibrary && !openCopyEmpty
+				? albumGenres(albumState.localMatch?.tracks ?? [])
+				: []}
 			{techReceiptParts}
 			integrityStatus={localAlbumId && !openCopyEmpty
 				? (localAlbumQuery.data?.integrity_status ?? null)

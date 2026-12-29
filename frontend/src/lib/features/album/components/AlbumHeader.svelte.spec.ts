@@ -459,4 +459,30 @@ describe('AlbumHeader matched local album features', () => {
 		});
 		expect(page.getByText('MATCHED AUTOMATICALLY').elements()).toHaveLength(0);
 	});
+
+	it('renders genre chips in a row beneath meta and omits them when empty', async () => {
+		fakeApi({ 'GET /api/v3/discover/found': { items: [] } });
+
+		const withGenres = await renderWithQuery(AlbumHeader, {
+			...defaultProps(),
+			genres: ['Post-Punk', 'New Wave', 'Shoegaze']
+		});
+		const artistBtn = page.getByRole('button', { name: baseAlbum.artist_name });
+		await expect.element(artistBtn).toBeVisible();
+		const artistRect = artistBtn.element().getBoundingClientRect();
+		for (const name of ['Post-Punk', 'New Wave', 'Shoegaze']) {
+			const link = page.getByRole('link', { name });
+			await expect.element(link).toHaveAttribute('href', `/genre?name=${encodeURIComponent(name)}`);
+			expect(link.element().getBoundingClientRect().top).toBeGreaterThanOrEqual(
+				artistRect.bottom - 1
+			);
+		}
+		withGenres.unmount();
+
+		await renderWithQuery(AlbumHeader, {
+			...defaultProps(),
+			genres: []
+		});
+		expect(page.getByRole('link', { name: 'Post-Punk' }).query()).toBeNull();
+	});
 });

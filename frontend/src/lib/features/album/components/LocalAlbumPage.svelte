@@ -558,10 +558,6 @@
 						<span class="text-muted" aria-hidden="true">•</span>
 						<span>{formatLabel}</span>
 					{/if}
-					{#if genres.length > 0}
-						<span class="text-muted" aria-hidden="true">•</span>
-						<GenreLinks {genres} />
-					{/if}
 					<span class="flex items-center">
 						<RatingStars
 							size="md"
@@ -579,6 +575,9 @@
 				{/snippet}
 
 				{#snippet details()}
+					{#if genres.length > 0}
+						<GenreLinks {genres} />
+					{/if}
 					<div class="flex flex-wrap items-center gap-2">
 						{#if !hasFiles}<NoFilesBadge />{/if}
 						<LocalIdentityBadge
