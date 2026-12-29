@@ -124,6 +124,10 @@
 				? `AcoustID heard “${heard}”${by} (${pct}%)`
 				: `AcoustID heard a different recording${by} (${pct}%)`;
 		}
+		if (file.reason === 'fingerprint_unconfirmed' && file.evidence_score == null) {
+			const detail = file.reason_detail?.trim().replace(/\.+$/, '');
+			if (detail) return detail;
+		}
 		if (!heard && !artist) return null;
 		const by = artist ? ` by ${artist}` : '';
 		if (file.reason === 'tag_mismatch') return `Its tags say “${heard ?? 'unknown'}”${by}`;

@@ -35,7 +35,7 @@ use droppedneedle_kernel::runtime_config::{ConfigStore, Crypto};
 use droppedneedle_library::identify::models::LocalTrackFacts;
 use droppedneedle_library::identify::sources::{
     AcoustIdUnavailable, AudioMatches, Edition, EditionPage, EditionQuery, FingerprintSource,
-    HeardFiles, ReleaseHit, ReleaseSource, SourceError,
+    HeardAudio, HeardFiles, HeardFilesDetailed, ReleaseHit, ReleaseSource, SourceError,
 };
 use droppedneedle_library::matching::{CreditedArtist, Release, ReleaseMedium, ReleaseTrack};
 use droppedneedle_library::scan::EffectivePolicy;
@@ -44,6 +44,7 @@ use droppedneedle_library::tags::save::TagEdit;
 use droppedneedle_library::test_support::save_tags;
 use droppedneedle_library::wiring::LibrarySetup;
 use droppedneedle_providers::RequestPriority;
+use droppedneedle_providers::acoustid::AcoustIdEvidence;
 use droppedneedle_providers::musicbrainz::is_valid_mbid;
 use futures_util::future::BoxFuture;
 
@@ -2238,10 +2239,10 @@ async fn held_files_import_as_upgrades_or_discard() {
         .write("test.held", move |tx| {
             let mut ids = Vec::new();
             for (entry, user, path, reason) in [
-                (1, "u-ada", &flac, "fingerprint_mismatch"),
-                (2, "u-bob", &flac, "fingerprint_mismatch"),
+                (1, "u-ada", &flac, "no_better_than_yours"),
+                (2, "u-bob", &flac, "no_better_than_yours"),
                 (1, "u-ada", &spare, "tag_mismatch"),
-                (1, "u-ada", &broken, "fingerprint_mismatch"),
+                (1, "u-ada", &broken, "no_better_than_yours"),
             ] {
                 tx.execute(
                     "INSERT OR IGNORE INTO acquire_held_entries (id, user_id, origin, group_key, \
@@ -2388,6 +2389,128 @@ async fn held_files_import_as_upgrades_or_discard() {
         })
         .unwrap_or_default();
     assert_eq!(left, vec![seeded[3].1], "{body}");
+
+    // Re-check asks AcoustID once and forwards the answer into intake: a
+    // length-vouched replacing file is strictly re-held as
+    // fingerprint_unconfirmed, and the response names that reason.
+    let flac_ms = length_ms(&fixture("flac_full_01.flac"));
+    let recheck_release =
+        crate::acquire_landing::release(GOOD_RELEASE, GOOD_GROUP, &["Mysterons"], &[flac_ms]);
+    let recheck_track = recheck_release.tracks[0].clone();
+    let wrong = "fe000616-c72c-43d4-8cba-a4083e99636b".to_owned();
+    let fingerprints = CountingFingerprints::new(HashMap::from([(String::new(), vec![wrong])]));
+    let recheck_rig = LandingRigBuilder::new()
+        .fingerprints(fingerprints.clone())
+        .build()
+        .await;
+    let (recheck_acquire, recheck_fixed) = recheck_rig.serving_releases(vec![recheck_release]);
+    let recheck_mp3 = land_file(
+        &recheck_rig.dir.join("downloads/mp3"),
+        "01 - Mysterons.mp3",
+        "mp3_full_01.mp3",
+        "Mysterons",
+        1,
+    );
+    recheck_acquire
+        .journal
+        .run("test.seed", |store| {
+            store.insert_task(&new_task("t-recheck-mp3", GOOD_GROUP), 1.0)
+        })
+        .await
+        .expect("task");
+    recheck_fixed.serve(&recheck_rig.dir.join("downloads"), &[recheck_mp3]);
+    for pass in 1..10 {
+        recheck_acquire.worker.run_once(pass).await;
+        recheck_acquire.worker.wait_for_landings().await;
+        let task = recheck_acquire
+            .journal
+            .read_task("t-recheck-mp3")
+            .await
+            .unwrap()
+            .unwrap();
+        if task.status.is_terminal() {
+            break;
+        }
+    }
+    let recheck_old = recheck_rig
+        .music
+        .join("Portishead/Dummy/0101 Mysterons.mp3");
+    assert!(recheck_old.is_file(), "the mp3 is in the library");
+    let recheck_held_dir = recheck_acquire.held.folders().held.clone();
+    let recheck_flac = land_file(
+        &recheck_held_dir,
+        "recheck.flac",
+        "flac_full_01.flac",
+        "Mysterons",
+        1,
+    );
+    let recheck_name = recheck_flac
+        .file_name()
+        .expect("name")
+        .to_string_lossy()
+        .into_owned();
+    let seconds = flac_ms.map(|ms| ms as f64 / 1000.0);
+    let (recheck_entry, recheck_file): (i64, i64) = recheck_acquire
+        .db
+        .write("test.held", move |tx| {
+            tx.execute(
+                "INSERT INTO acquire_held_entries (id, user_id, origin, group_key, \
+                 release_group_mbid, state, created_at, expires_at) \
+                 VALUES (1, 'u-ada', 'download', ?1, ?2, 'held', 1, 2)",
+                rusqlite::params![format!("album:{GOOD_GROUP}"), GOOD_GROUP],
+            )?;
+            tx.execute(
+                "INSERT INTO acquire_held_files (entry_id, root, path, original_name, \
+                 release_mbid, release_track_mbid, recording_mbid, track_number, \
+                 disc_number, reason, source, source_task_id, state, created_at, \
+                 duration_seconds, expected_duration_seconds) \
+                 VALUES (1, 'held', ?1, ?1, ?2, ?3, ?4, 1, 1, 'fingerprint_mismatch', \
+                 'soulseek', 't-recheck-mp3', 'held', 1, ?5, ?6)",
+                rusqlite::params![
+                    recheck_name,
+                    GOOD_RELEASE,
+                    recheck_track.id,
+                    recheck_track.recording_id,
+                    seconds,
+                    seconds
+                ],
+            )?;
+            Ok((1, tx.last_insert_rowid()))
+        })
+        .await
+        .expect("held row");
+    let ada = &test_principal("u-ada", Role::User, "sess-ada", SessionKind::Standard);
+    let before_recheck = fingerprints.calls();
+    let (status, body) = held_call(
+        &recheck_acquire,
+        "POST",
+        &format!("/api/v3/held/{recheck_entry}/recheck"),
+        Some(serde_json::json!({ "file_ids": [recheck_file] })),
+        ada,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["still_held"], 1, "{body}");
+    assert_eq!(
+        body["message"],
+        format!(
+            "{} {}",
+            Reason::FingerprintUnconfirmed.message(),
+            Reason::FingerprintUnconfirmed.action()
+        ),
+        "{body}"
+    );
+    assert_eq!(
+        fingerprints.calls() - before_recheck,
+        1,
+        "Re-check must ask AcoustID once and forward the answer into intake"
+    );
+    assert!(recheck_old.is_file(), "the library copy stays");
+    let stored: String = recheck_acquire.db.db().one(
+        "SELECT reason FROM acquire_held_files WHERE id = ?1",
+        rusqlite::params![recheck_file],
+    );
+    assert_eq!(stored, "fingerprint_unconfirmed");
 }
 
 // Bulk import takes only the files an entry offers Import or Retry for, and
@@ -2400,13 +2523,15 @@ async fn bulk_import_takes_only_the_files_it_may() {
     let release = release(
         GOOD_RELEASE,
         GOOD_GROUP,
-        &["Mysterons", "Sour Times", "Strangers"],
-        &[None, None, None],
+        &["Mysterons", "Sour Times", "Strangers", "Roads", "Glory Box"],
+        &[None, None, None, None, None],
     );
-    let (first, second, third) = (
+    let (first, second, third, fourth, fifth) = (
         release.tracks[0].clone(),
         release.tracks[1].clone(),
         release.tracks[2].clone(),
+        release.tracks[3].clone(),
+        release.tracks[4].clone(),
     );
     let (rig, acquire, fixed) = LandingRig::with_releases(vec![release]).await;
     let LandingRig {
@@ -2418,13 +2543,20 @@ async fn bulk_import_takes_only_the_files_it_may() {
         ..
     } = rig;
 
-    // The library holds an MP3 of the first track.
+    // The library holds MP3s of the first and fourth tracks.
     let mp3 = land_file(
         &dir.join("downloads/mp3"),
         "01 - Mysterons.mp3",
         "mp3_full_01.mp3",
         "Mysterons",
         1,
+    );
+    let roads_mp3 = land_file(
+        &dir.join("downloads/mp3-roads"),
+        "04 - Roads.mp3",
+        "mp3_full_01.mp3",
+        "Roads",
+        4,
     );
     acquire
         .journal
@@ -2433,7 +2565,7 @@ async fn bulk_import_takes_only_the_files_it_may() {
         })
         .await
         .expect("task");
-    fixed.serve(&dir.join("downloads"), &[mp3]);
+    fixed.serve(&dir.join("downloads"), &[mp3, roads_mp3]);
     for pass in 1..10 {
         acquire.worker.run_once(pass).await;
         acquire.worker.wait_for_landings().await;
@@ -2443,12 +2575,16 @@ async fn bulk_import_takes_only_the_files_it_may() {
         }
     }
     assert!(music.join("Portishead/Dummy/0101 Mysterons.mp3").is_file());
+    assert!(music.join("Portishead/Dummy/0104 Roads.mp3").is_file());
 
     // Entry 1, an upload: the third track, which the library lacks (Import),
     // the second track found only as its album's (Get it from the album) and
     // a file paired with no track (Match). Entry 2: only a single found on
     // its album. Entry 3: a better FLAC of the first track, held because
-    // AcoustID heard another recording.
+    // AcoustID heard another recording. Entry 4: two files held for
+    // AcoustID's doubt, one replacing the fourth track and one adding the
+    // second. Entry 5: a replacing file held for AcoustID's doubt plus a
+    // weak-match file adding the fifth track.
     let held_dir = acquire.held.folders().held.clone();
     land_file(&held_dir, "new.flac", "flac_full_01.flac", "Strangers", 3);
     land_file(&held_dir, "up.flac", "flac_full_01.flac", "Mysterons", 1);
@@ -2467,8 +2603,31 @@ async fn bulk_import_takes_only_the_files_it_may() {
         "Sour Times",
         2,
     );
-    let [one, two, three] = [(first, 1), (second, 2), (third, 3)]
-        .map(|(track, position)| (track.id, track.recording_id, position));
+    land_file(&held_dir, "up-roads.flac", "flac_full_01.flac", "Roads", 4);
+    land_file(
+        &held_dir,
+        "new-sour.flac",
+        "flac_full_02.flac",
+        "Sour Times",
+        2,
+    );
+    land_file(
+        &held_dir,
+        "mixed-up.flac",
+        "flac_full_01.flac",
+        "Mysterons",
+        1,
+    );
+    land_file(
+        &held_dir,
+        "mixed-new.flac",
+        "flac_full_02.flac",
+        "Glory Box",
+        5,
+    );
+    let [one, two, three, four, five] =
+        [(first, 1), (second, 2), (third, 3), (fourth, 4), (fifth, 5)]
+            .map(|(track, position)| (track.id, track.recording_id, position));
     let files: Vec<i64> = acquire
         .db
         .write("test.held", move |tx| {
@@ -2476,6 +2635,8 @@ async fn bulk_import_takes_only_the_files_it_may() {
                 (1, "upload", format!("album:{GOOD_GROUP}")),
                 (2, "download", "track:2".to_owned()),
                 (3, "download", "track:1".to_owned()),
+                (4, "download", "track:4".to_owned()),
+                (5, "download", "track:5".to_owned()),
             ] {
                 tx.execute(
                     "INSERT INTO acquire_held_entries (id, user_id, origin, group_key, \
@@ -2491,6 +2652,10 @@ async fn bulk_import_takes_only_the_files_it_may() {
                 (1, "loose.flac", None, "tag_mismatch"),
                 (2, "other.flac", Some(&two), "album_version_only"),
                 (3, "up.flac", Some(&one), "fingerprint_mismatch"),
+                (4, "up-roads.flac", Some(&four), "fingerprint_unconfirmed"),
+                (4, "new-sour.flac", Some(&two), "fingerprint_unconfirmed"),
+                (5, "mixed-up.flac", Some(&one), "fingerprint_unconfirmed"),
+                (5, "mixed-new.flac", Some(&five), "weak_match"),
             ] {
                 tx.execute(
                     "INSERT INTO acquire_held_files (entry_id, root, path, original_name, \
@@ -2550,10 +2715,14 @@ async fn bulk_import_takes_only_the_files_it_may() {
 
     let (status, body) = held_call(&acquire, "GET", "/api/v3/held", None, ada).await;
     assert_eq!(status, 200);
-    let still: Vec<serde_json::Value> = body["items"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let entries = body["items"].as_array().cloned().unwrap_or_default();
+    let entry3 = entries
+        .iter()
+        .find(|entry| entry["id"] == 3)
+        .expect("entry 3");
+    assert_eq!(entry3["bulk_importable"], false, "{body}");
+    let still: Vec<serde_json::Value> = entries
+        .iter()
         .flat_map(|entry| entry["files"].as_array().cloned().unwrap_or_default())
         .collect();
     let mut left: Vec<i64> = still
@@ -2566,13 +2735,52 @@ async fn bulk_import_takes_only_the_files_it_may() {
         assert!(held_dir.join(name).is_file(), "{name} kept");
     }
 
+    // An empty body names no files: it must not overrule AcoustID.
+    let (status, body) = held_call(
+        &acquire,
+        "POST",
+        "/api/v3/held/3/import",
+        Some(serde_json::json!({})),
+        ada,
+    )
+    .await;
+    assert_eq!(
+        status, 409,
+        "an empty-body import does not overrule AcoustID: {body}"
+    );
+    assert!(yours.is_file() && !better.exists(), "your copy stays");
+
     // Its own button replaces the copy.
     let doubted = still.iter().find(|file| file["original_name"] == "up.flac");
+    assert_eq!(
+        doubted.map(|file| file["reason"].clone()),
+        Some(serde_json::json!("fingerprint_unconfirmed")),
+        "{body}"
+    );
     assert_eq!(
         doubted.map(|file| file["actions"].clone()),
         Some(serde_json::json!(["use_this_file", "recheck"])),
         "{body}"
     );
+
+    // A mixed selection does not overrule AcoustID for the doubted file.
+    let (status, body) = held_call(
+        &acquire,
+        "POST",
+        "/api/v3/held/5/import",
+        Some(serde_json::json!({ "file_ids": [files[7], files[8]] })),
+        ada,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["imported"], 1, "{body}");
+    assert_eq!(body["still_held"], 1, "{body}");
+    assert!(
+        yours.is_file() && !better.exists(),
+        "mixed file_ids do not overrule AcoustID"
+    );
+    assert!(music.join("Portishead/Dummy/0105 Glory Box.flac").is_file());
+
     let (status, body) = held_call(
         &acquire,
         "POST",
@@ -2584,6 +2792,29 @@ async fn bulk_import_takes_only_the_files_it_may() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["imported"], 1, "{body}");
     assert!(better.is_file() && !yours.exists(), "the file replaced it");
+
+    // Multi-file Use anyway replaces the fourth track and adds the second
+    // in one confirmation.
+    let (status, body) = held_call(
+        &acquire,
+        "POST",
+        "/api/v3/held/4/import",
+        Some(serde_json::json!({ "file_ids": [files[5], files[6]] })),
+        ada,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["imported"], 2, "{body}");
+    assert!(music.join("Portishead/Dummy/0104 Roads.flac").is_file());
+    assert!(
+        !music.join("Portishead/Dummy/0104 Roads.mp3").exists(),
+        "the mp3 left the album folder"
+    );
+    assert!(
+        music
+            .join("Portishead/Dummy/0102 Sour Times.flac")
+            .is_file()
+    );
 }
 
 /// An import a restart cut off after the library took the file: once the
@@ -6762,7 +6993,7 @@ async fn an_upgrade_adds_no_track_the_library_lacks() {
                 "INSERT INTO acquire_held_files (entry_id, root, path, original_name, \
                  release_mbid, release_track_mbid, recording_mbid, track_number, disc_number, \
                  reason, source, source_task_id, state, created_at) \
-                 VALUES (?1, 'held', ?2, ?2, ?3, ?4, ?5, 1, 1, 'fingerprint_mismatch', \
+                 VALUES (?1, 'held', ?2, ?2, ?3, ?4, ?5, 1, 1, 'no_better_than_yours', \
                  'soulseek', 't-held-settle', 'held', 1)",
                 rusqlite::params![entry, settle_held_name, e5_release, e5_track, e5_recording],
             )?;
@@ -8735,6 +8966,38 @@ impl FingerprintSource for Hears {
             })
         })
     }
+
+    fn identify_files_detailed<'a>(
+        &'a self,
+        files: &'a [(String, PathBuf)],
+        _priority: RequestPriority,
+    ) -> BoxFuture<'a, HeardFilesDetailed> {
+        Box::pin(async move {
+            Ok(match &self.0 {
+                Some(recording) => {
+                    let evidence = AcoustIdEvidence {
+                        recording_id: recording.clone(),
+                        title: Some("Heard Song".to_owned()),
+                        artist: Some("Heard Artist".to_owned()),
+                        score: 0.91,
+                    };
+                    files
+                        .iter()
+                        .map(|(id, _)| {
+                            (
+                                id.clone(),
+                                HeardAudio {
+                                    recording_ids: vec![recording.clone()],
+                                    top_evidence: Some(evidence.clone()),
+                                },
+                            )
+                        })
+                        .collect()
+                }
+                None => HashMap::new(),
+            })
+        })
+    }
 }
 
 /// The real library port, whose first `changes` imports find the library
@@ -8831,6 +9094,18 @@ impl LandingLibrary for Shaky {
         priority: RequestPriority,
     ) -> BoxFuture<'_, HeardFiles> {
         self.inner.fingerprints(files, priority)
+    }
+
+    fn fingerprints_detailed(
+        &self,
+        files: Vec<(String, PathBuf)>,
+        priority: RequestPriority,
+    ) -> BoxFuture<'_, HeardFilesDetailed> {
+        self.inner.fingerprints_detailed(files, priority)
+    }
+
+    fn acoustid_configured(&self) -> bool {
+        self.inner.acoustid_configured()
     }
 
     fn group_releases<'a>(
@@ -9219,6 +9494,14 @@ impl IntakeCase {
             .any(|path| path.to_string_lossy().contains("Mysterons"))
     }
 
+    fn held_evidence(&self) -> (Option<String>, Option<String>, Option<f64>) {
+        self.rig.acquire.db.db().row(
+            "SELECT evidence_title, evidence_artist, evidence_score \
+             FROM acquire_held_files WHERE state = 'held' ORDER BY id DESC LIMIT 1",
+            [],
+        )
+    }
+
     /// Run `row` through `door` and say what became of the file.
     async fn run(&self, row: &Row, door: Door) -> Seen {
         let before = self.mysterons();
@@ -9451,7 +9734,7 @@ impl IntakeCase {
             length_ms(&copy).map(|ms| ms as f64 / 1000.0),
             track.length_ms.map(|ms| ms as f64 / 1000.0),
         );
-        let entry: i64 = self
+        let (entry, file_id): (i64, i64) = self
             .rig
             .acquire
             .db
@@ -9481,7 +9764,7 @@ impl IntakeCase {
                         lengths.1
                     ],
                 )?;
-                Ok(entry)
+                Ok((entry, tx.last_insert_rowid()))
             })
             .await
             .expect("held row");
@@ -9491,9 +9774,11 @@ impl IntakeCase {
         };
         let held = &self.rig.acquire.held;
         let acted = if door == Door::HeldRecheck {
-            held.recheck(&viewer, entry, None, "u-ada").await
+            held.recheck(&viewer, entry, Some(vec![file_id]), "u-ada")
+                .await
         } else {
-            held.import(&viewer, entry, None, "u-ada").await
+            held.import(&viewer, entry, Some(vec![file_id]), "u-ada")
+                .await
         };
         if acted.is_ok_and(|acted| acted.held.is_empty()) {
             assert!(!copy.exists(), "an imported held copy is removed");
@@ -9639,7 +9924,11 @@ async fn one_plan_and_gate_give_one_outcome_through_every_door() {
             held_for: Reason::FingerprintMismatch,
             ..owned(MP3, None)
         },
-        [joined, Seen::Held(Reason::FingerprintUnconfirmed), joined],
+        [
+            joined,
+            Seen::Held(Reason::FingerprintUnconfirmed),
+            Seen::Held(Reason::FingerprintUnconfirmed),
+        ],
     ));
     // A person's Match keeps your copy and holds the file saying why.
     rows.extend(by_gate(
@@ -9652,7 +9941,7 @@ async fn one_plan_and_gate_give_one_outcome_through_every_door() {
         [
             Seen::Deferred(Reason::AcoustidUnavailable),
             Seen::Held(Reason::AcoustidUnavailable),
-            joined,
+            Seen::Held(Reason::FingerprintUnconfirmed),
         ],
     ));
     rows.extend(by_gate(
@@ -9664,7 +9953,7 @@ async fn one_plan_and_gate_give_one_outcome_through_every_door() {
         [
             Seen::Held(Reason::FingerprintMismatch),
             Seen::Held(Reason::FingerprintMismatch),
-            joined,
+            Seen::Held(Reason::FingerprintUnconfirmed),
         ],
     ));
     rows.extend(by_gate(
@@ -9674,7 +9963,43 @@ async fn one_plan_and_gate_give_one_outcome_through_every_door() {
             length_agrees: true,
             ..owned(MP3, Some(false))
         },
-        [joined, Seen::AlreadyOwned, joined],
+        [
+            joined,
+            Seen::AlreadyOwned,
+            Seen::Held(Reason::FingerprintUnconfirmed),
+        ],
+    ));
+    for (name, reason) in [
+        (
+            "fingerprint unconfirmed, use this file",
+            Reason::FingerprintUnconfirmed,
+        ),
+        (
+            "library unavailable, retry replaces",
+            Reason::LibraryUnavailable,
+        ),
+        ("target occupied, retry replaces", Reason::TargetOccupied),
+    ] {
+        rows.push((
+            name,
+            Row {
+                gate: File,
+                held_for: reason,
+                expect: joined,
+                ..owned(MP3, None)
+            },
+        ));
+    }
+    rows.push((
+        "fingerprint unconfirmed, use this file, version",
+        Row {
+            gate: File,
+            held_for: Reason::FingerprintUnconfirmed,
+            have: Have::Version,
+            heard: Some(false),
+            expect: joined,
+            ..base
+        },
     ));
     // A person importing a file held for anything but AcoustID's answer has
     // not chosen it over their copy: without AcoustID naming the recording
@@ -9792,6 +10117,20 @@ async fn one_plan_and_gate_give_one_outcome_through_every_door() {
                 let (played, _, starred) = case.rig.history(old);
                 assert_ne!(&played, old, "{name}, through {door:?}: the play moved");
                 assert!(!starred, "{name}, through {door:?}: the star moved");
+            }
+            if *door == Door::HeldImport
+                && row.gate == Gate::PersonChoseFile
+                && row.held_for == Reason::FingerprintMismatch
+                && row.heard == Some(false)
+                && matches!(row.expect, Seen::Held(Reason::FingerprintUnconfirmed))
+            {
+                let (title, artist, score) = case.held_evidence();
+                assert_eq!(title.as_deref(), Some("Heard Song"), "{name}: {door:?}");
+                assert_eq!(artist.as_deref(), Some("Heard Artist"), "{name}: {door:?}");
+                assert!(
+                    (score.unwrap_or(0.0) - 0.91).abs() < 1e-6,
+                    "{name}: {door:?}: {score:?}"
+                );
             }
         }
     }

@@ -263,7 +263,8 @@
 	});
 
 	// Match backend `bulk_importable` (`imports_in_bulk`): forensic/DR holds
-	// require explicit per-entry review and are never eligible for bulk Import.
+	// and files AcoustID could not confirm require explicit per-entry review
+	// and are never eligible for bulk Import.
 	const isForensicHold = (file: HeldFile) =>
 		file.reason === 'suspect_transcode' ||
 		file.reason === 'lower_dynamic_range' ||

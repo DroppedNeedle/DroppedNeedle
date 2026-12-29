@@ -464,4 +464,54 @@ describe('the held list in bulk', () => {
 		await page.getByRole('checkbox', { name: 'Select Album 10', exact: true }).click();
 		await expect.element(page.getByRole('button', { name: 'Import', exact: true })).toBeDisabled();
 	});
+
+	it('never bulk-imports files AcoustID could not confirm, even beside a replaceable copy', async () => {
+		const api = fakeApi({ 'POST /api/v3/held/bulk': { results: [] } });
+		const pure: HeldEntry = {
+			...entry(20, 'fingerprint_unconfirmed'),
+			bulk_importable: true,
+			files: [
+				{
+					...file(20, 'fingerprint_unconfirmed'),
+					actions: ['use_this_file', 'recheck']
+				}
+			]
+		};
+		const view = await renderWithQuery(HeldSection, {
+			entries: [pure, entry(23, 'no_album_match')]
+		});
+		await page.getByRole('checkbox', { name: 'Select Album 20', exact: true }).click();
+		await expect.element(page.getByRole('button', { name: 'Import', exact: true })).toBeDisabled();
+		view.unmount();
+
+		const mixed: HeldEntry = {
+			...entry(21, 'no_better_than_yours'),
+			bulk_importable: true,
+			files: [
+				file(21, 'no_better_than_yours'),
+				{
+					...file(22, 'fingerprint_unconfirmed'),
+					actions: ['use_this_file', 'recheck']
+				}
+			]
+		};
+		await renderWithQuery(HeldSection, {
+			entries: [mixed, entry(24, 'no_album_match')]
+		});
+		await page.getByRole('checkbox', { name: 'Select Album 21', exact: true }).click();
+		await page.getByRole('button', { name: 'Import', exact: true }).click();
+		const dialog = page.getByRole('dialog', { name: 'Import 1 file?' });
+		await expect
+			.element(
+				dialog.getByText(
+					'1 file goes into your library. It replaces your copy, which goes to the recycle bin.'
+				)
+			)
+			.toBeVisible();
+		await expect
+			.element(dialog.getByText('1 file needs its own button and stays held.'))
+			.toBeVisible();
+		await dialog.getByRole('button', { name: 'Cancel' }).click();
+		expect(api.calls('POST /api/v3/held/bulk').length).toBe(0);
+	});
 });

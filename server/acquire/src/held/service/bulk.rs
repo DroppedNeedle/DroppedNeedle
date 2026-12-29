@@ -1,10 +1,11 @@
 //! Bulk held-list actions, discard, audio preview path lookup, and on-disk file operations.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use droppedneedle_kernel::db::Lane;
 use droppedneedle_kernel::jobs::queue::JobError;
+use droppedneedle_library::identify::sources::HeardAudio;
 use droppedneedle_providers::RequestPriority;
 
 use super::tend::{
@@ -125,7 +126,7 @@ impl HeldService {
             results.extend(outcome.into_iter().map(|(file_id, outcome)| Rechecked {
                 entry_id: entry.id,
                 file_id,
-                outcome,
+                outcome: outcome.map(|held| held.is_none()),
             }));
         }
         Ok(results)
@@ -325,8 +326,8 @@ impl HeldService {
         let mut acted = Acted::default();
         for (_, outcome) in results {
             match outcome {
-                Ok(true) => acted.imported += 1,
-                Ok(false) => acted.held.push(Reason::FingerprintMismatch),
+                Ok(None) => acted.imported += 1,
+                Ok(Some(reason)) => acted.held.push(reason),
                 Err(message) => return Err(HeldError::Refused(message)),
             }
         }
@@ -411,7 +412,7 @@ impl HeldService {
             out.push((
                 file,
                 Ok(if confirmed {
-                    Checked::Confirmed
+                    Checked::Confirmed(audio.cloned().unwrap_or_default())
                 } else {
                     Checked::NotConfirmed
                 }),
@@ -427,15 +428,19 @@ impl HeldService {
         checked: Vec<(HeldFile, Result<Checked, String>)>,
         actor: Option<&str>,
         admin: bool,
-    ) -> Vec<(i64, Result<bool, String>)> {
+    ) -> Vec<(i64, Result<Option<Reason>, String>)> {
         let mut confirmed = Vec::new();
+        let mut preheard = HashMap::new();
         let mut automatic = Vec::new();
         let mut results = Vec::new();
         for (file, outcome) in checked {
             match outcome {
-                Ok(Checked::Confirmed) => confirmed.push(file),
+                Ok(Checked::Confirmed(audio)) => {
+                    preheard.insert(file.id, audio);
+                    confirmed.push(file);
+                }
                 Ok(Checked::AsAutomatic) => automatic.push(file),
-                Ok(Checked::NotConfirmed) => results.push((file.id, Ok(false))),
+                Ok(Checked::NotConfirmed) => results.push((file.id, Ok(Some(file.reason)))),
                 Err(message) => results.push((file.id, Err(message))),
             }
         }
@@ -443,10 +448,17 @@ impl HeldService {
             admin,
             overrules: false,
         };
-        for (files, asker) in [(confirmed, person), (automatic, Asker::Loop)] {
-            if !files.is_empty() {
-                results.extend(self.place_checked(entry, files, actor, asker).await);
-            }
+        if !confirmed.is_empty() {
+            results.extend(
+                self.place_checked(entry, confirmed, actor, person, Some(&preheard))
+                    .await,
+            );
+        }
+        if !automatic.is_empty() {
+            results.extend(
+                self.place_checked(entry, automatic, actor, Asker::Loop, None)
+                    .await,
+            );
         }
         results
     }
@@ -458,12 +470,13 @@ impl HeldService {
         files: Vec<HeldFile>,
         actor: Option<&str>,
         asker: Asker,
-    ) -> Vec<(i64, Result<bool, String>)> {
+        preheard: Option<&HashMap<i64, HeardAudio>>,
+    ) -> Vec<(i64, Result<Option<Reason>, String>)> {
         let mut results = Vec::new();
         let ids: Vec<i64> = files.iter().map(|file| file.id).collect();
-        match self.place(entry, files, actor, asker).await {
+        match self.place(entry, files, actor, asker, preheard).await {
             Ok(_) => {
-                let still: HashSet<i64> = self
+                let still: HashMap<i64, Reason> = self
                     .read("held.recheck_left", {
                         let entry_id = entry.id;
                         move |rows| rows.entry(entry_id)
@@ -471,9 +484,15 @@ impl HeldService {
                     .await
                     .ok()
                     .flatten()
-                    .map(|entry| entry.files.iter().map(|file| file.id).collect())
+                    .map(|entry| {
+                        entry
+                            .files
+                            .into_iter()
+                            .map(|file| (file.id, file.reason))
+                            .collect()
+                    })
                     .unwrap_or_default();
-                results.extend(ids.into_iter().map(|id| (id, Ok(!still.contains(&id)))));
+                results.extend(ids.into_iter().map(|id| (id, Ok(still.get(&id).copied()))));
             }
             Err(error) => {
                 let message = error.public_message(

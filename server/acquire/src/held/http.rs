@@ -68,7 +68,8 @@ pub enum HeldFileAction {
 /// The actions one held file offers. A file paired with no track offers
 /// no import unless its entry retries as a local-only album: picking the
 /// album (Match) is the way forward. Bulk Import takes the files offering
-/// Import or Retry, and those no better than yours.
+/// Import or Retry, and those no better than yours; a paired file AcoustID
+/// could not confirm offers "Use this file" for its own press instead.
 fn actions_for(entry: &Entry, file: &HeldFile) -> Vec<HeldFileAction> {
     let mut actions = Vec::new();
     match file.reason {
@@ -253,7 +254,8 @@ pub struct HeldEntryResponse {
     /// True when this entry came from a drop upload's loose-tracks unit.
     pub is_loose_unit: bool,
     /// True when at least one file in this entry is eligible for bulk Import
-    /// (matches `imports_in_bulk`; forensic/DR holds require explicit review).
+    /// (matches `imports_in_bulk`; forensic/DR holds and files AcoustID could
+    /// not confirm require explicit review).
     pub bulk_importable: bool,
     /// Album-level forensic rollup across the entry's files, when any file
     /// carries forensic/DR holds or evidence.
@@ -350,8 +352,8 @@ pub struct HeldRecheckAllRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum HeldBulkAction {
-    /// Import the files offering Import, Retry or "Use this file"; the rest
-    /// stay held.
+    /// Import the files offering Import or Retry, and those no better than
+    /// yours; the rest stay held.
     Import,
     /// Delete every held file.
     Discard,
@@ -689,8 +691,10 @@ pub async fn list_handler(
 
 /// Import an entry's held files (all, or those named), skipping the check
 /// that held each. A file no better than your copy stays held until "Use
-/// this file"; a lower-quality version replaces yours only by "Use this
-/// version", and yours goes to the recycle bin.
+/// this file"; a file that would replace a copy needs AcoustID to confirm
+/// its recording unless "Use this file" is pressed for it; a lower-quality
+/// version replaces yours only by "Use this version", and yours goes to the
+/// recycle bin.
 /// `POST /api/v3/held/{entry_id}/import`.
 #[utoipa::path(
     post,
@@ -835,8 +839,9 @@ pub async fn recheck_all_handler(
 }
 
 /// Import or discard many entries (at most 25 a call). Import takes only
-/// the files offering Import, Retry or "Use this file". Batches of 6 to 25
-/// imports queue onto the durable job queue and return `202 Accepted`.
+/// the files offering Import or Retry, and those no better than yours.
+/// Batches of 6 to 25 imports queue onto the durable job queue and return
+/// `202 Accepted`.
 /// `POST /api/v3/held/bulk`.
 #[utoipa::path(
     post,

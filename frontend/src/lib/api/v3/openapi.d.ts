@@ -3900,8 +3900,9 @@ export interface paths {
         put?: never;
         /**
          * Import or discard many entries (at most 25 a call). Import takes only
-         *     the files offering Import, Retry or "Use this file". Batches of 6 to 25
-         *     imports queue onto the durable job queue and return `202 Accepted`.
+         *     the files offering Import or Retry, and those no better than yours.
+         *     Batches of 6 to 25 imports queue onto the durable job queue and return
+         *     `202 Accepted`.
          *     `POST /api/v3/held/bulk`.
          */
         post: operations["bulk_handler"];
@@ -4043,8 +4044,10 @@ export interface paths {
         /**
          * Import an entry's held files (all, or those named), skipping the check
          *     that held each. A file no better than your copy stays held until "Use
-         *     this file"; a lower-quality version replaces yours only by "Use this
-         *     version", and yours goes to the recycle bin.
+         *     this file"; a file that would replace a copy needs AcoustID to confirm
+         *     its recording unless "Use this file" is pressed for it; a lower-quality
+         *     version replaces yours only by "Use this version", and yours goes to the
+         *     recycle bin.
          *     `POST /api/v3/held/{entry_id}/import`.
          */
         post: operations["import_handler"];
@@ -22404,7 +22407,8 @@ export interface components {
             artist_name?: string | null;
             /**
              * @description True when at least one file in this entry is eligible for bulk Import
-             *     (matches `imports_in_bulk`; forensic/DR holds require explicit review).
+             *     (matches `imports_in_bulk`; forensic/DR holds and files AcoustID could
+             *     not confirm require explicit review).
              */
             bulk_importable: boolean;
             /**
@@ -28138,7 +28142,8 @@ export interface components {
                 artist_name?: string | null;
                 /**
                  * @description True when at least one file in this entry is eligible for bulk Import
-                 *     (matches `imports_in_bulk`; forensic/DR holds require explicit review).
+                 *     (matches `imports_in_bulk`; forensic/DR holds and files AcoustID could
+                 *     not confirm require explicit review).
                  */
                 bulk_importable: boolean;
                 /**

@@ -369,17 +369,29 @@ fn library_busy(error: droppedneedle_kernel::db::DbError) -> Deferred {
 }
 
 /// Whether a hold already asked the person to choose between the file and
-/// the library's copy, was about the album and never the file, or came
-/// after a check cleared the file to replace that copy.
+/// the library's copy, was about the album or file format and never the
+/// pairing, came from a library retry that already cleared identity, or
+/// came after a check cleared the file to replace that copy.
 fn chose_to_replace(reason: Reason) -> bool {
     matches!(
         reason,
         Reason::NoBetterThanYours
             | Reason::VersionLowerQuality
+            | Reason::LowerDynamicRange
+            | Reason::SuspectTranscode
+            | Reason::Corrupt
+            | Reason::FormatNotListed
             | Reason::AlbumNeedsCheck
-            | Reason::FingerprintMismatch
             | Reason::FingerprintUnconfirmed
+            | Reason::TargetOccupied
             | Reason::UpgradeBlocked
+            | Reason::LibraryChanged
+            | Reason::NamingScriptFailed
+            | Reason::LibraryFolderMissing
+            | Reason::LibraryOff
+            | Reason::LibraryUnavailable
+            | Reason::LocalFault
+            | Reason::TagsUnsupported
     )
 }
 
@@ -882,7 +894,11 @@ async fn plan(
                         Err(unavailable) => unavailable.to_string(),
                         Ok(heard) => match heard.get(&file.to_string()).map(Vec::as_slice) {
                             None | Some([]) => {
-                                "AcoustID could not confirm the recording".to_owned()
+                                if library.acoustid_configured() {
+                                    "AcoustID could not confirm the recording".to_owned()
+                                } else {
+                                    "No AcoustID key is set, so DroppedNeedle could not confirm the recording".to_owned()
+                                }
                             }
                             Some(names)
                                 if names.iter().any(|id| id.eq_ignore_ascii_case(recording)) =>
@@ -893,7 +909,13 @@ async fn plan(
                         },
                     };
                     refused.insert(*file);
-                    planned.hold(*file, Some(*track), Reason::FingerprintUnconfirmed, detail);
+                    planned.hold_with_evidence(
+                        *file,
+                        Some(*track),
+                        Reason::FingerprintUnconfirmed,
+                        detail,
+                        answers.evidence_for(*file),
+                    );
                 }
             }
         }

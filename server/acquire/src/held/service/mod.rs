@@ -649,7 +649,33 @@ impl HeldService {
         asker: Asker,
     ) -> Result<Acted, HeldError> {
         let entry = self.claim(viewer, entry_id).await?;
-        let result = match Self::chosen(&entry, file_ids.as_deref()) {
+        let chosen = Self::chosen(&entry, file_ids.as_deref());
+        // A person's explicit file pick may overrule AcoustID's doubt only
+        // when every named file is one such an override covers. An empty
+        // body or a mixed selection does not.
+        let asker = match (&chosen, asker) {
+            (
+                Ok(files),
+                Asker::Person {
+                    admin,
+                    overrules: true,
+                },
+            ) => Asker::Person {
+                admin,
+                overrules: file_ids.is_some()
+                    && !files.is_empty()
+                    && files.iter().all(|file| {
+                        matches!(
+                            file.reason,
+                            Reason::FingerprintUnconfirmed
+                                | Reason::NoBetterThanYours
+                                | Reason::LowerDynamicRange
+                        )
+                    }),
+            },
+            (_, asker) => asker,
+        };
+        let result = match chosen {
             Ok(files)
                 if !files.is_empty()
                     && is_unpaired_local_retry_entry(&entry)
@@ -666,7 +692,7 @@ impl HeldService {
                     })
                     .map_err(HeldError::from)
             }
-            Ok(files) => self.place(&entry, files, actor, asker).await,
+            Ok(files) => self.place(&entry, files, actor, asker, None).await,
             Err(error) => Err(error),
         };
         self.release(entry_id).await;

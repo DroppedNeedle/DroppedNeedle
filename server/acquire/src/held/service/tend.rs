@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use droppedneedle_kernel::jobs::{AlreadyRunning, FnTick, Next, Schedule, Supervisor, TickCtx};
+use droppedneedle_library::identify::sources::HeardAudio;
 use droppedneedle_library::matching::Release;
 use droppedneedle_providers::RequestPriority;
 
@@ -627,9 +628,11 @@ pub(super) fn touches(viewer: &Viewer, owner: Option<&str>) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Asker {
     /// `admin` when the person pressing is an admin, whose press approves
-    /// the album for everyone it lands for. `overrules` when the press is
-    /// one file's own button, which takes a file AcoustID doubted over the
-    /// library's copy; importing several at once and Re-check do not.
+    /// the album for everyone it lands for. `overrules` when the person
+    /// explicitly chose override-eligible file(s) (`Use this file` / `Use
+    /// anyway`), which takes a file AcoustID could not confirm over the
+    /// library's copy; empty-body imports, mixed selections, bulk import,
+    /// and Re-check do not.
     Person {
         admin: bool,
         overrules: bool,
@@ -646,18 +649,6 @@ impl Asker {
         }
     }
 
-    /// The same press on `files` files: one that takes several says
-    /// nothing about each.
-    pub(super) fn taking(self, files: usize) -> Self {
-        match self {
-            Self::Person { admin, overrules } => Self::Person {
-                admin,
-                overrules: overrules && files == 1,
-            },
-            Self::Loop => Self::Loop,
-        }
-    }
-
     /// Whether the press answers what a file was held for.
     pub(super) fn answers(self, reason: Reason) -> bool {
         !matches!(
@@ -667,7 +658,7 @@ impl Asker {
                     overrules: false,
                     ..
                 },
-                Reason::FingerprintMismatch | Reason::FingerprintUnconfirmed
+                Reason::FingerprintUnconfirmed
             )
         )
     }
@@ -719,7 +710,9 @@ pub fn rechecks(file: &HeldFile) -> bool {
 
 /// What a Re-check found out about one file.
 pub(super) enum Checked {
-    Confirmed,
+    /// AcoustID confirmed the recording; the answer travels with the file so
+    /// intake does not decode and ask AcoustID a second time.
+    Confirmed(HeardAudio),
     NotConfirmed,
     /// Placed as an automatic import is, which asks AcoustID itself.
     AsAutomatic,

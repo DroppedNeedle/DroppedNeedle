@@ -226,6 +226,39 @@ describe('held file evidence copy', () => {
 			)
 			.toBeVisible();
 	});
+
+	it('shows the no-key explanation on fingerprint_unconfirmed when AcoustID has no score', async () => {
+		const detail =
+			'No AcoustID key is set, so DroppedNeedle could not confirm the recording';
+		await renderWithQuery(HeldEntryCard, {
+			entry: heldEntry({
+				reason: 'fingerprint_unconfirmed',
+				reason_text:
+					'AcoustID could not confirm this is the recording it is named after.',
+				reason_action: 'Re-check them later, or listen and use them if they are right.',
+				reason_detail: detail,
+				evidence_title: null,
+				evidence_artist: null,
+				evidence_score: null,
+				actions: ['use_this_file', 'recheck']
+			})
+		});
+
+		await expect
+			.element(
+				page.getByText(
+					'AcoustID could not confirm this is the recording it is named after. No AcoustID key is set, so DroppedNeedle could not confirm the recording.',
+					{ exact: true }
+				)
+			)
+			.toBeVisible();
+
+		await page.getByRole('button', { name: 'Track diff' }).click();
+		const receipt = page.getByRole('list').first();
+		await expect
+			.element(receipt.getByText(detail, { exact: false }))
+			.toBeVisible();
+	});
 });
 
 describe('held file audio format and quality specs', () => {

@@ -79,6 +79,10 @@
 				: `AcoustID heard a different recording${by} (${pct}%)`;
 			return { text, warn: true };
 		}
+		if (file.reason === 'fingerprint_unconfirmed' && file.evidence_score == null) {
+			const detail = file.reason_detail?.trim().replace(/\.+$/, '');
+			if (detail) return { text: detail, warn: true };
+		}
 		if (file.reason === 'tag_mismatch' && (heard || artist)) {
 			return { text: `File tags say "${heard ?? 'unknown'}"${by}`, warn: true };
 		}

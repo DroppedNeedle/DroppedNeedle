@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use droppedneedle_library::identify::sources::HeardAudio;
 use droppedneedle_library::matching::Release;
 
 use super::tend::{
@@ -33,6 +34,7 @@ impl HeldService {
         files: Vec<HeldFile>,
         actor: Option<&str>,
         asker: Asker,
+        preheard: Option<&HashMap<i64, HeardAudio>>,
     ) -> Result<Acted, HeldError> {
         let mut groups: Vec<Vec<HeldFile>> = Vec::new();
         for file in files {
@@ -46,7 +48,7 @@ impl HeldService {
         }
         let mut acted = Acted::default();
         for group in groups {
-            self.place_group(entry, group, actor, asker, &mut acted)
+            self.place_group(entry, group, actor, asker, preheard, &mut acted)
                 .await?;
         }
         Ok(acted)
@@ -58,9 +60,9 @@ impl HeldService {
         files: Vec<HeldFile>,
         actor: Option<&str>,
         asker: Asker,
+        preheard: Option<&HashMap<i64, HeardAudio>>,
         acted: &mut Acted,
     ) -> Result<(), HeldError> {
-        let asker = asker.taking(files.len());
         let library = self.library();
         if matches!(
             entry.origin,
@@ -218,7 +220,19 @@ impl HeldService {
             sidecars,
             forensics: intake::ForensicsPolicy::default(),
         };
-        let placement = match intake::place(library.as_ref(), &batch, pairing, None).await {
+        let heard = preheard.and_then(|preheard| {
+            files
+                .iter()
+                .enumerate()
+                .map(|(index, file)| {
+                    preheard
+                        .get(&file.id)
+                        .cloned()
+                        .map(|audio| (index.to_string(), audio))
+                })
+                .collect::<Option<HashMap<String, HeardAudio>>>()
+        });
+        let placement = match intake::place(library.as_ref(), &batch, pairing, heard).await {
             Ok(placement) => placement,
             Err(deferred) => {
                 tracing::warn!(

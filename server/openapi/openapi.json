@@ -13023,7 +13023,7 @@
         "tags": [
           "held"
         ],
-        "summary": "Import or discard many entries (at most 25 a call). Import takes only\nthe files offering Import, Retry or \"Use this file\". Batches of 6 to 25\nimports queue onto the durable job queue and return `202 Accepted`.\n`POST /api/v3/held/bulk`.",
+        "summary": "Import or discard many entries (at most 25 a call). Import takes only\nthe files offering Import or Retry, and those no better than yours.\nBatches of 6 to 25 imports queue onto the durable job queue and return\n`202 Accepted`.\n`POST /api/v3/held/bulk`.",
         "operationId": "bulk_handler",
         "requestBody": {
           "content": {
@@ -13385,7 +13385,7 @@
         "tags": [
           "held"
         ],
-        "summary": "Import an entry's held files (all, or those named), skipping the check\nthat held each. A file no better than your copy stays held until \"Use\nthis file\"; a lower-quality version replaces yours only by \"Use this\nversion\", and yours goes to the recycle bin.\n`POST /api/v3/held/{entry_id}/import`.",
+        "summary": "Import an entry's held files (all, or those named), skipping the check\nthat held each. A file no better than your copy stays held until \"Use\nthis file\"; a file that would replace a copy needs AcoustID to confirm\nits recording unless \"Use this file\" is pressed for it; a lower-quality\nversion replaces yours only by \"Use this version\", and yours goes to the\nrecycle bin.\n`POST /api/v3/held/{entry_id}/import`.",
         "operationId": "import_handler",
         "parameters": [
           {
@@ -72494,7 +72494,7 @@
           },
           "bulk_importable": {
             "type": "boolean",
-            "description": "True when at least one file in this entry is eligible for bulk Import\n(matches `imports_in_bulk`; forensic/DR holds require explicit review)."
+            "description": "True when at least one file in this entry is eligible for bulk Import\n(matches `imports_in_bulk`; forensic/DR holds and files AcoustID could\nnot confirm require explicit review)."
           },
           "check_album_id": {
             "type": [
@@ -85137,7 +85137,7 @@
                 },
                 "bulk_importable": {
                   "type": "boolean",
-                  "description": "True when at least one file in this entry is eligible for bulk Import\n(matches `imports_in_bulk`; forensic/DR holds require explicit review)."
+                  "description": "True when at least one file in this entry is eligible for bulk Import\n(matches `imports_in_bulk`; forensic/DR holds and files AcoustID could\nnot confirm require explicit review)."
                 },
                 "check_album_id": {
                   "type": [
