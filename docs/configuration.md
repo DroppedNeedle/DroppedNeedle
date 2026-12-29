@@ -39,6 +39,7 @@ Everything user-editable lives in the web UI and is stored in the database, so a
 | `HTTP_TIMEOUT` | `30` | Outbound request timeout, seconds |
 | `HTTP_CONNECT_TIMEOUT` | `10` | Outbound connect timeout, seconds |
 | `HTTP_MAX_KEEPALIVE` | `50` | Idle outbound connections kept per host |
+| `SSL_CERT_FILE` | unset | PEM file of extra certificate authorities to trust for outbound HTTPS, on top of the built-in public ones; see [Private certificate authority](#private-certificate-authority) |
 | `RUST_LOG` | unset | Full log filter (e.g. `info,droppedneedle_library=debug`, or `droppedneedle_auth=debug` for sign-in); wins over `LOG_LEVEL` |
 | `LOG_FORMAT` | `text` | `text` writes readable lines; `json` writes one JSON object per line, for a log collector. Anything else stops the start |
 | `NO_COLOR` | unset | Set to any value to keep colour codes out of the log. Unset, the log is coloured only when it goes to a terminal, never in `docker logs` |
@@ -61,6 +62,23 @@ The config folder holds the key that seals stored secrets. A `config/config.json
 The app answers on IPv4 and IPv6, but Docker still has to publish the port on both. `docker port droppedneedle` should list `0.0.0.0:8688` and `[::]:8688`; if only the first appears, turn on IPv6 for the daemon (`"ipv6"` and `"ip6tables"` in `/etc/docker/daemon.json`). Pinning `BIND_HOST` to one interface IP answers only there. The image checks its own health with the server binary (`droppedneedle --health-check`), which asks the address and base path the server listens on, so it works with any `BIND_HOST`.
 
 Behind a reverse proxy, list the proxy in `TRUSTED_PROXY_IPS` and have it pass `Host` and `X-Forwarded-Proto` through. Serve DroppedNeedle over HTTPS through the proxy if you can. Browsers use HTTP/2 only over HTTPS, and HTTP/2 loads cover grids faster than plain HTTP, where six connections per host can all be busy with slow covers. The proxy headers, `BASE_PATH`, the public address, HSTS and the content-security policy are covered in [Reverse proxy and security](reverse-proxy-and-security.md).
+
+### Private certificate authority
+
+If your sign-in provider or another service uses a certificate from your own CA (step-ca, a homelab root), mount the CA's root certificate and name it in `SSL_CERT_FILE`:
+
+```yaml
+    environment:
+      - SSL_CERT_FILE=/certs/root_ca.crt
+    volumes:
+      - /path/to/root_ca.crt:/certs/root_ca.crt:ro
+```
+
+The server trusts it on top of its built-in public roots. It reads the file at start, so restart after changing it. Without the variable, it reads the system's own store. `SSL_CERT_DIR` names a folder of PEM files instead.
+
+Plugins get the same variable, but a Python plugin then trusts only what is in that file. If one calls public sites, name a bundle that holds the public roots and yours.
+
+An `UnknownIssuer` error in the log means the certificate's CA is not trusted.
 
 ## Folders to persist
 
