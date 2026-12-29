@@ -1,16 +1,9 @@
-import { createInfiniteQuery, useQueryClient } from '@tanstack/svelte-query';
 import { SvelteMap } from 'svelte/reactivity';
-import { v3 } from '$lib/api/v3/endpoint';
-import { api } from '$lib/api/client';
-import { createSetFavoriteMutation } from '$lib/features/library/queries/FavoriteMutations.svelte';
-import { LibraryQueryKeyFactory } from '$lib/features/library/queries/LibraryQueryKeyFactory';
-import { authStore } from '$lib/stores/authStore.svelte';
+import {
+	createFavoriteTracksQuery,
+	createSetFavoriteMutation
+} from '$lib/features/library/queries/FavoriteMutations.svelte';
 import { readonlySet } from '$lib/utils/collections';
-
-// Matches `favoriteTrack.svelte.ts` so playlists reuse the exact same single
-// cached favourite-tracks query instead of firing per-row lookups.
-const FAVORITES_PARAMS = { limit: 500, favorites: true } as const;
-const MAX_PAGES = 20;
 
 interface OptimisticFavorite {
 	favorite: boolean;
@@ -24,32 +17,7 @@ interface OptimisticFavorite {
  * rows backed by local library files (zero N+1 requests).
  */
 export function createPlaylistTrackFavorites(getEnabled: () => boolean) {
-	const client = useQueryClient();
-	const key = () => LibraryQueryKeyFactory.catalog.tracks(authStore.user?.id, FAVORITES_PARAMS);
-	const query = createInfiniteQuery(() => ({
-		queryKey: key(),
-		enabled: Boolean(authStore.user?.id && getEnabled()),
-		initialPageParam: null as string | null,
-		queryFn: ({ pageParam, signal }) =>
-			api.v3.GET(
-				v3('/api/v3/library/tracks', {
-					query: { ...FAVORITES_PARAMS, ...(pageParam ? { after: pageParam } : {}) }
-				}),
-				{ signal }
-			),
-		getNextPageParam: (page, pages) =>
-			pages.length < MAX_PAGES ? (page.next ?? undefined) : undefined
-	}));
-
-	$effect(() => {
-		if (query.hasNextPage && !query.isFetchingNextPage) void query.fetchNextPage();
-	});
-
-	$effect(() => {
-		if (!query.isStale || query.isFetching || !getEnabled()) return;
-		if (client.getQueryState(key())?.isInvalidated) void query.refetch();
-	});
-
+	const query = createFavoriteTracksQuery(getEnabled);
 	const heart = createSetFavoriteMutation();
 	let nextToken = 0;
 	const optimistic = new SvelteMap<string, OptimisticFavorite>();
