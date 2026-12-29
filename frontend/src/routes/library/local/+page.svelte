@@ -425,7 +425,11 @@
 		mq.addEventListener('change', onMq);
 
 		observer = new IntersectionObserver(
-			([entry]) => deckFocus.set(entry.isIntersecting && entry.intersectionRatio > 0.45),
+			(entries) => {
+				const entry = entries.at(-1);
+				if (!entry) return;
+				deckFocus.set(entry.isIntersecting && entry.intersectionRatio > 0.45);
+			},
 			{ threshold: [0, 0.45, 0.8] }
 		);
 		if (heroEl) observer.observe(heroEl);

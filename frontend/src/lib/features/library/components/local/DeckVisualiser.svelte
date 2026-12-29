@@ -45,7 +45,9 @@
 		const el = canvas;
 		if (!el || typeof IntersectionObserver === 'undefined') return;
 		const io = new IntersectionObserver(
-			([entry]) => {
+			(entries) => {
+				const entry = entries.at(-1);
+				if (!entry) return;
 				inViewport = entry.isIntersecting;
 			},
 			{ threshold: 0.01 }

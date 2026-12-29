@@ -196,7 +196,9 @@
 		if (!browser || !sentinel) return;
 		const current = new IntersectionObserver(
 			(entries) => {
-				if (entries[0].isIntersecting) loadMore();
+				const entry = entries.at(-1);
+				if (!entry) return;
+				if (entry.isIntersecting) loadMore();
 			},
 			{ threshold: 0.1 }
 		);
