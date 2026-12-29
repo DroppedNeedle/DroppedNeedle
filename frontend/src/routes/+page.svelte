@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { settingsPageHref } from '$lib/features/settings/state/settingsPages';
-	import { House, Lock, Music, SlidersHorizontal, Users } from 'lucide-svelte';
+	import { House, Lock, Music, SlidersHorizontal, Users, X } from 'lucide-svelte';
 	import { page } from '$app/state';
 	import { replaceState } from '$app/navigation';
 	import ServiceErrorState from '$lib/ui/ServiceErrorState.svelte';
@@ -11,7 +11,7 @@
 	import { toastStore } from '$lib/stores/toast';
 	import LiveUpdatingBadge from '$lib/ui/LiveUpdatingBadge.svelte';
 	import { formatLastUpdated, getGreeting } from '$lib/utils/formatting';
-	import { isDismissed } from '$lib/features/discover/state/dismissedPrompts';
+	import { dismiss, isDismissed } from '$lib/features/discover/state/dismissedPrompts';
 	import HomeBuiltinWidget from '$lib/features/home/components/HomeBuiltinWidget.svelte';
 	import CustomWidget from '$lib/features/home/components/CustomWidget.svelte';
 	import CardSlot from '$lib/features/home/components/CardSlot.svelte';
@@ -43,6 +43,7 @@
 	import Button from '$lib/ui/Button.svelte';
 	import Card from '$lib/ui/Card.svelte';
 	import ContextMenu from '$lib/ui/ContextMenu.svelte';
+	import IconButton from '$lib/ui/IconButton.svelte';
 	import LazySection from '$lib/ui/LazySection.svelte';
 	import { placeGrid, type BoardItemMeta, type BoardWidgetContext } from '$lib/ui/board/layout';
 
@@ -160,16 +161,13 @@
 	let downloadClientConfigured = $derived(homeData?.integration_status?.download_client ?? true);
 	let downloadClientPrompt = $derived(servicePrompts.find((p) => p.service === 'download-client'));
 	// the welcome card stands in for the prompts until a download source is set
-	let welcome = $derived(!downloadClientConfigured && !!downloadClientPrompt);
+	const welcome = $derived(
+		!downloadClientConfigured && !!downloadClientPrompt && !isDismissed('download-client')
+	);
 
-	const getOtherPrompts = () => {
-		return servicePrompts.filter((p) => p.service !== 'download-client' && !isDismissed(p.service));
-	};
-	let otherPrompts = $derived(getOtherPrompts());
-
-	function handlePromptDismiss(_service: string) {
-		otherPrompts = getOtherPrompts();
-	}
+	const otherPrompts = $derived(
+		servicePrompts.filter((p) => p.service !== 'download-client' && !isDismissed(p.service))
+	);
 
 	// ---- arranging ----
 
@@ -442,7 +440,10 @@
 						aria-label="Loading welcome card"
 					></div>
 				{:then { default: HomeWelcomeCard }}
-					<HomeWelcomeCard prompt={downloadClientPrompt} />
+					<HomeWelcomeCard
+						prompt={downloadClientPrompt}
+						ondismiss={() => dismiss('download-client')}
+					/>
 				{:catch}
 					<Card variant="note" padding="sm">
 						<div class="flex flex-wrap items-center justify-between gap-3">
@@ -454,11 +455,20 @@
 									source in Settings.
 								{/if}
 							</p>
-							{#if authStore.isAdmin}
-								<Button variant="primary" size="sm" href={settingsPageHref('sources')}>
-									Set up a download source
-								</Button>
-							{/if}
+							<div class="flex items-center gap-2">
+								{#if authStore.isAdmin}
+									<Button variant="primary" size="sm" href={settingsPageHref('sources')}>
+										Set up a download source
+									</Button>
+								{/if}
+								<IconButton
+									size="sm"
+									icon={X}
+									label="Dismiss welcome card"
+									class="min-h-11 min-w-11"
+									onclick={() => dismiss('download-client')}
+								/>
+							</div>
 						</div>
 					</Card>
 				{/await}
@@ -467,7 +477,7 @@
 			{#if otherPrompts.length > 0 && !welcome}
 				<div class="space-y-3">
 					{#each otherPrompts as prompt, i (`prompt-${i}`)}
-						<ServicePromptCard {prompt} ondismiss={handlePromptDismiss} />
+						<ServicePromptCard {prompt} />
 					{/each}
 				</div>
 			{/if}

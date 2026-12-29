@@ -4,21 +4,23 @@
 	chips, and one primary action tailored to admin vs listener.
 -->
 <script lang="ts">
-	import { Download } from 'lucide-svelte';
+	import { Download, X } from 'lucide-svelte';
 	import { settingsPageHref } from '$lib/features/settings/state/settingsPages';
 	import type { ServicePrompt } from '$lib/features/discover/queries/types';
 	import { authStore } from '$lib/stores/authStore.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import CoverPlaceholder from '$lib/ui/CoverPlaceholder.svelte';
+	import IconButton from '$lib/ui/IconButton.svelte';
 	import PaperPanel from '$lib/ui/PaperPanel.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
 	import { withBasePath } from '$lib/utils/basePath';
 
 	interface Props {
 		prompt: ServicePrompt;
+		ondismiss?: () => void;
 	}
 
-	let { prompt }: Props = $props();
+	let { prompt, ondismiss }: Props = $props();
 
 	const SLEEVES = [
 		{ name: 'DroppedNeedle First Run 01', cls: 'welcome-sleeve welcome-sleeve--1' },
@@ -28,10 +30,23 @@
 </script>
 
 <PaperPanel>
-	<div class="welcome-grid p-5 sm:p-6">
+	<div class="welcome-grid relative p-5 sm:p-6">
+		{#if ondismiss}
+			<IconButton
+				size="sm"
+				icon={X}
+				label="Dismiss welcome card"
+				class="absolute top-2 right-2 min-h-11 min-w-11"
+				onclick={ondismiss}
+			/>
+		{/if}
 		<div class="min-w-0">
-			<p class="font-mono text-xs font-semibold tracking-wider text-muted uppercase">First run</p>
-			<h2 class="mt-1 font-display text-3xl leading-none uppercase sm:text-4xl">Stock the shelf</h2>
+			<p class="pr-12 font-mono text-xs font-semibold tracking-wider text-muted uppercase">
+				First run
+			</p>
+			<h2 class="mt-1 pr-12 font-display text-3xl leading-none uppercase sm:text-4xl">
+				Stock the shelf
+			</h2>
 			<p class="mt-2 max-w-xl text-sm leading-relaxed">
 				{#if authStore.isAdmin}
 					Connect a download source or scan your music folder to start requesting, playing, and
@@ -109,6 +124,11 @@
 		left: 4rem;
 		top: 1rem;
 		transform: rotate(8deg);
+	}
+	@media (min-width: 541px) {
+		.welcome-fan {
+			margin-top: 1.75rem;
+		}
 	}
 	@media (max-width: 540px) {
 		.welcome-grid {
