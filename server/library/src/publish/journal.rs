@@ -412,6 +412,37 @@ impl<'a> JournalWriter<'a> {
         ))
     }
 
+    /// Move every row of `bundle_id` from `expected` to `next`, bumping each
+    /// row's sequence, and verify that exactly `expected_count` rows moved.
+    pub fn advance_bundle(
+        &self,
+        bundle_id: &str,
+        expected: JournalState,
+        next: JournalState,
+        expected_count: usize,
+    ) -> Result<(), PublishError> {
+        legal(expected, next)?;
+        let changed = self
+            .tx
+            .prepare_cached(sql::JOURNAL_ADVANCE_BUNDLE.text())?
+            .execute(rusqlite::params![
+                bundle_id,
+                expected.as_str(),
+                next.as_str()
+            ])?;
+        if changed != expected_count {
+            return Err(PublishError::Journal(
+                format!(
+                    "bundle {bundle_id} moved {changed} of {expected_count} journals from {} to {}",
+                    expected.as_str(),
+                    next.as_str()
+                )
+                .into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Compare-and-swap transition: moves only when the row still holds
     /// `expected`, and bumps the monotonic sequence. Returns `false`
     /// when the row had already moved. For records that follow a file

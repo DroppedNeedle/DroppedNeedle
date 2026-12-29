@@ -15960,3 +15960,60 @@ fn verify_mismatch_emits_distinct_reason_code() {
     );
     assert_eq!(reasons::from_publish(&inventory_err).code, "WRITE_FAILED");
 }
+
+#[test]
+fn plan_preview_boundary_accepts_1000_and_rejects_1001() {
+    use droppedneedle_library::publish::session::PreviewItemInput;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let fix = fixture("plan-preview-1000-cap");
+    let db = restart(&fix);
+    let make_items = |count: usize| {
+        (0..count)
+            .map(|idx| PreviewItemInput {
+                root_id: "music".to_owned(),
+                rel_path: format!("Artist/Album/{idx:03}.flac"),
+                dest_rel: None,
+                managed_updates: BTreeMap::new(),
+            })
+            .collect::<Vec<_>>()
+    };
+
+    runtime.block_on(async {
+        let (_platform, library) = fixture_library(&fix, &db).await;
+
+        let over = library
+            .publishing
+            .plan_preview(PlanKind::SamePath, "album-missing", make_items(1001))
+            .err()
+            .expect("1001 items must fail the per-bundle file limit");
+        match over {
+            droppedneedle_library::service::ServiceError::InvalidInput { message } => {
+                assert!(
+                    message.contains("per-bundle file limit"),
+                    "unexpected cap message: {message}"
+                );
+            }
+            other => panic!("expected InvalidInput for 1001 items, got {other:?}"),
+        }
+
+        // 1,000 items passes the per-bundle cap gate and proceeds to the album identity check.
+        let at_limit = library
+            .publishing
+            .plan_preview(PlanKind::SamePath, "album-missing", make_items(1000))
+            .err()
+            .expect("missing album fails past the cap gate");
+        match at_limit {
+            droppedneedle_library::service::ServiceError::Conflict { message } => {
+                assert!(
+                    message.contains("accepted identity"),
+                    "expected album-identity gate past the 1,000 cap, got: {message}"
+                );
+            }
+            other => panic!("expected Conflict past the 1,000 cap, got {other:?}"),
+        }
+    });
+}

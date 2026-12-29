@@ -24,7 +24,7 @@ use crate::tags::{self, TrackFile};
 
 /// Most sidecar files one album may carry, and most directory entries
 /// looked at to find them.
-const MAX_SIDECARS: usize = 1_000;
+const MAX_SIDECARS: usize = 2_000;
 const MAX_SIDECAR_ENTRIES: usize = 10_000;
 
 /// Why scanning a folder for sidecar candidates stopped.

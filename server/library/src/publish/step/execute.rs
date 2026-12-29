@@ -673,8 +673,8 @@ impl Run<'_> {
         durable(self.db, "publish.bundle_commit", |tx| {
             commit_bundle(tx, &commit, self.clock, self.track_retargeter)?;
             enqueue_after_commit(tx, self.jobs, &commit, self.clock)?;
-            let writer = JournalWriter::new(tx);
-            for journal in JournalStore::new(tx).bundle(&commit.bundle_id)? {
+            let journals = JournalStore::new(tx).bundle(&commit.bundle_id)?;
+            for journal in &journals {
                 if journal.state != JournalState::Published {
                     return Err(PublishError::Journal(
                         format!(
@@ -685,12 +685,13 @@ impl Run<'_> {
                         .into(),
                     ));
                 }
-                writer.advance(
-                    &journal.id,
-                    JournalState::Published,
-                    JournalState::Committed,
-                )?;
             }
+            JournalWriter::new(tx).advance_bundle(
+                &commit.bundle_id,
+                JournalState::Published,
+                JournalState::Committed,
+                journals.len(),
+            )?;
             Ok(())
         })
     }

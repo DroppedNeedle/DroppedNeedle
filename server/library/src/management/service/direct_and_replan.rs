@@ -15,7 +15,7 @@ use super::{
     ApplyRequest, DirectOrganizeHandle, DirectOrganizeRequest, JobSpec, Management,
     PREVIEW_EXPIRED, RootOrganizedPins, filter_enabled_roots, refuse_activation, stale,
 };
-use crate::jobs::{self, ManagementPhase, OperationJob, OperationKind};
+use crate::jobs::{self, ManagementPhase, OperationJob, OperationKind, OperationState};
 
 /// Which subset of albums to carry into a fresh preview from an existing job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,7 +204,17 @@ impl Management {
                 ));
             };
             let snapshot = store::snapshot(tx, job_id)?;
+            if current.state != OperationState::Ready {
+                return Err(stale(
+                    "This preview is not ready to apply. Reload the page and try again.",
+                ));
+            }
             if let Some(snapshot) = &snapshot {
+                if snapshot.phase != ManagementPhase::Ready || snapshot.staging_cursor.is_some() {
+                    return Err(stale(
+                        "This preview is not ready to apply. Reload the page and try again.",
+                    ));
+                }
                 refuse_activation(snapshot)?;
                 // Past its expiry the preview's plan may be cleared, so no
                 // apply begins on it.

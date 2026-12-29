@@ -39,6 +39,7 @@ pub mod genre_editor;
 mod genre_editor_apply;
 pub mod genre_io;
 pub mod genre_starters;
+mod inspection_cache;
 pub mod models;
 pub mod organized;
 pub mod overview;
@@ -186,6 +187,10 @@ impl Tick for ManagementTick {
     async fn tick(&mut self, ctx: &TickCtx) -> TickResult {
         if !self.recovered {
             self.recovered = recover_at_start(&self.management).await;
+        } else if self.management.parts.active_staged.take_recovery_needed()
+            && !recover_staged(&self.management).await
+        {
+            self.management.parts.active_staged.mark_recovery_needed();
         }
         while !ctx.token().is_cancelled() {
             let mut step = tick(&self.management, &self.owners.mint(), ctx.token()).await;
@@ -215,6 +220,18 @@ async fn recover_at_start(management: &Management) -> bool {
         if requeued > 0 {
             tracing::info!(requeued, "management jobs from the previous run requeued");
         }
+        Ok(true)
+    })
+    .await;
+    step == Step::Worked
+}
+
+/// Settle unguarded staging cursors left behind after a transient failure
+/// mid-process. False when busy or failed so the latch is re-armed.
+async fn recover_staged(management: &Management) -> bool {
+    let management = management.clone();
+    let step = blocking("management staged recovery", move || {
+        management.recover_staged()?;
         Ok(true)
     })
     .await;

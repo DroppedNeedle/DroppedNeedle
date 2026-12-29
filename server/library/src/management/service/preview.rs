@@ -811,7 +811,9 @@ impl Management {
         // Single read snapshot so existence check, bundle keyset query, and
         // bundle item + album metadata hydration agree.
         self.parts.db.read_blocking("management.albums", |conn| {
-            if store::snapshot(conn, job_id)?.is_none() {
+            if store::snapshot(conn, job_id)?
+                .is_none_or(|snap| store::is_unpublished_staged(snap.staging_cursor.as_deref()))
+            {
                 return Err(ManagementError::NotFound(
                     "This management job does not exist.",
                 ));

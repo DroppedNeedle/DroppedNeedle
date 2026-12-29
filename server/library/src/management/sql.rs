@@ -343,13 +343,6 @@ droppedneedle_kernel::sql! {
          CROSS JOIN local_tracks t INDEXED BY idx_local_tracks_album_order \
            ON t.local_album_id = a.value \
          WHERE +t.availability = 'indexed'";
-    pub(super) INSERT_JOB = "INSERT INTO library_management_job_snapshots (job_id, mode, origin, phase, \
-         selection_json, profile_revision, settings_revision, naming_revision, policy_revision, \
-         catalog_revision, profile_snapshot_json, preview_created_at, preview_expires_at, \
-         target_root_id, linked_operation_job_id, intent_json, summary_json, created_at, \
-         updated_at, proposed_settings_revision) \
-         VALUES (?1, ?2, ?16, ?18, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, \
-         ?14, ?15, ?10, ?10, ?17)";
     pub(super) PHASE = "SELECT phase FROM library_management_job_snapshots WHERE job_id = ?1";
     pub(super) SET_PHASE = "UPDATE library_management_job_snapshots SET phase = ?2, updated_at = ?3, \
          row_revision = row_revision + 1 WHERE job_id = ?1";
@@ -477,10 +470,6 @@ droppedneedle_kernel::sql! {
          last_managed_at = excluded.last_managed_at, \
          last_outcome = 'undone', last_reason_code = NULL, \
          row_revision = library_track_management_state.row_revision + 1";
-    pub(super) STALE_INPUT_COUNT = "SELECT COUNT(*) FROM library_management_plan_items \
-         WHERE job_id = ?1 AND eligibility = 'stale'";
-    pub(super) STALE_SAMPLE_PATHS = "SELECT expected_relative_path FROM library_management_plan_items \
-         WHERE job_id = ?1 AND eligibility = 'stale' ORDER BY ordinal LIMIT 10";
     pub(super) BUNDLE_JOURNAL_STATES = "SELECT bundle_id, track_id, state FROM library_publish_journal \
          WHERE bundle_id IN (SELECT value FROM json_each(?1)) ORDER BY id";
     pub(super) DROP_MANAGED_IDENTITY = "DELETE FROM library_track_management_identity WHERE local_track_id = ?1";
@@ -612,7 +601,7 @@ droppedneedle_kernel::sql! {
      s.settings_revision, s.naming_revision, s.policy_revision, s.catalog_revision, \
      s.profile_snapshot_json, s.preview_created_at, s.preview_expires_at, \
      s.target_root_id, s.linked_operation_job_id, s.intent_json, s.summary_json, \
-     j.idempotency_key, j.lease_expires_at, j.heartbeat_at, j.id, s.proposed_settings_revision";
+     j.idempotency_key, j.lease_expires_at, j.heartbeat_at, j.id, s.proposed_settings_revision, s.staging_cursor";
     pub(super) fragment ITEM_COLUMNS = "i.ordinal, i.bundle_ordinal, i.local_album_id, i.local_track_id, \
      a.album_artist_id AS local_artist_id, \
      i.expected_album_revision, i.expected_root_id, i.expected_relative_path, i.destination_root_id, \
@@ -662,6 +651,7 @@ droppedneedle_kernel::sql! {
          AND (?11 IS NULL OR (a.id IS NOT NULL \
            AND (a.album_artist_id = ?11 OR EXISTS (SELECT 1 FROM local_album_artists x \
              WHERE x.local_album_id = a.id AND x.local_artist_id = ?11)))) \
+           AND (?12 IS NULL OR i.bundle_ordinal <> ?12 OR CASE WHEN ?13 = 1 THEN i.ordinal < ?14 ELSE i.ordinal >= ?14 END) \
          ORDER BY i.ordinal LIMIT ?9";
     /// One page of planned files belonging to failed work rows of job `?1`
     /// after ordinal `?2`, limited by `?3`.
@@ -669,20 +659,22 @@ droppedneedle_kernel::sql! {
          CROSS JOIN library_management_plan_items i \
            ON i.job_id = w.job_id AND i.bundle_ordinal = w.ordinal \
          LEFT JOIN local_albums a ON a.id = i.local_album_id \
-         WHERE w.job_id = ?1 AND w.state = 'failed' AND i.ordinal > ?2 \
+         WHERE w.job_id = ?1 AND w.state = 'failed' AND i.ordinal > ?2 AND (?4 IS NULL OR i.bundle_ordinal <> ?4 OR CASE WHEN ?5 = 1 THEN i.ordinal < ?6 ELSE i.ordinal >= ?6 END) \
          ORDER BY i.ordinal LIMIT ?3";
     pub(super) BUNDLE_ITEMS = "SELECT " + ITEM_COLUMNS + " FROM library_management_plan_items i \
          LEFT JOIN local_albums a ON a.id = i.local_album_id \
-         WHERE i.job_id = ?1 AND i.bundle_ordinal = ?2 ORDER BY i.ordinal";
+         WHERE i.job_id = ?1 AND i.bundle_ordinal = ?2 AND (?3 IS NULL OR i.bundle_ordinal <> ?3 OR CASE WHEN ?4 = 1 THEN i.ordinal < ?5 ELSE i.ordinal >= ?5 END) ORDER BY i.ordinal";
     /// Batched plan items for job `?1` across bundle ordinals in JSON array `?2`.
     pub(super) BUNDLE_ITEMS_FOR_ORDINALS = "SELECT " + ITEM_COLUMNS + " \
          FROM json_each(?2) o \
          CROSS JOIN library_management_plan_items i \
            ON i.job_id = ?1 AND i.bundle_ordinal = o.value \
          LEFT JOIN local_albums a ON a.id = i.local_album_id \
+         WHERE (?3 IS NULL OR i.bundle_ordinal <> ?3 OR CASE WHEN ?4 = 1 THEN i.ordinal < ?5 ELSE i.ordinal >= ?5 END) \
          ORDER BY i.bundle_ordinal, i.ordinal";
     pub(super) HISTORY = "SELECT " + SNAPSHOT_COLUMNS + " FROM library_management_job_snapshots s \
          JOIN library_operation_jobs j ON j.id = s.job_id WHERE j.kind = ?1 \
+         AND NOT (j.state = 'queued' AND s.phase = 'ready' AND s.staging_cursor IS NOT NULL) \
          AND (?2 IS NULL OR s.origin = ?2) AND (?3 IS NULL OR s.target_root_id = ?3 \
            OR s.selection_json LIKE '%' || ?3 || '%') \
          AND (?4 IS NULL OR j.state = ?4) AND (?5 IS NULL OR s.mode = ?5) \
@@ -1061,7 +1053,7 @@ droppedneedle_kernel::sql! {
         FROM library_operation_jobs j \
         JOIN library_management_job_snapshots s ON s.job_id = j.id \
         WHERE j.kind = 'library_management' \
-          AND j.state IN ('queued', 'running', 'paused') \
+          AND j.state IN ('queued', 'running', 'paused') AND NOT (j.state = 'queued' AND s.phase = 'ready' AND s.staging_cursor IS NOT NULL) \
         ORDER BY j.created_at DESC, j.id DESC LIMIT 1";
     /// Single newest finished or ready manual apply/direct-apply job, scanned
     /// via `idx_library_operation_jobs_recent`.
@@ -1123,6 +1115,7 @@ droppedneedle_kernel::sql! {
         WHERE i.job_id = ?1 \
           AND i.bundle_ordinal > ?2 \
           AND (?7 IS NULL OR (a.id IS NOT NULL AND (a.title_folded LIKE ?7 ESCAPE '\\' OR COALESCE(a.album_artist_name_folded, '') LIKE ?7 ESCAPE '\\'))) \
+          AND (?9 IS NULL OR i.bundle_ordinal <> ?9 OR CASE WHEN ?10 = 1 THEN i.ordinal < ?11 ELSE i.ordinal >= ?11 END) \
         GROUP BY i.bundle_ordinal \
         HAVING (?3 IS NULL \
             OR (?3 = 'ready' AND SUM(CASE WHEN i.eligibility IN ('blocked', 'stale') THEN 1 ELSE 0 END) = 0 \
@@ -1165,7 +1158,7 @@ droppedneedle_kernel::sql! {
                 SUM(CASE WHEN " + ITEM_CHANGES + " OR COALESCE(json_extract(i.desired_document_json, '$.recycle_incoming'), 0) = 1 THEN 1 ELSE 0 END) AS changed, \
                 SUM(CASE WHEN COALESCE(json_array_length(i.diff_json, '$.deferred_sources'), 0) > 0 THEN 1 ELSE 0 END) AS deferred \
             FROM library_management_plan_items i \
-            WHERE i.job_id = ?1 \
+            WHERE i.job_id = ?1 AND (?2 IS NULL OR i.bundle_ordinal <> ?2 OR CASE WHEN ?3 = 1 THEN i.ordinal < ?4 ELSE i.ordinal >= ?4 END) \
             GROUP BY i.bundle_ordinal \
         )";
     /// All plan items for a set of bundle ordinals (`?2` JSON array) with album display metadata.
@@ -1175,7 +1168,7 @@ droppedneedle_kernel::sql! {
         FROM library_management_plan_items i \
         LEFT JOIN local_albums a ON a.id = i.local_album_id \
         WHERE i.job_id = ?1 \
-          AND i.bundle_ordinal IN (SELECT value FROM json_each(?2)) \
+          AND i.bundle_ordinal IN (SELECT value FROM json_each(?2)) AND (?3 IS NULL OR i.bundle_ordinal <> ?3 OR CASE WHEN ?4 = 1 THEN i.ordinal < ?5 ELSE i.ordinal >= ?5 END) \
         ORDER BY i.bundle_ordinal, i.ordinal";
     /// Stored ReplayGain measurements matching current track stat revisions for album `?1`,
     /// with the size and modification time the scan read, to check against the live file.
@@ -1235,11 +1228,12 @@ droppedneedle_kernel::sql! {
     pub(super) OTHER_WRITABLE_BUNDLE_ITEMS = "SELECT " + ITEM_COLUMNS + " \
         FROM library_management_plan_items i \
         LEFT JOIN local_albums a ON a.id = i.local_album_id \
-        WHERE i.job_id = ?1 AND i.bundle_ordinal <> ?2 \
+        WHERE i.job_id = ?1 AND i.bundle_ordinal <> ?2 AND (?3 IS NULL OR i.bundle_ordinal <> ?3 OR CASE WHEN ?4 = 1 THEN i.ordinal < ?5 ELSE i.ordinal >= ?5 END) \
           AND i.eligibility IN ('eligible', 'warning') \
           AND NOT EXISTS ( \
               SELECT 1 FROM library_management_plan_items b \
               WHERE b.job_id = i.job_id AND b.bundle_ordinal = i.bundle_ordinal \
+                AND (?3 IS NULL OR b.bundle_ordinal <> ?3 OR CASE WHEN ?4 = 1 THEN b.ordinal < ?5 ELSE b.ordinal >= ?5 END) \
                 AND b.eligibility NOT IN ('eligible', 'warning') \
           ) \
         ORDER BY i.bundle_ordinal, i.ordinal";
@@ -1247,15 +1241,12 @@ droppedneedle_kernel::sql! {
     pub(super) APPLIED_BUNDLE_ITEMS = "SELECT " + ITEM_COLUMNS + " \
         FROM library_management_plan_items i \
         LEFT JOIN local_albums a ON a.id = i.local_album_id \
-        WHERE i.job_id = ?1 AND EXISTS (SELECT 1 FROM library_operation_work w \
+        WHERE i.job_id = ?1 AND (?2 IS NULL OR i.bundle_ordinal <> ?2 OR CASE WHEN ?3 = 1 THEN i.ordinal < ?4 ELSE i.ordinal >= ?4 END) AND EXISTS (SELECT 1 FROM library_operation_work w \
           WHERE w.job_id = i.job_id AND w.ordinal = i.bundle_ordinal) \
         ORDER BY i.job_id, i.bundle_ordinal, i.ordinal";
     /// Highest ordinal currently used in preview `?1`, or -1 when empty.
     pub(super) MAX_PLAN_ORDINAL = "SELECT COALESCE(MAX(ordinal), -1) \
         FROM library_management_plan_items WHERE job_id = ?1";
-    /// Delete every plan item of bundle `?2` in preview `?1`.
-    pub(super) DELETE_BUNDLE_ITEMS = "DELETE FROM library_management_plan_items \
-        WHERE job_id = ?1 AND bundle_ordinal = ?2";
     /// Update `summary_json` and bump `row_revision` on snapshot `?1`.
     pub(super) UPDATE_SNAPSHOT_SUMMARY = "UPDATE library_management_job_snapshots \
         SET summary_json = ?2, updated_at = ?3, row_revision = row_revision + 1 \
@@ -1672,6 +1663,7 @@ droppedneedle_kernel::sql! {
         heartbeat_at: Option<Millis>,
         id: String,
         proposed_settings_revision: Option<String>,
+        staging_cursor: Option<String>,
     }
     pub(super) row ItemRow for [
         ITEMS_PAGE,

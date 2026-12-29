@@ -145,6 +145,7 @@ impl Publishing {
             }
             let mut plan_items = Vec::new();
             let mut docs = BTreeMap::new();
+            let mut picture_pool = crate::publish::staging::PicturePool::new();
             for file in files.eligible {
                 let path = open
                     .sandbox
@@ -154,10 +155,11 @@ impl Publishing {
                     .sandbox
                     .root_dir(&file.plan.source_root)
                     .map_err(publish_error)?;
-                let read = crate::publish::staging::document_for_write(
+                let read = crate::publish::staging::document_for_write_with_pool(
                     TrackFile::new(root, &path),
                     &file.plan.managed_updates,
                     false,
+                    &mut picture_pool,
                 );
                 let doc = file.plan.before_state(read, true).map_err(publish_error)?;
                 docs.insert(file.plan.track_id.clone(), doc);

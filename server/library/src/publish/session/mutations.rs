@@ -385,15 +385,17 @@ impl Publishing {
         let cell = self.core.read_open_publish(&registry)?;
         let open = cell.open_ref()?;
         let mut docs = BTreeMap::new();
+        let mut picture_pool = crate::publish::staging::PicturePool::new();
         for item in &plan_items {
             let path = open
                 .sandbox
                 .resolve_no_symlink(&item.source_root, &item.source_rel)?;
             let root = open.sandbox.root_dir(&item.source_root)?;
-            let read = crate::publish::staging::document_for_write(
+            let read = crate::publish::staging::document_for_write_with_pool(
                 TrackFile::new(root, &path),
                 &item.managed_updates,
                 item.normalize_tags,
+                &mut picture_pool,
             );
             let doc = item.before_state(read, mode.is_some_and(JobMode::restores))?;
             docs.insert(item.track_id.clone(), doc);

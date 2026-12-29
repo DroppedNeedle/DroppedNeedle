@@ -5168,3 +5168,269 @@ async fn sidecars_and_file_errors_name_exact_paths_and_fix_lrc_bugs() {
             .collect::<Vec<_>>()
     );
 }
+
+#[tokio::test]
+async fn plan_album_boundary_accepts_1000_and_rejects_1001() {
+    use droppedneedle_library::management::models::SelectionKind;
+
+    let managed = ManagedLibrary::start("album-1000-cap", |_| {}).await;
+    let db = managed.db();
+    db.execute(
+        "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) \
+         VALUES ('artist-cap', 'Artist', 'artist', 'person', 1, 1)",
+        [],
+    )
+    .expect("artist inserted");
+    for (album_id, count) in [("album-1000", 1000_usize), ("album-1001", 1001_usize)] {
+        db.execute(
+            "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+             album_artist_id, grouping_source, created_at, updated_at) \
+             VALUES (?1, 'music', ?1, ?1, ?1, 'artist-cap', 'automatic', 1, 1)",
+            [album_id],
+        )
+        .expect("album inserted");
+        let tx = db.unchecked_transaction().expect("tx");
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, \
+                     relative_path, path_hash, file_size_bytes, file_mtime_ns, stat_revision, \
+                     title, title_folded, album_title, album_title_folded, file_format, \
+                     ingest_source, imported_at, membership_source, availability) \
+                     VALUES (?1, ?2, 'music', ?3, ?4, ?1, 100, 1, '100:1', ?1, ?1, ?2, ?2, \
+                     'flac', 'scan', 1, 'automatic', 'indexed')",
+                )
+                .expect("prepare");
+            for idx in 0..count {
+                let track_id = format!("{album_id}-t{idx:04}");
+                let rel = format!("{album_id}/{idx:04}.flac");
+                let abs = managed.music.join(&rel).to_string_lossy().into_owned();
+                stmt.execute(rusqlite::params![track_id, album_id, abs, rel])
+                    .expect("track inserted");
+            }
+        }
+        tx.commit().expect("commit");
+    }
+
+    let (over_handle, _) = managed
+        .preview(SelectionKind::Albums, &["album-1001"], "preview-1001")
+        .await;
+    let (over_total, over_too_large): (i64, i64) = db
+        .query_row(
+            "SELECT COUNT(*), COUNT(CASE WHEN reason_code = 'BUNDLE_TOO_LARGE' THEN 1 END) \
+             FROM library_management_plan_items WHERE job_id = ?1",
+            [&over_handle.job_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("1001 counts");
+    assert_eq!(over_total, 1001);
+    assert_eq!(over_too_large, 1001);
+
+    let (at_handle, _) = managed
+        .preview(SelectionKind::Albums, &["album-1000"], "preview-1000")
+        .await;
+    let (at_total, at_too_large): (i64, i64) = db
+        .query_row(
+            "SELECT COUNT(*), COUNT(CASE WHEN reason_code = 'BUNDLE_TOO_LARGE' THEN 1 END) \
+             FROM library_management_plan_items WHERE job_id = ?1",
+            [&at_handle.job_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("1000 counts");
+    assert_eq!(at_total, 1000);
+    assert_eq!(
+        at_too_large, 0,
+        "1,000-track album must pass MAX_PLAN_SUBJECTS without BUNDLE_TOO_LARGE"
+    );
+}
+
+#[tokio::test]
+async fn replan_preview_album_chunks_over_500_and_recovers_cleanly() {
+    use droppedneedle_library::jobs::OperationState;
+    use droppedneedle_library::jobs::models::Control;
+    use droppedneedle_library::management::models::{
+        ApplySelection, ManagementError, ReplanAction, SelectionKind,
+    };
+    use droppedneedle_library::management::service::ApplyRequest;
+    use droppedneedle_library::management::store;
+
+    let managed = ManagedLibrary::start("replan-505-chunk", |_| {}).await;
+    let db = managed.db();
+    db.execute(
+        "INSERT INTO local_artists (id, display_name, folded_name, kind, created_at, updated_at) \
+         VALUES ('artist-505', 'Artist', 'artist', 'person', 1, 1)",
+        [],
+    )
+    .expect("artist inserted");
+    db.execute(
+        "INSERT INTO local_albums (id, root_id, grouping_key, title, title_folded, \
+         album_artist_id, grouping_source, created_at, updated_at) \
+         VALUES ('album-505', 'music', 'album-505', 'Box 505', 'box 505', 'artist-505', \
+                 'automatic', 1, 1)",
+        [],
+    )
+    .expect("album inserted");
+    let tx = db.unchecked_transaction().expect("tx");
+    {
+        let mut stmt = tx
+            .prepare(
+                "INSERT INTO local_tracks (id, local_album_id, root_id, file_path, \
+                 relative_path, path_hash, file_size_bytes, file_mtime_ns, stat_revision, \
+                 title, title_folded, album_title, album_title_folded, file_format, \
+                 ingest_source, imported_at, membership_source, availability) \
+                 VALUES (?1, 'album-505', 'music', ?2, ?3, ?1, 100, 1, '100:1', ?1, ?1, \
+                         'Box 505', 'box 505', 'flac', 'scan', 1, 'automatic', 'indexed')",
+            )
+            .expect("prepare");
+        for idx in 0..505_usize {
+            let track_id = format!("album-505-t{idx:04}");
+            let rel = format!("album-505/{idx:04}.flac");
+            let abs = managed.music.join(&rel).to_string_lossy().into_owned();
+            stmt.execute(rusqlite::params![track_id, abs, rel])
+                .expect("track inserted");
+        }
+    }
+    tx.commit().expect("commit");
+
+    let (handle, _) = managed
+        .preview(SelectionKind::Albums, &["album-505"], "replan-505")
+        .await;
+    let management = managed.management();
+    let before = management.detail(&handle.job_id).expect("detail before");
+    assert_eq!(before.job.state, OperationState::Ready);
+    let rev_before = before.job.row_revision;
+
+    // Multi-chunk replan (> 500 items) swaps out-of-band and bumps row_revision.
+    let job_id = handle.job_id.clone();
+    let mgmt = management.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        mgmt.replan_preview_album(&job_id, "album-505", rev_before, ReplanAction::SkipAlbum)
+    })
+    .await
+    .expect("join replan")
+    .expect("505-track replan succeeds");
+    assert!(
+        res.operation_row_revision > rev_before,
+        "replan must advance row_revision ({} -> {})",
+        rev_before,
+        res.operation_row_revision
+    );
+    assert_eq!(res.summary.item_count, 505);
+    assert_eq!(res.summary.organized_bundle_count, 1);
+    assert_eq!(res.summary.ready_bundle_count, 0);
+    assert_eq!(res.summary.needs_call_bundle_count, 0);
+
+    let (count, min_ord, cursor): (i64, i64, Option<String>) = db
+        .query_row(
+            "SELECT COUNT(*), MIN(p.ordinal), s.staging_cursor \
+             FROM library_management_job_snapshots s \
+             JOIN library_management_plan_items p ON p.job_id = s.job_id \
+             WHERE s.job_id = ?1",
+            [&handle.job_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("replan db check");
+    assert_eq!(count, 505);
+    assert!(
+        min_ord >= 505,
+        "old rows < next_ordinal must be removed after out-of-band swap, min={min_ord}"
+    );
+    assert!(
+        cursor.is_none(),
+        "staging_cursor must be cleared after swap"
+    );
+
+    // Simulate a crashed foreign replan hold and confirm apply, discard,
+    // control, and another replan all refuse while held; startup recovery
+    // restores Ready with the original 505 rows intact.
+    let held_rev = res.operation_row_revision;
+    let kernel_db = managed.library.db.clone();
+    let foreign_cursor = store::replan_staging_cursor("foreign-boot", 0, 5000);
+    kernel_db
+        .write_blocking(
+            droppedneedle_kernel::db::Lane::Background,
+            "test.hold_replan",
+            |tx| {
+                let snap = store::snapshot(tx, &handle.job_id)?.expect("snap");
+                let mut extra = store::bundle_items(tx, &handle.job_id, 0)?
+                    .into_iter()
+                    .next()
+                    .expect("sample item");
+                extra.ordinal = 5000;
+                store::insert_items(tx, &handle.job_id, &snap, &[extra], 200.0)?;
+                assert!(droppedneedle_library::jobs::hold_ready_for_replan(
+                    tx,
+                    &handle.job_id,
+                    200.0
+                )?);
+                store::set_staging_cursor(tx, &handle.job_id, Some(&foreign_cursor))?;
+                Ok::<_, ManagementError>(())
+            },
+        )
+        .expect("seed held replan");
+
+    let held_job_rev = management
+        .detail(&handle.job_id)
+        .expect("detail held")
+        .job
+        .row_revision;
+    assert_eq!(held_job_rev, held_rev + 1);
+
+    let apply_err = management.apply(
+        &handle.job_id,
+        ApplyRequest {
+            preview_token: handle.preview_token.clone(),
+            expected_row_revision: held_rev,
+            idempotency_key: "apply-during-replan".to_owned(),
+            confirmation: true,
+            selection: Some(ApplySelection::default()),
+        },
+        "admin",
+    );
+    assert!(apply_err.is_err(), "apply must refuse during replan hold");
+
+    let discard_err = management.discard(&handle.job_id, held_job_rev);
+    assert!(
+        discard_err.is_err(),
+        "discard must refuse during replan hold"
+    );
+
+    let ops = crate::common::library::operations(&managed.library);
+    let ctrl_err = ops.control(&handle.job_id, Control::Stop, held_job_rev, None);
+    assert!(ctrl_err.is_err(), "control must refuse during replan hold");
+
+    let replan_err = management.replan_preview_album(
+        &handle.job_id,
+        "album-505",
+        held_job_rev,
+        ReplanAction::SkipAlbum,
+    );
+    assert!(
+        replan_err.is_err(),
+        "concurrent replan must refuse while held"
+    );
+
+    // Items read hides staged row 5000 while held.
+    let items_during_hold = management
+        .items(&handle.job_id, 4999, 50, &Default::default())
+        .expect("items during hold");
+    assert!(
+        items_during_hold.items.is_empty(),
+        "staged row >= next_ordinal must stay hidden during replan hold"
+    );
+
+    // Recovery under this instance's different boot_id rolls back the foreign
+    // hold and restores Ready with all 505 items intact.
+    management.recover_at_start().expect("recover_at_start");
+    let recovered = management.detail(&handle.job_id).expect("detail recovered");
+    assert_eq!(recovered.job.state, OperationState::Ready);
+    assert!(recovered.job.row_revision > held_job_rev);
+    let final_count: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM library_management_plan_items WHERE job_id = ?1",
+            [&handle.job_id],
+            |row| row.get(0),
+        )
+        .expect("final count");
+    assert_eq!(final_count, 505);
+}

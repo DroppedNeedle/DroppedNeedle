@@ -1032,7 +1032,7 @@ mod tests {
     fn every_unanswered_warning_is_recognised() {
         assert!(is_unanswered_warning(&replaygain_unmeasured(None)));
         assert!(is_unanswered_warning(&replaygain_unmeasured(Some(
-            "The album has more than 500 files, too many to measure."
+            "The album has more than 1000 files, too many to measure."
         ))));
         assert!(is_unanswered_warning(&genres_unanswered("Last.fm", true)));
         assert!(is_unanswered_warning(LRCLIB_UNANSWERED));

@@ -2502,7 +2502,7 @@ fn apply_standard_embedded_cover(
                 continue;
             }
             if let Some(bytes) = doc.picture_bytes.get(&pic.sha256) {
-                blobs.push((pic.sha256.clone(), bytes.clone()));
+                blobs.push((pic.sha256.clone(), bytes.as_ref().to_vec()));
                 pictures.push(pic);
             } else {
                 missing_bytes = true;
@@ -2539,7 +2539,7 @@ fn plan_single_pass_pictures(
                 let Some(bytes) = doc.picture_bytes.get(&picture.sha256) else {
                     return Ok(Vec::new());
                 };
-                blobs.push((picture.sha256.clone(), bytes.clone()));
+                blobs.push((picture.sha256.clone(), bytes.as_ref().to_vec()));
             }
         }
     }

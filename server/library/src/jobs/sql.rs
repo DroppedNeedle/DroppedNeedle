@@ -82,6 +82,39 @@ pub(super) INSERT_READY_JOB = "INSERT INTO library_operation_jobs (id, kind, sta
          created_at, updated_at) \
          VALUES (:id, :kind, 'ready', :requested_by, :catalog_revision, :work_count, :key, \
          :now, :now)";
+/// A new job staged in `queued` while multi-chunk plan items are written.
+/// Its snapshot stays at `phase = 'ready'` so workers never claim it and its
+/// `idempotency_key` stays NULL until [`FINALIZE_STAGED_JOB`] commits.
+pub(super) INSERT_STAGED_JOB = "INSERT INTO library_operation_jobs (id, kind, state, \
+         requested_by_user_id, input_catalog_revision, expected_work_count, idempotency_key, \
+         created_at, updated_at) \
+         VALUES (:id, :kind, 'queued', :requested_by, :catalog_revision, :work_count, NULL, \
+         :now, :now)";
+/// Publish a fully staged ready job and attach its idempotency key.
+pub(super) FINALIZE_STAGED_JOB = "UPDATE library_operation_jobs \
+         SET state = 'ready', idempotency_key = :key, updated_at = :now, \
+         row_revision = row_revision + 1, event_revision = event_revision + 1 \
+         WHERE id = :id AND state = 'queued'";
+/// Hold an existing ready preview out of `ready` while multi-chunk replan
+/// items are staged beside the old bundle rows.
+pub(super) HOLD_READY_FOR_REPLAN = "UPDATE library_operation_jobs \
+         SET state = 'queued', updated_at = :now, \
+             row_revision = row_revision + 1, event_revision = event_revision + 1 \
+         WHERE id = :id AND state = 'ready' \
+           AND EXISTS (SELECT 1 FROM library_management_job_snapshots \
+               WHERE job_id = :id AND phase = 'ready' AND staging_cursor IS NULL)";
+/// Restore a preview held by [`HOLD_READY_FOR_REPLAN`] back to `ready`.
+pub(super) RESTORE_READY_AFTER_REPLAN = "UPDATE library_operation_jobs \
+         SET state = 'ready', updated_at = :now, \
+             row_revision = row_revision + 1, event_revision = event_revision + 1 \
+         WHERE id = :id AND state = 'queued' \
+           AND EXISTS (SELECT 1 FROM library_management_job_snapshots \
+               WHERE job_id = :id AND phase = 'ready' AND staging_cursor = :cursor)";
+/// Remove an unpublished staging job (cascading its snapshot and plan items).
+pub(super) DELETE_STAGED_JOB = "DELETE FROM library_operation_jobs \
+         WHERE id = ?1 AND state = 'queued' \
+           AND EXISTS (SELECT 1 FROM library_management_job_snapshots \
+               WHERE job_id = ?1 AND phase = 'ready' AND staging_cursor = ?2)";
 /// A new job that is already completed (single-pass import bookkeeping).
 pub(super) INSERT_COMPLETED_JOB = "INSERT INTO library_operation_jobs (id, kind, state, \
          requested_by_user_id, input_catalog_revision, expected_work_count, completed_count, \
@@ -100,6 +133,10 @@ pub(super) HELD_JOB = JOB_ROW + " WHERE kind = ?1 AND state = 'running' AND leas
 /// `?2`, the running one first and then newest first, at most `?3`.
 pub(super) RECENT_JOBS = JOB_ROW + " WHERE kind = ?1 \
          AND (state IN ('queued', 'running', 'paused') OR terminal_at >= ?2) \
+         AND NOT (kind = 'library_management' AND state = 'queued' \
+             AND EXISTS (SELECT 1 FROM library_management_job_snapshots s \
+                 WHERE s.job_id = library_operation_jobs.id \
+                   AND s.phase = 'ready' AND s.staging_cursor IS NOT NULL)) \
          ORDER BY state = 'running' DESC, created_at DESC, id LIMIT ?3";
 /// A new pending work item.
 pub(super) INSERT_WORK = "INSERT INTO library_operation_work (job_id, ordinal, \
@@ -262,7 +299,7 @@ pub(super) DISCARD_PREVIEW = "UPDATE library_operation_jobs SET state = 'cancell
          WHERE id = :id AND kind = 'library_management' AND row_revision = :revision \
          AND state IN ('ready', 'queued', 'paused', 'stopped', 'failed') \
          AND id IN (SELECT job_id FROM library_management_job_snapshots \
-             WHERE phase IN ('planning', 'ready'))";
+             WHERE phase IN ('planning', 'ready') AND staging_cursor IS NULL)";
 /// A job whose plan items changed while nothing ran it (`?1`): its
 /// revisions move, so a page or a request that read the old plan sees it.
 pub(crate) PLAN_CHANGED = "UPDATE library_operation_jobs \
@@ -287,6 +324,8 @@ pub(super) CONTROL_DISCARD_PREVIEW = "UPDATE library_operation_jobs SET state = 
          WHERE id = :id AND row_revision = :revision";
 /// Current phase of a management job snapshot, if any.
 pub(super) MANAGEMENT_PHASE = "SELECT phase FROM library_management_job_snapshots WHERE job_id = ?1";
+/// Active staging cursor of a management job snapshot, if any.
+pub(super) MANAGEMENT_STAGING_CURSOR = "SELECT staging_cursor FROM library_management_job_snapshots WHERE job_id = ?1";
 /// Queue a job again from the start.
 pub(super) CONTROL_RESTART = "UPDATE library_operation_jobs SET state = 'queued', \
          control_request = 'none', terminal_code = NULL, terminal_at = NULL, \

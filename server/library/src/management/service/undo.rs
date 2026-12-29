@@ -457,16 +457,34 @@ impl Management {
                 ));
             }
         }
-        enum DirectUndoCommit {
-            Existing(String),
-            Queued(OperationJob),
-        }
-        let committed = self.parts.db.write_blocking(
-            Lane::Foreground,
+        let new_job = NewJob {
+            id: &new_id,
+            requested_by: Some(actor),
+            idempotency_key: Some(&request.idempotency_key),
+            mode: JobMode::Undo.as_str(),
+            selection_json: &source.selection_json,
+            profile_snapshot_json: &source.profile_snapshot_json,
+            revisions: &revisions,
+            catalog_revision: source.catalog_revision,
+            now,
+            expires_at,
+            target_root_id: source.target_root_id.as_deref(),
+            linked_job_id: Some(job_id),
+            summary: &summary,
+            origin: Origin::Manual,
+            intent: &intent,
+            proposed_settings_revision: None,
+        };
+        let committed = store::commit_ready_job(
+            &self.parts.db,
             "management.direct_undo_commit",
+            &self.parts.boot_id,
+            &self.parts.active_staged,
+            &new_job,
+            &all_items,
             |tx| {
                 if let Some(existing_id) = store::job_for_key(tx, &request.idempotency_key)? {
-                    return Ok(DirectUndoCommit::Existing(existing_id));
+                    return Ok(Some(existing_id));
                 }
                 let live = store::live_undos(tx, job_id, now)?;
                 if has_in_flight(&live) {
@@ -490,28 +508,9 @@ impl Management {
                         "One or more albums in this operation were already undone.",
                     ));
                 }
-                store::insert_ready_job(
-                    tx,
-                    &NewJob {
-                        id: &new_id,
-                        requested_by: Some(actor),
-                        idempotency_key: Some(&request.idempotency_key),
-                        mode: JobMode::Undo.as_str(),
-                        selection_json: &source.selection_json,
-                        profile_snapshot_json: &source.profile_snapshot_json,
-                        revisions: &revisions,
-                        catalog_revision: source.catalog_revision,
-                        now,
-                        expires_at,
-                        target_root_id: source.target_root_id.as_deref(),
-                        linked_job_id: Some(job_id),
-                        summary: &summary,
-                        origin: Origin::Manual,
-                        intent: &intent,
-                        proposed_settings_revision: None,
-                    },
-                    &all_items,
-                )?;
+                Ok(None)
+            },
+            |tx| {
                 store::begin_apply(
                     tx,
                     &new_id,
@@ -521,21 +520,18 @@ impl Management {
                     &bundles,
                     now,
                 )?;
-                let job = jobs::job(tx, &new_id)?.ok_or(ManagementError::NotFound(
-                    "This management job does not exist.",
-                ))?;
-                Ok(DirectUndoCommit::Queued(job))
+                Ok(())
             },
         )?;
         match committed {
-            DirectUndoCommit::Existing(existing_id) => self.replay_undo_job(
+            store::ReadyJobCommit::Existing(existing_id) => self.replay_undo_job(
                 job_id,
                 &existing_id,
                 request.mode,
                 &normalized_ordinals,
                 actor,
             ),
-            DirectUndoCommit::Queued(job) => {
+            store::ReadyJobCommit::Committed { job, result: () } => {
                 jobs::wake(&self.parts.wakeups, OperationKind::LibraryManagement);
                 Ok(UndoOutcome::Queued {
                     job_id: new_id,

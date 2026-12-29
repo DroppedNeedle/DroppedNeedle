@@ -7,7 +7,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use droppedneedle_kernel::db::Lane;
 use rusqlite::{OptionalExtension as _, params};
 
 use super::enrich::LiveSources;
@@ -22,7 +21,7 @@ use super::selection::{self, AlbumScope};
 use super::service::{JobSpec, Management, stale};
 use super::sql::{EditSubject, SavedOverride};
 use super::store::{self, NewJob};
-use crate::jobs::{self, ManagementPhase, OperationJob, OperationKind, OperationState};
+use crate::jobs::{self, ManagementPhase, OperationKind, OperationState};
 use crate::publish::publisher::read_revision;
 use crate::tags::fields::FieldKind;
 use crate::tags::{TagEdit, TagField, save};
@@ -659,42 +658,39 @@ impl Management {
             }
         }
 
-        enum TagEditCommit {
-            Existing(String),
-            Committed { job: OperationJob, wake: bool },
-        }
-        let committed = self.parts.db.write_blocking(
-            Lane::Foreground,
+        let new_job = NewJob {
+            id: &job_id,
+            requested_by: Some(actor),
+            idempotency_key: request.idempotency_key.as_deref(),
+            mode: JobMode::Preview.as_str(),
+            selection_json: &selection_json,
+            profile_snapshot_json: &profile_json,
+            revisions: &revisions,
+            catalog_revision: i64::try_from(catalog_revision).unwrap_or(i64::MAX),
+            now,
+            expires_at,
+            target_root_id: None,
+            linked_job_id: None,
+            summary: &summary,
+            origin: Origin::Manual,
+            intent: &full_intent,
+            proposed_settings_revision: None,
+        };
+        let committed = store::commit_ready_job(
+            &self.parts.db,
             "management.commit_immediate_tag_edit",
+            &self.parts.boot_id,
+            &self.parts.active_staged,
+            &new_job,
+            &items,
             |tx| {
-                if let Some(key) = request.idempotency_key.as_deref()
-                    && let Some(existing_id) = store::job_for_key(tx, key)?
-                {
-                    return Ok::<_, ManagementError>(TagEditCommit::Existing(existing_id));
+                if let Some(key) = request.idempotency_key.as_deref() {
+                    return Ok(store::job_for_key(tx, key)?);
                 }
-                store::insert_ready_job(
-                    tx,
-                    &NewJob {
-                        id: &job_id,
-                        requested_by: Some(actor),
-                        idempotency_key: request.idempotency_key.as_deref(),
-                        mode: JobMode::Preview.as_str(),
-                        selection_json: &selection_json,
-                        profile_snapshot_json: &profile_json,
-                        revisions: &revisions,
-                        catalog_revision: i64::try_from(catalog_revision).unwrap_or(i64::MAX),
-                        now,
-                        expires_at,
-                        target_root_id: None,
-                        linked_job_id: None,
-                        summary: &summary,
-                        origin: Origin::Manual,
-                        intent: &full_intent,
-                        proposed_settings_revision: None,
-                    },
-                    &items,
-                )?;
-                let wake = if bundles.is_empty() {
+                Ok(None)
+            },
+            |tx| {
+                if bundles.is_empty() {
                     store::save_tag_edit(
                         tx,
                         &tag_edit_intent,
@@ -705,7 +701,7 @@ impl Management {
                     )?;
                     store::complete_without_work(tx, &job_id, "TAG_EDIT_SAVED", now)?;
                     store::record_apply_key(tx, &job_id, &apply_key)?;
-                    false
+                    Ok(false)
                 } else {
                     store::begin_apply(
                         tx,
@@ -716,16 +712,12 @@ impl Management {
                         &bundles,
                         now,
                     )?;
-                    true
-                };
-                let job = jobs::job(tx, &job_id)?.ok_or(ManagementError::NotFound(
-                    "This management job does not exist.",
-                ))?;
-                Ok(TagEditCommit::Committed { job, wake })
+                    Ok(true)
+                }
             },
         )?;
         match committed {
-            TagEditCommit::Existing(existing_id) => self.replay_tag_edit(
+            store::ReadyJobCommit::Existing(existing_id) => self.replay_tag_edit(
                 &existing_id,
                 apply_immediately,
                 &selection_json,
@@ -733,7 +725,7 @@ impl Management {
                 &caller_intent,
                 actor,
             ),
-            TagEditCommit::Committed { job, wake } => {
+            store::ReadyJobCommit::Committed { job, result: wake } => {
                 if wake {
                     jobs::wake(&self.parts.wakeups, OperationKind::LibraryManagement);
                 }

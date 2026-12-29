@@ -111,6 +111,11 @@ droppedneedle_kernel::sql! {
     /// Move a row (`?2`) from `?3` to `?1` only.
     pub(super) JOURNAL_TRANSITION = "UPDATE library_publish_journal SET state = ?1, seq = seq + 1 \
              WHERE id = ?2 AND state = ?3";
+    /// Move every row of bundle (`?1`) from state `?2` to `?3`, bumping `seq`.
+    pub(super) JOURNAL_ADVANCE_BUNDLE = "UPDATE library_publish_journal \
+             INDEXED BY idx_library_publish_journal_bundle \
+             SET state = ?3, seq = seq + 1 \
+             WHERE bundle_id = ?1 AND state = ?2";
     /// Move a row (`?2`) from `?3` to `?1` only, recording the hash of its
     /// staged bytes (`?4`).
     pub(super) JOURNAL_STAGE = "UPDATE library_publish_journal \
@@ -580,7 +585,7 @@ droppedneedle_kernel::sql! {
     /// invalidate loudness and sound caches, detect coarse-FS or legacy-mtime
     /// stat collisions, and defer folder-grouped pure moves to the scan.
     pub(super) TRACK_COMMIT_STAT = "SELECT t.stat_revision, t.stat_revision_kind, \
-         t.file_size_bytes, t.file_mtime_ns, \
+         t.file_size_bytes, t.file_mtime_ns, t.local_album_id, a.root_id AS album_root_id, \
          COALESCE(a.grouping_key, '') AS album_grouping_key, \
          a.grouping_source AS album_grouping_source, \
          COALESCE(a.grouping_locked, 0) = 1 AS album_grouping_locked \
@@ -940,6 +945,8 @@ droppedneedle_kernel::sql! {
         stat_revision_kind: RevisionKind,
         file_size_bytes: i64,
         file_mtime_ns: i64,
+        local_album_id: String,
+        album_root_id: Option<String>,
         album_grouping_key: String,
         album_grouping_source: Option<GroupingSource>,
         album_grouping_locked: bool,

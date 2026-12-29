@@ -366,8 +366,12 @@ pub fn results(
     failed: bool,
 ) -> rusqlite::Result<ResultPage> {
     let page = if failed {
+        let (hb, hf, ho) = super::hidden_params(super::hidden_item_slice(conn, job_id)?);
         let mut statement = conn.prepare_cached(sql::FAILED_ITEMS_PAGE.text())?;
-        let rows = statement.query_map(params![job_id, after_ordinal, limit + 1], map_item)?;
+        let rows = statement.query_map(
+            params![job_id, after_ordinal, limit + 1, hb, hf, ho],
+            map_item,
+        )?;
         page_of(rows.collect::<rusqlite::Result<Vec<_>>>()?, limit)
     } else {
         let filter = ItemFilter {
@@ -577,15 +581,18 @@ pub fn undo_counts(conn: &Connection, job_id: &str, today: i64) -> rusqlite::Res
 
 /// Stale plan items of `job_id`: total count and up to 10 sample relative paths.
 pub fn stale_inputs(conn: &Connection, job_id: &str) -> rusqlite::Result<(i64, Vec<String>)> {
-    let count: i64 = conn.query_row(sql::STALE_INPUT_COUNT.text(), params![job_id], |row| {
-        row.get(0)
-    })?;
+    let (hb, hf, ho) = super::hidden_params(super::hidden_item_slice(conn, job_id)?);
+    let count: i64 = conn.query_row(
+        super::sql::STALE_INPUT_COUNT.text(),
+        params![job_id, hb, hf, ho],
+        |row| row.get(0),
+    )?;
     if count == 0 {
         return Ok((0, Vec::new()));
     }
-    let mut stmt = conn.prepare_cached(sql::STALE_SAMPLE_PATHS.text())?;
+    let mut stmt = conn.prepare_cached(super::sql::STALE_SAMPLE_PATHS.text())?;
     let paths = stmt
-        .query_map(params![job_id], |row| row.get(0))?
+        .query_map(params![job_id, hb, hf, ho], |row| row.get(0))?
         .collect::<rusqlite::Result<Vec<String>>>()?;
     Ok((count, paths))
 }

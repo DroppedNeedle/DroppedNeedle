@@ -10,6 +10,8 @@
 //! connection; the service owns the transactions.
 
 mod execution;
+pub(crate) mod sql;
+mod staging;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -22,6 +24,15 @@ pub use execution::{
     record_refresh_job, refresh_jobs, results, set_mode, stale_inputs, undo_counts,
     undone_ordinals, writable_bundles,
 };
+pub use staging::{
+    ActiveStaged, ActiveStagedGuard, HiddenItemSlice, PLAN_ITEM_CHUNK_SIZE, ReadyJobCommit,
+    StagingCursor, cleanup_staged_job, commit_ready_job, delete_bundle_items,
+    delete_bundle_items_before_chunk, delete_bundle_items_from_chunk, delete_job_items_chunk,
+    fill_in_staging_cursor, fill_in_swap_cursor, has_bundle_items_before, has_replan_hold,
+    is_unpublished_staged, parse_staging_cursor, recover_staged_jobs, replan_staging_cursor,
+    replan_swap_cursor, set_staging_cursor, staged_cursor, swap_staging_cursor,
+};
+use staging::{hidden_item_slice, hidden_params};
 pub(super) use state::edit_override_revisions_for_ordinals;
 pub use state::{
     FolderArtwork, ManagedMark, OverridesBatch, TrackState, advance_folder_artwork_hash,
@@ -42,10 +53,11 @@ use super::models::{
     classify_album_risk,
 };
 use super::reasons::ItemReason;
-use super::sql::{self, ItemRow, PreviewBundleItemRow, SnapshotRow};
+use super::sql as mgmt_sql;
 use crate::clock::at_secs;
 use crate::jobs::{self, ManagementPhase, NewJob as NewJobRow, OperationJob, OperationKind};
 use crate::publish::snapshots::sha256_hex;
+use mgmt_sql::{ItemRow, PreviewBundleItemRow, SnapshotRow};
 
 pub const KIND: &str = OperationKind::LibraryManagement.as_str();
 
@@ -74,6 +86,8 @@ pub struct Snapshot {
     pub heartbeat_at: Option<f64>,
     /// For an activation dry run: the settings it was made for.
     pub proposed_settings_revision: Option<String>,
+    /// Active boot-scoped staging cursor, if a multi-chunk operation holds it.
+    pub staging_cursor: Option<String>,
 }
 
 impl Snapshot {
@@ -139,6 +153,7 @@ fn map_snapshot(conn: &Connection, row: &rusqlite::Row<'_>) -> rusqlite::Result<
         lease_expires_at: row.lease_expires_at.map(at_secs),
         heartbeat_at: row.heartbeat_at.map(at_secs),
         proposed_settings_revision: row.proposed_settings_revision,
+        staging_cursor: row.staging_cursor,
     }))
 }
 
@@ -194,11 +209,11 @@ pub fn insert_job(
             now: job.now,
         },
     )?;
-    insert_snapshot_row(tx, job, ManagementPhase::Planning)
+    insert_snapshot_row(tx, job, ManagementPhase::Planning, None)
 }
 
-/// Create a job already in `Ready` state with all its planned items stored in
-/// the same transaction so no worker claims it before `begin()` transitions it.
+/// Create a ready job and its plan items. Uses one foreground transaction when
+/// `items.len() <= PLAN_ITEM_CHUNK_SIZE`; see [`staging::commit_ready_job`].
 pub fn insert_ready_job(
     tx: &Transaction<'_>,
     job: &NewJob<'_>,
@@ -216,7 +231,7 @@ pub fn insert_ready_job(
             now: job.now,
         },
     )?;
-    insert_snapshot_row(tx, job, ManagementPhase::Ready)?;
+    insert_snapshot_row(tx, job, ManagementPhase::Ready, None)?;
     let snap = snapshot(tx, job.id)?.ok_or_else(|| {
         super::models::ManagementError::Store("inserted ready management job missing".to_owned())
     })?;
@@ -247,16 +262,17 @@ pub fn insert_completed_job(
         },
         terminal_code,
     )?;
-    insert_snapshot_row(tx, job, ManagementPhase::Complete)
+    insert_snapshot_row(tx, job, ManagementPhase::Complete, None)
 }
 
 fn insert_snapshot_row(
     tx: &Transaction<'_>,
     job: &NewJob<'_>,
     phase: ManagementPhase,
+    staging_cursor: Option<&str>,
 ) -> Result<(), super::models::ManagementError> {
     tx.execute(
-        crate::management::sql::INSERT_JOB.text(),
+        sql::INSERT_JOB.text(),
         params![
             job.id,
             job.mode,
@@ -279,6 +295,7 @@ fn insert_snapshot_row(
             job.origin.as_str(),
             job.proposed_settings_revision,
             phase,
+            staging_cursor,
         ],
     )?;
     Ok(())
@@ -367,7 +384,25 @@ pub fn insert_items(
     items: &[PlannedItem],
     now: f64,
 ) -> Result<(), super::models::ManagementError> {
-    let mut statement = tx.prepare_cached(crate::management::sql::INSERT_ITEMS.text())?;
+    write_items(
+        tx,
+        crate::management::sql::INSERT_ITEMS.text(),
+        job_id,
+        snapshot,
+        items,
+        now,
+    )
+}
+
+fn write_items(
+    tx: &Transaction<'_>,
+    sql_text: &str,
+    job_id: &str,
+    snapshot: &Snapshot,
+    items: &[PlannedItem],
+    now: f64,
+) -> Result<(), super::models::ManagementError> {
+    let mut statement = tx.prepare_cached(sql_text)?;
     for item in items {
         let plan = item.desired.plan.as_ref();
         let positive = |value: u64| i64::try_from(value).ok().filter(|value| *value >= 1);
@@ -489,7 +524,8 @@ pub fn items_page(
     filter: &ItemFilter,
 ) -> rusqlite::Result<ItemPage> {
     let change = filter.change_kind.as_deref();
-    let mut statement = conn.prepare_cached(crate::management::sql::ITEMS_PAGE.text())?;
+    let (hb, hf, ho) = hidden_params(hidden_item_slice(conn, job_id)?);
+    let mut statement = conn.prepare_cached(mgmt_sql::ITEMS_PAGE.text())?;
     let rows = statement.query_map(
         params![
             job_id,
@@ -503,6 +539,9 @@ pub fn items_page(
             limit + 1,
             filter.scope.map(ItemScope::as_str),
             filter.artist_id,
+            hb,
+            hf,
+            ho,
         ],
         map_item,
     )?;
@@ -516,8 +555,9 @@ pub fn bundle_items(
     job_id: &str,
     bundle_ordinal: i64,
 ) -> rusqlite::Result<Vec<PlannedItem>> {
-    let mut statement = conn.prepare_cached(crate::management::sql::BUNDLE_ITEMS.text())?;
-    let rows = statement.query_map(params![job_id, bundle_ordinal], map_item)?;
+    let (hb, hf, ho) = hidden_params(hidden_item_slice(conn, job_id)?);
+    let mut statement = conn.prepare_cached(mgmt_sql::BUNDLE_ITEMS.text())?;
+    let rows = statement.query_map(params![job_id, bundle_ordinal, hb, hf, ho], map_item)?;
     rows.collect()
 }
 
@@ -533,12 +573,12 @@ pub fn bundle_items_for_ordinals(
     if ordinals.is_empty() {
         return Ok(out);
     }
-    let mut statement =
-        conn.prepare_cached(crate::management::sql::BUNDLE_ITEMS_FOR_ORDINALS.text())?;
+    let (hb, hf, ho) = hidden_params(hidden_item_slice(conn, job_id)?);
+    let mut statement = conn.prepare_cached(mgmt_sql::BUNDLE_ITEMS_FOR_ORDINALS.text())?;
     for chunk in ordinals.chunks(CHUNK) {
         let ordinals_json = serde_json::to_string(chunk)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
-        for row in statement.query_map(params![job_id, ordinals_json], map_item)? {
+        for row in statement.query_map(params![job_id, ordinals_json, hb, hf, ho], map_item)? {
             let item = row?;
             out.entry(item.bundle_ordinal).or_default().push(item);
         }
@@ -562,9 +602,10 @@ pub fn preview_album_bucket_counts(
     conn: &Connection,
     job_id: &str,
 ) -> rusqlite::Result<PreviewBucketCounts> {
+    let (hb, hf, ho) = hidden_params(hidden_item_slice(conn, job_id)?);
     conn.query_row(
-        sql::PREVIEW_ALBUM_BUCKET_COUNTS.text(),
-        params![job_id],
+        mgmt_sql::PREVIEW_ALBUM_BUCKET_COUNTS.text(),
+        params![job_id, hb, hf, ho],
         |row| {
             Ok(PreviewBucketCounts {
                 ready: row.get(0)?,
@@ -599,7 +640,8 @@ pub fn albums_page(
                 .replace('_', "\\_");
             format!("%{escaped}%")
         });
-    let mut bundles_stmt = conn.prepare_cached(sql::PREVIEW_ALBUM_BUNDLES.text())?;
+    let (hb, hf, ho) = hidden_params(hidden_item_slice(conn, job_id)?);
+    let mut bundles_stmt = conn.prepare_cached(mgmt_sql::PREVIEW_ALBUM_BUNDLES.text())?;
     let mut ordinals = bundles_stmt
         .query_map(
             params![
@@ -611,6 +653,9 @@ pub fn albums_page(
                 filter.change_kind,
                 search,
                 limit + 1,
+                hb,
+                hf,
+                ho,
             ],
             |row| row.get::<_, i64>(0),
         )?
@@ -630,9 +675,12 @@ pub fn albums_page(
         None
     };
     let ordinals_json = serde_json::to_string(&ordinals).unwrap_or_else(|_| "[]".to_owned());
-    let mut items_stmt = conn.prepare_cached(sql::PREVIEW_BUNDLES_ITEMS.text())?;
+    let mut items_stmt = conn.prepare_cached(mgmt_sql::PREVIEW_BUNDLES_ITEMS.text())?;
     let rows = items_stmt
-        .query_map(params![job_id, ordinals_json], PreviewBundleItemRow::read)?
+        .query_map(
+            params![job_id, ordinals_json, hb, hf, ho],
+            PreviewBundleItemRow::read,
+        )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
 
     struct GroupedBundle {
@@ -738,7 +786,7 @@ pub fn set_intent(
     now: f64,
 ) -> Result<(), super::models::ManagementError> {
     tx.execute(
-        sql::SET_INTENT.text(),
+        mgmt_sql::SET_INTENT.text(),
         params![
             job_id,
             serde_json::to_string(intent)?,
@@ -757,21 +805,21 @@ pub fn distinct_roots_of_albums(
         return Ok(Vec::new());
     }
     let json_ids = serde_json::to_string(album_ids).unwrap_or_else(|_| "[]".to_owned());
-    let mut stmt = conn.prepare_cached(sql::DISTINCT_ROOTS_OF_ALBUMS.text())?;
+    let mut stmt = conn.prepare_cached(mgmt_sql::DISTINCT_ROOTS_OF_ALBUMS.text())?;
     let rows = stmt.query_map(params![json_ids], |row| row.get(0))?;
     rows.collect()
 }
 
 /// Distinct live album ids whose apply work row in `job_id` failed.
 pub fn failed_live_albums(conn: &Connection, job_id: &str) -> rusqlite::Result<Vec<String>> {
-    let mut stmt = conn.prepare_cached(sql::FAILED_LIVE_ALBUMS.text())?;
+    let mut stmt = conn.prepare_cached(mgmt_sql::FAILED_LIVE_ALBUMS.text())?;
     let rows = stmt.query_map(params![job_id], |row| row.get(0))?;
     rows.collect()
 }
 
 /// Distinct live album ids with at least one blocked or stale plan item in `job_id`.
 pub fn blocked_live_albums(conn: &Connection, job_id: &str) -> rusqlite::Result<Vec<String>> {
-    let mut stmt = conn.prepare_cached(sql::BLOCKED_LIVE_ALBUMS.text())?;
+    let mut stmt = conn.prepare_cached(mgmt_sql::BLOCKED_LIVE_ALBUMS.text())?;
     let rows = stmt.query_map(params![job_id], |row| row.get(0))?;
     rows.collect()
 }
@@ -787,11 +835,11 @@ pub fn albums_clean_confirmed(
     if album_ids.is_empty() {
         return Ok(out);
     }
-    let mut stmt = conn.prepare_cached(sql::ALBUM_CLEAN_CONFIRMED_BATCH.text())?;
+    let mut stmt = conn.prepare_cached(mgmt_sql::ALBUM_CLEAN_CONFIRMED_BATCH.text())?;
     for chunk in album_ids.chunks(CHUNK) {
         let ids_json = serde_json::to_string(chunk)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
-        for row in stmt.query_map(params![ids_json], sql::CleanConfirmedRow::read)? {
+        for row in stmt.query_map(params![ids_json], mgmt_sql::CleanConfirmedRow::read)? {
             let row = row?;
             out.insert(row.album_id, row.has_deferred_retry);
         }
@@ -805,7 +853,7 @@ pub fn find_album_bundle(
     job_id: &str,
     album_id: &str,
 ) -> rusqlite::Result<Option<i64>> {
-    conn.prepare_cached(sql::FIND_ALBUM_BUNDLE.text())?
+    conn.prepare_cached(mgmt_sql::FIND_ALBUM_BUNDLE.text())?
         .query_row(params![job_id, album_id], |row| row.get(0))
 }
 
@@ -816,9 +864,13 @@ pub fn other_writable_bundle_items(
     job_id: &str,
     exclude_bundle_ordinal: i64,
 ) -> rusqlite::Result<Vec<Vec<PlannedItem>>> {
-    let mut stmt = conn.prepare_cached(sql::OTHER_WRITABLE_BUNDLE_ITEMS.text())?;
+    let (hb, hf, ho) = hidden_params(hidden_item_slice(conn, job_id)?);
+    let mut stmt = conn.prepare_cached(mgmt_sql::OTHER_WRITABLE_BUNDLE_ITEMS.text())?;
     let items = stmt
-        .query_map(params![job_id, exclude_bundle_ordinal], map_item)?
+        .query_map(
+            params![job_id, exclude_bundle_ordinal, hb, hf, ho],
+            map_item,
+        )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut groups: Vec<Vec<PlannedItem>> = Vec::new();
     for item in items {
@@ -843,9 +895,10 @@ pub fn each_applied_bundle(
     job_id: &str,
     mut each: impl FnMut(&[PlannedItem]),
 ) -> rusqlite::Result<()> {
-    let mut stmt = conn.prepare_cached(sql::APPLIED_BUNDLE_ITEMS.text())?;
+    let (hb, hf, ho) = hidden_params(hidden_item_slice(conn, job_id)?);
+    let mut stmt = conn.prepare_cached(mgmt_sql::APPLIED_BUNDLE_ITEMS.text())?;
     let mut bundle: Vec<PlannedItem> = Vec::new();
-    for item in stmt.query_map(params![job_id], map_item)? {
+    for item in stmt.query_map(params![job_id, hb, hf, ho], map_item)? {
         let item = item?;
         if bundle
             .first()
@@ -864,18 +917,8 @@ pub fn each_applied_bundle(
 
 /// Highest plan item ordinal currently present in `job_id` (or -1 if none).
 pub fn max_plan_ordinal(conn: &Connection, job_id: &str) -> rusqlite::Result<i64> {
-    conn.prepare_cached(sql::MAX_PLAN_ORDINAL.text())?
+    conn.prepare_cached(mgmt_sql::MAX_PLAN_ORDINAL.text())?
         .query_row(params![job_id], |row| row.get(0))
-}
-
-/// Delete all plan items for `(job_id, bundle_ordinal)`.
-pub fn delete_bundle_items(
-    tx: &Transaction<'_>,
-    job_id: &str,
-    bundle_ordinal: i64,
-) -> rusqlite::Result<usize> {
-    tx.prepare_cached(sql::DELETE_BUNDLE_ITEMS.text())?
-        .execute(params![job_id, bundle_ordinal])
 }
 
 /// Update `summary_json` and bump snapshot `row_revision`.
@@ -885,7 +928,7 @@ pub fn update_snapshot_summary(
     summary: &Summary,
     now: f64,
 ) -> Result<(), super::models::ManagementError> {
-    tx.prepare_cached(sql::UPDATE_SNAPSHOT_SUMMARY.text())?
+    tx.prepare_cached(mgmt_sql::UPDATE_SNAPSHOT_SUMMARY.text())?
         .execute(params![
             job_id,
             serde_json::to_string(summary)?,

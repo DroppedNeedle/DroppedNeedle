@@ -467,20 +467,22 @@ impl Publishing {
 
     /// The before-state document for a write: the file's fields plus an
     /// empty entry per field the write adds, so undo removes those.
-    pub(super) fn live_doc_for_write(
+    pub(super) fn live_doc_for_write_with_pool(
         sandbox: &Sandbox,
         root_id: &str,
         rel_path: &str,
         managed_updates: &TagUpdates,
+        pool: &mut crate::publish::staging::PicturePool,
     ) -> Result<TagDocument, ServiceError> {
         let path = sandbox
             .resolve_no_symlink(root_id, rel_path)
             .map_err(publish_error)?;
         let root = sandbox.root_dir(root_id).map_err(publish_error)?;
-        crate::publish::staging::document_for_write(
+        crate::publish::staging::document_for_write_with_pool(
             TrackFile::new(root, &path),
             managed_updates,
             false,
+            pool,
         )
         .map_err(publish_error)
     }
@@ -589,6 +591,7 @@ impl Publishing {
         self.remap_gate(album_id)?;
         let mut plan_items = Vec::with_capacity(items.len());
         let mut docs = BTreeMap::new();
+        let mut picture_pool = crate::publish::staging::PicturePool::new();
         let mut files = Vec::with_capacity(items.len());
         for item in &items {
             if item.root_id.is_empty() || item.rel_path.is_empty() {
@@ -675,11 +678,12 @@ impl Publishing {
                 normalize_tags: false,
                 raw_header_restore: None,
             });
-            let doc = Self::live_doc_for_write(
+            let doc = Self::live_doc_for_write_with_pool(
                 &sandbox,
                 &item.root_id,
                 &item.rel_path,
                 &managed_updates,
+                &mut picture_pool,
             )?;
             docs.insert(track_id.clone(), doc);
             files.push(PreviewFile {

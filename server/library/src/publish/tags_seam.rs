@@ -18,6 +18,7 @@
 //! stack. There is no document-level simulation of a save here.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -63,7 +64,7 @@ pub struct TagDocument {
     /// to the publisher, which stores them with the before-state. Never
     /// serialized.
     #[serde(skip)]
-    pub picture_bytes: BTreeMap<String, Vec<u8>>,
+    pub picture_bytes: BTreeMap<String, Arc<[u8]>>,
 }
 
 /// One embedded picture in a [`TagDocument`].

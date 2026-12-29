@@ -533,16 +533,54 @@ impl Management {
     ) -> Result<bool, ManagementError> {
         let job_id = snapshot.job.id.as_str();
         let now = self.parts.clock.now_secs();
-        self.parts
-            .db
-            .write_blocking(Lane::Background, "management.keep_items", |tx| {
-                store::insert_items(tx, job_id, snapshot, items, now)?;
-                if let Some((completed, summary)) = progress {
-                    jobs::update_planning_progress(tx, job_id, worker, completed, now)?;
-                    store::update_snapshot_summary(tx, job_id, summary, now)?;
+        if items.is_empty() {
+            if let Some((completed, summary)) = progress {
+                let held = self.parts.db.write_blocking(
+                    Lane::Background,
+                    "management.keep_items",
+                    |tx| {
+                        if !jobs::holds(tx, job_id, worker)? {
+                            return Ok::<_, ManagementError>(false);
+                        }
+                        jobs::update_planning_progress(tx, job_id, worker, completed, now)?;
+                        store::update_snapshot_summary(tx, job_id, summary, now)?;
+                        Ok(true)
+                    },
+                )?;
+                if !held {
+                    return Ok(false);
                 }
-                Ok::<_, ManagementError>(())
-            })?;
+            }
+        } else {
+            let chunks: Vec<&[PlannedItem]> = items.chunks(store::PLAN_ITEM_CHUNK_SIZE).collect();
+            let last = chunks.len() - 1;
+            for (idx, chunk) in chunks.into_iter().enumerate() {
+                let chunk_progress = (idx == last).then_some(progress).flatten();
+                let held = self.parts.db.write_blocking(
+                    Lane::Background,
+                    "management.keep_items",
+                    |tx| {
+                        if !jobs::holds(tx, job_id, worker)? {
+                            return Ok::<_, ManagementError>(false);
+                        }
+                        store::insert_items(tx, job_id, snapshot, chunk, now)?;
+                        if let Some((completed, summary)) = chunk_progress {
+                            jobs::update_planning_progress(tx, job_id, worker, completed, now)?;
+                            store::update_snapshot_summary(tx, job_id, summary, now)?;
+                        }
+                        Ok(true)
+                    },
+                )?;
+                if !held {
+                    return Ok(false);
+                }
+                if idx < last
+                    && (self.checkpoint(job_id, worker)? || !self.heartbeat(job_id, worker)?)
+                {
+                    return Ok(false);
+                }
+            }
+        }
         if self.checkpoint(job_id, worker)? {
             return Ok(false);
         }

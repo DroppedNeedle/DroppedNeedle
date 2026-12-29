@@ -639,7 +639,7 @@ impl<P: SpaceProbe> PublishRun<'_, P> {
         let doc = before_state.to_bytes()?;
         let pictures = &before_state.doc.picture_bytes;
         let mut blobs: Vec<&[u8]> = vec![&doc];
-        blobs.extend(pictures.values().map(Vec::as_slice));
+        blobs.extend(pictures.values().map(std::sync::Arc::as_ref));
         if let Some((_, raw_bytes)) = &raw_header {
             blobs.push(raw_bytes.as_slice());
         }
@@ -719,7 +719,9 @@ impl<P: SpaceProbe> PublishRun<'_, P> {
 
 /// Deterministic journal ids for idempotent retry: an audio file's row,
 /// then one per sidecar, generated output and removal it carries.
-fn audio_journal_id(bundle_id: &str, ordinal: usize) -> String {
+/// Zero-padded to 3 digits, so `MAX_PLAN_SUBJECTS` (1000, ordinals `000`..`999`)
+/// is the ceiling for lexical sort order.
+pub(super) fn audio_journal_id(bundle_id: &str, ordinal: usize) -> String {
     format!("{bundle_id}-{ordinal:03}-audio")
 }
 

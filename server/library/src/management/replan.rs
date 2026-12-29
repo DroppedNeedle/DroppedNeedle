@@ -161,7 +161,10 @@ impl Management {
         if snapshot.job_mode() != Some(JobMode::Preview) {
             return Err(stale("Only management previews can be edited inline."));
         }
-        if snapshot.phase != ManagementPhase::Ready || snapshot.job.state != OperationState::Ready {
+        if snapshot.phase != ManagementPhase::Ready
+            || snapshot.job.state != OperationState::Ready
+            || snapshot.staging_cursor.is_some()
+        {
             return Err(stale("This preview is not ready to re-plan."));
         }
         if expired_unapplied(&snapshot, now) {
@@ -393,10 +396,10 @@ impl Management {
             .unwrap_or_else(|| pinned_base.profile.artwork.local_file_patterns.clone());
         let commit_now = self.parts.clock.now_secs();
 
-        let (summary, operation_row_revision, meta, committed_items) = self
-            .parts
-            .db
-            .write_blocking(Lane::Foreground, "management.replan_preview_album", |tx| {
+        let prepare_replan =
+            |tx: &rusqlite::Transaction<'_>,
+             new_items: &mut [PlannedItem]|
+             -> Result<(store::Snapshot, Vec<PlannedItem>, i64), ManagementError> {
                 let current_snapshot = store::snapshot(tx, job_id)?.ok_or(
                     ManagementError::NotFound("This management job does not exist."),
                 )?;
@@ -408,6 +411,7 @@ impl Management {
                 }
                 if current_snapshot.phase != ManagementPhase::Ready
                     || current_snapshot.job.state != OperationState::Ready
+                    || current_snapshot.staging_cursor.is_some()
                 {
                     return Err(stale("This preview is not ready to re-plan."));
                 }
@@ -419,14 +423,12 @@ impl Management {
                         "Activation dry-run previews cannot be edited inline.",
                     ));
                 }
-
                 let old_items = store::bundle_items(tx, job_id, bundle_ordinal)?;
                 if old_items.is_empty() {
                     return Err(ManagementError::NotFound(
                         "That album is not in this preview.",
                     ));
                 }
-
                 if !skip_cross_bundle_collisions {
                     let other_bundles =
                         store::other_writable_bundle_items(tx, job_id, bundle_ordinal)?;
@@ -444,46 +446,273 @@ impl Management {
                             .unwrap_or(&cover_patterns);
                         claimed.seed_bundle(other_patterns, bundle_items);
                     }
-                    planner::resolve_preview_collisions(
-                        &mut claimed,
-                        &cover_patterns,
-                        &mut new_items,
-                    );
+                    planner::resolve_preview_collisions(&mut claimed, &cover_patterns, new_items);
                 }
-
                 let next_ordinal = store::max_plan_ordinal(tx, job_id)? + 1;
                 for (idx, item) in new_items.iter_mut().enumerate() {
                     item.ordinal = next_ordinal + idx as i64;
                     item.bundle_ordinal = bundle_ordinal;
                 }
+                Ok((current_snapshot, old_items, next_ordinal))
+            };
+        let apply_summary_items = |current_snapshot: &store::Snapshot,
+                                   old_items: &[PlannedItem],
+                                   new_items: &[PlannedItem]| {
+            let mut summary = current_snapshot.summary();
+            for old in old_items {
+                summary.uncount(old);
+            }
+            for new in new_items {
+                summary.count(new);
+            }
+            let delta = new_items.len() as i64 - old_items.len() as i64;
+            summary.expanded_track_count = (summary.expanded_track_count + delta).max(0);
+            summary
+        };
+        let write_summary_buckets = |tx: &rusqlite::Transaction<'_>,
+                                     mut summary: Summary|
+         -> Result<
+            (Summary, i64, Option<store::AlbumDisplayMeta>),
+            ManagementError,
+        > {
+            let buckets = store::preview_album_bucket_counts(tx, job_id)?;
+            summary.ready_bundle_count = buckets.ready;
+            summary.needs_call_bundle_count = buckets.needs_call;
+            summary.organized_bundle_count = buckets.organized;
+            summary.deferred_bundle_count = buckets.deferred;
+            summary.deferred_no_change_bundle_count = buckets.deferred_no_change;
+            store::update_snapshot_summary(tx, job_id, &summary, commit_now)?;
+            store::bump_plan_changed(tx, job_id)?;
+            let updated_job = jobs::job(tx, job_id)?.ok_or(ManagementError::NotFound(
+                "This management job does not exist.",
+            ))?;
+            let meta = store::album_display_meta(tx, album_id)?;
+            Ok((summary, updated_job.row_revision, meta))
+        };
 
-                store::delete_bundle_items(tx, job_id, bundle_ordinal)?;
-                store::insert_items(tx, job_id, &current_snapshot, &new_items, commit_now)?;
+        let single_tx_out = if new_items.len() * 2 <= store::PLAN_ITEM_CHUNK_SIZE {
+            self.parts.db.write_blocking(
+                Lane::Foreground,
+                "management.replan_preview_album",
+                |tx| {
+                    let (current_snapshot, old_items, _) = prepare_replan(tx, &mut new_items)?;
+                    if old_items.len() + new_items.len() > store::PLAN_ITEM_CHUNK_SIZE {
+                        return Ok::<_, ManagementError>(None);
+                    }
+                    store::delete_bundle_items(tx, job_id, bundle_ordinal)?;
+                    store::insert_items(tx, job_id, &current_snapshot, &new_items, commit_now)?;
+                    let summary = apply_summary_items(&current_snapshot, &old_items, &new_items);
+                    write_summary_buckets(tx, summary).map(Some)
+                },
+            )?
+        } else {
+            None
+        };
 
-                let mut summary = current_snapshot.summary();
-                for old in &old_items {
-                    summary.uncount(old);
+        let (summary, operation_row_revision, meta, committed_items) = if let Some((
+            summary,
+            row_revision,
+            meta,
+        )) = single_tx_out
+        {
+            (summary, row_revision, meta, new_items)
+        } else {
+            // Two-phase out-of-band staging on Lane::Background while holding
+            // the preview in `state = 'queued', phase = 'ready'` with a bumped
+            // `row_revision`: phase 1 (`replan:`) inserts replacement rows at
+            // `ordinal >= next_ordinal`; phase 2 (`replan_swap:`) deletes old
+            // rows `< next_ordinal` in `<= 500`-row chunks and restores `Ready`
+            // on the final delete transaction.
+            let mut active_guard = self.parts.active_staged.enter(job_id);
+            let (staged_snap, old_items, next_ordinal, held_revision, stage_cursor) = self
+                .parts
+                .db
+                .write_blocking(Lane::Background, "management.replan_preview_album", |tx| {
+                    let (current_snapshot, old_items, next_ordinal) =
+                        prepare_replan(tx, &mut new_items)?;
+                    if !jobs::hold_ready_for_replan(tx, job_id, commit_now)? {
+                        return Err(stale("This preview is not ready to re-plan."));
+                    }
+                    let held_revision = jobs::job(tx, job_id)?
+                        .ok_or(ManagementError::NotFound(
+                            "This management job does not exist.",
+                        ))?
+                        .row_revision;
+                    let stage_cursor = store::replan_staging_cursor(
+                        &self.parts.boot_id,
+                        bundle_ordinal,
+                        next_ordinal,
+                    );
+                    store::set_staging_cursor(tx, job_id, Some(&stage_cursor))?;
+                    let first_end = store::PLAN_ITEM_CHUNK_SIZE.min(new_items.len());
+                    store::insert_items(
+                        tx,
+                        job_id,
+                        &current_snapshot,
+                        &new_items[..first_end],
+                        commit_now,
+                    )?;
+                    Ok::<_, ManagementError>((
+                        current_snapshot,
+                        old_items,
+                        next_ordinal,
+                        held_revision,
+                        stage_cursor,
+                    ))
+                })?;
+
+            let rollback_stage = |db: &droppedneedle_kernel::db::Db| -> bool {
+                loop {
+                    let deleted = db.write_blocking(
+                        Lane::Background,
+                        "management.replan_preview_rollback",
+                        |tx| {
+                            if !store::has_replan_hold(tx, job_id, held_revision, &stage_cursor)? {
+                                return Ok::<_, ManagementError>(0);
+                            }
+                            Ok(store::delete_bundle_items_from_chunk(
+                                tx,
+                                job_id,
+                                bundle_ordinal,
+                                next_ordinal,
+                                store::PLAN_ITEM_CHUNK_SIZE,
+                                &stage_cursor,
+                            )?)
+                        },
+                    );
+                    match deleted {
+                        Ok(count) if count < store::PLAN_ITEM_CHUNK_SIZE => break,
+                        Ok(_) => {}
+                        Err(error) => {
+                            tracing::warn!(%error, job_id, bundle_ordinal, "failed to delete staged replan chunk during rollback");
+                            return false;
+                        }
+                    }
                 }
-                for new in &new_items {
-                    summary.count(new);
+                if let Err(error) = db.write_blocking(
+                    Lane::Background,
+                    "management.replan_preview_rollback_restore",
+                    |tx| {
+                        if store::has_replan_hold(tx, job_id, held_revision, &stage_cursor)?
+                            && jobs::restore_ready_after_replan(
+                                tx,
+                                job_id,
+                                &stage_cursor,
+                                commit_now,
+                            )?
+                        {
+                            store::swap_staging_cursor(tx, job_id, &stage_cursor, None)?;
+                        }
+                        Ok::<_, ManagementError>(())
+                    },
+                ) {
+                    tracing::warn!(%error, job_id, bundle_ordinal, "failed to roll back staged preview replan");
+                    return false;
                 }
-                let delta = new_items.len() as i64 - old_items.len() as i64;
-                summary.expanded_track_count = (summary.expanded_track_count + delta).max(0);
-                let buckets = store::preview_album_bucket_counts(tx, job_id)?;
-                summary.ready_bundle_count = buckets.ready;
-                summary.needs_call_bundle_count = buckets.needs_call;
-                summary.organized_bundle_count = buckets.organized;
-                summary.deferred_bundle_count = buckets.deferred;
-                summary.deferred_no_change_bundle_count = buckets.deferred_no_change;
-                store::update_snapshot_summary(tx, job_id, &summary, commit_now)?;
-                store::bump_plan_changed(tx, job_id)?;
+                true
+            };
 
-                let updated_job = jobs::job(tx, job_id)?.ok_or(ManagementError::NotFound(
-                    "This management job does not exist.",
-                ))?;
-                let meta = store::album_display_meta(tx, album_id)?;
-                Ok::<_, ManagementError>((summary, updated_job.row_revision, meta, new_items))
-            })?;
+            for start in
+                (store::PLAN_ITEM_CHUNK_SIZE..new_items.len()).step_by(store::PLAN_ITEM_CHUNK_SIZE)
+            {
+                let end = (start + store::PLAN_ITEM_CHUNK_SIZE).min(new_items.len());
+                let chunk = &new_items[start..end];
+                let step = self.parts.db.write_blocking(
+                    Lane::Background,
+                    "management.replan_preview_album",
+                    |tx| {
+                        if !store::has_replan_hold(tx, job_id, held_revision, &stage_cursor)? {
+                            return Ok::<_, ManagementError>(false);
+                        }
+                        store::insert_items(tx, job_id, &staged_snap, chunk, commit_now)?;
+                        Ok(true)
+                    },
+                );
+                match step {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        return Err(stale("This preview changed while re-planning."));
+                    }
+                    Err(error) => {
+                        if !rollback_stage(&self.parts.db) {
+                            active_guard.mark_unsettled();
+                        }
+                        return Err(error);
+                    }
+                }
+            }
+
+            let swap_cursor =
+                store::replan_swap_cursor(&self.parts.boot_id, bundle_ordinal, next_ordinal);
+            let swapped_summary = apply_summary_items(&staged_snap, &old_items, &new_items);
+            let mut started_swap = false;
+            let final_out = loop {
+                let first_swap = !started_swap;
+                let step = self.parts.db.write_blocking(
+                    Lane::Background,
+                    "management.replan_preview_swap",
+                    |tx| {
+                        let expected_cursor = if first_swap {
+                            stage_cursor.as_str()
+                        } else {
+                            swap_cursor.as_str()
+                        };
+                        if !store::has_replan_hold(tx, job_id, held_revision, expected_cursor)? {
+                            return Ok::<_, ManagementError>(Err(stale(
+                                "This preview changed while re-planning.",
+                            )));
+                        }
+                        if first_swap {
+                            if !store::swap_staging_cursor(
+                                tx,
+                                job_id,
+                                &stage_cursor,
+                                Some(&swap_cursor),
+                            )? {
+                                return Ok(Err(stale("This preview changed while re-planning.")));
+                            }
+                            store::update_snapshot_summary(
+                                tx,
+                                job_id,
+                                &swapped_summary,
+                                commit_now,
+                            )?;
+                        }
+                        store::delete_bundle_items_before_chunk(
+                            tx,
+                            job_id,
+                            bundle_ordinal,
+                            next_ordinal,
+                            store::PLAN_ITEM_CHUNK_SIZE,
+                            &swap_cursor,
+                        )?;
+                        if store::has_bundle_items_before(tx, job_id, bundle_ordinal, next_ordinal)?
+                        {
+                            return Ok(Ok(None));
+                        }
+                        if !jobs::restore_ready_after_replan(tx, job_id, &swap_cursor, commit_now)?
+                        {
+                            return Ok(Err(stale("This preview changed while re-planning.")));
+                        }
+                        store::swap_staging_cursor(tx, job_id, &swap_cursor, None)?;
+                        let done = write_summary_buckets(tx, swapped_summary.clone())?;
+                        Ok(Ok(Some(done)))
+                    },
+                );
+                match step {
+                    Ok(Ok(Some(done))) => break done,
+                    Ok(Ok(None)) => started_swap = true,
+                    Ok(Err(err)) => return Err(err),
+                    Err(error) => {
+                        if !first_swap || !rollback_stage(&self.parts.db) {
+                            active_guard.mark_unsettled();
+                        }
+                        return Err(error);
+                    }
+                }
+            };
+            (final_out.0, final_out.1, final_out.2, new_items)
+        };
 
         let (title, album_artist_name, year, has_cover) = match meta {
             Some(meta) => (

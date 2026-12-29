@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use droppedneedle_kernel::beneath::{RootLinks, open_file_beneath};
 use rusqlite::{Connection, OptionalExtension as _, params};
 
+use super::inspection_cache::TrackInspectionCache;
 use super::models::{
     ArtworkChoice, DesiredDocument, DesiredField, EditionPin, Eligibility, FieldMutation, ItemDiff,
     ItemFacts, ManagementError, PinnedProfile, PlannedItem, TagEditField, TagEditIntent,
@@ -210,70 +211,6 @@ pub struct PlanContext<'a> {
     /// Ancestor folder casing cache shared across a preview/import batch;
     /// per-album rename spellings reset with `begin_album()`.
     pub(crate) folders: std::sync::Mutex<crate::publish::paths::AncestorDirCache>,
-}
-
-/// Per-album cache holding one header-only [`tags::save::InspectedFile`] and
-/// its parsed [`crate::publish::TagDocument`] per track so ReplayGain,
-/// AcoustID, tag planning, `tags_kept`, and `check_file_writable` never read
-/// a track more than once.
-#[derive(Default)]
-pub(crate) struct TrackInspectionCache {
-    entries: HashMap<String, CachedTrack>,
-}
-
-struct CachedTrack {
-    inspected: Result<tags::save::InspectedFile, String>,
-    document: Option<Result<crate::publish::TagDocument, String>>,
-}
-
-impl TrackInspectionCache {
-    fn ensure(
-        &mut self,
-        track_id: &str,
-        file: TrackFile<'_>,
-        check_healing: bool,
-    ) -> &mut CachedTrack {
-        self.entries
-            .entry(track_id.to_owned())
-            .or_insert_with(|| CachedTrack {
-                inspected: tags::save::inspect_file(file, check_healing)
-                    .map_err(|error| error.to_string()),
-                document: None,
-            })
-    }
-
-    fn inspected(
-        &mut self,
-        track_id: &str,
-        file: TrackFile<'_>,
-        check_healing: bool,
-    ) -> Result<&tags::save::InspectedFile, &str> {
-        self.ensure(track_id, file, check_healing)
-            .inspected
-            .as_ref()
-            .map_err(String::as_str)
-    }
-
-    fn document(
-        &mut self,
-        track_id: &str,
-        file: TrackFile<'_>,
-        check_healing: bool,
-    ) -> Result<&crate::publish::TagDocument, &str> {
-        let entry = self.ensure(track_id, file, check_healing);
-        let inspected = &entry.inspected;
-        entry
-            .document
-            .get_or_insert_with(|| match inspected {
-                Ok(inspected) => inspected
-                    .field_document()
-                    .map(crate::publish::staging::document_from_fields)
-                    .map_err(|error| error.to_string()),
-                Err(error) => Err(error.clone()),
-            })
-            .as_ref()
-            .map_err(String::as_str)
-    }
 }
 
 /// Embedded front cover rendered once per album so every track shares the
@@ -3812,6 +3749,7 @@ pub(super) fn plan_album_raw(
         // would have had: it waits for AcoustID.
         if extras.automatic && extras.acoustid_waiting.contains(&track.id) {
             item.block(acoustid_unavailable());
+            inspections.evict(&track.id);
             continue;
         }
         if let Err(reason) = plan_file(
@@ -3833,6 +3771,7 @@ pub(super) fn plan_album_raw(
         ) {
             item.block(reason);
         }
+        inspections.evict(&track.id);
     }
     let album_root = compute_album_root(ctx, &scope.album_id, tracks, &items);
     plan_album_cover(ctx, &extras, tracks, &mut items, album_root.as_ref());

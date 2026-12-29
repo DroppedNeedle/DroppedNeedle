@@ -23,15 +23,37 @@ impl Management {
     /// the album it was writing. The loop's first turn calls this.
     /// Blocking.
     pub fn recover_at_start(&self) -> Result<u64, ManagementError> {
-        self.parts
-            .db
-            .write_blocking(Lane::Background, "management.recover_at_start", |tx| {
+        let now = self.parts.clock.now_secs();
+        let recovered = self.parts.db.write_blocking(
+            Lane::Background,
+            "management.recover_at_start",
+            |tx| {
                 Ok::<_, ManagementError>(jobs::recover_at_start(
                     tx,
                     OperationKind::LibraryManagement,
-                    self.parts.clock.now_secs(),
+                    now,
                 )?)
-            })
+            },
+        )?;
+        store::recover_staged_jobs(
+            &self.parts.db,
+            &self.parts.boot_id,
+            &self.parts.active_staged,
+            now,
+        )?;
+        Ok(recovered)
+    }
+
+    /// Settle orphaned or unguarded staging cursors without touching running
+    /// jobs. Called when an in-process multi-chunk operation exits unsettled.
+    pub fn recover_staged(&self) -> Result<(), ManagementError> {
+        let now = self.parts.clock.now_secs();
+        store::recover_staged_jobs(
+            &self.parts.db,
+            &self.parts.boot_id,
+            &self.parts.active_staged,
+            now,
+        )
     }
 
     /// Requeue the management jobs whose worker vanished, then claim and

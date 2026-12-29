@@ -141,6 +141,11 @@ pub(crate) struct ManagementParts {
     pub(crate) leftover_files: crate::publish::session::LeftoverFiles,
     pub(crate) root_dirs: crate::wiring::RootDirs,
     pub(crate) recovery_defers: Arc<std::sync::Mutex<std::collections::HashMap<String, usize>>>,
+    /// Per-instance token stamped into management `staging_cursor` values so
+    /// startup recovery never touches live in-process staged operations.
+    pub(crate) boot_id: String,
+    /// Registry of live in-process staged operations plus recovery wake latch.
+    pub(crate) active_staged: store::ActiveStaged,
 }
 
 /// Management jobs over the library setup.
@@ -293,6 +298,8 @@ impl Management {
                 leftover_files: setup.leftover_files.clone(),
                 root_dirs: setup.root_dirs.clone(),
                 recovery_defers: setup.recovery_defers.clone(),
+                boot_id: setup.ids.new_id(),
+                active_staged: store::ActiveStaged::with_wakeups(setup.wakeups.clone()),
             },
             shutdown: None,
         }
@@ -370,9 +377,15 @@ impl Management {
 
     pub(super) fn snapshot(&self, job_id: &str) -> Result<Snapshot, ManagementError> {
         self.parts.db.read_blocking("management.snapshot", |conn| {
-            store::snapshot(conn, job_id)?.ok_or(ManagementError::NotFound(
+            let snap = store::snapshot(conn, job_id)?.ok_or(ManagementError::NotFound(
                 "This management job does not exist.",
-            ))
+            ))?;
+            if store::is_unpublished_staged(snap.staging_cursor.as_deref()) {
+                return Err(ManagementError::NotFound(
+                    "This management job does not exist.",
+                ));
+            }
+            Ok(snap)
         })
     }
 

@@ -1,6 +1,6 @@
 //! Atomic catalog commits, track adoption, replacement retirement, and post-commit job enqueueing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use droppedneedle_kernel::clock::Clock;
@@ -257,6 +257,7 @@ pub(in crate::publish) fn commit_bundle(
     // Pass 2: give up any non-bundle dead occupants, then write final track
     // placements (bumping row_revision once) and adopt new tracks.
     let mut moved_albums: Vec<(&str, &str)> = Vec::new();
+    let mut seen_album_roots: HashSet<(String, &str)> = HashSet::new();
     let mut synced_album_tracks: Vec<crate::scan::sqlite_store::PublishedAlbumTrack> = Vec::new();
     // Adopted albums by the people whose libraries they join.
     let mut held_for: Vec<(&[crate::holdings::Holder], Vec<String>)> = Vec::new();
@@ -391,7 +392,17 @@ pub(in crate::publish) fn commit_bundle(
                     crate::sound::invalidate_stat(conn, &track.track_id, &old.stat_revision)?;
                 }
             }
-            moved_albums.push((&track.track_id, &track.root_id));
+            let needs_album_root_move = match old_stat.as_ref() {
+                Some(old) => {
+                    old.album_root_id.as_deref() != Some(track.root_id.as_str())
+                        && seen_album_roots
+                            .insert((old.local_album_id.clone(), track.root_id.as_str()))
+                }
+                None => true,
+            };
+            if needs_album_root_move {
+                moved_albums.push((&track.track_id, &track.root_id));
+            }
         }
         conn.prepare_cached(crate::publish::sql::COMMIT_BUNDLE.text())?
             .execute(rusqlite::params![

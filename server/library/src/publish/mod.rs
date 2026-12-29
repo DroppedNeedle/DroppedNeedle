@@ -146,6 +146,9 @@ pub use undo::{BaselineRestorePlan, UndoItem, UndoPlan, plan_baseline_restore, p
 pub const HIDDEN_PREFIX: &str = ".droppedneedle-management-";
 
 /// Maximum catalog subjects planned per transaction batch.
+///
+/// Matches the 3-digit zero-padded `{ordinal:03}` lexical sort ceiling in
+/// `publish::publisher::prepare::audio_journal_id` (`000`..`999`).
 pub const MAX_PLAN_SUBJECTS: usize = 1000;
 
 /// Maximum recoverable bundles at startup before mutable runtime

@@ -69,12 +69,14 @@ impl Publishing {
             }
             let mut plan_items = Vec::new();
             let mut docs = BTreeMap::new();
+            let mut picture_pool = crate::publish::staging::PicturePool::new();
             for file in files.eligible {
-                let read = Self::live_doc_for_write(
+                let read = Self::live_doc_for_write_with_pool(
                     &open.sandbox,
                     &file.plan.source_root,
                     &file.plan.source_rel,
                     &file.plan.managed_updates,
+                    &mut picture_pool,
                 );
                 let doc = file.plan.before_state(read, true)?;
                 docs.insert(file.plan.track_id.clone(), doc);
@@ -119,6 +121,7 @@ impl Publishing {
             .read_blocking("publish.baseline_sources", |conn| {
                 let blobs = &self.core.blobs;
                 let baselines = BaselineStore::new(conn);
+                let mut cover_sizes: HashMap<String, Option<u64>> = HashMap::new();
                 track_ids
                     .iter()
                     .map(|track_id| {
@@ -142,7 +145,15 @@ impl Publishing {
                         };
                         let mut covers = HashMap::new();
                         for (root, rel, sha256) in baselines.covers(track_id)? {
-                            let size = blobs.fetch(conn, &sha256)?.map(|bytes| bytes.len() as u64);
+                            let size = match cover_sizes.get(&sha256) {
+                                Some(&size) => size,
+                                None => {
+                                    let size =
+                                        blobs.fetch(conn, &sha256)?.map(|bytes| bytes.len() as u64);
+                                    cover_sizes.insert(sha256.clone(), size);
+                                    size
+                                }
+                            };
                             covers.insert((root, rel), size.map(|size| (sha256, size)));
                         }
                         let mut sidecars = Vec::new();
