@@ -610,9 +610,31 @@ pub(super) fn apply_chosen_edition(
     }
 }
 
-pub(super) fn non_empty(value: &str) -> Option<String> {
+pub(crate) fn non_empty(value: &str) -> Option<String> {
     let trimmed = value.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// Evidence columns `(title, artist, score)` for a held file: fingerprint
+/// holds keep only AcoustID's heard metadata (never falling back to file
+/// tags), while other holds carry the file's trimmed tag title and artist.
+pub(crate) fn held_evidence(
+    reason: Reason,
+    evidence: Option<&AcoustIdEvidence>,
+    tag_title: Option<&str>,
+    tag_artist: Option<&str>,
+) -> (Option<String>, Option<String>, Option<f64>) {
+    match (reason, evidence) {
+        (Reason::FingerprintMismatch | Reason::FingerprintUnconfirmed, Some(heard)) => {
+            (heard.title.clone(), heard.artist.clone(), Some(heard.score))
+        }
+        (Reason::FingerprintMismatch | Reason::FingerprintUnconfirmed, None) => (None, None, None),
+        _ => (
+            tag_title.and_then(non_empty),
+            tag_artist.and_then(non_empty),
+            None,
+        ),
+    }
 }
 
 /// The held file for one landed file, with the release track it was
@@ -637,13 +659,8 @@ pub(super) fn hold_item(
         .strip_prefix(root)
         .map(|path| path.to_string_lossy().into_owned())
         .unwrap_or_else(|_| file.file_name());
-    let (evidence_title, evidence_artist, evidence_score) = match (code, evidence) {
-        (Reason::FingerprintMismatch | Reason::FingerprintUnconfirmed, Some(heard)) => {
-            (heard.title.clone(), heard.artist.clone(), Some(heard.score))
-        }
-        (Reason::FingerprintMismatch | Reason::FingerprintUnconfirmed, None) => (None, None, None),
-        _ => (non_empty(&tag.title), non_empty(&tag.artist), None),
-    };
+    let (evidence_title, evidence_artist, evidence_score) =
+        held_evidence(code, evidence, Some(&tag.title), Some(&tag.artist));
     HoldItem {
         source: file.path.clone(),
         file: NewFile {

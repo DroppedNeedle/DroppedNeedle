@@ -52,7 +52,7 @@ pub use self::target::target_for;
 use self::target::{
     apply_chosen_edition, attempt_pinned, confine, decide_hearing, local_fault, remote_names,
 };
-pub(crate) use self::target::{canonical_dirs, resolve_existing};
+pub(crate) use self::target::{canonical_dirs, held_evidence, non_empty, resolve_existing};
 use super::downloads::journal::Journal;
 use super::downloads::landing_rows::ImportOutcome;
 use super::downloads::store::{StoreError, TaskRow};

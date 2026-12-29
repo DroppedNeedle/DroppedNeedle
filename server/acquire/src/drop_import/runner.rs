@@ -253,6 +253,7 @@ impl DropImports {
             self.wait_whole(
                 job,
                 named(item, &landing, folder),
+                &landing,
                 Reason::TooManyFiles,
                 Some(specifics),
             )
@@ -276,7 +277,7 @@ impl DropImports {
             }
             Outcome::Review { reason, detail } => {
                 let detail = with_unreadable(detail, unreadable);
-                self.wait_whole(job, named(item, &landing, folder), reason, detail)
+                self.wait_whole(job, named(item, &landing, folder), &landing, reason, detail)
                     .await;
             }
             Outcome::Unavailable(cause) => {
@@ -284,6 +285,7 @@ impl DropImports {
                 self.wait_whole(
                     job,
                     named(item, &landing, folder),
+                    &landing,
                     Reason::MusicbrainzUnavailable,
                     None,
                 )
@@ -294,6 +296,7 @@ impl DropImports {
                 self.wait_whole(
                     job,
                     named(item, &landing, folder),
+                    &landing,
                     Reason::AcoustidUnavailable,
                     None,
                 )
@@ -588,19 +591,29 @@ impl DropImports {
         self.record(job, &settled, &fates, None, false).await;
     }
 
-    /// Every staged file of an item waits in the held list for `reason`.
+    /// Every staged file of an item waits in the held list for `reason`,
+    /// carrying probed audio properties and tags for paths in `landing.audio`.
     async fn wait_whole(
         &self,
         job: &JobRecord,
         item: ItemRecord,
+        landing: &Landing,
         reason: Reason,
         specifics: Option<String>,
     ) {
         let detail = specifics.clone().unwrap_or_default();
+        let probed: std::collections::HashMap<&Path, &crate::landing::probe::LandedFile> = landing
+            .audio
+            .iter()
+            .map(|file| (file.path.as_path(), file))
+            .collect();
         let fates: Vec<Fate> = item
             .staging_paths
             .iter()
-            .map(|path| Fate::held(PathBuf::from(path), reason, &detail))
+            .map(|path| match probed.get(Path::new(path)) {
+                Some(file) => Fate::held_file(file, reason, &detail),
+                None => Fate::held(PathBuf::from(path), reason, &detail),
+            })
             .collect();
         let mut review = settled(item, DropItemStatus::NeedsReview, reason, specifics);
         review.staging_paths = Vec::new();

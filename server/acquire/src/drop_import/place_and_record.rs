@@ -376,36 +376,45 @@ impl DropImports {
             } else {
                 std::collections::HashMap::new()
             };
+        struct DecidedFile {
+            rel: String,
+            outcome: FileFate,
+            pairing: Option<HeldPairing>,
+            evidence: Option<droppedneedle_providers::acoustid::AcoustIdEvidence>,
+            held_evidence: (Option<String>, Option<String>, Option<f64>),
+        }
         let mut waiting: Vec<NewFile> = Vec::new();
-        let mut decided: Vec<(
-            String,
-            FileFate,
-            Option<HeldPairing>,
-            Option<droppedneedle_providers::acoustid::AcoustIdEvidence>,
-        )> = Vec::new();
+        let mut decided: Vec<DecidedFile> = Vec::new();
         for fate in fates {
             let Some(rel) = relative(&fate.path) else {
                 tracing::warn!(path = %fate.path.display(), "drop file outside the staging folder left out of the held list");
                 continue;
             };
-            if let (None, FileFate::Held(reason, detail)) = (entry, &fate.outcome) {
+            let FileFate::Held(reason, detail) = &fate.outcome else {
+                if entry.is_some() {
+                    decided.push(DecidedFile {
+                        rel,
+                        outcome: fate.outcome.clone(),
+                        pairing: fate.pairing.clone(),
+                        evidence: None,
+                        held_evidence: (None, None, None),
+                    });
+                }
+                continue;
+            };
+            let held_evidence = crate::landing::held_evidence(
+                *reason,
+                fate.evidence.as_ref(),
+                fate.audio.title.as_deref(),
+                fate.audio.artist.as_deref(),
+            );
+            if entry.is_none() {
                 let file = if from_folder {
                     NewFile::import_folder(&rel, *reason)
                 } else {
                     NewFile::upload(&rel, *reason)
                 };
                 let identity = listed.get(&fate.path);
-                let (evidence_title, evidence_artist, evidence_score) =
-                    match (*reason, fate.evidence.as_ref()) {
-                        (
-                            Reason::FingerprintMismatch | Reason::FingerprintUnconfirmed,
-                            Some(heard),
-                        ) => (heard.title.clone(), heard.artist.clone(), Some(heard.score)),
-                        (Reason::FingerprintMismatch | Reason::FingerprintUnconfirmed, None) => {
-                            (None, None, None)
-                        }
-                        _ => (fate.audio.title.clone(), fate.audio.artist.clone(), None),
-                    };
                 waiting.push(NewFile {
                     pairing: fate.pairing.clone().unwrap_or_default(),
                     file_format: fate.audio.file_format.clone().or(file.file_format),
@@ -413,21 +422,22 @@ impl DropImports {
                     sample_rate: fate.audio.sample_rate,
                     bit_depth: fate.audio.bit_depth,
                     bit_rate: fate.audio.bit_rate,
-                    evidence_title,
-                    evidence_artist,
-                    evidence_score,
+                    evidence_title: held_evidence.0,
+                    evidence_artist: held_evidence.1,
+                    evidence_score: held_evidence.2,
                     reason_detail: Some(detail.clone()).filter(|detail| !detail.is_empty()),
                     file_size: identity.map(|identity| identity.0),
                     file_modified_at: identity.map(|identity| identity.1),
                     ..file
                 });
             } else {
-                decided.push((
+                decided.push(DecidedFile {
                     rel,
-                    fate.outcome.clone(),
-                    fate.pairing.clone(),
-                    fate.evidence.clone(),
-                ));
+                    outcome: fate.outcome.clone(),
+                    pairing: fate.pairing.clone(),
+                    evidence: fate.evidence.clone(),
+                    held_evidence,
+                });
             }
         }
         let new_entry = NewEntry {
@@ -491,7 +501,14 @@ impl DropImports {
                         }
                         item.staging_paths = merged;
                     }
-                    for (rel, outcome, pairing, evidence) in &decided {
+                    for DecidedFile {
+                        rel,
+                        outcome,
+                        pairing,
+                        evidence,
+                        held_evidence,
+                    } in &decided
+                    {
                         let Some(id) = by_path.get(rel) else {
                             continue;
                         };
@@ -510,6 +527,18 @@ impl DropImports {
                                     evidence.as_ref(),
                                     None,
                                 )?;
+                                if !matches!(
+                                    reason,
+                                    Reason::FingerprintMismatch | Reason::FingerprintUnconfirmed
+                                ) {
+                                    let (title, artist, score) = held_evidence;
+                                    rows.set_evidence(
+                                        *id,
+                                        title.as_deref(),
+                                        artist.as_deref(),
+                                        *score,
+                                    )?;
+                                }
                                 // A file the Match left unpaired loses the
                                 // pairing it had, so nothing retried later
                                 // places it on the album this Match replaced.

@@ -158,10 +158,9 @@ pub(super) struct HeldAudio {
 
 impl HeldAudio {
     pub(super) fn from_landed(file: &LandedFile) -> Self {
-        let named = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
         Self {
-            title: named(&file.tag.title),
-            artist: named(&file.tag.artist),
+            title: crate::landing::non_empty(&file.tag.title),
+            artist: crate::landing::non_empty(&file.tag.artist),
             file_format: Some(file.format.as_str().to_owned()),
             duration_seconds: file.header.duration_seconds,
             sample_rate: file.header.sample_rate.map(i64::from),

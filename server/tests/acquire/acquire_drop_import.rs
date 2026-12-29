@@ -461,6 +461,23 @@ async fn an_unmatched_loose_upload_keeps_the_names_its_tags_give() {
     let glory = tagged(&work, "flac_full_01.flac", "Nothing Alike", "Glory Box", 1);
     let roads = tagged(&work, "flac_full_02.flac", "Nothing Alike", "Roads", 2);
     let numb = tagged(&work, "flac_full_01.flac", "Something Else", "Numb", 3);
+    let untitled_path = work.join("04-Untitled.flac");
+    std::fs::copy(fixture("flac_full_02.flac"), &untitled_path).expect("copy fixture");
+    save_tags(
+        &untitled_path,
+        &[
+            TagEdit::new(TagField::Title, vec!["   ".to_owned()]),
+            TagEdit::new(TagField::Artist, vec!["   ".to_owned()]),
+            TagEdit::new(TagField::AlbumArtist, Vec::new()),
+            TagEdit::new(TagField::Album, Vec::new()),
+            TagEdit::new(TagField::MusicBrainzRecordingId, Vec::new()),
+            TagEdit::new(TagField::MusicBrainzReleaseTrackId, Vec::new()),
+            TagEdit::new(TagField::MusicBrainzReleaseId, Vec::new()),
+            TagEdit::new(TagField::MusicBrainzReleaseGroupId, Vec::new()),
+        ],
+    )
+    .expect("untagged save");
+    let untitled = std::fs::read(&untitled_path).expect("read untitled copy");
     let acquire = acquire_over(
         &auth,
         &library,
@@ -500,6 +517,74 @@ async fn an_unmatched_loose_upload_keeps_the_names_its_tags_give() {
     let (entry, _) = entry_of(&acquire, &curator.user_id, item.id).await;
     assert_eq!(entry.album_title.as_deref(), Some("Nothing Alike"));
     assert_eq!(entry.artist_name.as_deref(), Some("Portishead"));
+
+    // Whole-item hold via MusicBrainz outage (wait_whole) preserves probed
+    // tags, format, and duration, and trims whitespace-only tags to None.
+    let acquire_down = acquire_over(
+        &auth,
+        &library,
+        Arc::new(LibraryLanding::new(
+            &library,
+            every_priority(Arc::new(DownReleases)),
+        )),
+    );
+    let wait_job = drop_zip(
+        &acquire_down,
+        &curator,
+        "wait-whole-outage",
+        &[
+            ("Odds/01 Glory Box.flac", &glory),
+            ("Odds/04 Untitled.flac", &untitled),
+        ],
+    )
+    .await;
+    let wait_item = &wait_job.items[0];
+    assert_eq!(
+        wait_item.status,
+        DropItemStatus::NeedsReview,
+        "{wait_item:?}"
+    );
+    assert_eq!(wait_item.reason_code, Some(Reason::MusicbrainzUnavailable));
+    let (wait_entry, _) = entry_of(&acquire_down, &curator.user_id, wait_item.id).await;
+    assert_eq!(wait_entry.files.len(), 2, "{:?}", wait_entry.files);
+    let glory_held = wait_entry
+        .files
+        .iter()
+        .find(|file| file.original_name.contains("Glory Box"))
+        .expect("Glory Box held");
+    assert_eq!(
+        (
+            glory_held.evidence_title.as_deref(),
+            glory_held.evidence_artist.as_deref(),
+            glory_held.evidence_score,
+            glory_held.file_format.as_deref(),
+        ),
+        (Some("Glory Box"), Some("Portishead"), None, Some("flac")),
+        "wait_whole preserves probed tags: {glory_held:?}"
+    );
+    assert!(
+        glory_held.duration_seconds.is_some(),
+        "wait_whole preserves probed duration: {glory_held:?}"
+    );
+    let untitled_held = wait_entry
+        .files
+        .iter()
+        .find(|file| file.original_name.contains("Untitled"))
+        .expect("Untitled held");
+    assert_eq!(
+        (
+            untitled_held.evidence_title.as_deref(),
+            untitled_held.evidence_artist.as_deref(),
+            untitled_held.evidence_score,
+            untitled_held.file_format.as_deref(),
+        ),
+        (None, None, None, Some("flac")),
+        "whitespace-only tags yield no evidence: {untitled_held:?}"
+    );
+    assert!(
+        untitled_held.duration_seconds.is_some(),
+        "wait_whole preserves probed duration on untagged file: {untitled_held:?}"
+    );
 }
 
 /// An upload MusicBrainz cannot place goes into the library as a local-only
@@ -594,6 +679,33 @@ async fn an_upload_nothing_identifies_goes_in_as_a_local_album() {
         [],
     );
     assert_eq!(albums, 1, "the library keeps one album");
+}
+
+/// A release source that always reports MusicBrainz unavailable.
+struct DownReleases;
+
+impl ReleaseSource for DownReleases {
+    fn search<'a>(
+        &'a self,
+        _title: &'a str,
+        _artist: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<ReleaseHit>, SourceError>> {
+        Box::pin(async { Err(SourceError("simulated outage".to_owned())) })
+    }
+
+    fn release<'a>(
+        &'a self,
+        _mbid: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Release>, SourceError>> {
+        Box::pin(async { Err(SourceError("simulated outage".to_owned())) })
+    }
+
+    fn canonical_recording<'a>(
+        &'a self,
+        _mbid: &'a str,
+    ) -> BoxFuture<'a, Result<Option<String>, SourceError>> {
+        Box::pin(async { Err(SourceError("simulated outage".to_owned())) })
+    }
 }
 
 /// A release source that counts the calls reaching it.
@@ -1351,14 +1463,17 @@ async fn a_matched_uploads_bonus_track_is_not_retried_onto_the_old_guess() {
         .find(|file| file.original_name.contains("Hidden Track"))
         .expect("bonus track held")
         .id;
-    // The app had guessed the bonus track was another album's.
+    // The app had guessed the bonus track was another album's and recorded
+    // AcoustID heard evidence from a prior fingerprint hold.
     let (track, recording) = (guessed.id.clone(), guessed.recording_id.clone());
     acquire
         .db
         .write("test.guess", move |tx| {
             tx.execute(
                 "UPDATE acquire_held_files SET release_mbid = ?2, release_track_mbid = ?3, \
-                 recording_mbid = ?4, disc_number = 1, track_number = 1 WHERE id = ?1",
+                 recording_mbid = ?4, disc_number = 1, track_number = 1, \
+                 evidence_title = 'Stale Heard', evidence_artist = 'Stale Artist', \
+                 evidence_score = 0.87 WHERE id = ?1",
                 rusqlite::params![file_id, GUESS, track, recording],
             )?;
             Ok(())
@@ -1380,6 +1495,25 @@ async fn a_matched_uploads_bonus_track_is_not_retried_onto_the_old_guess() {
         .await
         .expect("matched by hand");
     assert_eq!(matched.imported, 2, "{matched:?}");
+    let evidence = || {
+        acquire
+            .db
+            .db()
+            .row::<(Option<String>, Option<String>, Option<f64>)>(
+                "SELECT evidence_title, evidence_artist, evidence_score \
+                 FROM acquire_held_files WHERE id = ?1",
+                rusqlite::params![file_id],
+            )
+    };
+    assert_eq!(
+        evidence(),
+        (
+            Some("Hidden Track".to_owned()),
+            Some("Portishead".to_owned()),
+            None
+        ),
+        "non-fingerprint rehold replaces stale AcoustID evidence with probed tags"
+    );
     let held = || {
         acquire.db.db().row::<(String, String, Option<String>)>(
             "SELECT state, reason, release_mbid FROM acquire_held_files WHERE id = ?1",
@@ -2476,9 +2610,7 @@ async fn claimed_match_updates_entry_and_unpaired_retry_surfaces() {
 
 struct DropHeardDetailed {
     recording_id: &'static str,
-    title: &'static str,
-    artist: &'static str,
-    score: f64,
+    evidence: Option<(&'static str, &'static str, f64)>,
 }
 
 impl droppedneedle_library::identify::sources::FingerprintSource for DropHeardDetailed {
@@ -2516,12 +2648,14 @@ impl droppedneedle_library::identify::sources::FingerprintSource for DropHeardDe
         _priority: droppedneedle_providers::RequestPriority,
     ) -> BoxFuture<'a, droppedneedle_library::identify::sources::HeardFilesDetailed> {
         let recording = self.recording_id.to_owned();
-        let evidence = droppedneedle_providers::acoustid::AcoustIdEvidence {
-            recording_id: recording.clone(),
-            title: Some(self.title.to_owned()),
-            artist: Some(self.artist.to_owned()),
-            score: self.score,
-        };
+        let evidence = self.evidence.map(|(title, artist, score)| {
+            droppedneedle_providers::acoustid::AcoustIdEvidence {
+                recording_id: recording.clone(),
+                title: Some(title.to_owned()),
+                artist: Some(artist.to_owned()),
+                score,
+            }
+        });
         Box::pin(async move {
             Ok(files
                 .iter()
@@ -2530,7 +2664,7 @@ impl droppedneedle_library::identify::sources::FingerprintSource for DropHeardDe
                         id.clone(),
                         droppedneedle_library::identify::sources::HeardAudio {
                             recording_ids: vec![recording.clone()],
-                            top_evidence: Some(evidence.clone()),
+                            top_evidence: evidence.clone(),
                         },
                     )
                 })
@@ -2541,46 +2675,67 @@ impl droppedneedle_library::identify::sources::FingerprintSource for DropHeardDe
 
 #[tokio::test]
 async fn drop_upload_fingerprint_mismatch_records_acoustid_heard_evidence() {
-    let (_db, mut library, dir, auth) = bundles().await;
-    library.imports.fingerprints = Arc::new(DropHeardDetailed {
-        recording_id: "fe000616-c72c-43d4-8cba-a4083e99636b",
-        title: "Heard Drop Song",
-        artist: "Heard Artist",
-        score: 0.91,
-    });
-    let work = dir.join("work");
-    std::fs::create_dir_all(&work).expect("work dir");
-    let track_bytes = tagged(&work, "flac_full_01.flac", "Dummy", "Mysterons", 1);
-    let probed_ms = length_ms(&track_bytes, &work).map(|ms| ms + 6_000);
-    let acquire = acquire_over(
-        &auth,
-        &library,
-        Arc::new(LibraryLanding::new(
+    for (case, heard) in [
+        (
+            "with-summary",
+            Some(("Heard Drop Song", "Heard Artist", 0.91)),
+        ),
+        ("without-summary", None),
+    ] {
+        let (_db, mut library, dir, auth) = bundles().await;
+        library.imports.fingerprints = Arc::new(DropHeardDetailed {
+            recording_id: "fe000616-c72c-43d4-8cba-a4083e99636b",
+            evidence: heard,
+        });
+        let work = dir.join("work");
+        std::fs::create_dir_all(&work).expect("work dir");
+        let track_bytes = tagged(&work, "flac_full_01.flac", "Dummy", "Mysterons", 1);
+        let probed_ms = length_ms(&track_bytes, &work).map(|ms| ms + 6_000);
+        let acquire = acquire_over(
+            &auth,
             &library,
-            every_priority(Arc::new(one_release(release(&["Mysterons"], &[probed_ms])))),
-        )),
-    );
-    let curator = Viewer {
-        user_id: "u-curator".to_owned(),
-        admin: false,
-    };
-    let job = drop_zip(
-        &acquire,
-        &curator,
-        "dummy-mismatch",
-        &[("Dummy/01 Mysterons.flac", &track_bytes)],
-    )
-    .await;
-    let item = &job.items[0];
-    assert_eq!(item.status, DropItemStatus::NeedsReview, "{item:?}");
-    let (entry, _) = entry_of(&acquire, &curator.user_id, item.id).await;
-    assert_eq!(entry.files.len(), 1);
-    let held_file = &entry.files[0];
-    assert_eq!(held_file.reason, Reason::FingerprintMismatch);
-    assert_eq!(held_file.evidence_title.as_deref(), Some("Heard Drop Song"));
-    assert_eq!(held_file.evidence_artist.as_deref(), Some("Heard Artist"));
-    assert!(
-        (held_file.evidence_score.unwrap_or(0.0) - 0.91).abs() < 1e-6,
-        "{held_file:?}"
-    );
+            Arc::new(LibraryLanding::new(
+                &library,
+                every_priority(Arc::new(one_release(release(&["Mysterons"], &[probed_ms])))),
+            )),
+        );
+        let curator = Viewer {
+            user_id: "u-curator".to_owned(),
+            admin: false,
+        };
+        let job = drop_zip(
+            &acquire,
+            &curator,
+            &format!("dummy-mismatch-{case}"),
+            &[("Dummy/01 Mysterons.flac", &track_bytes)],
+        )
+        .await;
+        let item = &job.items[0];
+        assert_eq!(item.status, DropItemStatus::NeedsReview, "{case}: {item:?}");
+        let (entry, _) = entry_of(&acquire, &curator.user_id, item.id).await;
+        assert_eq!(entry.files.len(), 1, "{case}");
+        let held_file = &entry.files[0];
+        assert_eq!(held_file.reason, Reason::FingerprintMismatch, "{case}");
+        match heard {
+            Some((title, artist, score)) => {
+                assert_eq!(held_file.evidence_title.as_deref(), Some(title), "{case}");
+                assert_eq!(held_file.evidence_artist.as_deref(), Some(artist), "{case}");
+                assert!(
+                    (held_file.evidence_score.unwrap_or(0.0) - score).abs() < 1e-6,
+                    "{case}: {held_file:?}"
+                );
+            }
+            None => {
+                assert_eq!(
+                    (
+                        held_file.evidence_title.as_deref(),
+                        held_file.evidence_artist.as_deref(),
+                        held_file.evidence_score,
+                    ),
+                    (None, None, None),
+                    "{case}: fingerprint mismatch without AcoustID summary must not fall back to tags: {held_file:?}"
+                );
+            }
+        }
+    }
 }
