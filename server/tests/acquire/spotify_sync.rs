@@ -2945,8 +2945,57 @@ async fn spotify_sync_compilation_move_and_keep() {
     keeping_spotifys_album_leaves_someone_elses_ask_standing(&rig, &admin).await;
     rig.reset_phase().await;
     keeping_spotifys_album_takes_back_what_was_filed(&rig, &admin).await;
+    rig.reset_phase().await;
+    whole_albums_ask_for_a_compilations_song_by_itself(&rig, &admin).await;
 
     rig.app.stop().await;
+}
+
+/// Asking for whole albums asks for a song only a various-artists
+/// compilation holds by itself, on that compilation, and still asks for
+/// the album of a song on its artist's own album.
+async fn whole_albums_ask_for_a_compilations_song_by_itself(rig: &Rig, admin: &Login) {
+    let tess = rig.app.login_user("tess_sampler").await;
+    set_role(rig, admin, &tess, "trusted").await;
+    rig.link(&tess, SPOTIFY_SCOPES, SPOTIFY_TOKEN).await;
+    let mut sampler = song(801);
+    sampler["album"]["name"] = json!("Compilation 801");
+    sampler["album"]["artists"] = json!([{"name": "Various Artists"}]);
+    sampler["album"]["album_type"] = json!("compilation");
+    rig.spotify
+        .set_playlist("sp-sampler", "v1", vec![sampler, song(3)]);
+    let playlist_id = rig.import(&tess, "sp-sampler", 2).await;
+    let (status, body) = rig
+        .call(
+            &tess,
+            "PUT",
+            &format!("/api/v3/playlists/{playlist_id}/sync"),
+            Some(json!({"enabled": true, "whole_albums": true})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    rig.app
+        .until("the first pass", || async {
+            rig.checked_at(&playlist_id).map(|_| ())
+        })
+        .await;
+    let song_key = format!("track:{}", sync_recording(801));
+    assert_eq!(
+        requests_of(&rig.app, &tess),
+        (vec![sync_group(3), song_key.clone()], 0),
+        "the compilation's song by itself, the other song's album whole"
+    );
+    let on: Option<String> = rig
+        .app
+        .db()
+        .query_row(
+            "SELECT track_release_group_mbid FROM request_history \
+             WHERE musicbrainz_id_lower = ?1",
+            [&song_key],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(on, Some(sync_group(801)), "asked for on the compilation");
 }
 
 /// A song Spotify files on a compilation is asked for on the artist's own

@@ -313,6 +313,7 @@ impl SpotifySync {
                     continue;
                 }
                 checks += 1;
+                let mut moved = moved_to_own || song.pick == Some(AlbumPick::OwnAlbum);
                 let group = if moved_to_own {
                     group
                 } else {
@@ -320,6 +321,7 @@ impl SpotifySync {
                         Owned::Group(group) => group,
                         Owned::Moved(group, title) => {
                             album_name = title;
+                            moved = true;
                             group
                         }
                         Owned::Down => {
@@ -338,7 +340,10 @@ impl SpotifySync {
                         }
                     }
                 };
-                let filed = if whole_albums {
+                // A song left on a compilation is asked for by itself: no
+                // source holds a 40-track sampler whole, so it would wait.
+                let whole = whole_albums && (moved || !filed_as_compilation(&spotify_filing(song)));
+                let filed = if whole {
                     self.file_album(owner, &group, &album_name, song).await
                 } else {
                     self.file_song(owner, &group, &album_name, song).await
@@ -368,7 +373,7 @@ impl SpotifySync {
                         // The song itself, moved or not, and with whole
                         // albums every other open song on that album.
                         let mut covered = vec![song.song_id.clone()];
-                        if whole_albums {
+                        if whole {
                             covered.extend(
                                 open.iter()
                                     .filter(|other| {

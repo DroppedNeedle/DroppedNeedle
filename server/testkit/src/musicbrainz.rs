@@ -475,7 +475,8 @@ pub fn sync_recording(n: u32) -> String {
 /// A recording search by the ISRC of synced song `n`, written by hand in
 /// the shape of the recorded one (`search_recording_isrc_bohemian_rhapsody.json`):
 /// one recording, by Aurora Current, on one official release of its own
-/// album. Songs numbered 900 and up are ones MusicBrainz does not know.
+/// album. Songs numbered 800 to 899 are on a various-artists compilation
+/// only, `Compilation n`; 900 and up are ones MusicBrainz does not know.
 fn sync_isrc_answer(query: &str) -> Option<String> {
     let n: u32 = query
         .strip_prefix("isrc:")?
@@ -489,8 +490,17 @@ fn sync_isrc_answer(query: &str) -> Option<String> {
         );
     }
     let artist = r#"{"name":"Aurora Current","artist":{"id":"5907a1b0-0000-4000-8000-000000000c01","name":"Aurora Current","sort-name":"Aurora Current"}}"#;
+    let (title, credit, secondary) = if n >= 800 {
+        (
+            format!("Compilation {n}"),
+            r#"{"name":"Various Artists","artist":{"id":"89ad4ac3-39f7-470e-963a-56509c546377","name":"Various Artists","sort-name":"Various Artists"}}"#,
+            r#"["Compilation"]"#,
+        )
+    } else {
+        (format!("Album {n}"), artist, "[]")
+    };
     Some(format!(
-        r#"{{"created":"2026-11-24T00:00:00.000Z","count":1,"offset":0,"recordings":[{{"id":"{recording}","score":100,"title":"Song {n}","length":200000,"video":null,"artist-credit":[{artist}],"isrcs":["{prefix}{n:05}"],"releases":[{{"id":"5907a1b0-0000-4000-8000-0000000f{n:04}","title":"Album {n}","status":"Official","date":"2024-01-01","artist-credit":[{artist}],"release-group":{{"id":"{group}","title":"Album {n}","primary-type":"Album"}},"track-count":10}}]}}]}}"#,
+        r#"{{"created":"2026-11-24T00:00:00.000Z","count":1,"offset":0,"recordings":[{{"id":"{recording}","score":100,"title":"Song {n}","length":200000,"video":null,"artist-credit":[{artist}],"isrcs":["{prefix}{n:05}"],"releases":[{{"id":"5907a1b0-0000-4000-8000-0000000f{n:04}","title":"{title}","status":"Official","date":"2024-01-01","artist-credit":[{credit}],"release-group":{{"id":"{group}","title":"{title}","primary-type":"Album","secondary-types":{secondary}}},"track-count":10}}]}}]}}"#,
         recording = sync_recording(n),
         group = sync_group(n),
         prefix = SYNC_ISRC_PREFIX,
