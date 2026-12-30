@@ -315,8 +315,14 @@ impl<R: ReleaseSource, F: FingerprintSource> Recall<'_, R, F> {
         }
 
         let hits = self.search(facts, local.tracks.len()).await?;
-        for hit in pick_hits(&hits, local.tracks.len(), &releases, true) {
-            if let Some(release) = self.release(&hit.id, Some(&hit.release_group_id)).await? {
+        let hits = pick_hits(&hits, local.tracks.len(), &releases, true);
+        let fetched = futures_util::future::join_all(
+            hits.iter()
+                .map(|hit| self.release(&hit.id, Some(&hit.release_group_id))),
+        )
+        .await;
+        for release in fetched {
+            if let Some(release) = release? {
                 push_new(&mut releases, release);
             }
         }
@@ -364,10 +370,15 @@ impl<R: ReleaseSource, F: FingerprintSource> Recall<'_, R, F> {
                     .search_by_identifiers(raw_barcode.as_deref(), raw_catno.as_deref())
                     .await?;
                 let before = releases.len();
-                for hit in pick_hits(&id_hits, local.tracks.len(), &releases, false) {
-                    if let Some(release) =
-                        self.release(&hit.id, Some(&hit.release_group_id)).await?
-                    {
+                let id_hits = pick_hits(&id_hits, local.tracks.len(), &releases, false);
+                let fetched = futures_util::future::join_all(
+                    id_hits
+                        .iter()
+                        .map(|hit| self.release(&hit.id, Some(&hit.release_group_id))),
+                )
+                .await;
+                for release in fetched {
+                    if let Some(release) = release? {
                         push_new(&mut releases, release);
                     }
                 }
@@ -754,12 +765,16 @@ impl<R: ReleaseSource, F: FingerprintSource> Recall<'_, R, F> {
                 edition.release_mbid.clone(),
             )
         });
+        let wanted: Vec<_> = wanted.into_iter().take(GROUP_FETCH).collect();
+        let fetched = futures_util::future::join_all(
+            wanted
+                .iter()
+                .map(|edition| self.release(&edition.release_mbid, Some(&edition.release_group_mbid))),
+        )
+        .await;
         let mut groups = Vec::new();
-        for edition in wanted.into_iter().take(GROUP_FETCH) {
-            if let Some(release) = self
-                .release(&edition.release_mbid, Some(&edition.release_group_mbid))
-                .await?
-            {
+        for release in fetched {
+            if let Some(release) = release? {
                 groups.push(release.release_group_id.to_ascii_lowercase());
                 push_new(releases, release);
             }

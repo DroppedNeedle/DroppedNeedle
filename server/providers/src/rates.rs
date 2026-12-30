@@ -66,7 +66,7 @@ pub const RATES: &[RateRow] = &[
     RateRow {
         source: "musicbrainz-mirror",
         per_second: Rate::Setting,
-        burst: 1,
+        burst: 32,
         max_in_flight: None,
         verified_on: "2026-10-18",
         basis: "Set by the operator in Settings; 0 means unpaced. A mirror on a public \
