@@ -10684,6 +10684,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/requests/missing-tracks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask for the missing tracks of up to 500 albums, each in a download of
+         *     its own that takes only its missing tracks, and answer `202 Accepted`
+         *     with the press to follow. An album named twice is asked for once.
+         *     `POST /api/v3/requests/missing-tracks`. Curator only.
+         */
+        post: operations["fetch_missing_tracks_handler"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/requests/missing-tracks/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A press's progress, for whoever pressed it or an admin.
+         *     `GET /api/v3/requests/missing-tracks/{job_id}`. Curator only.
+         */
+        get: operations["missing_tracks_progress_handler"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/requests/personal-mix-approvals": {
         parameters: {
             query?: never;
@@ -26834,6 +26876,62 @@ export interface components {
              */
             tagging_script_ids: string[];
         };
+        /**
+         * @description One album to ask for: the library copy and its release group, as the
+         *     album list shows them.
+         */
+        MissingTracksAlbum: {
+            /** @description The library copy's id. */
+            album_id: string;
+            /** @description Its release group. */
+            release_group_mbid: string;
+        };
+        /**
+         * @description Where a press is.
+         * @enum {string}
+         */
+        MissingTracksJobState: "queued" | "running" | "done" | "failed";
+        /** @description A press's progress and each album's outcome so far. */
+        MissingTracksProgress: {
+            job_id: string;
+            /** @description Why it stopped, when it did. */
+            message?: string | null;
+            /** @description Albums asked for so far. */
+            processed: number;
+            /** @description Each album asked for so far, in order. Empty after a restart. */
+            results: components["schemas"]["MissingTracksResult"][];
+            state: components["schemas"]["MissingTracksJobState"];
+            /** @description Albums it asks for. */
+            total: number;
+        };
+        /** @description A press queued. */
+        MissingTracksQueued: {
+            /** @description Albums it asks for, once each. */
+            albums: number;
+            /** @description Read its progress at `GET /api/v3/requests/missing-tracks/{job_id}`. */
+            job_id: string;
+        };
+        /** @description The albums one press asks for, 1 to 500. */
+        MissingTracksRequest: {
+            albums: components["schemas"]["MissingTracksAlbum"][];
+        };
+        /** @description One album's outcome. */
+        MissingTracksResult: {
+            album_id: string;
+            /** @description Why it could not be asked for, or what its ask said. */
+            message?: string | null;
+            /**
+             * Format: int32
+             * @description Missing tracks asked for, when its plan was read.
+             */
+            requested?: number | null;
+            status: components["schemas"]["MissingTracksStatus"];
+        };
+        /**
+         * @description What one album's ask came to.
+         * @enum {string}
+         */
+        MissingTracksStatus: "started" | "already_in_progress" | "already_complete" | "failed";
         /**
          * @description Where the user's personal-mix auto-request stands.
          * @enum {string}
@@ -69758,6 +69856,69 @@ export interface operations {
                 };
             };
             /** @description No such request on the caller's list */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    fetch_missing_tracks_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MissingTracksRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MissingTracksQueued"];
+                };
+            };
+            /** @description No albums, more than 500, or one not a MusicBrainz id */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    missing_tracks_progress_handler: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The press, from its POST */
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MissingTracksProgress"];
+                };
+            };
+            /** @description No such press of yours */
             404: {
                 headers: {
                     [name: string]: unknown;

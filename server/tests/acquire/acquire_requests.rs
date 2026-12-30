@@ -3864,6 +3864,51 @@ async fn a_removed_album_does_not_pin_a_new_request_or_planned_copy() {
     );
 }
 
+// "Get missing tracks" for many albums asks each for its missing tracks
+// alone, in a download of its own: not the owned track below the cutoff
+// nor the track held in another version. An album already downloading is
+// skipped.
+#[tokio::test]
+async fn many_albums_get_only_their_missing_tracks() {
+    use droppedneedle_acquire::requests::missing_tracks::{
+        MissingTracksAlbum, MissingTracksStatus,
+    };
+    use droppedneedle_acquire::requests::service::RequestsService;
+    use droppedneedle_auth::Curator;
+
+    let (state, _db, dispatch) = edition_setup().await;
+    let curator = Curator::try_from(test_principal(
+        ADMIN.0,
+        ADMIN.1,
+        "sess-test",
+        SessionKind::Standard,
+    ))
+    .unwrap();
+    let service = RequestsService::new(&state);
+    let mut asked = Vec::new();
+    for group in [MBID_A, MBID_B, MBID_A] {
+        let album = MissingTracksAlbum {
+            album_id: "al1".into(),
+            release_group_mbid: group.into(),
+        };
+        let result = service.fetch_missing_tracks(&curator, &album).await;
+        asked.push((result.status, result.requested));
+    }
+    assert_eq!(
+        asked,
+        vec![
+            (MissingTracksStatus::Started, Some(1)),
+            (MissingTracksStatus::Started, Some(1)),
+            (MissingTracksStatus::AlreadyInProgress, None),
+        ]
+    );
+    let calls = dispatch.take_calls().await;
+    assert_eq!(calls.len(), 2, "one download an album");
+    for call in &calls {
+        assert_eq!(call.wanted, vec![(1, 2)], "the missing track alone");
+    }
+}
+
 // "Get missing tracks" sends one album download on the chosen edition for
 // the missing track plus the owned track below the cutoff, and refuses a
 // second while it runs. A track the copy holds in another version is

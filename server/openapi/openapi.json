@@ -43027,6 +43027,103 @@
         ]
       }
     },
+    "/api/v3/requests/missing-tracks": {
+      "post": {
+        "tags": [
+          "requests"
+        ],
+        "summary": "Ask for the missing tracks of up to 500 albums, each in a download of\nits own that takes only its missing tracks, and answer `202 Accepted`\nwith the press to follow. An album named twice is asked for once.\n`POST /api/v3/requests/missing-tracks`. Curator only.",
+        "operationId": "fetch_missing_tracks_handler",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MissingTracksRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissingTracksQueued"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No albums, more than 500, or one not a MusicBrainz id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "curator"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/requests/missing-tracks/{job_id}": {
+      "get": {
+        "tags": [
+          "requests"
+        ],
+        "summary": "A press's progress, for whoever pressed it or an admin.\n`GET /api/v3/requests/missing-tracks/{job_id}`. Curator only.",
+        "operationId": "missing_tracks_progress_handler",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "description": "The press, from its POST",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissingTracksProgress"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such press of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "curator"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/requests/personal-mix-approvals": {
       "get": {
         "tags": [
@@ -82437,6 +82534,153 @@
             "default": []
           }
         }
+      },
+      "MissingTracksAlbum": {
+        "type": "object",
+        "description": "One album to ask for: the library copy and its release group, as the\nalbum list shows them.",
+        "required": [
+          "album_id",
+          "release_group_mbid"
+        ],
+        "properties": {
+          "album_id": {
+            "type": "string",
+            "description": "The library copy's id."
+          },
+          "release_group_mbid": {
+            "type": "string",
+            "description": "Its release group."
+          }
+        }
+      },
+      "MissingTracksJobState": {
+        "type": "string",
+        "description": "Where a press is.",
+        "enum": [
+          "queued",
+          "running",
+          "done",
+          "failed"
+        ]
+      },
+      "MissingTracksProgress": {
+        "type": "object",
+        "description": "A press's progress and each album's outcome so far.",
+        "required": [
+          "job_id",
+          "state",
+          "total",
+          "processed",
+          "results"
+        ],
+        "properties": {
+          "job_id": {
+            "type": "string"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it stopped, when it did."
+          },
+          "processed": {
+            "type": "integer",
+            "description": "Albums asked for so far.",
+            "minimum": 0
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MissingTracksResult"
+            },
+            "description": "Each album asked for so far, in order. Empty after a restart."
+          },
+          "state": {
+            "$ref": "#/components/schemas/MissingTracksJobState"
+          },
+          "total": {
+            "type": "integer",
+            "description": "Albums it asks for.",
+            "minimum": 0
+          }
+        }
+      },
+      "MissingTracksQueued": {
+        "type": "object",
+        "description": "A press queued.",
+        "required": [
+          "job_id",
+          "albums"
+        ],
+        "properties": {
+          "albums": {
+            "type": "integer",
+            "description": "Albums it asks for, once each.",
+            "minimum": 0
+          },
+          "job_id": {
+            "type": "string",
+            "description": "Read its progress at `GET /api/v3/requests/missing-tracks/{job_id}`."
+          }
+        }
+      },
+      "MissingTracksRequest": {
+        "type": "object",
+        "description": "The albums one press asks for, 1 to 500.",
+        "required": [
+          "albums"
+        ],
+        "properties": {
+          "albums": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MissingTracksAlbum"
+            }
+          }
+        }
+      },
+      "MissingTracksResult": {
+        "type": "object",
+        "description": "One album's outcome.",
+        "required": [
+          "album_id",
+          "status"
+        ],
+        "properties": {
+          "album_id": {
+            "type": "string"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it could not be asked for, or what its ask said."
+          },
+          "requested": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Missing tracks asked for, when its plan was read.",
+            "minimum": 0
+          },
+          "status": {
+            "$ref": "#/components/schemas/MissingTracksStatus"
+          }
+        }
+      },
+      "MissingTracksStatus": {
+        "type": "string",
+        "description": "What one album's ask came to.",
+        "enum": [
+          "started",
+          "already_in_progress",
+          "already_complete",
+          "failed"
+        ]
       },
       "MixGrantState": {
         "type": "string",

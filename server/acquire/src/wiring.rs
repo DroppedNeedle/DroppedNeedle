@@ -50,6 +50,9 @@ use crate::landing::{LandingService, ports::LandingLibrary};
 use crate::playlist_requests::{PlaylistRequests, tracks::PlaylistRequestTracksJobs};
 use crate::probes::{DeemixChecks, DeemixFolders, LiveProbes, ProbeCache};
 use crate::readiness::{SourceNotices, SourceReadiness};
+use crate::requests::missing_tracks::{
+    MissingTracksJobs, MissingTracksRoutes, MissingTracksTracker,
+};
 use crate::requests::{
     error::RequestsError,
     mix::PersonalMixBuilder,
@@ -274,6 +277,10 @@ pub struct AcquireSetup {
     pub held: Arc<HeldService>,
     /// Runs queued held bulk actions; registered on the jobs table.
     pub held_bulk_jobs: Arc<HeldBulkJobs>,
+    /// Asks for many albums' missing tracks; registered on the jobs table.
+    pub missing_tracks_jobs: Arc<MissingTracksJobs>,
+    /// What [`crate::requests::missing_tracks::routes`] read.
+    pub missing_tracks: MissingTracksRoutes,
     /// The import folder: music copied there goes in by itself.
     pub import_folder: Arc<ImportFolders>,
     /// Runs the Spotify import jobs; registered on the jobs table.
@@ -1020,9 +1027,15 @@ impl AcquireSetup {
             stores.folders.clone(),
             site.clone(),
             ports.catalog,
-            queue,
+            queue.clone(),
         ));
         let held_bulk_jobs = Arc::new(HeldBulkJobs::new(held.clone(), events.clone()));
+        let missing_tracks = MissingTracksRoutes {
+            requests: core.requests.clone(),
+            queue,
+            tracker: MissingTracksTracker::default(),
+        };
+        let missing_tracks_jobs = Arc::new(missing_tracks.jobs());
         let setup_folders = Arc::new(SetupFolders::new(
             site.clone(),
             landing.library().clone(),
@@ -1062,6 +1075,8 @@ impl AcquireSetup {
             drops,
             held,
             held_bulk_jobs,
+            missing_tracks_jobs,
+            missing_tracks,
             import_folder,
             spotify_import_jobs,
             playlist_identify_jobs,

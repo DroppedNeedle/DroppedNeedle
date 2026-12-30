@@ -17,6 +17,7 @@ pub mod error;
 pub mod http;
 pub mod intake;
 pub mod ledger;
+pub mod missing_tracks;
 pub mod mix;
 pub mod mix_sources;
 pub mod models;

@@ -340,9 +340,9 @@ fn already_in_progress(task_id: String) -> EditionAcquireResponse {
 }
 
 impl RequestsService {
-    /// Fill the chosen edition's missing tracks and upgrade its owned
-    /// tracks below the cutoff (curator only). `album_id` names
-    /// the library copy the edition picker planned, when it did. With
+    /// Fill the chosen edition's missing tracks and, with `upgrades`,
+    /// upgrade its owned tracks below the cutoff (curator only). `album_id`
+    /// names the library copy the edition picker planned, when it did. With
     /// `replace_versions`, also fetch this edition's version of each track
     /// a file of the copy is another version of, to replace that file.
     pub async fn acquire_edition(
@@ -351,6 +351,7 @@ impl RequestsService {
         release_group: &str,
         album_id: Option<&str>,
         replace_versions: bool,
+        upgrades: bool,
     ) -> Result<EditionAcquireResponse, RequestsError> {
         let mbid = validate_mbid(release_group)?;
         let now = self.now_epoch();
@@ -360,7 +361,9 @@ impl RequestsService {
         self.quota
             .check_storage_admission(curator.user_id(), curator.role(), DispatchOrigin::Edition)
             .await?;
-        let gap = self.gap(album_id, &mbid, replace_versions).await?;
+        let gap = self
+            .gap(album_id, &mbid, replace_versions, upgrades)
+            .await?;
         let (artist_name, title) = match &gap {
             Some(gap) if !gap.artist_name.trim().is_empty() && !gap.title.trim().is_empty() => {
                 (gap.artist_name.clone(), gap.title.clone())
@@ -632,6 +635,7 @@ impl RequestsService {
         album_id: Option<&str>,
         release_group_mbid: &str,
         replace_versions: bool,
+        upgrades: bool,
     ) -> Result<Option<Gap>, RequestsError> {
         let plan = match self
             .edition_plans
@@ -669,12 +673,12 @@ impl RequestsService {
         let held = copy_is_held(self.library.db(), &plan.local_album_id)
             .await
             .map_err(|error| RequestsError::internal(&error))?;
-        Ok(Some(gap_of(
-            &plan,
-            &self.below_cutoff(&plan).await,
-            replace_versions,
-            held,
-        )))
+        let below = if upgrades {
+            self.below_cutoff(&plan).await
+        } else {
+            Vec::new()
+        };
+        Ok(Some(gap_of(&plan, &below, replace_versions, held)))
     }
 
     /// The plan's kept files below the upgrade cutoff; none while upgrades

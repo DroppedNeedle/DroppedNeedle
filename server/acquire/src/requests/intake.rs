@@ -292,6 +292,7 @@ pub async fn acquire_edition_handler(
             &album_id,
             query.album_id.as_deref(),
             query.replace_versions.unwrap_or(true),
+            true,
         )
         .await?;
     Ok(Json(response))

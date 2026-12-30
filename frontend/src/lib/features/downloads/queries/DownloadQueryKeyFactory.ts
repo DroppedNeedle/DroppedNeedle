@@ -9,6 +9,8 @@ export const DownloadQueryKeyFactory = {
 	clientStatus: () => key(SHARED, 'downloads', 'client-status'),
 	searchJob: (userId: UserId, jobId: string) =>
 		key(userScope(userId), 'downloads', 'search', jobId),
+	missingTracks: (userId: UserId, jobId: string) =>
+		key(userScope(userId), 'downloads', 'missing-tracks', jobId),
 	// Every role and generation of one user's task keys.
 	tasksPrefix: (userId: UserId) => key(userScope(userId), 'downloads', 'tasks'),
 	// The role and its generation: a role change starts new keys, so an answer

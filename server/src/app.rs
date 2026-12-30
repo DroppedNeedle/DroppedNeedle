@@ -309,6 +309,10 @@ fn mount(m: Mount<'_>) -> Mount<'_> {
             state.acquire.mix_routes()
         })
         .area(
+            droppedneedle_acquire::requests::missing_tracks::routes(),
+            |state| state.acquire.missing_tracks.clone(),
+        )
+        .area(
             droppedneedle_acquire::playlist_requests::http::routes(),
             |state| state.acquire.playlist_requests.clone(),
         )
