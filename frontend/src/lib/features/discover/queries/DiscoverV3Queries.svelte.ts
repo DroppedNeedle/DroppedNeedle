@@ -179,6 +179,45 @@ export const getDiscoverPlaylistSuggestionsV3Query = (
 		};
 	});
 
+export interface PlaylistSongsInput {
+	playlistId: string;
+	/** Which draw: Refresh asks for the next one. */
+	round: number;
+	/** Songs never to suggest: the playlist's and those shown already. */
+	stationTracks: components['schemas']['StationTrack'][];
+	/** Library tracks hidden from this playlist's suggestions. */
+	notThis: string[];
+	enabled: boolean;
+}
+
+/** Songs that would fit a playlist, from its radio, read when the section opens. */
+export const getPlaylistSongsQuery = (getParams: Getter<PlaylistSongsInput>) =>
+	createQuery(() => {
+		const params = getParams();
+		return {
+			staleTime: STALE_SLOW,
+			queryKey: DiscoverQueryKeyFactory.v3.playlistSongs(
+				authStore.user?.id,
+				params.playlistId,
+				params.round
+			),
+			queryFn: ({ signal }: { signal?: AbortSignal }) =>
+				api.v3.POST(
+					v3('/api/v3/discover/radio/plan'),
+					{
+						seed_type: 'playlist',
+						seed_id: params.playlistId,
+						mode: 'hybrid',
+						count: 15,
+						station_tracks: params.stationTracks,
+						not_this: params.notThis
+					},
+					{ signal }
+				),
+			enabled: params.enabled
+		};
+	});
+
 /** One batch's albums and their progress, read when its row opens. */
 export const fetchDiscoveryBatchV3 = (batchId: string) =>
 	readNow(DiscoverQueryKeyFactory.v3.batch(authStore.user?.id, batchId), (signal) =>
