@@ -121,8 +121,8 @@ describe('library albums page', () => {
 		const beforeLast = beforeQueries.at(-1);
 		await page.getByRole('button', { name: 'Columns' }).click();
 		const checkboxes = page.getByRole('checkbox');
-		await expect.element(checkboxes.nth(4)).toHaveAccessibleName('Date added');
-		await expect.element(checkboxes.nth(5)).toHaveAccessibleName('Server plays');
+		await expect.element(checkboxes.nth(6)).toHaveAccessibleName('Date added');
+		await expect.element(checkboxes.nth(7)).toHaveAccessibleName('Server plays');
 		await page.getByRole('checkbox', { name: 'Server plays', exact: true }).click();
 		await expect
 			.element(list.getByRole('columnheader', { name: 'Server plays' }))

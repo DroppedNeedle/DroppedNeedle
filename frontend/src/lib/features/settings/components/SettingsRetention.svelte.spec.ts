@@ -246,11 +246,14 @@ describe('Retention', () => {
 
 		await page.getByRole('button', { name: 'Review and save' }).click();
 		await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+		// The inline preview error and the SaveBar status can carry the same sentence; check the bar's.
 		await expect
 			.element(
-				page.getByText(
-					'Could not load the unheld songs preview. Try again before saving so you can review which files would be affected.'
-				)
+				page
+					.getByText(
+						'Could not load the unheld songs preview. Try again before saving so you can review which files would be affected.'
+					)
+					.last()
 			)
 			.toBeVisible();
 		expect(api.calls(SAVE)).toHaveLength(0);

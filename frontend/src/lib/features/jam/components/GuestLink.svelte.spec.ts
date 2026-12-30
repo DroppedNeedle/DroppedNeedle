@@ -134,6 +134,7 @@ describe('the Jam guest link and host controls', () => {
 
 		fakeApi({
 			'GET /api/v3/jam': () => ({ jam: current, invites: [] }),
+			'GET /api/v3/library/tracks/{id}/loudness': {},
 			'GET /api/v3/me/shares': () => {
 				sharesGets += 1;
 				return { can_share: canShareFlag, max_days: 365, shares: [] };

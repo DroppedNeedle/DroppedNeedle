@@ -184,6 +184,9 @@ vi.mock('$lib/shell/lazyComponentLoaders', () => ({
 		return (await import('$lib/features/library-management/components/LibraryActivityStrip.svelte'))
 			.default;
 	},
+	loadVersionOverlays: async () => (await import('$lib/shell/VersionOverlays.svelte')).default,
+	loadSpeakerFeed: async () =>
+		(await import('$lib/features/speakers/components/SpeakerFeed.svelte')).default,
 	loadLockScreen: () => import('$lib/shell/lockScreen')
 }));
 
