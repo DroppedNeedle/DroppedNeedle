@@ -100,6 +100,7 @@ function server(groups: Group[]) {
 			navidrome: false,
 			plex: false,
 			sound_analysis: false,
+			speakers: false,
 			youtube: false,
 			youtube_api: false
 		},

@@ -21,7 +21,11 @@
 
 	const stats = $derived(statsQuery.data);
 	const cachedBytes = $derived(
-		stats ? stats.sources.reduce((sum, source) => sum + source.bytes, 0) + stats.cover_bytes : 0
+		stats
+			? stats.sources.reduce((sum, source) => sum + source.bytes, 0) +
+					stats.cover_bytes +
+					stats.speaker_audio_bytes
+			: 0
 	);
 	const advanced = $derived(advancedQuery.data);
 

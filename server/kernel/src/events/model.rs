@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use super::jam::{JamChanged, JamNotice};
+use super::sonos::{SonosChanged, SonosEnd};
 use crate::layouts::PageKey;
 use crate::runtime_config::sections::{CodeCardsPolicy, PersonalizationMode};
 
@@ -118,9 +119,13 @@ pub mod names {
     pub const REQUESTS_CHANGED: &str = "requests.changed";
     /// A user's chosen display name changed.
     pub const PROFILE_DISPLAY_NAME_CHANGED: &str = "profile.display_name_changed";
+    /// A user's active Sonos speaker playback state changed.
+    pub const SONOS_CHANGED: &str = "sonos_changed";
+    /// A user's active Sonos speaker session ended.
+    pub const SONOS_END: &str = "sonos_end";
 
     /// Every event name the stream sends.
-    pub const ALL: [&str; 30] = [
+    pub const ALL: [&str; 32] = [
         STREAM_HELLO,
         ACTIVITY_CHANGED,
         NOW_PLAYING,
@@ -151,6 +156,8 @@ pub mod names {
         APPROVALS_CHANGED,
         REQUESTS_CHANGED,
         PROFILE_DISPLAY_NAME_CHANGED,
+        SONOS_CHANGED,
+        SONOS_END,
     ];
 }
 
@@ -265,6 +272,12 @@ pub enum StreamEvent {
     /// To one user: they are invited to a Jam, or no longer in one.
     #[serde(rename = "jam_notice")]
     JamNotice(JamNotice),
+    /// To one user: their active Sonos speaker session changed state.
+    #[serde(rename = "sonos_changed")]
+    SonosChanged(SonosChanged),
+    /// To one user: their active Sonos speaker session ended.
+    #[serde(rename = "sonos_end")]
+    SonosEnd(SonosEnd),
 }
 
 /// A fresh id the web UI uses to drop an event it has already shown (a
@@ -725,6 +738,10 @@ pub enum UserNotice {
     DiscoverPoolReady(DiscoverPoolReady),
     /// `requests.changed`.
     RequestsChanged(RequestsChanged),
+    /// `sonos_changed`.
+    SonosChanged(SonosChanged),
+    /// `sonos_end`.
+    SonosEnd(SonosEnd),
 }
 
 impl UserNotice {
@@ -752,6 +769,8 @@ impl UserNotice {
             Self::JamNotice(_) => names::JAM_NOTICE,
             Self::DiscoverPoolReady(_) => names::DISCOVER_POOL_READY,
             Self::RequestsChanged(_) => names::REQUESTS_CHANGED,
+            Self::SonosChanged(_) => names::SONOS_CHANGED,
+            Self::SonosEnd(_) => names::SONOS_END,
         }
     }
 
@@ -778,6 +797,8 @@ impl UserNotice {
             Self::JamNotice(payload) => serde_json::to_string(payload),
             Self::DiscoverPoolReady(payload) => serde_json::to_string(payload),
             Self::RequestsChanged(payload) => serde_json::to_string(payload),
+            Self::SonosChanged(payload) => serde_json::to_string(payload),
+            Self::SonosEnd(payload) => serde_json::to_string(payload),
         }
     }
 }

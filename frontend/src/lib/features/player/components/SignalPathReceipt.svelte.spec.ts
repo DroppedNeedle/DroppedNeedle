@@ -7,6 +7,7 @@ import type { NowPlaying } from '../playback/types';
 import { crossfeedStore } from '../state/crossfeed.svelte';
 import { playerStore } from '../state/player.svelte';
 import { playbackTelemetry } from '../state/playbackTelemetry.svelte';
+import SignalPathBadge from './SignalPathBadge.svelte';
 import SignalPathReceipt from './SignalPathReceipt.svelte';
 
 function mockEngine(state: AudioContextState, sampleRate: number): AudioEngine {
@@ -192,5 +193,258 @@ describe('SignalPathReceipt', () => {
 			.element(page.getByTestId('signal-path-receipt'))
 			.toHaveTextContent('Browser DSP bypassed');
 		fourth.unmount();
+	});
+
+	it('renders honest Sonos LAN direct and FLAC conversion stages without Jam prefix or Sound DSP button', async () => {
+		const localTrack: NowPlaying = {
+			albumId: 'alb-sonos',
+			albumName: 'Geogaddi',
+			artistName: 'Boards of Canada',
+			coverUrl: null,
+			sourceType: 'local',
+			trackSourceId: 'trk-sonos',
+			trackName: 'Music Is Math',
+			format: 'flac',
+			bitDepth: 16,
+			sampleRate: 44100,
+			audioChannels: 2
+		};
+		vi.spyOn(playerStore, 'nowPlaying', 'get').mockReturnValue(localTrack);
+		vi.spyOn(playerStore, 'converting', 'get').mockReturnValue(false);
+
+		// 1. Sonos Direct
+		const sharedSpy = vi.spyOn(playerStore, 'shared', 'get').mockReturnValue({
+			name: 'Sonos · Living Room',
+			Panel: SignalPathReceipt as never,
+			line: 'Sonos · Living Room',
+			count: 2,
+			upcoming: 2,
+			locked: null,
+			playLocked: null,
+			takesNext: true,
+			passes: () => 0,
+			elsewhere: true,
+			remoteOutput: {
+				transport: 'sonos_lan',
+				roomName: 'Living Room',
+				playing: true,
+				maxBitDepth: 24,
+				volume: 55,
+				muted: false,
+				converted: false,
+				targetRate: 44100,
+				targetBits: 16
+			},
+			play: () => true,
+			add: () => {},
+			resume: () => true,
+			close: () => true
+		});
+
+		const directView = await render(SignalPathReceipt, {
+			open: true,
+			placement: 'sheet',
+			onclose: () => {}
+		});
+		const directReceipt = page.getByTestId('signal-path-receipt');
+		await expect.element(directReceipt).toHaveTextContent('Sonos Direct');
+		await expect.element(directReceipt).toHaveTextContent('Direct lossless stream to Sonos (LAN)');
+		await expect.element(directReceipt).toHaveTextContent('Bypassed (remote speaker)');
+		await expect.element(directReceipt).toHaveTextContent('Sonos · Living Room');
+		await expect.element(directReceipt).toHaveTextContent('Local network (UPnP) · Volume 55%');
+		await expect.element(directReceipt).not.toHaveTextContent('Jam:');
+		await expect
+			.element(page.getByRole('button', { name: /Open Sound DSP/ }))
+			.not.toBeInTheDocument();
+		directView.unmount();
+
+		// 2. Sonos FLAC conversion (e.g. hi-res 96 kHz / 24-bit on S1 16-bit / 48 kHz)
+		sharedSpy.mockReturnValue({
+			name: 'Sonos · Kitchen',
+			Panel: SignalPathReceipt as never,
+			line: 'Sonos · Kitchen',
+			count: 0,
+			upcoming: 0,
+			locked: null,
+			playLocked: null,
+			takesNext: true,
+			passes: () => 0,
+			elsewhere: true,
+			remoteOutput: {
+				transport: 'sonos_lan',
+				roomName: 'Kitchen',
+				playing: true,
+				maxBitDepth: 16,
+				volume: 30,
+				muted: false,
+				converted: true,
+				targetRate: 48000,
+				targetBits: 16
+			},
+			play: () => true,
+			add: () => {},
+			resume: () => true,
+			close: () => true
+		});
+
+		const flacView = await render(SignalPathReceipt, {
+			open: true,
+			placement: 'sheet',
+			onclose: () => {}
+		});
+		const flacReceipt = page.getByTestId('signal-path-receipt');
+		await expect.element(flacReceipt).toHaveTextContent('Sonos FLAC');
+		await expect.element(flacReceipt).toHaveTextContent('Server transcode -> FLAC 48 kHz / 16-bit');
+		await expect.element(flacReceipt).toHaveTextContent('Sonos · Kitchen');
+		await expect.element(flacReceipt).not.toHaveTextContent('Jam:');
+		flacView.unmount();
+
+		// 3. ALAC-in-M4A direct lossless on Sonos S2 -> teal ok tone + Direct lossless stream
+		const npSpy = vi.spyOn(playerStore, 'nowPlaying', 'get').mockReturnValue({
+			...localTrack,
+			format: 'alac',
+			bitDepth: 24,
+			sampleRate: 48000
+		});
+		sharedSpy.mockReturnValue({
+			name: 'Sonos · Living Room',
+			Panel: SignalPathReceipt as never,
+			line: 'Sonos · Living Room',
+			count: 0,
+			upcoming: 0,
+			locked: null,
+			playLocked: null,
+			takesNext: true,
+			passes: () => 0,
+			elsewhere: true,
+			remoteOutput: {
+				transport: 'sonos_lan',
+				roomName: 'Living Room',
+				playing: true,
+				maxBitDepth: 24,
+				volume: 50,
+				muted: false,
+				converted: false,
+				targetRate: 48000,
+				targetBits: 24
+			},
+			play: () => true,
+			add: () => {},
+			resume: () => true,
+			close: () => true
+		});
+		const alacView = await render(SignalPathReceipt, {
+			open: true,
+			placement: 'sheet',
+			onclose: () => {}
+		});
+		await expect
+			.element(page.getByTestId('signal-path-receipt'))
+			.toHaveTextContent('Direct lossless stream to Sonos (LAN)');
+		expect(
+			page.getByTestId('signal-path-purity').element().classList.contains('dn-sig__badge--ok')
+		).toBe(true);
+		alacView.unmount();
+
+		// 4. Lossy MP3 direct on Sonos -> neutral tone (never teal ok!) + Direct stream
+		npSpy.mockReturnValue({
+			...localTrack,
+			format: 'mp3',
+			bitDepth: null,
+			bitRate: 320,
+			sampleRate: 44100
+		});
+		const mp3View = await render(SignalPathReceipt, {
+			open: true,
+			placement: 'sheet',
+			onclose: () => {}
+		});
+		await expect
+			.element(page.getByTestId('signal-path-receipt'))
+			.toHaveTextContent('Direct stream to Sonos (LAN)');
+		expect(
+			page.getByTestId('signal-path-purity').element().classList.contains('dn-sig__badge--ok')
+		).toBe(false);
+		mp3View.unmount();
+	});
+	it('renders remote Sonos chip labels and tones for direct lossless vs lossy and FLAC conversion', async () => {
+		const localTrack: NowPlaying = {
+			albumId: 'alb-sonos',
+			albumName: 'Geogaddi',
+			artistName: 'Boards of Canada',
+			coverUrl: null,
+			sourceType: 'local',
+			trackSourceId: 'trk-sonos',
+			trackName: 'Music Is Math',
+			format: 'flac',
+			bitDepth: 16,
+			sampleRate: 44100,
+			audioChannels: 2
+		};
+		vi.spyOn(playerStore, 'nowPlaying', 'get').mockReturnValue(localTrack);
+		vi.spyOn(playerStore, 'converting', 'get').mockReturnValue(false);
+		const sharedSpy = vi.spyOn(playerStore, 'shared', 'get');
+		const makeShared = (converted: boolean) => ({
+			name: 'Sonos · Living Room',
+			Panel: SignalPathReceipt as never,
+			line: 'Sonos · Living Room',
+			count: 0,
+			upcoming: 0,
+			locked: null,
+			playLocked: null,
+			takesNext: true,
+			passes: () => 0,
+			elsewhere: true,
+			remoteOutput: {
+				transport: 'sonos_lan' as const,
+				roomName: 'Living Room',
+				playing: true,
+				maxBitDepth: 24,
+				volume: 50,
+				muted: false,
+				converted,
+				targetRate: 48000,
+				targetBits: converted ? 16 : 24
+			},
+			play: () => true,
+			add: () => {},
+			resume: () => true,
+			close: () => true
+		});
+
+		sharedSpy.mockReturnValue(makeShared(false));
+		const direct = await render(SignalPathBadge, {
+			codec: 'flac',
+			bitDepth: 24,
+			sampleRate: 48000
+		});
+		const directChip = page.getByText('Sonos Direct');
+		await expect.element(directChip).toBeInTheDocument();
+		expect(directChip.element().className).toContain('text-success');
+		direct.unmount();
+
+		sharedSpy.mockReturnValue(makeShared(false));
+		const lossy = await render(SignalPathBadge, {
+			codec: 'mp3',
+			bitDepth: null,
+			bitrate: 320,
+			sampleRate: 44100
+		});
+		const lossyChip = page.getByText('Sonos Direct');
+		await expect.element(lossyChip).toBeInTheDocument();
+		expect(lossyChip.element().className).not.toContain('text-success');
+		expect(lossyChip.element().className).toContain('text-base-content');
+		lossy.unmount();
+
+		sharedSpy.mockReturnValue(makeShared(true));
+		const converted = await render(SignalPathBadge, {
+			codec: 'flac',
+			bitDepth: 24,
+			sampleRate: 96000
+		});
+		const flacChip = page.getByText('Sonos FLAC');
+		await expect.element(flacChip).toBeInTheDocument();
+		expect(flacChip.element().className).toContain('text-success');
+		converted.unmount();
 	});
 });

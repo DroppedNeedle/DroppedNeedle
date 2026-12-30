@@ -12868,6 +12868,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/settings/sonos": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the Sonos speaker settings (client secret masked unless unset). */
+        get: operations["get_sonos"];
+        /** Save the Sonos speaker settings (a masked client secret keeps the stored one). */
+        put: operations["put_sonos"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/settings/wrapped": {
         parameters: {
             query?: never;
@@ -13004,6 +13022,142 @@ export interface paths {
         };
         /** Page through the current matching library tracks in the playlist's saved order. */
         get: operations["smart_playlist_tracks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/sonos/local/discover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Admin-only fresh local network Sonos discovery probe (bypasses room cache). */
+        post: operations["sonos_local_discover"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/sonos/play": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start playback of a local queue on a Sonos room. */
+        post: operations["sonos_play"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/sonos/rooms": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List selectable Sonos rooms for the caller. */
+        get: operations["sonos_rooms"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/sonos/sessions/{session_id}/command": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Send a transport, seek, volume, or mute command to an active speaker session. */
+        post: operations["sonos_command"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/sonos/sessions/{session_id}/group": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Update room grouping membership for an active LAN speaker session. */
+        put: operations["sonos_set_group"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/sonos/sessions/{session_id}/queue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Replace upcoming tracks after the currently playing track in an active session. */
+        put: operations["sonos_update_queue"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/sonos/sessions/{session_id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stop or release an active speaker session, immediately revoking its media tokens. */
+        post: operations["sonos_stop"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/sonos/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read speaker enablement and the caller's active session, if any. */
+        get: operations["sonos_status"];
         put?: never;
         post?: never;
         delete?: never;
@@ -17285,6 +17439,11 @@ export interface components {
              * @description Provider answers dropped.
              */
             cleared_entries: number;
+            /**
+             * Format: int64
+             * @description Converted speaker audio files deleted from disk.
+             */
+            cleared_speaker_audio_files: number;
             /** @description Plain-language summary. */
             message: string;
             /**
@@ -17297,7 +17456,7 @@ export interface components {
          * @description What a cache clear drops.
          * @enum {string}
          */
-        CacheClearScope: "all" | "provider_data" | "covers";
+        CacheClearScope: "all" | "provider_data" | "covers" | "speaker_audio";
         /** @description Provider data and image cache counters. */
         CacheStatsResponse: {
             /**
@@ -17343,6 +17502,21 @@ export interface components {
             provider_data_on: boolean;
             /** @description Rows and bytes per provider. */
             sources: components["schemas"]["ProviderSourceStats"][];
+            /**
+             * Format: int64
+             * @description Total size of cached speaker audio files in bytes.
+             */
+            speaker_audio_bytes: number;
+            /**
+             * Format: int64
+             * @description Converted speaker audio files on disk.
+             */
+            speaker_audio_files: number;
+            /**
+             * Format: int64
+             * @description Disk size limit for cached speaker audio in bytes.
+             */
+            speaker_audio_limit_bytes: number;
             /**
              * Format: int64
              * @description Size of its write-ahead log in bytes, 0 when there is none.
@@ -23195,6 +23369,8 @@ export interface components {
             plex: boolean;
             /** @description Sound analysis is switched on for this server. */
             sound_analysis: boolean;
+            /** @description Speaker playback (such as local Sonos) is switched on for this server. */
+            speakers: boolean;
             /** @description YouTube playback is configured. */
             youtube: boolean;
             /** @description The YouTube data API (quota'd) is configured. */
@@ -33302,6 +33478,24 @@ export interface components {
             role: components["schemas"]["Role"];
         };
         /**
+         * @description Hardware/firmware generation of a Sonos speaker.
+         * @enum {string}
+         */
+        RoomGeneration: "S1" | "S2" | "UNKNOWN";
+        /** @description One individual speaker belonging to a room or group. */
+        RoomMember: {
+            /** @description Firmware generation (`S1`, `S2`, or `UNKNOWN`). */
+            generation: components["schemas"]["RoomGeneration"];
+            /** @description Speaker RINCON UUID (LAN) or player id (Cloud). */
+            id: string;
+            /** @description Private LAN IP address when discovered on the local network. */
+            ip?: string | null;
+            /** @description True when this speaker is the coordinator of its group. */
+            is_coordinator: boolean;
+            /** @description Human-readable room name (e.g. `Kitchen`). */
+            name: string;
+        };
+        /**
          * @description DB-only automatic management activation state for a library root.
          * @enum {string}
          */
@@ -35328,6 +35522,205 @@ export interface components {
          * @enum {string}
          */
         SmartPlaylistSort: "title" | "date_added" | "artist" | "album" | "random" | "play_count" | "rating" | "last_played" | "dynamic_range";
+        /** @description `sonos_changed`: active speaker playback state changed for this user. */
+        SonosChanged: {
+            /** @description Coordinator ids of rooms currently grouped together. */
+            member_ids?: string[];
+            /** @description Whether the room or group is muted. */
+            muted: boolean;
+            /** @description Whether the speaker is currently playing. */
+            playing: boolean;
+            /**
+             * Format: int64
+             * @description Current playback position in milliseconds.
+             */
+            position_ms: number;
+            /**
+             * Format: int64
+             * @description Monotonic queue revision; tabs refetch full queue details when this moves.
+             */
+            queue_version: number;
+            /** @description Room id (e.g. `lan:<rincon_uuid>`). */
+            room_id: string;
+            /** @description Display name of the room or group (e.g. `Living Room + 1`). */
+            room_name: string;
+            /** @description Active server-side speaker session id. */
+            session_id: string;
+            /** @description Current local track id, if any. */
+            track_id?: string | null;
+            /** @description Current zero-based index in the speaker queue. */
+            track_index: number;
+            /** @description Transport kind (`sonos_lan` or `sonos_cloud`). */
+            transport: string;
+            /**
+             * Format: int32
+             * @description Current room or group volume (0..=100).
+             */
+            volume: number;
+        };
+        /** @description Admin local-network discovery response. */
+        SonosDiscoverResponse: {
+            /** @description Optional warning when detected address looks like loopback/Docker bridge. */
+            address_warning?: string | null;
+            /** @description Detected browser/server base address, if any. */
+            detected_address?: string | null;
+            /** @description Resolved address speakers will fetch audio from, when valid. */
+            resolved_address?: string | null;
+            /** @description Discovered LAN rooms and groups. */
+            rooms: components["schemas"]["SpeakerRoom"][];
+        };
+        /** @description `sonos_end`: an active speaker session ended for this user. */
+        SonosEnd: {
+            /** @description Short fixed reason code (`stopped`, `released`, `taken_over`, `disabled`, `expired`, `external`). */
+            reason: string;
+            /** @description Room id the session controlled. */
+            room_id: string;
+            /** @description Ended session id. */
+            session_id: string;
+        };
+        /** @description Request to update LAN room grouping membership for an active session. */
+        SonosGroupRequest: {
+            /** @description Member room RINCON UUIDs that should be grouped with the coordinator. */
+            member_ids: string[];
+        };
+        /** @description Request to play a list of local tracks on a Sonos room. */
+        SonosPlayRequest: {
+            /** @description True to start playing immediately, false to load paused. */
+            play?: boolean;
+            /**
+             * Format: int64
+             * @description Initial seek offset in milliseconds.
+             */
+            position_ms?: number;
+            /** @description Target room id (e.g. `lan:<rincon_uuid>`). */
+            room_id: string;
+            /** @description Zero-based index to begin playback at. */
+            start_index?: number;
+            /** @description Ordered local library track ids. */
+            track_ids: string[];
+        };
+        /** @description Request to replace upcoming tracks after the currently playing track. */
+        SonosQueueUpdateRequest: {
+            /** @description Ordered local track ids to play after the current track. */
+            upcoming_track_ids: string[];
+        };
+        /** @description Discovered selectable speaker rooms. */
+        SonosRoomsResponse: {
+            /** @description Optional actionable warning when speakers cannot reach the server address. */
+            address_warning?: string | null;
+            /** @description Available rooms across enabled transports. */
+            rooms: components["schemas"]["SpeakerRoom"][];
+        };
+        /** @description Snapshot of an active speaker session returned over `/api/v3/sonos/*`. */
+        SonosSessionView: {
+            /** @description Coordinator RINCON UUID (LAN) or group id (Cloud). */
+            coordinator_id: string;
+            /** @description Current zero-based queue index. */
+            current_index: number;
+            /**
+             * Format: int32
+             * @description Maximum supported bit depth for this room/group (`16` or `24`).
+             */
+            max_bit_depth: number;
+            /** @description Member room ids currently grouped together. */
+            member_ids: string[];
+            /** @description Whether the room/group is muted. */
+            muted: boolean;
+            /** @description Whether the room is currently playing. */
+            playing: boolean;
+            /**
+             * Format: int64
+             * @description Current playback position in milliseconds.
+             */
+            position_ms: number;
+            /**
+             * Format: int64
+             * @description Monotonic queue version.
+             */
+            queue_version: number;
+            /** @description Room id (e.g. `lan:<rincon_uuid>`). */
+            room_id: string;
+            /** @description Room or group display name. */
+            room_name: string;
+            /** @description Active server-side session id. */
+            session_id: string;
+            /** @description Number of non-local or unpermitted tracks skipped when starting playback. */
+            skipped_count: number;
+            /** @description Ordered local tracks in the speaker queue. */
+            tracks: components["schemas"]["SpeakerTrack"][];
+            /** @description Transport kind (`sonos_lan` or `sonos_cloud`). */
+            transport: components["schemas"]["SpeakerTransportKind"];
+            /**
+             * Format: int32
+             * @description Current room/group volume (0..=100).
+             */
+            volume: number;
+        };
+        /** @description Sonos speaker playback settings: local LAN UPnP and optional Sonos Cloud. */
+        SonosSettings: {
+            /**
+             * @description Sonos Cloud OAuth client key.
+             * @default
+             */
+            client_id: string;
+            /**
+             * @description Sonos Cloud OAuth client secret (encrypted at rest).
+             * @default
+             */
+            client_secret: string;
+            /**
+             * @description Optional Sonos Cloud Control mode (for remote servers).
+             * @default false
+             */
+            cloud_enabled: boolean;
+            /**
+             * @description When true, only admins and curators may control local LAN Sonos rooms.
+             *     Defaults to false so any signed-in user may play their permitted tracks.
+             * @default false
+             */
+            local_admin_only: boolean;
+            /**
+             * @description Play to Sonos S1/S2 speakers on the local network via UPnP (:1400).
+             * @default false
+             */
+            local_enabled: boolean;
+            /**
+             * @description Optional literal private LAN IPs used to seed ZoneGroupTopology when
+             *     SSDP multicast is blocked (e.g. Docker bridge mode).
+             * @default []
+             */
+            local_seed_ips: string[];
+            /**
+             * @description Optional speaker-reachable base URL (e.g. `http://192.168.1.10:8688`)
+             *     when speakers cannot reach DroppedNeedle at the browser's host address.
+             * @default
+             */
+            local_server_url: string;
+            /**
+             * @description Public HTTPS origin Sonos Cloud speakers fetch audio from.
+             * @default
+             */
+            speaker_address: string;
+        };
+        /** @description Speaker subsystem status and the caller's active session, if any. */
+        SonosStatusResponse: {
+            /** @description True when this caller is permitted to control local LAN speakers. */
+            can_control_local: boolean;
+            /** @description True when Sonos Cloud Control is configured and enabled. */
+            cloud_enabled: boolean;
+            /** @description True when local LAN Sonos playback is enabled. */
+            local_enabled: boolean;
+            /** @description Active speaker session owned by this caller, if any. */
+            session?: null | components["schemas"]["SonosSessionView"];
+        };
+        /** @description Request to stop or release control of an active speaker session. */
+        SonosStopRequest: {
+            /**
+             * @description When true, drops DroppedNeedle control without stopping the speaker
+             *     ("Let room play on by itself"). When false, stops the speaker too.
+             */
+            release_only?: boolean;
+        };
         /**
          * @description Sound analysis: the library's own files read once in the background to
          *     find songs that sound alike. Off by default.
@@ -35812,6 +36205,95 @@ export interface components {
          * @enum {string}
          */
         SourceStatus: "degraded" | "error";
+        /** @description A selectable speaker room or coordinator group. */
+        SpeakerRoom: {
+            /** @description Whether this room supports grouping/ungrouping from DroppedNeedle. */
+            can_group: boolean;
+            /** @description Coordinator id (`RINCON_...` on LAN, `groupId` on Cloud). */
+            coordinator_id: string;
+            /** @description Coordinator LAN IP when known (internal routing; also shown in admin discover). */
+            coordinator_ip?: string | null;
+            /** @description `"S1"` or `"S2"` when known; `"S1"` if a group mixes S1 and S2. */
+            generation?: string | null;
+            /** @description Stable prefixed room id (`lan:<rincon_uuid>` or `cloud:<household>:<group>`). */
+            id: string;
+            /**
+             * Format: int32
+             * @description Maximum supported bit depth for this room/group (`16` or `24`).
+             */
+            max_bit_depth: number;
+            /** @description Individual rooms currently in this group. */
+            members: components["schemas"]["RoomMember"][];
+            /** @description Display name (e.g. `Living Room` or `Living Room + 1`). */
+            name: string;
+            /** @description True when the speaker reported active playback at discovery time. */
+            playing: boolean;
+            /** @description Transport that owns this room. */
+            transport: components["schemas"]["SpeakerTransportKind"];
+        };
+        /** @description One local track queued in an active speaker session. */
+        SpeakerTrack: {
+            /** @description Owning local album id. */
+            album_id: string;
+            /** @description Album title. */
+            album_title: string;
+            /** @description Artist display name. */
+            artist_name: string;
+            /**
+             * Format: int64
+             * @description Source bit depth, when known.
+             */
+            bit_depth?: number | null;
+            /**
+             * Format: int64
+             * @description Source bitrate in kbps, when known.
+             */
+            bit_rate?: number | null;
+            /**
+             * Format: int64
+             * @description Source channel count, when known.
+             */
+            channels?: number | null;
+            /** @description Effective codec (e.g. `alac` for ALAC-in-m4a, else `format`). */
+            codec: string;
+            /** @description True when this track is converted through `WholeFiles` for this room. */
+            converted: boolean;
+            /** @description Whether the album has cover art available. */
+            cover_available: boolean;
+            /**
+             * Format: int64
+             * @description Duration in milliseconds (0 when unknown).
+             */
+            duration_ms: number;
+            /** @description Source file format / container (e.g. `flac`, `mp3`, `m4a`). */
+            format: string;
+            /** @description Unique slot id within the session queue (allows duplicate tracks). */
+            item_id: string;
+            /**
+             * Format: int64
+             * @description Source sample rate in Hz, when known.
+             */
+            sample_rate?: number | null;
+            /**
+             * Format: int32
+             * @description Delivered bit depth (source depth if direct, target depth if converted).
+             */
+            target_bits: number;
+            /**
+             * Format: int32
+             * @description Delivered sample rate in Hz (source rate if direct, target rate if converted).
+             */
+            target_rate: number;
+            /** @description Track title. */
+            title: string;
+            /** @description Local library track id. */
+            track_id: string;
+        };
+        /**
+         * @description Transport backing a discovered or active speaker room.
+         * @enum {string}
+         */
+        SpeakerTransportKind: "sonos_lan" | "sonos_cloud";
         /** @description On-demand time-frequency spectrogram response payload. */
         SpectrogramView: {
             /**
@@ -36318,6 +36800,16 @@ export interface components {
             data: components["schemas"]["JamNotice"];
             /** @enum {string} */
             event: "jam_notice";
+        } | {
+            /** @description To one user: their active Sonos speaker session changed state. */
+            data: components["schemas"]["SonosChanged"];
+            /** @enum {string} */
+            event: "sonos_changed";
+        } | {
+            /** @description To one user: their active Sonos speaker session ended. */
+            data: components["schemas"]["SonosEnd"];
+            /** @enum {string} */
+            event: "sonos_end";
         };
         /**
          * @description Where the event stream has got to. Sent as `stream.hello` when a stream
@@ -37575,6 +38067,46 @@ export interface components {
          * @enum {string}
          */
         TranscodeVerdict: "clean" | "suspect" | "upsampled_hires" | "inconclusive";
+        /** @description Transport-level playback command. */
+        TransportCommand: {
+            /** @enum {string} */
+            action: "play";
+        } | {
+            /** @enum {string} */
+            action: "pause";
+        } | {
+            /** @enum {string} */
+            action: "next";
+        } | {
+            /** @enum {string} */
+            action: "previous";
+        } | {
+            /** @enum {string} */
+            action: "seek";
+            /**
+             * Format: int64
+             * @description Position in milliseconds.
+             */
+            position_ms: number;
+        } | {
+            /** @enum {string} */
+            action: "jump";
+            /** @description Zero-based index in the session queue. */
+            track_index: number;
+        } | {
+            /** @enum {string} */
+            action: "set_volume";
+            /**
+             * Format: int32
+             * @description Volume percentage (0..=100).
+             */
+            volume: number;
+        } | {
+            /** @enum {string} */
+            action: "set_mute";
+            /** @description True to mute, false to unmute. */
+            muted: boolean;
+        };
         /**
          * @description Credential handoff for session-issuing routes. Mirrors the session login
          *     `TransportParam` (which owns the mechanism) so this layer stays the only
@@ -73505,6 +74037,59 @@ export interface operations {
             };
         };
     };
+    get_sonos: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Sonos speaker settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SonosSettings"];
+                };
+            };
+        };
+    };
+    put_sonos: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SonosSettings"];
+            };
+        };
+        responses: {
+            /** @description Saved settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SonosSettings"];
+                };
+            };
+            /** @description Invalid Sonos seed IP address or local server address */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     get_wrapped: {
         parameters: {
             query?: never;
@@ -73988,6 +74573,259 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    sonos_local_discover: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Discovered local Sonos rooms */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SonosDiscoverResponse"];
+                };
+            };
+        };
+    };
+    sonos_play: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SonosPlayRequest"];
+            };
+        };
+        responses: {
+            /** @description Active speaker session */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SonosSessionView"];
+                };
+            };
+            /** @description Invalid room, empty local queue, or unreachable server address */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Local speakers restricted to admins and curators */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Speakers are turned off */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    sonos_rooms: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Selectable Sonos rooms */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SonosRoomsResponse"];
+                };
+            };
+        };
+    };
+    sonos_command: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Active speaker session id */
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransportCommand"];
+            };
+        };
+        responses: {
+            /** @description Updated speaker session */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SonosSessionView"];
+                };
+            };
+            /** @description Session not found or not owned by caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    sonos_set_group: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Active speaker session id */
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SonosGroupRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated speaker session */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SonosSessionView"];
+                };
+            };
+            /** @description Session not found or not owned by caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    sonos_update_queue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Active speaker session id */
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SonosQueueUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated speaker session */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SonosSessionView"];
+                };
+            };
+            /** @description Session not found or not owned by caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    sonos_stop: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Active speaker session id */
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SonosStopRequest"];
+            };
+        };
+        responses: {
+            /** @description Session stopped or released */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Session not found or not owned by caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    sonos_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Speaker status and active session */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SonosStatusResponse"];
                 };
             };
         };

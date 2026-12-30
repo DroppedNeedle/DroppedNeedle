@@ -46,9 +46,13 @@ pub type LibraryRootsSaved = Arc<dyn Fn() + Send + Sync>;
 /// Analysis settings change so Subsonic/Jellyfin playlists sync immediately.
 pub type SoundAppListsRefresh = Arc<dyn Fn() -> BoxFuture<'static, ()> + Send + Sync>;
 
+/// Reconciles live Sonos speaker sessions and cached room discovery when
+/// Sonos settings change (including immediate kill-switch revocation).
+pub type SonosSettingsSync = Arc<dyn Fn() -> BoxFuture<'static, ()> + Send + Sync>;
+
 /// Production effects: the events kick, the download worker's wake, the
-/// library's roots refresh, layout policy event broadcasts, and sound
-/// Time-of-Day app-list refreshes.
+/// library's roots refresh, layout policy event broadcasts, sound
+/// Time-of-Day app-list refreshes, and Sonos settings reconciliation.
 pub struct LiveSaveEffects {
     /// Events sweep kick.
     pub kick: Arc<dyn EventsKick>,
@@ -65,12 +69,15 @@ pub struct LiveSaveEffects {
     pub custom_cards: Live<CustomCards>,
     /// App-list refresh hook run when sound analysis settings change.
     pub sound_app_lists: SoundAppListsRefresh,
+    /// Speaker reconciliation hook run when Sonos settings change.
+    pub sonos_changed: SonosSettingsSync,
 }
 
 impl LiveSaveEffects {
     /// Build over the kick, the worker's wake, the roots refresh, the event
-    /// hub, the live layout and custom cards policies, and the sound app-list
-    /// refresh hook.
+    /// hub, the live layout and custom cards policies, the sound app-list
+    /// refresh hook, and the Sonos reconciliation hook.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         kick: Arc<dyn EventsKick>,
         download_wake: DownloadWake,
@@ -79,6 +86,7 @@ impl LiveSaveEffects {
         personalization: Live<Personalization>,
         custom_cards: Live<CustomCards>,
         sound_app_lists: SoundAppListsRefresh,
+        sonos_changed: SonosSettingsSync,
     ) -> Self {
         Self {
             kick,
@@ -88,6 +96,7 @@ impl LiveSaveEffects {
             personalization,
             custom_cards,
             sound_app_lists,
+            sonos_changed,
         }
     }
 }
@@ -123,6 +132,9 @@ impl SaveEffects for LiveSaveEffects {
                 }
                 Effect::RefreshSoundAppLists => {
                     (self.sound_app_lists)().await;
+                }
+                Effect::SonosSettingsChanged => {
+                    (self.sonos_changed)().await;
                 }
             }
         })

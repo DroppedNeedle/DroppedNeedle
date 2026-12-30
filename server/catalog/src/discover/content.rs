@@ -27,7 +27,8 @@ use droppedneedle_kernel::db::{Db, DbError};
 use droppedneedle_kernel::runtime_config::{
     ConfigStore, Listed, Live, Plain,
     secret_sections::{
-        JellyfinConnection, LastFmSettings, NavidromeConnection, PlexConnection, YouTubeConnection,
+        JellyfinConnection, LastFmSettings, NavidromeConnection, PlexConnection, SonosSettings,
+        YouTubeConnection,
     },
     sections::{ListenBrainzSettings, SoundAnalysisSettings, listenbrainz_reads_on},
 };
@@ -62,6 +63,7 @@ pub struct IntegrationSettings {
     navidrome: Live<NavidromeConnection>,
     plex: Live<PlexConnection>,
     sound_analysis: Live<SoundAnalysisSettings>,
+    sonos: Live<SonosSettings>,
 }
 
 impl IntegrationSettings {
@@ -77,6 +79,7 @@ impl IntegrationSettings {
             navidrome: config.live(),
             plex: config.live(),
             sound_analysis: config.live(),
+            sonos: config.live(),
         }
     }
 
@@ -85,14 +88,23 @@ impl IntegrationSettings {
         self.downloads.can_acquire()
     }
 
-    /// The integration flags, read from the current settings.
+    /// The integration flags, read from the current settings (conservative default
+    /// for non-curator background reads).
     pub fn status(&self) -> IntegrationStatus {
+        self.status_for(false)
+    }
+
+    /// The integration flags evaluated for a specific viewer role (`is_curator`).
+    pub fn status_for(&self, is_curator: bool) -> IntegrationStatus {
         let lastfm = read(&self.lastfm);
         let youtube = read(&self.youtube);
         let jellyfin = read(&self.jellyfin);
         let navidrome = read(&self.navidrome);
         let plex = read(&self.plex);
         let sound_analysis = read(&self.sound_analysis);
+        let sonos = read(&self.sonos);
+        let speakers =
+            (sonos.local_ready() && (!sonos.local_admin_only || is_curator)) || sonos.cloud_ready();
         IntegrationStatus {
             listenbrainz: listenbrainz_reads_on(&self.listenbrainz),
             jellyfin: jellyfin.enabled
@@ -116,6 +128,7 @@ impl IntegrationSettings {
             library: true,
             localfiles: true,
             sound_analysis: sound_analysis.sound_analysis_enabled,
+            speakers,
         }
     }
 }
@@ -148,10 +161,6 @@ impl LiveContent {
             due,
         }
     }
-
-    fn status(&self) -> IntegrationStatus {
-        self.settings.status()
-    }
 }
 
 impl LiveContent {
@@ -160,8 +169,9 @@ impl LiveContent {
     pub fn discover<'a>(
         &'a self,
         view: &'a LibraryView,
+        is_curator: bool,
     ) -> BoxFuture<'a, Result<DiscoverResponse, ProviderFailure>> {
-        let status = self.status();
+        let status = self.settings.status_for(is_curator);
         Box::pin(async move { Ok(self.page.page(view, status).await) })
     }
 
@@ -169,6 +179,7 @@ impl LiveContent {
     pub fn home<'a>(
         &'a self,
         view: &'a LibraryView,
+        is_curator: bool,
     ) -> BoxFuture<'a, Result<HomeResponse, ProviderFailure>> {
         Box::pin(async move {
             let user_id = view.user_id();
@@ -184,13 +195,16 @@ impl LiveContent {
                     tracing::warn!(%error, "could not record home activity");
                 }
             });
-            Ok(self.home.page(view).await)
+            Ok(self.home.page(view, is_curator).await)
         })
     }
 
-    /// Integration availability behind the shelves.
-    pub fn integration_status(&self) -> BoxFuture<'_, Result<IntegrationStatus, ProviderFailure>> {
-        let status = self.status();
+    /// Integration availability behind the shelves, evaluated for the viewer.
+    pub fn integration_status(
+        &self,
+        is_curator: bool,
+    ) -> BoxFuture<'_, Result<IntegrationStatus, ProviderFailure>> {
+        let status = self.settings.status_for(is_curator);
         Box::pin(async move { Ok(status) })
     }
 

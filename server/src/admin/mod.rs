@@ -80,6 +80,8 @@ pub struct AdminSetup {
     pub precache: crate::bootstrap::jobs::PrecacheTrigger,
     /// Cover and artist image cache, for its stats and clears.
     pub covers: droppedneedle_catalog::artwork::cache::ArtworkCache,
+    /// Disk-backed speaker audio cache (`<cache_dir>/speaker-audio`), for its stats and clears.
+    pub speaker_audio: Arc<droppedneedle_media::stream::whole::WholeFiles>,
     /// Each person's appearance, for the custom CSS summary and switch.
     pub appearance: AppearanceStore,
     /// The free-space watch's latest reading, for the problems list.
@@ -103,6 +105,7 @@ impl AdminSetup {
         supervisor: Supervisor,
         precache: crate::bootstrap::jobs::PrecacheTrigger,
         covers: droppedneedle_catalog::artwork::cache::ArtworkCache,
+        speaker_audio: Arc<droppedneedle_media::stream::whole::WholeFiles>,
         appearance: AppearanceStore,
         disk: DiskWatch,
         recent: RecentProblems,
@@ -121,6 +124,7 @@ impl AdminSetup {
             supervisor,
             precache,
             covers,
+            speaker_audio,
         }
     }
 }

@@ -21,4 +21,6 @@ pub enum Effect {
     /// Refresh Discover app playlists (such as Listening Clock Time-of-Day
     /// mixes) when sound analysis switches on or off.
     RefreshSoundAppLists,
+    /// Revoke active speaker sessions for any Sonos transport that was disabled.
+    SonosSettingsChanged,
 }

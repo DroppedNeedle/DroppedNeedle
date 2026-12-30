@@ -80,7 +80,7 @@ use droppedneedle_catalog::{
 };
 use droppedneedle_compat::{
     http::{canonicalize_case, preflight, stamp_cors},
-    shared::path_case::is_compat_path,
+    shared::path_case::{is_compat_path, is_speaker_path},
 };
 use droppedneedle_kernel::mount::{Postures, Routes, routes};
 use utoipa::openapi::OpenApi;
@@ -293,6 +293,9 @@ fn mount(m: Mount<'_>) -> Mount<'_> {
         .area(droppedneedle_compat::jam_guests::routes(), |state| {
             state.compat.jam_guests()
         })
+        .area(droppedneedle_compat::speakers::http::routes(), |state| {
+            state.compat.speakers()
+        })
         .area(search::routes(), |state| state.catalog.search.clone())
         .area(metadata::routes(), |state| state.catalog.metadata.clone())
         .area(
@@ -481,10 +484,14 @@ fn routes(state: &AppState, web: Option<WebUi>) -> Router {
     } else {
         app
     };
-    // The web UI answers a GET that no route took, outside the API and the
-    // compat shims.
+    // The web UI answers a GET that no route took, outside the API, speaker
+    // media routes, and the compat shims. Unknown `/sonos/*` paths answer with
+    // an empty 404 so speakers never receive HTML or JSON error envelopes.
     let fallback_404 = move |request: Request| async move {
         let path = request.uri().path();
+        if is_speaker_path(path) {
+            return StatusCode::NOT_FOUND.into_response();
+        }
         if !is_compat_path(path)
             && let Some(web) = &web
             && let Some(page) = web.respond(request.method(), path, request.headers()).await

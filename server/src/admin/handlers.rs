@@ -137,7 +137,10 @@ pub async fn cache_stats(
     State(admin): State<AdminSetup>,
     _caller: Admin,
 ) -> Json<CacheStatsResponse> {
-    Json(super::cache::cache_stats(&admin.cache, &admin.db, &admin.covers).await)
+    Json(
+        super::cache::cache_stats(&admin.cache, &admin.db, &admin.covers, &admin.speaker_audio)
+            .await,
+    )
 }
 
 /// Clear provider data, the cached images, or both.
@@ -153,10 +156,16 @@ pub async fn clear_cache(
     _caller: Admin,
     ValidJson(body): ValidJson<CacheClearBody>,
 ) -> Result<Json<CacheClearResponse>, ApiError> {
-    super::cache::clear_cache(&admin.cache, &admin.db, &admin.covers, &body)
-        .await
-        .map(Json)
-        .map_err(ApiError::from)
+    super::cache::clear_cache(
+        &admin.cache,
+        &admin.db,
+        &admin.covers,
+        &admin.speaker_audio,
+        &body,
+    )
+    .await
+    .map(Json)
+    .map_err(ApiError::from)
 }
 
 /// Queue demand, the job registry and the latest checkpoint pass.

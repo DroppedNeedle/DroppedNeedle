@@ -31,7 +31,8 @@ const KEPT_OFF = [
 	{ name: 'card-bridge-host', mark: 'dn:card-bridge-host' },
 	{ name: 'uqr', mark: 'Data too long' },
 	{ name: 'problemText', mark: 'No nightly backup for two days.' },
-	{ name: 'autoeq-catalog', mark: 'AUTOEQ_CATALOG_V1' }
+	{ name: 'autoeq-catalog', mark: 'AUTOEQ_CATALOG_V1' },
+	{ name: 'speakers-ui', mark: 'data-speakers-remote' }
 ];
 
 const BUILD_DIR = 'build';

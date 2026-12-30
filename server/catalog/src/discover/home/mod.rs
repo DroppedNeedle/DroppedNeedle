@@ -296,7 +296,7 @@ impl LiveHome {
 
     /// The user's home page: the local shelves now, the provider shelves
     /// from their last build.
-    pub async fn page(&self, view: &LibraryView) -> HomeResponse {
+    pub async fn page(&self, view: &LibraryView, is_curator: bool) -> HomeResponse {
         let user_id = view.user_id();
         let vis = sections::effective_home_visibility(
             &self.inner.db,
@@ -321,7 +321,7 @@ impl LiveHome {
         } else {
             (None, false)
         };
-        let status = self.inner.integrations.status();
+        let status = self.inner.integrations.status_for(is_curator);
         let mut page = self.local(view, &music, status, &vis, Purpose::Visit).await;
         if let Some(saved) = saved {
             let mut built = saved.value.sections;

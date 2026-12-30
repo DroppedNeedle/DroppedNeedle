@@ -225,6 +225,9 @@ export const EVENT_TABLE: { [N in ServerEventName]: EventEntry<N> } = {
 	// The Jam's copy follows both itself (`jam/state/jamFeed`).
 	jam_changed: {},
 	jam_notice: {},
+	// Speaker playback follows both itself (`speakers/state/speakers`).
+	sonos_changed: {},
+	sonos_end: {},
 	requests_decided: {
 		effects: (_, { userId }) => [requestsChanged(userId), playlistRequestStatesChanged()],
 		toast: (data) => ({
@@ -607,6 +610,12 @@ export function createEventDispatcher(mux: MuxEventStream = muxEventStream) {
 			return () => {
 				set.delete(wrapped);
 			};
+		},
+		/** Runs `listener` whenever the event stream reconnects after a drop. */
+		onReconnect(listener: () => void): MuxUnsubscribe {
+			return mux.onConnect((stale = true) => {
+				if (stale) listener();
+			});
 		}
 	};
 }

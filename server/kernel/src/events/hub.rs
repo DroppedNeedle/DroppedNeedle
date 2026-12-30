@@ -55,6 +55,7 @@ struct Inner {
     epoch: String,
     sender: broadcast::Sender<Arc<Frame>>,
     display_names: broadcast::Sender<ProfileDisplayNameChanged>,
+    user_deleted: broadcast::Sender<String>,
     state: Mutex<HubState>,
     closed: CancellationToken,
     arrivals: watch::Sender<u64>,
@@ -75,6 +76,7 @@ impl EventHub {
     pub fn new() -> Self {
         let (sender, _) = broadcast::channel(CAPACITY);
         let (display_names, _) = broadcast::channel(64);
+        let (user_deleted, _) = broadcast::channel(64);
         let closed = CancellationToken::new();
         let (arrivals, _) = watch::channel(0);
         Self {
@@ -82,6 +84,7 @@ impl EventHub {
                 epoch: new_event_id(),
                 sender,
                 display_names,
+                user_deleted,
                 state: Mutex::new(HubState {
                     retained: HashMap::new(),
                     seq: 0,
@@ -211,6 +214,18 @@ impl EventHub {
     /// stays asleep when no browser stream is connected).
     pub fn subscribe_display_names(&self) -> broadcast::Receiver<ProfileDisplayNameChanged> {
         self.inner.display_names.subscribe()
+    }
+
+    /// Notify in-process listeners (such as active speaker sessions) that a
+    /// user account was deleted so ephemeral sessions revoke immediately.
+    pub fn publish_user_deleted(&self, user_id: &str) {
+        let _ = self.inner.user_deleted.send(user_id.to_owned());
+    }
+
+    /// In-process listener for deleted user ids that does not count toward
+    /// [`Self::subscriber_count`].
+    pub fn subscribe_user_deleted(&self) -> broadcast::Receiver<String> {
+        self.inner.user_deleted.subscribe()
     }
 
     /// End every open stream (server shutdown), so connection draining

@@ -1645,6 +1645,10 @@ const HTTP_SERVER: &str = "the HTTP server, joined by serve at the shutdown dead
 const UPGRADE_RUN: &str = "an upgrade tool run a signed-in admin starts in upgrade mode; it records its own end, and the mode's stop kills its child";
 const PROBLEM_CHECKS: &str = "the problems list's folder checks, one at a time and kept a minute; one that hangs is left to end and none starts beside it";
 const FOLDER_LISTING: &str = "a folder listing its asker waits on up to a deadline; one that hangs is left to end, and at most four run at once";
+const SPEAKER_WHOLE_CONVERT: &str = "a bounded disk-backed FLAC conversion for remote speaker playback, deduplicated per cache key and gated by TranscodeGate";
+const SPEAKER_ENQUEUE_BATCH: &str = "background 16-item UPnP AddMultipleURIsToQueue batches after the initial batch starts playback, cancelled on session teardown";
+const PENDING_SESSION_CLEANUP: &str =
+    "removes and stops a cancelled pending speaker session inserted before UPnP load_and_play";
 
 const SPAWN_SITES: &[(&str, usize, &str)] = &[
     ("acquire/src/downloads/worker/landings.rs", 1, WORKER_CHILD),
@@ -1674,9 +1678,16 @@ const SPAWN_SITES: &[(&str, usize, &str)] = &[
         CATALOG_WARM,
     ),
     ("catalog/src/metadata/search.rs", 1, CATALOG_WARM),
+    (
+        "compat/src/speakers/sonos_local/mod.rs",
+        1,
+        SPEAKER_ENQUEUE_BATCH,
+    ),
+    ("compat/src/speakers/mod.rs", 1, PENDING_SESSION_CLEANUP),
     ("library/src/scan/roots.rs", 1, FOLDER_LISTING),
     ("media/src/playback/listening_routes.rs", 1, PREFS_SAVE),
     ("media/src/stream/transcode.rs", 2, TRANSCODE),
+    ("media/src/stream/whole.rs", 1, SPEAKER_WHOLE_CONVERT),
     ("plugins/src/capabilities/events.rs", 2, PLUGIN_EVENTS),
     ("plugins/src/host.rs", 1, PLUGIN_REPLACED),
     ("plugins/src/process.rs", 5, PLUGIN_CHILD),
@@ -1700,6 +1711,7 @@ const DETACHED_BLOCKING_SITES: &[(&str, usize, &str)] = &[
     ("kernel/src/disk.rs", 1, DISK_WATCH_READ),
     ("library/src/scan/pool.rs", 1, ROOT_IO_BOUNDED),
     ("media/src/stream/plugin_url.rs", 1, SPOOL_CLEANUP),
+    ("media/src/stream/whole.rs", 1, SPOOL_CLEANUP),
     ("src/admin/support.rs", 1, BUNDLE_READS),
     ("src/middleware.rs", 1, FAULT_SPACE),
 ];

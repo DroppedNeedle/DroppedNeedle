@@ -237,6 +237,8 @@ pub struct IntegrationStatus {
     pub localfiles: bool,
     /// Sound analysis is switched on for this server.
     pub sound_analysis: bool,
+    /// Speaker playback (such as local Sonos) is switched on for this server.
+    pub speakers: bool,
 }
 
 /// One track of the weekly exploration playlist.

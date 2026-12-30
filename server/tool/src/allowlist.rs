@@ -319,6 +319,7 @@ mod tests {
             "custom_cards",
             "new_accounts",
             "notifications",
+            "sonos_settings",
             // This install's own id.
             "instance_id",
         ];

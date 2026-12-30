@@ -26,6 +26,15 @@ pub fn is_compat_path(path: &str) -> bool {
     })
 }
 
+/// Whether a path falls under speaker media/callback routes (`/sonos/`).
+/// Kept separate from [`is_compat_path`] so speaker endpoints never inherit
+/// compat's wildcard `*` CORS or Jellyfin case-rewriting.
+pub fn is_speaker_path(path: &str) -> bool {
+    path.as_bytes()
+        .get(..7)
+        .is_some_and(|head| head.eq_ignore_ascii_case(b"/sonos/"))
+}
+
 /// Canonicalize `path` against registered route templates (`{name}`
 /// segments match anything and are preserved verbatim; static segments
 /// match case-insensitively and are rewritten to registered casing).

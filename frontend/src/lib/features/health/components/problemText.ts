@@ -58,6 +58,7 @@ const SECTION_FIX: Record<string, string | null> = {
 	notifications: settingsPath('notifications'),
 	connect_apps: settingsPath('music-apps'),
 	app_connect: settingsPath('sign-in-from-apps'),
+	sonos_settings: settingsPath('sonos'),
 	jellyfin_settings: settingsPath('jellyfin'),
 	navidrome_settings: settingsPath('navidrome'),
 	plex_settings: settingsPath('plex'),

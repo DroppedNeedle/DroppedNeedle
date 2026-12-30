@@ -65,7 +65,7 @@ pub async fn get_home(
     State(deps): State<DiscoverDeps>,
     User(user): User,
 ) -> Result<Json<HomeResponse>, ApiError> {
-    services::home(&deps, &LibraryView::mine(&user))
+    services::home(&deps, &LibraryView::mine(&user), user.is_curator())
         .await
         .map(Json)
         .map_err(ApiError::from)
@@ -83,9 +83,9 @@ pub async fn get_home(
 )]
 pub async fn integration_status(
     State(deps): State<DiscoverDeps>,
-    _user: User,
+    User(user): User,
 ) -> Result<Json<IntegrationStatus>, ApiError> {
-    services::integration_status(&deps)
+    services::integration_status(&deps, user.is_curator())
         .await
         .map(Json)
         .map_err(ApiError::from)

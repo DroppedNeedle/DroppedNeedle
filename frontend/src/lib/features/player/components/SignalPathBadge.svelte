@@ -10,7 +10,9 @@
 	import { onMount, type Component } from 'svelte';
 	import Popover from '$lib/ui/Popover.svelte';
 	import StatusChip from '$lib/ui/StatusChip.svelte';
+	import { isLosslessCodec } from '$lib/utils/losslessCodecs';
 	import type { NowPlaying } from '../playback/types';
+	import { playerStore } from '../state/player.svelte';
 	import AudioQualityBadge from './AudioQualityBadge.svelte';
 
 	interface Props {
@@ -83,7 +85,15 @@
 		}
 		return null;
 	});
-	const hasAnyInfo = $derived(hasAudioSpec || fallbackChip !== null);
+	const remoteOutput = $derived(playerStore.shared?.remoteOutput ?? null);
+	const remoteChip = $derived.by((): { label: string; tone: 'success' | 'neutral' } | null => {
+		if (!remoteOutput) return null;
+		return {
+			label: remoteOutput.converted ? 'Sonos FLAC' : 'Sonos Direct',
+			tone: isLosslessCodec(codec) ? 'success' : 'neutral'
+		};
+	});
+	const hasAnyInfo = $derived(remoteChip !== null || hasAudioSpec || fallbackChip !== null);
 
 	let isPhone = $state(
 		typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -129,7 +139,9 @@
 </script>
 
 {#snippet badgeFace()}
-	{#if hasAudioSpec}
+	{#if remoteChip}
+		<StatusChip size="xs" tone={remoteChip.tone}>{remoteChip.label}</StatusChip>
+	{:else if hasAudioSpec}
 		<AudioQualityBadge
 			{codec}
 			{bitDepth}

@@ -21,8 +21,8 @@ use droppedneedle_kernel::extract::ValidJson;
 use droppedneedle_kernel::mount::{Routes, routes};
 use droppedneedle_kernel::runtime_config::secret_sections::{
     AdvancedSettings, EventsSettings, JellyfinConnection, LastFmSettings, NavidromeConnection,
-    OidcConnection, PlexConnection, ProwlarrConnection, SlskdConnection, WrappedSettings,
-    YouTubeConnection,
+    OidcConnection, PlexConnection, ProwlarrConnection, SlskdConnection, SonosSettings,
+    WrappedSettings, YouTubeConnection,
 };
 use droppedneedle_kernel::runtime_config::sections::{
     AppConnect, Backups, ConnectApps, CustomCards, DeemixConnection, EditionPreferences,
@@ -429,6 +429,13 @@ section_routes! {
             => "Prowlarr connection";
         put put_prowlarr: "Save the Prowlarr connection (a masked key keeps the stored one)."
             => "Saved connection";
+    }
+    secret SonosSettings at "/api/v3/settings/sonos", read admin, write admin {
+        get get_sonos: "Read the Sonos speaker settings (client secret masked unless unset)."
+            => "Sonos speaker settings";
+        put put_sonos: "Save the Sonos speaker settings (a masked client secret keeps the stored one)."
+            => "Saved settings",
+            (status = 400, description = "Invalid Sonos seed IP address or local server address");
     }
     secret WrappedSettings at "/api/v3/settings/wrapped", read admin, write admin {
         get get_wrapped: "Read the wrapped settings (key masked unless unset)."

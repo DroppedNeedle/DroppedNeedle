@@ -33,7 +33,8 @@ use axum::{
     middleware::Next,
     response::{IntoResponse as _, Response},
 };
-use droppedneedle_compat::shared::path_case::is_compat_path;
+use droppedneedle_compat::http::speaker_server_error_response;
+use droppedneedle_compat::shared::path_case::{is_compat_path, is_speaker_path};
 use futures_util::FutureExt as _;
 use std::panic::AssertUnwindSafe;
 use tracing::Instrument as _;
@@ -135,6 +136,7 @@ pub async fn request_scope(
     let head = method == Method::HEAD;
     // Read by the compat failure shape for `f` and `callback` only.
     let compat = is_compat_path(&path);
+    let speaker = is_speaker_path(&path);
     let query = compat
         .then(|| request.uri().query().map(str::to_owned))
         .flatten();
@@ -158,6 +160,13 @@ pub async fn request_scope(
             if compat {
                 log_fault(&request_id, &method, &path, status, fault.as_ref());
                 (state.compat_failure)(&path, head, query.as_deref(), status, retry_after)
+            } else if speaker {
+                if status == StatusCode::SERVICE_UNAVAILABLE && retry_after.is_some() {
+                    tracing::warn!(%request_id, %method, %path, %status, "speaker media still preparing");
+                } else {
+                    log_fault(&request_id, &method, &path, status, fault.as_ref());
+                }
+                speaker_server_error_response(status, retry_after)
             } else {
                 let disk_full = fault.as_ref().and_then(Fault::unavailable).is_none()
                     && disk_is_full(&state).await;
@@ -182,6 +191,8 @@ pub async fn request_scope(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     None,
                 )
+            } else if speaker {
+                speaker_server_error_response(StatusCode::INTERNAL_SERVER_ERROR, None)
             } else if disk_is_full(&state).await {
                 tracing::warn!(%request_id, "the data disk is full; the panic answers DISK_FULL");
                 disk_full_response(&request_id)

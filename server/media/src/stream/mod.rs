@@ -13,3 +13,4 @@ pub mod ranged;
 pub mod routes;
 pub(crate) mod sql;
 pub mod transcode;
+pub mod whole;

@@ -107,6 +107,7 @@ describe('the Downloads page with no download source on', () => {
 				navidrome: false,
 				plex: false,
 				sound_analysis: false,
+				speakers: false,
 				youtube: false,
 				youtube_api: false
 			},
@@ -135,6 +136,7 @@ describe('the Downloads page with no download source on', () => {
 				navidrome: false,
 				plex: false,
 				sound_analysis: false,
+				speakers: false,
 				youtube: false,
 				youtube_api: false
 			},

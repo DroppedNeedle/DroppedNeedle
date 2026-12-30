@@ -36,6 +36,7 @@ pub mod hub;
 pub mod jam;
 pub mod model;
 pub mod revisions;
+pub mod sonos;
 pub(crate) mod sql;
 
 pub use hub::{EventHub, Subscription};
@@ -55,3 +56,4 @@ pub use model::{
     RequestImported, RequestsChanged, RequestsDecided, SavedAlbumsImported, SearchJobUpdated,
     StreamEvent, StreamHello, UserNotice, WantedNotice, new_event_id,
 };
+pub use sonos::{SonosChanged, SonosEnd};

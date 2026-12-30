@@ -342,6 +342,23 @@ const METADATA_V4: Ipv4Addr = Ipv4Addr::new(100, 100, 100, 200);
 /// AWS IMDS IPv6 address (sits inside `fc00::/7`).
 const METADATA_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254);
 
+/// Whether `ip` is a strictly private LAN address: RFC 1918 IPv4 (`10/8`,
+/// `172.16/12`, `192.168/16`) or IPv6 ULA (`fc00::/7`), excluding loopback,
+/// CGNAT (`100.64/10`), link-local, cloud metadata, multicast, and public IPs.
+/// IPv4-mapped IPv6 addresses are canonicalized before checking.
+pub fn is_private_lan_ip(ip: IpAddr) -> bool {
+    if is_always_blocked_ip(ip) {
+        return false;
+    }
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            a == 10 || (a == 172 && (16..32).contains(&b)) || (a == 192 && b == 168)
+        }
+        IpAddr::V6(v6) => (v6.segments()[0] & 0xfe00) == 0xfc00,
+    }
+}
+
 /// Whether a local-network client may connect to `address`: private
 /// (10/8, 172.16/12, 192.168/16), carrier-grade NAT (100.64/10), loopback
 /// and unique local (fc00::/7) addresses, IPv4 ones written as IPv6

@@ -15,6 +15,9 @@ const baseStats = (): RouteData<'GET /api/v3/admin/cache/stats'> => ({
 	cover_bytes: 0,
 	cover_limit_bytes: 1536 * 1024 * 1024,
 	cover_limit_automatic: true,
+	speaker_audio_files: 2,
+	speaker_audio_bytes: 12 * 1024 * 1024,
+	speaker_audio_limit_bytes: 256 * 1024 * 1024,
 	database_bytes: 0,
 	wal_bytes: 0
 });
@@ -78,5 +81,30 @@ describe('SettingsCache', () => {
 		await expect.poll(() => api.calls('POST /api/v3/admin/cache/clear').length).toBe(1);
 		expect(api.calls('POST /api/v3/admin/cache/clear')[0]?.body).toEqual({ scope: 'covers' });
 		await expect.element(page.getByRole('status')).toHaveTextContent('Cleared 3 cached images');
+	});
+
+	it('displays speaker audio cache usage and clears speaker_audio after confirm', async () => {
+		const api = serve({
+			'POST /api/v3/admin/cache/clear': {
+				cleared: 2,
+				message: 'Cleared 2 cached speaker audio files'
+			} as unknown as RouteData<'POST /api/v3/admin/cache/clear'>
+		});
+		await renderWithQuery(SettingsCache, {});
+
+		await expect.element(page.getByText('Speaker audio cache')).toBeInTheDocument();
+		await expect.element(page.getByText('12 MB of 256 MB')).toBeInTheDocument();
+
+		const dialog = page.getByRole('dialog', { name: 'Clear cache' });
+		await page.getByRole('button', { name: 'Clear speaker audio' }).click();
+		await dialog.getByRole('button', { name: 'Clear', exact: true }).click();
+
+		await expect.poll(() => api.calls('POST /api/v3/admin/cache/clear').length).toBe(1);
+		expect(api.calls('POST /api/v3/admin/cache/clear')[0]?.body).toEqual({
+			scope: 'speaker_audio'
+		});
+		await expect
+			.element(page.getByRole('status'))
+			.toHaveTextContent('Cleared 2 cached speaker audio files');
 	});
 });

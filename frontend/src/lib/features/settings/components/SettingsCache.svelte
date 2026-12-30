@@ -49,7 +49,9 @@
 
 	const PROMPTS = {
 		provider_data: 'Clear all cached provider data and kept facts? They are fetched again.',
-		covers: 'Clear the cached album covers and artist images? They are fetched again on demand.'
+		covers: 'Clear the cached album covers and artist images? They are fetched again on demand.',
+		speaker_audio:
+			'Clear cached speaker FLAC files? Files currently streaming to a speaker stay pinned and are skipped.'
 	} as const;
 
 	// The clear waiting for the user to confirm it.
@@ -98,7 +100,8 @@
 	<div>
 		<QueryBoundary query={statsQuery} what="cache stats">
 			{#snippet loading()}
-				<div class="grid gap-3 sm:grid-cols-3">
+				<div class="grid gap-3 lg:grid-cols-4">
+					<div class="skeleton h-24 rounded-box"></div>
 					<div class="skeleton h-24 rounded-box"></div>
 					<div class="skeleton h-24 rounded-box"></div>
 					<div class="skeleton h-24 rounded-box"></div>
@@ -114,7 +117,7 @@
 				{/if}
 			{/snippet}
 			{#snippet children(data)}
-				<div class="stats stats-vertical sm:stats-horizontal bg-base-100 mb-2 w-full">
+				<div class="stats stats-vertical lg:stats-horizontal bg-base-100 mb-2 w-full">
 					<div class="stat">
 						<div class="stat-title">Provider data</div>
 						<div class="stat-value tabular-nums text-primary">{formatCount(data.entries)}</div>
@@ -126,6 +129,17 @@
 						<div class="stat-title">Cached images</div>
 						<div class="stat-value tabular-nums text-primary">{formatCount(data.cover_images)}</div>
 						<div class="stat-desc tabular-nums">{formatBytes(data.cover_bytes)}</div>
+					</div>
+					<div class="stat">
+						<div class="stat-title">Speaker audio cache</div>
+						<div class="stat-value tabular-nums text-primary">
+							{formatCount(data.speaker_audio_files)}
+						</div>
+						<div class="stat-desc tabular-nums">
+							{formatBytes(data.speaker_audio_bytes)} of {formatBytes(
+								data.speaker_audio_limit_bytes
+							)}
+						</div>
 					</div>
 					<div class="stat">
 						<div class="stat-title">Database</div>
@@ -204,6 +218,14 @@
 							disabled={clearMutation.isPending}
 						>
 							Clear images
+						</Button>
+						<Button
+							variant="outline"
+							size="sm"
+							onclick={() => clear('speaker_audio')}
+							disabled={clearMutation.isPending}
+						>
+							Clear speaker audio
 						</Button>
 					</div>
 				</div>

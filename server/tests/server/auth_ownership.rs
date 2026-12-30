@@ -128,6 +128,8 @@ enum Owned {
     /// A CSS theme its owner has shared: every signed-in person reads,
     /// applies and forks it, so the other user is admitted, not refused.
     SharedCssTheme,
+    /// An active Sonos speaker session: only its owner controls or stops it.
+    SonosSession,
 }
 
 const ADMITTED: u16 = 0;
@@ -855,6 +857,35 @@ const PATH_ID_ROWS: &[(Owned, &str, &str, u16, u16)] = &[
         404,
         404,
     ),
+    // Active Sonos speaker sessions belong only to the user who started them.
+    (
+        Owned::SonosSession,
+        "POST",
+        "/api/v3/sonos/sessions/{session_id}/command",
+        404,
+        404,
+    ),
+    (
+        Owned::SonosSession,
+        "PUT",
+        "/api/v3/sonos/sessions/{session_id}/queue",
+        404,
+        404,
+    ),
+    (
+        Owned::SonosSession,
+        "PUT",
+        "/api/v3/sonos/sessions/{session_id}/group",
+        404,
+        404,
+    ),
+    (
+        Owned::SonosSession,
+        "POST",
+        "/api/v3/sonos/sessions/{session_id}/stop",
+        404,
+        404,
+    ),
 ];
 
 /// Caller-keyed operations with a path parameter that names no user: each
@@ -1315,6 +1346,14 @@ fn body(method: &str, template: &str, ids: &Ids) -> Option<Value> {
         }
         ("PUT", "/api/v3/playlists/{playlist_id}/members") => Some(json!({"user_ids": []})),
         ("PUT", "/api/v3/playlists/{playlist_id}/folder") => Some(json!({"folder_id": null})),
+        ("POST", "/api/v3/sonos/sessions/{session_id}/command") => {
+            Some(json!({"action": "jump", "track_index": 99}))
+        }
+        ("PUT", "/api/v3/sonos/sessions/{session_id}/queue") => {
+            Some(json!({"upcoming_track_ids": []}))
+        }
+        ("PUT", "/api/v3/sonos/sessions/{session_id}/group") => Some(json!({"member_ids": []})),
+        ("POST", "/api/v3/sonos/sessions/{session_id}/stop") => Some(json!({"release_only": true})),
         ("PATCH", "/api/v3/playlist-folders/{folder_id}") => Some(json!({"name": "Renamed"})),
         ("PUT", "/api/v3/custom-cards/{card_id}") => Some(json!({
             "expected_revision": 1,
@@ -1512,6 +1551,27 @@ async fn seed(app: &TestApp, kind: Owned, owner: &Who, n: u32) -> Ids {
             ids.insert("playing", jam["queue"][0].to_string());
             ids.insert("next", jam["queue"][1].to_string());
             ids.insert("waiting", asked["waiting"][0].to_string());
+        }
+        Owned::SonosSession => {
+            app.state()
+                .settings
+                .service()
+                .store
+                .save_secret_blocking(
+                    droppedneedle_kernel::runtime_config::secret_sections::SonosSettings {
+                        local_enabled: true,
+                        ..Default::default()
+                    },
+                )
+                .expect("sonos settings save");
+            let session_id = format!("sonos-sess-{n}");
+            droppedneedle_compat::test_support::seed_sonos_session(
+                &app.state().compat.speakers(),
+                &owner.id,
+                &session_id,
+            )
+            .await;
+            ids.insert("session_id", session_id);
         }
         Owned::PlaylistFolder => {
             let name = format!("Folder {n}");
@@ -2029,6 +2089,7 @@ async fn look(app: &TestApp, kind: Owned, owner: &Who, ids: &Ids) -> Value {
             ))
             .await
         }
+        Owned::SonosSession => read("/api/v3/sonos/status".to_owned()).await,
     }
 }
 
@@ -2164,6 +2225,7 @@ async fn another_users_resources_stay_out_of_reach() {
         Owned::Jam,
         Owned::CssTheme,
         Owned::SharedCssTheme,
+        Owned::SonosSession,
     ];
     let mut wrong = Vec::new();
     for (n, kind) in (0u32..).step_by(2).zip(families) {

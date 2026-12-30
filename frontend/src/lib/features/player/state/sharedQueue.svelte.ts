@@ -12,6 +12,19 @@ import { storeSessionData } from './storedSession';
 import { settleQueueSave } from './queueSync.svelte';
 import { radioSession } from './radioSession.svelte';
 
+/** Metadata for a remote speaker output controlled through `SharedQueue`. */
+export interface RemoteOutputInfo {
+	readonly transport: 'sonos_lan' | 'sonos_cloud';
+	readonly roomName: string;
+	readonly playing: boolean;
+	readonly maxBitDepth: number;
+	readonly volume: number;
+	readonly muted: boolean;
+	readonly converted: boolean;
+	readonly targetRate: number;
+	readonly targetBits: number;
+}
+
 /** A queue the player plays and does not own. Whoever keeps it answers these. */
 export interface SharedQueue {
 	/** The drawer tab's name, and what it shows in place of the queue. */
@@ -33,6 +46,8 @@ export interface SharedQueue {
 	passes(): number;
 	/** The song shown here plays somewhere else. */
 	readonly elsewhere: boolean;
+	/** Present when this shared queue controls a remote speaker rather than a Jam. */
+	readonly remoteOutput?: RemoteOutputInfo;
 	/**
 	 * Songs to play now, in order; none for a video. True when they went to
 	 * the shared queue; false hands the player back, to play them as its own.
@@ -42,6 +57,14 @@ export interface SharedQueue {
 	/** Play was pressed, or the player is about to close. True when that is taken care of. */
 	resume(): boolean;
 	close(): boolean;
+	/** Optional remote speaker hooks (pause, skip, seek, jump, volume, mute). */
+	pause?(): boolean;
+	next?(): boolean;
+	previous?(): boolean;
+	seek?(seconds: number): boolean;
+	jumpTrack?(index: number): boolean;
+	setVolume?(level: number): boolean;
+	toggleMute?(): boolean;
 }
 
 /** What a keeper can have the player do with the songs of its queue. */
@@ -52,6 +75,8 @@ interface Handles {
 	/** Shows a song, silent, with nothing loaded; `spot` moves its time on. */
 	show(items: QueueItem[], index: number, seconds: number): void;
 	spot(seconds: number): void;
+	/** Reflects remote playback state (playing vs paused) while `show` is active. */
+	setPlaying?(playing: boolean): void;
 	/** Goes to another spot of the song in it, which `locked` keeps the person from. */
 	jump(seconds: number): void;
 	/** The paused song plays on: the same play, though it may have to load again. */
@@ -110,6 +135,7 @@ export function createSharing(player: Player) {
 				play: held(player.play),
 				show: held(player.show),
 				spot: held(player.spot),
+				setPlaying: player.setPlaying ? held(player.setPlaying) : undefined,
 				jump: held(player.jump),
 				playOn: held(player.playOn),
 				letGo: held((how) => {

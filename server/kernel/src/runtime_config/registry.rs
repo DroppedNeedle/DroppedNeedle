@@ -135,6 +135,7 @@ section_list! {
         ProwlarrConnection,
         LidarrImportConnection,
         NotificationSettings,
+        SonosSettings,
     ],
 }
 
@@ -386,6 +387,7 @@ mod tests {
     const NON_TARGET_URL_FIELDS: &[(&str, &str)] = &[
         ("oidc_settings", "redirect_uri"),
         ("spotify_settings", "spotify_redirect_origin"),
+        ("sonos_settings", "local_server_url"),
     ];
 
     fn is_url_like_field_name(path: &str) -> bool {

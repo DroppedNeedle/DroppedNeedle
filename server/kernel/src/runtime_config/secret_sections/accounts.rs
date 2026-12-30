@@ -614,3 +614,255 @@ impl SecretSection for LastFmSettings {
         ]
     }
 }
+
+// --- sonos_settings ---------------------------------------------------------
+
+/// Maximum number of manual Sonos LAN seed speaker IPs.
+pub const MAX_SONOS_SEED_IPS: usize = 16;
+
+/// Sonos speaker playback settings: local LAN UPnP and optional Sonos Cloud.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, ToSchema)]
+#[serde(default)]
+pub struct SonosSettings {
+    /// Play to Sonos S1/S2 speakers on the local network via UPnP (:1400).
+    pub local_enabled: bool,
+    /// When true, only admins and curators may control local LAN Sonos rooms.
+    /// Defaults to false so any signed-in user may play their permitted tracks.
+    pub local_admin_only: bool,
+    /// Optional literal private LAN IPs used to seed ZoneGroupTopology when
+    /// SSDP multicast is blocked (e.g. Docker bridge mode).
+    pub local_seed_ips: Vec<String>,
+    /// Optional speaker-reachable base URL (e.g. `http://192.168.1.10:8688`)
+    /// when speakers cannot reach DroppedNeedle at the browser's host address.
+    pub local_server_url: String,
+    /// Optional Sonos Cloud Control mode (for remote servers).
+    pub cloud_enabled: bool,
+    /// Sonos Cloud OAuth client key.
+    pub client_id: String,
+    /// Sonos Cloud OAuth client secret (encrypted at rest).
+    #[schema(value_type = String)]
+    pub client_secret: Secret,
+    /// Public HTTPS origin Sonos Cloud speakers fetch audio from.
+    pub speaker_address: String,
+}
+
+impl SonosSettings {
+    /// Whether local LAN Sonos playback is switched on.
+    #[must_use]
+    pub fn local_ready(&self) -> bool {
+        self.local_enabled
+    }
+
+    /// Whether Sonos Cloud Control is configured and switched on.
+    #[must_use]
+    pub fn cloud_ready(&self) -> bool {
+        self.cloud_enabled
+            && !self.client_id.trim().is_empty()
+            && !self.client_secret.expose().trim().is_empty()
+            && !self.speaker_address.trim().is_empty()
+    }
+
+    /// Whether at least one Sonos transport is ready.
+    #[must_use]
+    pub fn any_ready(&self) -> bool {
+        self.local_ready() || self.cloud_ready()
+    }
+}
+
+fn clean_sonos_seed_ips(ips: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::<String>::new();
+    let mut out = Vec::new();
+    for raw in ips {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let canonical = trimmed
+            .parse::<std::net::IpAddr>()
+            .map(|ip| ip.to_canonical().to_string())
+            .unwrap_or_else(|_| trimmed.to_owned());
+        if seen.insert(canonical.clone()) {
+            out.push(canonical);
+        }
+    }
+    out
+}
+
+fn validate_sonos_seed_ips(ips: &[String]) -> Result<(), ConfigError> {
+    if ips.len() > MAX_SONOS_SEED_IPS {
+        return Err(ConfigError::Validation {
+            section: SonosSettings::KEY,
+            field: "local_seed_ips",
+            reason: format!("at most {MAX_SONOS_SEED_IPS} speaker IP addresses are allowed"),
+        });
+    }
+    for raw in ips {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(ip) = trimmed.parse::<std::net::IpAddr>() else {
+            return Err(ConfigError::Validation {
+                section: SonosSettings::KEY,
+                field: "local_seed_ips",
+                reason: "each entry must be a literal private IP address (no hostnames or ports)"
+                    .to_owned(),
+            });
+        };
+        if !crate::http_client::is_private_lan_ip(ip) {
+            return Err(ConfigError::Validation {
+                section: SonosSettings::KEY,
+                field: "local_seed_ips",
+                reason: "speaker IP addresses must be private LAN addresses (RFC 1918 or IPv6 ULA)"
+                    .to_owned(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn validate_local_server_url(raw: &str) -> Result<(), ConfigError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let Ok(url) = reqwest::Url::parse(trimmed) else {
+        return Err(ConfigError::Validation {
+            section: SonosSettings::KEY,
+            field: "local_server_url",
+            reason: "must be a valid http(s) URL (for example http://192.168.1.10:8688)".to_owned(),
+        });
+    };
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none_or(str::is_empty)
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || crate::http_client::url_is_always_blocked_literal(&url)
+    {
+        return Err(ConfigError::Validation {
+            section: SonosSettings::KEY,
+            field: "local_server_url",
+            reason: "must be an http(s) URL with a reachable host and no credentials, query, or fragment"
+                .to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn validate_cloud_speaker_address(raw: &str) -> Result<(), ConfigError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let Ok(url) = reqwest::Url::parse(trimmed) else {
+        return Err(ConfigError::Validation {
+            section: SonosSettings::KEY,
+            field: "speaker_address",
+            reason: "must be an absolute https:// origin with no path, query, or fragment"
+                .to_owned(),
+        });
+    };
+    let is_local_domain = match url.host() {
+        Some(url::Host::Ipv4(_)) | Some(url::Host::Ipv6(_)) => false,
+        Some(url::Host::Domain(domain)) => {
+            let host_lower = domain.trim_end_matches('.').to_ascii_lowercase();
+            host_lower.is_empty()
+                || !host_lower.contains('.')
+                || host_lower.ends_with(".local")
+                || host_lower.ends_with(".lan")
+                || host_lower.ends_with(".home.arpa")
+        }
+        None => true,
+    };
+    if url.scheme() != "https"
+        || url.host_str().is_none_or(str::is_empty)
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || (url.path() != "" && url.path() != "/")
+        || crate::http_client::url_is_non_public_literal(&url)
+        || is_local_domain
+    {
+        return Err(ConfigError::Validation {
+            section: SonosSettings::KEY,
+            field: "speaker_address",
+            reason:
+                "must be a public https:// origin with no path, credentials, query, or fragment"
+                    .to_owned(),
+        });
+    }
+    Ok(())
+}
+
+impl Section for SonosSettings {
+    const KEY: &'static str = "sonos_settings";
+    const EFFECTS: &'static [Effect] = &[Effect::SonosSettingsChanged];
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        validate_sonos_seed_ips(&self.local_seed_ips)?;
+        validate_local_server_url(&self.local_server_url)?;
+        validate_cloud_speaker_address(&self.speaker_address)?;
+        Ok(())
+    }
+
+    fn normalize(&mut self) {
+        self.local_seed_ips = clean_sonos_seed_ips(&self.local_seed_ips);
+        self.local_server_url = self
+            .local_server_url
+            .trim()
+            .trim_end_matches('/')
+            .to_owned();
+        self.client_id = self.client_id.trim().to_owned();
+        self.speaker_address = self.speaker_address.trim().trim_end_matches('/').to_owned();
+    }
+}
+
+impl SecretSection for SonosSettings {
+    fn secret_fields(&mut self) -> Vec<SecretField<'_>> {
+        vec![SecretField {
+            field: "client_secret",
+            value: &mut self.client_secret,
+            strip: true,
+            binding: SecretBinding::FixedHost,
+        }]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_cloud_speaker_address;
+
+    #[test]
+    fn accounts_sonos_cloud_speaker_address_accepts_public_ipv6_and_rejects_local() {
+        for ok in [
+            "https://[2606:4700::1]",
+            "https://[2606:4700:4700::1111]:8443",
+            "https://speakers.example.com",
+        ] {
+            assert!(
+                validate_cloud_speaker_address(ok).is_ok(),
+                "expected public origin {ok} to pass"
+            );
+        }
+        for bad in [
+            "https://[fc00::1]",
+            "https://[::1]",
+            "https://localhost",
+            "https://sonos",
+            "https://speaker.local",
+            "https://speaker.lan",
+            "https://speaker.home.arpa",
+            "http://[2606:4700::1]",
+            "https://[2606:4700::1]/path",
+            "https://user@[2606:4700::1]",
+        ] {
+            assert!(
+                validate_cloud_speaker_address(bad).is_err(),
+                "expected origin {bad} to be rejected"
+            );
+        }
+    }
+}

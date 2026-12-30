@@ -3163,6 +3163,8 @@ async fn started_bounded_start_time_and_favorites_filters_and_hls_head() {
             auth_rig.deps.clone(),
             media.playback.clone(),
             media.stream.engine.clone(),
+            media.whole_files.clone(),
+            media.library_files.clone(),
             library.scans.clone(),
             &catalog_setup,
             library.sound.clone(),

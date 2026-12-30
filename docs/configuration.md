@@ -149,6 +149,7 @@ Settings holds what applies to everyone on the server and is for admins. What ap
 | JamBase, Ticketmaster and Skiddle keys, sweep scope and source tie-break order (defaults to JamBase, Ticketmaster, Skiddle). A JamBase Developer key is personal and non-commercial with a soft limit of 1,000 calls a month where JamBase bills overage; DroppedNeedle reads the free `/quota` endpoint (sitting JamBase out if unreadable), holds back a 20-call reserve, paces calls across the days left in the period, serializes sweeps so overlapping triggers cannot double-spend, and never auto-retries billed lookups. Turning a source off hides its gigs immediately (re-enabling restores them without extra calls). Saving starts a sweep of artists not checked in the last 20 hours | Settings > Services > Live events |
 | Lidarr import ([below](#lidarr-import)) | Settings > Services > Lidarr import |
 | Outbound notifications (ntfy server, Discord and generic webhooks) and admin alert targets ([Notifications and webhooks](notifications.md)) | Settings > Services > Notifications, Admin notifications |
+| Sonos local network speakers, access control, and Docker/VLAN network overrides ([Sonos speakers](sonos.md)) | Settings > Hardware > Sonos |
 | Users, roles, quotas, Jellyfin and Plex user import, default limits | Settings > Users |
 | Minimum password length, password breach checking, single sign-on (OIDC), who can download library files, share links | Settings > Sign-in and access |
 | Subsonic and Jellyfin APIs, transcoding, everyone's app-passwords, apps that sign in through the browser, API keys | Settings > Apps and keys |
@@ -160,7 +161,7 @@ Settings holds what applies to everyone on the server and is for admins. What ap
 | Current server problems, worst first ([Health](health.md)), and the setup checklist until it is done | Settings > Health |
 | Outbound provider calls, rate limits, background jobs, recent problems (by error ref) and support bundle download | Settings > Health > Diagnostics |
 | Database backups | Settings > Backups |
-| Library images, cache counts and clearing | Settings > Storage and cache > Cached data |
+| Library images, speaker audio cache, cache counts and clearing | Settings > Storage and cache > Cached data |
 | Request history, ignored albums and clean-up interval | Settings > Storage and cache > Retention |
 | Public address, the content-security policy, HSTS | Settings > Network |
 | Plugins | Settings > Plugins |

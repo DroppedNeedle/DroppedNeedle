@@ -67,6 +67,7 @@ fn probe(bytes: &[u8]) -> Result<(ImageFormat, &'static str, u32, u32), Undecoda
     Ok((format, content_type, width, height))
 }
 
+#[allow(clippy::field_reassign_with_default)]
 fn decode_bounded(bytes: &[u8], format: ImageFormat) -> Result<DynamicImage, Undecodable> {
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);

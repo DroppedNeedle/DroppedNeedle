@@ -17,6 +17,7 @@ import {
 	concertsChanged,
 	createAppMutation,
 	importFolderChanged,
+	integrationStatusChanged,
 	siteAppearanceChanged,
 	soundAnalysisChanged,
 	unheldPreviewChanged,
@@ -40,6 +41,8 @@ export type OidcSettings = Schemas['OidcConnection'];
 export type PlexSettings = Schemas['PlexConnection'];
 export type ReleasePreferences = Schemas['UserPreferences'];
 export type SecuritySettings = Schemas['SecuritySettings'];
+export type SonosDiscoverResponse = Schemas['SonosDiscoverResponse'];
+export type SonosSettings = Schemas['SonosSettings'];
 export type SoundAnalysisSettings = Schemas['SoundAnalysisSettings'];
 export type SoundAnalysisStatus = Schemas['SoundAnalysisStatus'];
 export type SpotifySettings = Schemas['SpotifySettings'];
@@ -269,6 +272,22 @@ const spotify = section<SpotifySettings>(
 );
 export const getSpotifySettingsQuery = spotify.query;
 export const createSaveSpotifySettingsMutation = spotify.save;
+
+// Saving Sonos settings changes `integrationStatus.speakers` for the player bar and shell.
+const sonos = section<SonosSettings>(
+	'sonos',
+	(signal) => api.v3.GET(v3('/api/v3/settings/sonos'), { signal }),
+	(body) => api.v3.PUT(v3('/api/v3/settings/sonos'), body),
+	() => [integrationStatusChanged(authStore.user?.id)]
+);
+export const getSonosSettingsQuery = sonos.query;
+export const createSaveSonosSettingsMutation = sonos.save;
+
+export const createDiscoverSonosMutation = () =>
+	createAppMutation(() => ({
+		mutationFn: () => api.v3.POST(v3('/api/v3/sonos/local/discover')),
+		effects: () => []
+	}));
 
 const wrapped = section<WrappedSettings>(
 	'wrapped',

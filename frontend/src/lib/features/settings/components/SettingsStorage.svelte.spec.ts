@@ -22,6 +22,9 @@ const baseStats: RouteData<typeof STATS> = {
 	cover_bytes: 0,
 	cover_limit_bytes: 1536 * 1024 * 1024,
 	cover_limit_automatic: true,
+	speaker_audio_files: 2,
+	speaker_audio_bytes: 12 * 1024 * 1024,
+	speaker_audio_limit_bytes: 256 * 1024 * 1024,
 	database_bytes: 1024 * 1024,
 	wal_bytes: 0
 };

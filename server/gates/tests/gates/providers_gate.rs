@@ -387,6 +387,12 @@ const HTTP: Rule = Rule {
             shapes: &["client"],
             why: PLUGIN_STREAM,
         },
+        Allow {
+            path: "compat/src/speakers/sonos_local/soap.rs",
+            shapes: &["client", "factory", "send"],
+            why: "local LAN Sonos UPnP SOAP control on port 1400 built exclusively from \
+                  `HttpClientFactory::lan_no_redirect()`",
+        },
     ],
 };
 

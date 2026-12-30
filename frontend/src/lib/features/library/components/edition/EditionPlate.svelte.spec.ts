@@ -49,6 +49,7 @@ function setDownloadSource(set_up: boolean): Promise<void> {
 		navidrome: false,
 		plex: false,
 		sound_analysis: false,
+		speakers: false,
 		youtube: false,
 		youtube_api: false
 	});
@@ -869,9 +870,7 @@ describe('multi-copy labels and immediate join in the edition sheet', () => {
 			.getByRole('button', { name: /1 file not on this edition/ })
 			.click();
 		await sheet().getByRole('button', { name: 'Move to recycle bin' }).click();
-		await expect
-			.element(page.getByText(/takes them out of everyone's library/i))
-			.toBeVisible();
+		await expect.element(page.getByText(/takes them out of everyone's library/i)).toBeVisible();
 		await page.getByRole('button', { name: 'Remove for everyone' }).click();
 		await expect
 			.poll(() => api.calls(extras).map((call) => call.body))

@@ -55,6 +55,7 @@
 		loadPreviewWidget,
 		loadSearchDialog,
 		loadShortcutCheatSheetModal,
+		loadSpeakerFeed,
 		loadVersionOverlays
 	} from '$lib/shell/lazyComponentLoaders';
 	import { discographyDownloadStore } from '$lib/features/downloads/state/discographyDownload.svelte';
@@ -379,6 +380,10 @@
 	);
 	const CacheSyncIndicator = useLazy(() => syncStatus.showIndicator, loadCacheSyncIndicator);
 	const VersionOverlays = useLazy(() => idleOverlaysReady, loadVersionOverlays);
+	const SpeakerFeed = useLazy(
+		() => integrationStatusQuery.data?.speakers === true && idleOverlaysReady,
+		loadSpeakerFeed
+	);
 	const BatchDownloadIndicator = useLazy(
 		() => batchDownloadStore.hasActive,
 		loadBatchDownloadIndicator
@@ -670,6 +675,9 @@
 {/if}
 {#if JamDrawer.current}
 	<JamDrawer.current />
+{/if}
+{#if SpeakerFeed.current}
+	<SpeakerFeed.current />
 {/if}
 
 <style>

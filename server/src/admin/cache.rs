@@ -26,19 +26,22 @@ use super::{
 use droppedneedle_catalog::artwork::cache::ArtworkCache;
 use droppedneedle_catalog::discover::cache as discover_pages;
 use droppedneedle_catalog::discover::facts as kept_facts;
+use droppedneedle_media::stream::whole::WholeFiles;
 use droppedneedle_providers::ProviderCacheStore;
 
 /// Rows and bytes per provider, whether the cache file is working, the kept
-/// facts, the images on disk and their bound, and the size of the database
-/// and its write-ahead log.
+/// facts, the images on disk and their bound, speaker audio cache usage, and
+/// the size of the database and its write-ahead log.
 pub async fn cache_stats(
     cache: &ProviderCacheStore,
     db: &AdminDb,
     covers: &ArtworkCache,
+    speaker_audio: &WholeFiles,
 ) -> CacheStatsResponse {
     let (database_bytes, wal_bytes) = database_sizes(db.db.path()).await;
     let (cover_images, cover_bytes) = covers.usage().await;
     let limit = covers.limit();
+    let (speaker_audio_files, speaker_audio_bytes) = speaker_audio.usage().await;
     // The count is for display: one that cannot be read shows as none.
     let kept = kept_facts::kept_rows(&db.db).await.unwrap_or_else(|error| {
         tracing::warn!(%error, "kept facts uncounted for the cache stats");
@@ -65,6 +68,9 @@ pub async fn cache_stats(
         cover_limit_automatic: limit.automatic,
         database_bytes,
         wal_bytes,
+        speaker_audio_files,
+        speaker_audio_bytes,
+        speaker_audio_limit_bytes: speaker_audio.limit_bytes(),
     }
 }
 
@@ -89,6 +95,7 @@ pub async fn clear_cache(
     cache: &ProviderCacheStore,
     db: &AdminDb,
     covers: &ArtworkCache,
+    speaker_audio: &WholeFiles,
     body: &CacheClearBody,
 ) -> Result<CacheClearResponse, AdminError> {
     let clear_rows = || async {
@@ -106,10 +113,16 @@ pub async fn clear_cache(
         }
     };
     let clear_covers = || covers.clear();
-    let (cleared, cleared_cover_images) = match body.scope {
-        CacheClearScope::All => (clear_rows().await?, clear_covers().await),
-        CacheClearScope::ProviderData => (clear_rows().await?, 0),
-        CacheClearScope::Covers => (0, clear_covers().await),
+    let clear_speaker = || async { speaker_audio.clear().await.0 };
+    let (cleared, cleared_cover_images, cleared_speaker_audio_files) = match body.scope {
+        CacheClearScope::All => (
+            clear_rows().await?,
+            clear_covers().await,
+            clear_speaker().await,
+        ),
+        CacheClearScope::ProviderData => (clear_rows().await?, 0, 0),
+        CacheClearScope::Covers => (0, clear_covers().await, 0),
+        CacheClearScope::SpeakerAudio => (0, 0, clear_speaker().await),
     };
     let remaining = cache.stats().await.iter().map(|stats| stats.rows).sum();
     let entries = if cleared == 1 {
@@ -120,8 +133,17 @@ pub async fn clear_cache(
     let message = match body.scope {
         CacheClearScope::Covers => format!("Cleared {cleared_cover_images} cached images"),
         CacheClearScope::ProviderData => format!("Cleared {entries}"),
+        CacheClearScope::SpeakerAudio => {
+            format!("Cleared {cleared_speaker_audio_files} cached speaker audio files")
+        }
         CacheClearScope::All => {
-            format!("Cleared {entries} and {cleared_cover_images} cached images")
+            if cleared_speaker_audio_files > 0 {
+                format!(
+                    "Cleared {entries}, {cleared_cover_images} cached images and {cleared_speaker_audio_files} speaker audio files"
+                )
+            } else {
+                format!("Cleared {entries} and {cleared_cover_images} cached images")
+            }
         }
     };
     Ok(CacheClearResponse {
@@ -129,5 +151,6 @@ pub async fn clear_cache(
         cleared_entries: cleared,
         remaining_entries: remaining,
         cleared_cover_images,
+        cleared_speaker_audio_files,
     })
 }

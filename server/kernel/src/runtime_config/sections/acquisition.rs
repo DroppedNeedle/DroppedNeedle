@@ -1152,16 +1152,20 @@ mod tests {
         assert!(policy.validate().is_ok());
 
         for bad in [0, -1, 11, 99] {
-            let mut invalid = DownloadPolicy::default();
-            invalid.dynamic_range_drop_threshold = bad;
+            let invalid = DownloadPolicy {
+                dynamic_range_drop_threshold: bad,
+                ..DownloadPolicy::default()
+            };
             assert!(
                 invalid.validate().is_err(),
                 "threshold {bad} must fail validation"
             );
         }
         for good in [1, 3, 10] {
-            let mut valid = DownloadPolicy::default();
-            valid.dynamic_range_drop_threshold = good;
+            let valid = DownloadPolicy {
+                dynamic_range_drop_threshold: good,
+                ..DownloadPolicy::default()
+            };
             assert!(valid.validate().is_ok(), "threshold {good} must pass");
         }
     }

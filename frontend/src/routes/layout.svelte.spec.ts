@@ -238,7 +238,8 @@ function serveShell(overrides: FakeRoutes = {}) {
 			lastfm: false,
 			navidrome: false,
 			plex: false,
-			sound_analysis: false
+			sound_analysis: false,
+			speakers: false
 		},
 		'GET /api/v3/me/appearance': () => appearance,
 		'PUT /api/v3/me/appearance': ({ body }) => {

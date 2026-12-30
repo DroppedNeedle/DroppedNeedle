@@ -940,6 +940,7 @@ pub fn settings_at(
             store.live(),
             store.live(),
             Arc::new(|| Box::pin(async {})),
+            Arc::new(|| Box::pin(async {})),
         )),
     );
     droppedneedle::settings::wiring::SettingsSetup::build(

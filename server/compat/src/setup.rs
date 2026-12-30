@@ -31,20 +31,31 @@ use crate::playback::CompatPlayback;
 use crate::queues::CompatQueues;
 use crate::settings::LiveSettings;
 use crate::shared::address::ListenerConfig;
+use crate::speakers::SpeakerService;
+use crate::speakers::media_routes as speaker_media_routes;
+use crate::speakers::sonos_local::{
+    LocalSonosTransport, poller as speaker_poller,
+    soap::{LanOnlyPort1400, SoapClient},
+};
 use crate::subsonic::principal::SubsonicVerifier;
 use crate::subsonic::store::SubsonicStore;
 use crate::user_settings::UserSettings;
 use droppedneedle_auth::compat_auth::prod::CompatPasswords;
 use droppedneedle_auth::users::UsersDeps;
 use droppedneedle_catalog::wiring::CatalogSetup;
+use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::db::Db;
+use droppedneedle_kernel::events::EventHub;
 use droppedneedle_kernel::jobs::{AlreadyRunning, Supervisor};
 use droppedneedle_kernel::platform::Platform;
-use droppedneedle_kernel::runtime_config::Crypto;
+use droppedneedle_kernel::runtime_config::secret_sections::SonosSettings;
+use droppedneedle_kernel::runtime_config::{Crypto, Live};
 use droppedneedle_library::scans::Scans;
 use droppedneedle_library::sound::SoundAnalysis;
 use droppedneedle_media::MediaEngine;
 use droppedneedle_media::playback::PlaybackDeps;
+use droppedneedle_media::stream::local_files::LibraryFiles;
+use droppedneedle_media::stream::whole::WholeFiles;
 use droppedneedle_providers::Providers;
 use droppedneedle_providers::soundiiz::SoundiizClient;
 
@@ -75,6 +86,18 @@ pub struct CompatDeps {
     pub listener: ListenerConfig,
     /// Soundiiz import links, for the share pages' "Save to" buttons.
     pub soundiiz: SoundiizClient,
+    /// Disk-backed FLAC cache for remote speakers.
+    pub whole_files: Arc<WholeFiles>,
+    /// Verified local library file locator for remote speakers.
+    pub library_files: LibraryFiles,
+    /// Shared event hub for user-scoped speaker updates and user deletion.
+    pub events: EventHub,
+    /// Shared clock for speaker session TTLs and playback reporting.
+    pub clock: Arc<dyn Clock>,
+    /// Live Sonos speaker settings.
+    pub sonos_settings: Live<SonosSettings>,
+    /// Pre-configured Sonos UPnP SOAP client backed by `HttpClientFactory::lan_no_redirect()`.
+    pub soap: SoapClient,
 }
 
 impl CompatDeps {
@@ -88,6 +111,8 @@ impl CompatDeps {
         users: UsersDeps,
         playback: PlaybackDeps,
         engine: Arc<MediaEngine>,
+        whole_files: Arc<WholeFiles>,
+        library_files: LibraryFiles,
         scan: Scans,
         catalog_setup: &CatalogSetup,
         sound: SoundAnalysis,
@@ -114,6 +139,12 @@ impl CompatDeps {
                 base_path: config.base_path.clone(),
             },
             soundiiz: providers.soundiiz.clone(),
+            whole_files,
+            library_files,
+            events: platform.events.clone(),
+            clock: platform.clock.clone(),
+            sonos_settings: platform.settings.live(),
+            soap: SoapClient::from_factory(&platform.http, Arc::new(LanOnlyPort1400)),
         }
     }
 }
@@ -127,6 +158,7 @@ pub struct CompatSetup {
     share_links: ShareLinks,
     play_queue: PlayQueueRoutes,
     jam_guests: JamGuests,
+    speakers: SpeakerService,
     router: Router,
     templates: Arc<[&'static str]>,
 }
@@ -151,12 +183,12 @@ impl CompatSetup {
             passwords.clone(),
             JellyfinLibrary::new(deps.library.clone()),
             GatewayAudio::new(Arc::clone(&deps.engine)),
-            playback,
+            playback.clone(),
             CatalogIds::new(ids.clone(), deps.library.catalog.clone()),
             deps.settings.clone(),
             deps.listener.clone(),
         );
-        let verifier = SubsonicVerifier::new(passwords.clone(), deps.users);
+        let verifier = SubsonicVerifier::new(passwords.clone(), deps.users.clone());
         // Rate limits key the client behind these proxies (`TRUSTED_PROXY_IPS`).
         let limits = CompatLimits::new(passwords, deps.settings.clone())
             .with_trusted_proxies(deps.listener.trusted_proxies.clone());
@@ -167,6 +199,27 @@ impl CompatSetup {
             deps.settings.clone(),
             deps.listener.clone(),
         );
+        let local_sonos = LocalSonosTransport::new(
+            deps.soap,
+            deps.sonos_settings.clone(),
+            Arc::clone(&deps.whole_files),
+            deps.library_files.clone(),
+            Vec::new(),
+            true,
+        );
+        let speakers = SpeakerService::new(
+            local_sonos,
+            deps.sonos_settings,
+            deps.users,
+            deps.library.clone(),
+            deps.library_files,
+            deps.whole_files,
+            playback,
+            deps.events,
+            deps.clock,
+            deps.listener.clone(),
+            deps.settings.clone(),
+        );
         let (router, templates) = Self::assemble(
             &verifier,
             &store,
@@ -174,6 +227,7 @@ impl CompatSetup {
             &deps.settings,
             &jellyfin,
             &jam_guests,
+            &speakers,
             &limits,
             &deps.listener,
             &deps.soundiiz,
@@ -188,15 +242,21 @@ impl CompatSetup {
             share_links,
             play_queue,
             jam_guests,
+            speakers,
             router,
             templates,
         }
     }
 
     /// Start compat's loops ([`crate::LOOPS`]) on `supervisor`: the fill of
-    /// the stored Jellyfin ids.
+    /// the stored Jellyfin ids and the remote speaker session poller.
     pub fn start_loops(&self, supervisor: &Supervisor) -> Result<(), AlreadyRunning> {
-        self.ids.start(supervisor, self.settings.clone())
+        self.ids.start(supervisor, self.settings.clone())?;
+        let speakers = self.speakers.clone();
+        supervisor.one_shot(speaker_poller::JOB_NAME, move |ctx| async move {
+            speaker_poller::run(speakers, ctx.token().clone()).await;
+            Ok(())
+        })
     }
 
     /// Each person's choices for their apps, for the route that saves them.
@@ -217,6 +277,11 @@ impl CompatSetup {
     /// A Jam's guest link routes for the host.
     pub fn jam_guests(&self) -> JamGuests {
         self.jam_guests.clone()
+    }
+
+    /// Remote speaker playback service (Sonos LAN and future transports).
+    pub fn speakers(&self) -> SpeakerService {
+        self.speakers.clone()
     }
 
     /// The stored Jellyfin ids, for a caller that waits for the fill.
@@ -266,6 +331,7 @@ impl CompatSetup {
         settings: &LiveSettings,
         jellyfin: &JellyfinState,
         jam_guests: &JamGuests,
+        speakers: &SpeakerService,
         limits: &CompatLimits,
         listener: &ListenerConfig,
         soundiiz: &SoundiizClient,
@@ -284,11 +350,21 @@ impl CompatSetup {
         let (guests, guest_templates) = jam_guest_routes(jam_guests.clone()).into_parts();
         templates.extend(jellyfin_templates);
         templates.extend(guest_templates);
+        // Speaker media routes (`/sonos/s/*`) carry their own revocable
+        // session-scoped rate limits and must stay case-sensitive (omitted
+        // from `templates`) and outside `limits_layer` (which is keyed for
+        // Subsonic/Jellyfin/share routes).
+        let (speaker_media, _speaker_templates) =
+            speaker_media_routes::routes(speakers.clone()).into_parts();
         let router = Router::new()
             .merge(subsonic)
             .merge(jellyfin)
             .merge(guests.layer(from_fn(guest_headers_layer)))
-            .layer(from_fn_with_state(limits.clone(), limits_layer));
+            .layer(from_fn_with_state(limits.clone(), limits_layer))
+            .merge(speaker_media.layer(from_fn_with_state(
+                speakers.clone(),
+                speaker_media_routes::rate_limit_layer,
+            )));
         (router, templates.into())
     }
 }

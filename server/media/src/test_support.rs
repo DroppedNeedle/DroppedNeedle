@@ -3,6 +3,9 @@
 //!
 //! Compiled for this crate's tests and for the `test-support` feature only.
 
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
 use crate::playback::reports::ReportQueue;
 use crate::stream::engine::StreamEngine;
 use crate::stream::routes::{StreamState, stream_get, stream_head};
@@ -40,4 +43,26 @@ pub fn statement_files() -> Vec<StatementFile> {
         crate::scrobblers::sql::registered(),
         crate::stream::sql::registered(),
     ]
+}
+
+static UNLINK_GATE: Mutex<Option<(PathBuf, Arc<tokio::sync::Notify>)>> = Mutex::new(None);
+
+/// Pause `WholeFiles` eviction unlinking when it would remove `path`.
+pub fn set_unlink_gate(gate: Option<(PathBuf, Arc<tokio::sync::Notify>)>) {
+    *UNLINK_GATE
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner()) = gate;
+}
+
+/// Wait on a test-installed unlink gate when `paths` contains its target.
+pub async fn wait_unlink_gate(paths: &[PathBuf]) {
+    let gate = UNLINK_GATE
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .as_ref()
+        .filter(|(path, _)| paths.iter().any(|candidate| candidate == path))
+        .map(|(_, gate)| Arc::clone(gate));
+    if let Some(gate) = gate {
+        gate.notified().await;
+    }
 }

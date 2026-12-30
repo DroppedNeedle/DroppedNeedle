@@ -200,6 +200,7 @@
 		"components/NowPlayingIndicator.svelte",
 		"components/NowPlayingWidget.svelte",
 		"components/PlayerGenre.svelte",
+		"components/PlayerSpeakerControl.svelte",
 		"components/PlayerStationBar.svelte",
 		"components/PlayerTrackMarks.svelte",
 		"components/QueueDjPopover.svelte",
@@ -307,6 +308,12 @@
 		"state/settingsPages.ts"
 	],
 	"sound": ["components/SoundHub.svelte", "queries/soundQueries.svelte.ts", "state/soundMenu.ts"],
+	"speakers": [
+		"components/SpeakerFeed.svelte",
+		"components/SpeakerPicker.svelte",
+		"queries/speakers.svelte.ts",
+		"state/speakers.svelte.ts"
+	],
 	"upgrade": [],
 	"year": ["components/YearHomeTicket.svelte", "components/YearReviewCard.svelte"],
 	"youtube": ["components/AlbumYouTubeBar.svelte", "queries/types.ts", "queries/youtube.svelte.ts"]

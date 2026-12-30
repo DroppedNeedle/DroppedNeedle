@@ -47,6 +47,7 @@ import {
 	ShoppingBag,
 	SlidersHorizontal,
 	Smartphone,
+	Speaker,
 	Tags,
 	TextCursorInput,
 	Ticket,
@@ -451,6 +452,17 @@ const SEARCH: Record<SettingsBlockId, SearchBlock> = {
 			['Approvals waiting'],
 			['Imports held'],
 			['Albums upgraded']
+		]
+	},
+	sonos: {
+		label: 'Sonos',
+		icon: Speaker,
+		words: 'sonos speakers hardware rooms upnp lan cloud playback audio devices multiroom',
+		settings: [
+			['Local network speakers', 'lan upnp s1 s2'],
+			['Who can control local speakers', 'admin curator access'],
+			['Speaker IP addresses', 'seed ip docker vlan ssdp'],
+			['Local server address', 'lan url reverse proxy nat']
 		]
 	},
 	accounts: {

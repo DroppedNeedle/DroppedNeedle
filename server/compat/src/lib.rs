@@ -78,6 +78,7 @@ pub mod shared;
 pub mod shares;
 pub mod smart;
 pub mod sound;
+pub mod speakers;
 pub mod sql;
 pub mod subsonic;
 #[cfg(any(test, feature = "test-support"))]
@@ -87,4 +88,7 @@ pub mod user_settings;
 pub use setup::CompatSetup;
 
 /// Every always-on compat loop, by name.
-pub const LOOPS: &[&str] = &[jellyfin::ids::JOB_NAME];
+pub const LOOPS: &[&str] = &[
+    jellyfin::ids::JOB_NAME,
+    speakers::sonos_local::poller::JOB_NAME,
+];

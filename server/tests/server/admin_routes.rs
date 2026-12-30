@@ -93,6 +93,11 @@ impl Rig {
             platform.supervisor.clone(),
             jobs.precache_trigger(),
             crate::common::bundles::covers_at(&platform),
+            Arc::new(droppedneedle_media::stream::whole::WholeFiles::new(
+                platform.config.cache_dir.join("speaker-audio"),
+                None,
+                Arc::new(droppedneedle_media::stream::leases::TranscodeGate::new()),
+            )),
             droppedneedle::appearance::store::AppearanceStore::new(
                 runtime.db().clone(),
                 platform.clock.clone(),

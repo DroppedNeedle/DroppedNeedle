@@ -169,7 +169,7 @@ impl<'a> StreamConditions<'a> {
 
 /// Compute a strong quoted `ETag` from an already-opened file's `fstat`
 /// metadata (`"ino-len-mtime_ns"` in hex).
-pub(crate) fn file_etag(metadata: &std::fs::Metadata) -> String {
+pub fn file_etag(metadata: &std::fs::Metadata) -> String {
     let len = metadata.len();
     #[cfg(unix)]
     {

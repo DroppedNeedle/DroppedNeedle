@@ -469,7 +469,10 @@ pub async fn admin_delete_user(
         });
     }
     match deps.users.delete(user_id).await.map_err(store_internal)? {
-        UserDeletion::Deleted => Ok(()),
+        UserDeletion::Deleted => {
+            deps.events.publish_user_deleted(user_id);
+            Ok(())
+        }
         UserDeletion::NotFound => Err(UsersError::NotFound),
         UserDeletion::LastAdmin => Err(UsersError::Conflict {
             message: "Cannot delete the last admin account".to_owned(),

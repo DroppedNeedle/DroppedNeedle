@@ -242,7 +242,7 @@ impl Principal {
 
     /// Whether this is a signed-in curator (admin or trusted), the test
     /// [`Curator`] makes. Work done for a user never is.
-    fn is_curator(&self) -> bool {
+    pub fn is_curator(&self) -> bool {
         self.origin == Origin::Session && self.role.is_curator()
     }
 

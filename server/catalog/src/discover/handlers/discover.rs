@@ -135,7 +135,7 @@ pub async fn get_discover(
     State(deps): State<DiscoverDeps>,
     User(user): User,
 ) -> Result<Json<DiscoverResponse>, ApiError> {
-    services::discover(&deps, &LibraryView::mine(&user))
+    services::discover(&deps, &LibraryView::mine(&user), user.is_curator())
         .await
         .map(Json)
         .map_err(ApiError::from)

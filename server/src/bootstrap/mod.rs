@@ -598,11 +598,14 @@ pub(crate) async fn build_on(
     // Startup recovery before serving traffic. Re-running after a clean
     // shutdown is a no-op: nothing destructive repeats.
     run_startup_recovery(&acquire, &library_services).await?;
+    media.whole_files.ensure_initialized().await;
     let compat = CompatSetup::build(CompatDeps::over_reads(
         p,
         auth.users.clone(),
         media.playback.clone(),
         media.stream.engine.clone(),
+        media.whole_files.clone(),
+        media.library_files.clone(),
         library.scans.clone(),
         &catalog_setup,
         library.sound.clone(),
@@ -648,6 +651,7 @@ pub(crate) async fn build_on(
         supervisor.clone(),
         jobs.precache_trigger(),
         covers,
+        media.whole_files.clone(),
         appearance.clone(),
         disk.clone(),
         recent,
@@ -660,6 +664,7 @@ pub(crate) async fn build_on(
         &providers,
         &catalog_setup,
         &acquire,
+        &compat,
         &jobs,
         appearance,
     );
@@ -892,12 +897,14 @@ fn build_settings_and_effects(
     providers: &Arc<Providers>,
     catalog_setup: &CatalogSetup,
     acquire: &AcquireSetup,
+    compat: &CompatSetup,
     jobs: &JobsSetup,
     appearance: AppearanceStore,
 ) -> SettingsSetup {
     let download_worker = acquire.worker.clone();
     let roots_library = library.scans.clone();
     let sound_due = catalog_setup.discover.due.clone();
+    let speakers = compat.speakers();
     // Each section's declared effects run after every committed change to
     // it, whoever saved it; settings routes wait for them before answering.
     let (effects, effects_runner) = Effects::new(
@@ -913,6 +920,12 @@ fn build_settings_and_effects(
                 let due = sound_due.clone();
                 Box::pin(async move {
                     due.nudge_app_lists_for_sound_change().await;
+                })
+            }),
+            Arc::new(move || {
+                let speakers = speakers.clone();
+                Box::pin(async move {
+                    speakers.on_settings_changed().await;
                 })
             }),
         )),

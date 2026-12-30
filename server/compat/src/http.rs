@@ -254,6 +254,23 @@ pub fn server_error_response(
     response
 }
 
+/// The answer to any 5xx on a speaker path (`/sonos/`), written by the app's
+/// request boundary. Keeps the status and `Retry-After` with an empty body
+/// and no compat wildcard CORS.
+pub fn speaker_server_error_response(
+    status: StatusCode,
+    retry_after: Option<axum::http::HeaderValue>,
+) -> Response {
+    let mut response = Response::new(Body::empty());
+    *response.status_mut() = status;
+    if let Some(value) = retry_after {
+        response
+            .headers_mut()
+            .insert(axum::http::header::RETRY_AFTER, value);
+    }
+    response
+}
+
 /// Rate-limit layer. Every request except `/share/` pages first takes the
 /// auth-failure lockout pre-check (no `/share/` page takes a password, so
 /// wrong app passwords on the same address do not close them;

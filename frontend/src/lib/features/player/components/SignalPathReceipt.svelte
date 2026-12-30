@@ -63,6 +63,7 @@
 	const ctxRate = $derived(playbackTelemetry.audioContextSampleRate);
 	const ctxState = $derived(playbackTelemetry.audioContextState);
 	const shared = $derived(playerStore.shared);
+	const remoteOutput = $derived(shared?.remoteOutput ?? null);
 	const masterVolume = $derived(playerStore.volume);
 
 	const sourceType = $derived(np?.sourceType ?? 'local');
@@ -72,7 +73,7 @@
 		sourceType === 'jellyfin' || sourceType === 'navidrome' || sourceType === 'plex'
 	);
 	const isLossless = $derived(isLosslessCodec(np?.format));
-	const dspBypassed = $derived(isYouTube || isPreview);
+	const dspBypassed = $derived(isYouTube || isPreview || remoteOutput !== null);
 	const userDspDry = $derived(gearProfilesStore.dspBypassed);
 
 	const isLosslessTranscode = $derived(
@@ -115,6 +116,12 @@
 	);
 
 	const purityBadge = $derived.by((): { label: string; tone: 'ok' | 'warn' | 'neutral' } => {
+		if (remoteOutput) {
+			return {
+				label: remoteOutput.converted ? 'Sonos FLAC' : 'Sonos Direct',
+				tone: isLossless ? 'ok' : 'neutral'
+			};
+		}
 		if (isYouTube) return { label: 'YouTube', tone: 'warn' };
 		if (isPreview) return { label: '30s Preview', tone: 'warn' };
 		if (loudness?.flac_md5_status === 'fail') return { label: 'Corrupt MD5', tone: 'warn' };
@@ -169,6 +176,16 @@
 	});
 
 	const transportMain = $derived.by(() => {
+		if (remoteOutput) {
+			if (remoteOutput.converted) {
+				const rate = formatSampleRate(remoteOutput.targetRate) ?? '48 kHz';
+				return `Server transcode -> FLAC ${rate} / ${remoteOutput.targetBits}-bit`;
+			}
+			const kindLabel = remoteOutput.transport === 'sonos_lan' ? 'LAN' : 'Cloud';
+			return isLossless
+				? `Direct lossless stream to Sonos (${kindLabel})`
+				: `Direct stream to Sonos (${kindLabel})`;
+		}
 		if (isYouTube) return 'YouTube iframe player';
 		if (isPreview) return 'Direct preview CDN stream';
 		const target = transcodeFormat;
@@ -193,6 +210,11 @@
 	});
 
 	const transportFact = $derived.by(() => {
+		if (remoteOutput) {
+			return remoteOutput.converted
+				? `Converted to seekable FLAC (${remoteOutput.maxBitDepth}-bit / 48 kHz room ceiling)`
+				: 'Bit-exact local HTTP range stream to Sonos speaker';
+		}
 		const parts: string[] = [];
 		if (isYouTube) {
 			parts.push('Streamed directly by YouTube outside DroppedNeedle');
@@ -212,6 +234,7 @@
 	});
 
 	const dspSummaryHeadline = $derived.by(() => {
+		if (remoteOutput) return 'Bypassed (remote speaker)';
 		if (dspBypassed) return 'Browser DSP bypassed';
 		if (isCtxNotRunning) return `AudioContext ${ctxState ?? 'not started'}`;
 		if (userDspDry) return 'DSP bypassed (Dry A/B active)';
@@ -264,6 +287,7 @@
 	});
 
 	const outputMain = $derived.by(() => {
+		if (remoteOutput) return `Sonos · ${remoteOutput.roomName}`;
 		if (dspBypassed) return 'Browser media output';
 		if (ctxRate && ctxRate > 0) {
 			return `AudioContext @ ${(ctxRate / 1000).toFixed(1)} kHz`;
@@ -395,11 +419,13 @@
 				<div class="min-w-0">
 					<p class="dn-sig__label">Browser DSP</p>
 					{#if dspBypassed}
-						<p class="dn-sig__main dn-sig__warn">{dspSummaryHeadline}</p>
+						<p class="dn-sig__main" class:dn-sig__warn={!remoteOutput}>{dspSummaryHeadline}</p>
 						<p class="dn-sig__facts">
-							{isYouTube
-								? 'YouTube embeds play inside an iframe outside Web Audio'
-								: '30s previews play on an unrouted element outside Web Audio'}
+							{remoteOutput
+								? 'Browser EQ, AutoEQ, Crossfeed and Crossfade do not apply to Sonos output'
+								: isYouTube
+									? 'YouTube embeds play inside an iframe outside Web Audio'
+									: '30s previews play on an unrouted element outside Web Audio'}
 						</p>
 					{:else}
 						<p class="dn-sig__main" class:dn-sig__warn={isCtxNotRunning || userDspDry}>
@@ -431,7 +457,12 @@
 					<p class="dn-sig__label">Output</p>
 					<p class="dn-sig__main">{outputMain}</p>
 					<div class="dn-sig__facts">
-						{#if dspBypassed}
+						{#if remoteOutput}
+							<span>
+								{remoteOutput.transport === 'sonos_lan' ? 'Local network (UPnP)' : 'Sonos Cloud'} · Volume
+								{remoteOutput.muted ? 'Muted' : `${remoteOutput.volume}%`}
+							</span>
+						{:else if dspBypassed}
 							<span>System audio device</span>
 						{:else if outputSuspendedWarning}
 							<span class="dn-sig__warn">

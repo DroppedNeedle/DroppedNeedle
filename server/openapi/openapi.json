@@ -49388,6 +49388,80 @@
         ]
       }
     },
+    "/api/v3/settings/sonos": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Read the Sonos speaker settings (client secret masked unless unset).",
+        "operationId": "get_sonos",
+        "responses": {
+          "200": {
+            "description": "Sonos speaker settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SonosSettings"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Save the Sonos speaker settings (a masked client secret keeps the stored one).",
+        "operationId": "put_sonos",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SonosSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SonosSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid Sonos seed IP address or local server address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
     "/api/v3/settings/wrapped": {
       "get": {
         "tags": [
@@ -50081,6 +50155,387 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/sonos/local/discover": {
+      "post": {
+        "tags": [
+          "speakers"
+        ],
+        "summary": "Admin-only fresh local network Sonos discovery probe (bypasses room cache).",
+        "operationId": "sonos_local_discover",
+        "responses": {
+          "200": {
+            "description": "Discovered local Sonos rooms",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SonosDiscoverResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/sonos/play": {
+      "post": {
+        "tags": [
+          "speakers"
+        ],
+        "summary": "Start playback of a local queue on a Sonos room.",
+        "operationId": "sonos_play",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SonosPlayRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Active speaker session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SonosSessionView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid room, empty local queue, or unreachable server address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Local speakers restricted to admins and curators",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Speakers are turned off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/sonos/rooms": {
+      "get": {
+        "tags": [
+          "speakers"
+        ],
+        "summary": "List selectable Sonos rooms for the caller.",
+        "operationId": "sonos_rooms",
+        "responses": {
+          "200": {
+            "description": "Selectable Sonos rooms",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SonosRoomsResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/sonos/sessions/{session_id}/command": {
+      "post": {
+        "tags": [
+          "speakers"
+        ],
+        "summary": "Send a transport, seek, volume, or mute command to an active speaker session.",
+        "operationId": "sonos_command",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "description": "Active speaker session id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransportCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated speaker session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SonosSessionView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Session not found or not owned by caller",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/sonos/sessions/{session_id}/group": {
+      "put": {
+        "tags": [
+          "speakers"
+        ],
+        "summary": "Update room grouping membership for an active LAN speaker session.",
+        "operationId": "sonos_set_group",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "description": "Active speaker session id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SonosGroupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated speaker session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SonosSessionView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Session not found or not owned by caller",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/sonos/sessions/{session_id}/queue": {
+      "put": {
+        "tags": [
+          "speakers"
+        ],
+        "summary": "Replace upcoming tracks after the currently playing track in an active session.",
+        "operationId": "sonos_update_queue",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "description": "Active speaker session id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SonosQueueUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated speaker session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SonosSessionView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Session not found or not owned by caller",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/sonos/sessions/{session_id}/stop": {
+      "post": {
+        "tags": [
+          "speakers"
+        ],
+        "summary": "Stop or release an active speaker session, immediately revoking its media tokens.",
+        "operationId": "sonos_stop",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "description": "Active speaker session id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SonosStopRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Session stopped or released"
+          },
+          "404": {
+            "description": "Session not found or not owned by caller",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": [
+              "user"
+            ]
+          }
+        ]
+      }
+    },
+    "/api/v3/sonos/status": {
+      "get": {
+        "tags": [
+          "speakers"
+        ],
+        "summary": "Read speaker enablement and the caller's active session, if any.",
+        "operationId": "sonos_status",
+        "responses": {
+          "200": {
+            "description": "Speaker status and active session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SonosStatusResponse"
                 }
               }
             }
@@ -60989,7 +61444,8 @@
           "message",
           "cleared_entries",
           "remaining_entries",
-          "cleared_cover_images"
+          "cleared_cover_images",
+          "cleared_speaker_audio_files"
         ],
         "properties": {
           "cleared_cover_images": {
@@ -61002,6 +61458,12 @@
             "type": "integer",
             "format": "int64",
             "description": "Provider answers dropped.",
+            "minimum": 0
+          },
+          "cleared_speaker_audio_files": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Converted speaker audio files deleted from disk.",
             "minimum": 0
           },
           "message": {
@@ -61022,7 +61484,8 @@
         "enum": [
           "all",
           "provider_data",
-          "covers"
+          "covers",
+          "speaker_audio"
         ]
       },
       "CacheStatsResponse": {
@@ -61038,7 +61501,10 @@
           "cover_limit_bytes",
           "cover_limit_automatic",
           "database_bytes",
-          "wal_bytes"
+          "wal_bytes",
+          "speaker_audio_files",
+          "speaker_audio_bytes",
+          "speaker_audio_limit_bytes"
         ],
         "properties": {
           "cover_bytes": {
@@ -61091,6 +61557,24 @@
               "$ref": "#/components/schemas/ProviderSourceStats"
             },
             "description": "Rows and bytes per provider."
+          },
+          "speaker_audio_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total size of cached speaker audio files in bytes.",
+            "minimum": 0
+          },
+          "speaker_audio_files": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Converted speaker audio files on disk.",
+            "minimum": 0
+          },
+          "speaker_audio_limit_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Disk size limit for cached speaker audio in bytes.",
+            "minimum": 0
           },
           "wal_bytes": {
             "type": "integer",
@@ -74330,7 +74814,8 @@
           "plex",
           "library",
           "localfiles",
-          "sound_analysis"
+          "sound_analysis",
+          "speakers"
         ],
         "properties": {
           "download_client": {
@@ -74368,6 +74853,10 @@
           "sound_analysis": {
             "type": "boolean",
             "description": "Sound analysis is switched on for this server."
+          },
+          "speakers": {
+            "type": "boolean",
+            "description": "Speaker playback (such as local Sonos) is switched on for this server."
           },
           "youtube": {
             "type": "boolean",
@@ -96814,6 +97303,50 @@
           }
         }
       },
+      "RoomGeneration": {
+        "type": "string",
+        "description": "Hardware/firmware generation of a Sonos speaker.",
+        "enum": [
+          "S1",
+          "S2",
+          "UNKNOWN"
+        ]
+      },
+      "RoomMember": {
+        "type": "object",
+        "description": "One individual speaker belonging to a room or group.",
+        "required": [
+          "id",
+          "name",
+          "generation",
+          "is_coordinator"
+        ],
+        "properties": {
+          "generation": {
+            "$ref": "#/components/schemas/RoomGeneration",
+            "description": "Firmware generation (`S1`, `S2`, or `UNKNOWN`)."
+          },
+          "id": {
+            "type": "string",
+            "description": "Speaker RINCON UUID (LAN) or player id (Cloud)."
+          },
+          "ip": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Private LAN IP address when discovered on the local network."
+          },
+          "is_coordinator": {
+            "type": "boolean",
+            "description": "True when this speaker is the coordinator of its group."
+          },
+          "name": {
+            "type": "string",
+            "description": "Human-readable room name (e.g. `Kitchen`)."
+          }
+        }
+      },
       "RootActivationState": {
         "type": "string",
         "description": "DB-only automatic management activation state for a library root.",
@@ -101493,6 +102026,428 @@
           "dynamic_range"
         ]
       },
+      "SonosChanged": {
+        "type": "object",
+        "description": "`sonos_changed`: active speaker playback state changed for this user.",
+        "required": [
+          "session_id",
+          "room_id",
+          "room_name",
+          "transport",
+          "playing",
+          "track_index",
+          "position_ms",
+          "volume",
+          "muted",
+          "queue_version"
+        ],
+        "properties": {
+          "member_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Coordinator ids of rooms currently grouped together."
+          },
+          "muted": {
+            "type": "boolean",
+            "description": "Whether the room or group is muted."
+          },
+          "playing": {
+            "type": "boolean",
+            "description": "Whether the speaker is currently playing."
+          },
+          "position_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Current playback position in milliseconds.",
+            "minimum": 0
+          },
+          "queue_version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Monotonic queue revision; tabs refetch full queue details when this moves.",
+            "minimum": 0
+          },
+          "room_id": {
+            "type": "string",
+            "description": "Room id (e.g. `lan:<rincon_uuid>`)."
+          },
+          "room_name": {
+            "type": "string",
+            "description": "Display name of the room or group (e.g. `Living Room + 1`)."
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Active server-side speaker session id."
+          },
+          "track_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Current local track id, if any."
+          },
+          "track_index": {
+            "type": "integer",
+            "description": "Current zero-based index in the speaker queue.",
+            "minimum": 0
+          },
+          "transport": {
+            "type": "string",
+            "description": "Transport kind (`sonos_lan` or `sonos_cloud`)."
+          },
+          "volume": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Current room or group volume (0..=100).",
+            "minimum": 0
+          }
+        }
+      },
+      "SonosDiscoverResponse": {
+        "type": "object",
+        "description": "Admin local-network discovery response.",
+        "required": [
+          "rooms"
+        ],
+        "properties": {
+          "address_warning": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional warning when detected address looks like loopback/Docker bridge."
+          },
+          "detected_address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Detected browser/server base address, if any."
+          },
+          "resolved_address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Resolved address speakers will fetch audio from, when valid."
+          },
+          "rooms": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SpeakerRoom"
+            },
+            "description": "Discovered LAN rooms and groups."
+          }
+        }
+      },
+      "SonosEnd": {
+        "type": "object",
+        "description": "`sonos_end`: an active speaker session ended for this user.",
+        "required": [
+          "session_id",
+          "room_id",
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "description": "Short fixed reason code (`stopped`, `released`, `taken_over`, `disabled`, `expired`, `external`)."
+          },
+          "room_id": {
+            "type": "string",
+            "description": "Room id the session controlled."
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Ended session id."
+          }
+        }
+      },
+      "SonosGroupRequest": {
+        "type": "object",
+        "description": "Request to update LAN room grouping membership for an active session.",
+        "required": [
+          "member_ids"
+        ],
+        "properties": {
+          "member_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Member room RINCON UUIDs that should be grouped with the coordinator."
+          }
+        }
+      },
+      "SonosPlayRequest": {
+        "type": "object",
+        "description": "Request to play a list of local tracks on a Sonos room.",
+        "required": [
+          "room_id",
+          "track_ids"
+        ],
+        "properties": {
+          "play": {
+            "type": "boolean",
+            "description": "True to start playing immediately, false to load paused."
+          },
+          "position_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Initial seek offset in milliseconds.",
+            "minimum": 0
+          },
+          "room_id": {
+            "type": "string",
+            "description": "Target room id (e.g. `lan:<rincon_uuid>`)."
+          },
+          "start_index": {
+            "type": "integer",
+            "description": "Zero-based index to begin playback at.",
+            "minimum": 0
+          },
+          "track_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ordered local library track ids."
+          }
+        }
+      },
+      "SonosQueueUpdateRequest": {
+        "type": "object",
+        "description": "Request to replace upcoming tracks after the currently playing track.",
+        "required": [
+          "upcoming_track_ids"
+        ],
+        "properties": {
+          "upcoming_track_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ordered local track ids to play after the current track."
+          }
+        }
+      },
+      "SonosRoomsResponse": {
+        "type": "object",
+        "description": "Discovered selectable speaker rooms.",
+        "required": [
+          "rooms"
+        ],
+        "properties": {
+          "address_warning": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional actionable warning when speakers cannot reach the server address."
+          },
+          "rooms": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SpeakerRoom"
+            },
+            "description": "Available rooms across enabled transports."
+          }
+        }
+      },
+      "SonosSessionView": {
+        "type": "object",
+        "description": "Snapshot of an active speaker session returned over `/api/v3/sonos/*`.",
+        "required": [
+          "session_id",
+          "room_id",
+          "room_name",
+          "transport",
+          "coordinator_id",
+          "member_ids",
+          "max_bit_depth",
+          "playing",
+          "current_index",
+          "position_ms",
+          "volume",
+          "muted",
+          "queue_version",
+          "tracks",
+          "skipped_count"
+        ],
+        "properties": {
+          "coordinator_id": {
+            "type": "string",
+            "description": "Coordinator RINCON UUID (LAN) or group id (Cloud)."
+          },
+          "current_index": {
+            "type": "integer",
+            "description": "Current zero-based queue index.",
+            "minimum": 0
+          },
+          "max_bit_depth": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Maximum supported bit depth for this room/group (`16` or `24`).",
+            "minimum": 0
+          },
+          "member_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Member room ids currently grouped together."
+          },
+          "muted": {
+            "type": "boolean",
+            "description": "Whether the room/group is muted."
+          },
+          "playing": {
+            "type": "boolean",
+            "description": "Whether the room is currently playing."
+          },
+          "position_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Current playback position in milliseconds.",
+            "minimum": 0
+          },
+          "queue_version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Monotonic queue version.",
+            "minimum": 0
+          },
+          "room_id": {
+            "type": "string",
+            "description": "Room id (e.g. `lan:<rincon_uuid>`)."
+          },
+          "room_name": {
+            "type": "string",
+            "description": "Room or group display name."
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Active server-side session id."
+          },
+          "skipped_count": {
+            "type": "integer",
+            "description": "Number of non-local or unpermitted tracks skipped when starting playback.",
+            "minimum": 0
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SpeakerTrack"
+            },
+            "description": "Ordered local tracks in the speaker queue."
+          },
+          "transport": {
+            "$ref": "#/components/schemas/SpeakerTransportKind",
+            "description": "Transport kind (`sonos_lan` or `sonos_cloud`)."
+          },
+          "volume": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Current room/group volume (0..=100).",
+            "minimum": 0
+          }
+        }
+      },
+      "SonosSettings": {
+        "type": "object",
+        "description": "Sonos speaker playback settings: local LAN UPnP and optional Sonos Cloud.",
+        "properties": {
+          "client_id": {
+            "type": "string",
+            "description": "Sonos Cloud OAuth client key.",
+            "default": ""
+          },
+          "client_secret": {
+            "type": "string",
+            "description": "Sonos Cloud OAuth client secret (encrypted at rest).",
+            "default": ""
+          },
+          "cloud_enabled": {
+            "type": "boolean",
+            "description": "Optional Sonos Cloud Control mode (for remote servers).",
+            "default": false
+          },
+          "local_admin_only": {
+            "type": "boolean",
+            "description": "When true, only admins and curators may control local LAN Sonos rooms.\nDefaults to false so any signed-in user may play their permitted tracks.",
+            "default": false
+          },
+          "local_enabled": {
+            "type": "boolean",
+            "description": "Play to Sonos S1/S2 speakers on the local network via UPnP (:1400).",
+            "default": false
+          },
+          "local_seed_ips": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional literal private LAN IPs used to seed ZoneGroupTopology when\nSSDP multicast is blocked (e.g. Docker bridge mode).",
+            "default": []
+          },
+          "local_server_url": {
+            "type": "string",
+            "description": "Optional speaker-reachable base URL (e.g. `http://192.168.1.10:8688`)\nwhen speakers cannot reach DroppedNeedle at the browser's host address.",
+            "default": ""
+          },
+          "speaker_address": {
+            "type": "string",
+            "description": "Public HTTPS origin Sonos Cloud speakers fetch audio from.",
+            "default": ""
+          }
+        }
+      },
+      "SonosStatusResponse": {
+        "type": "object",
+        "description": "Speaker subsystem status and the caller's active session, if any.",
+        "required": [
+          "local_enabled",
+          "cloud_enabled",
+          "can_control_local"
+        ],
+        "properties": {
+          "can_control_local": {
+            "type": "boolean",
+            "description": "True when this caller is permitted to control local LAN speakers."
+          },
+          "cloud_enabled": {
+            "type": "boolean",
+            "description": "True when Sonos Cloud Control is configured and enabled."
+          },
+          "local_enabled": {
+            "type": "boolean",
+            "description": "True when local LAN Sonos playback is enabled."
+          },
+          "session": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SonosSessionView"
+              }
+            ],
+            "description": "Active speaker session owned by this caller, if any."
+          }
+        }
+      },
+      "SonosStopRequest": {
+        "type": "object",
+        "description": "Request to stop or release control of an active speaker session.",
+        "properties": {
+          "release_only": {
+            "type": "boolean",
+            "description": "When true, drops DroppedNeedle control without stopping the speaker\n(\"Let room play on by itself\"). When false, stops the speaker too."
+          }
+        }
+      },
       "SoundAnalysisSettings": {
         "type": "object",
         "description": "Sound analysis: the library's own files read once in the background to\nfind songs that sound alike. Off by default.",
@@ -102592,6 +103547,192 @@
         "enum": [
           "degraded",
           "error"
+        ]
+      },
+      "SpeakerRoom": {
+        "type": "object",
+        "description": "A selectable speaker room or coordinator group.",
+        "required": [
+          "id",
+          "transport",
+          "name",
+          "coordinator_id",
+          "members",
+          "playing",
+          "can_group",
+          "max_bit_depth"
+        ],
+        "properties": {
+          "can_group": {
+            "type": "boolean",
+            "description": "Whether this room supports grouping/ungrouping from DroppedNeedle."
+          },
+          "coordinator_id": {
+            "type": "string",
+            "description": "Coordinator id (`RINCON_...` on LAN, `groupId` on Cloud)."
+          },
+          "coordinator_ip": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Coordinator LAN IP when known (internal routing; also shown in admin discover)."
+          },
+          "generation": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`\"S1\"` or `\"S2\"` when known; `\"S1\"` if a group mixes S1 and S2."
+          },
+          "id": {
+            "type": "string",
+            "description": "Stable prefixed room id (`lan:<rincon_uuid>` or `cloud:<household>:<group>`)."
+          },
+          "max_bit_depth": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Maximum supported bit depth for this room/group (`16` or `24`).",
+            "minimum": 0
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoomMember"
+            },
+            "description": "Individual rooms currently in this group."
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name (e.g. `Living Room` or `Living Room + 1`)."
+          },
+          "playing": {
+            "type": "boolean",
+            "description": "True when the speaker reported active playback at discovery time."
+          },
+          "transport": {
+            "$ref": "#/components/schemas/SpeakerTransportKind",
+            "description": "Transport that owns this room."
+          }
+        }
+      },
+      "SpeakerTrack": {
+        "type": "object",
+        "description": "One local track queued in an active speaker session.",
+        "required": [
+          "item_id",
+          "track_id",
+          "title",
+          "artist_name",
+          "album_id",
+          "album_title",
+          "duration_ms",
+          "format",
+          "codec",
+          "cover_available",
+          "converted",
+          "target_rate",
+          "target_bits"
+        ],
+        "properties": {
+          "album_id": {
+            "type": "string",
+            "description": "Owning local album id."
+          },
+          "album_title": {
+            "type": "string",
+            "description": "Album title."
+          },
+          "artist_name": {
+            "type": "string",
+            "description": "Artist display name."
+          },
+          "bit_depth": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Source bit depth, when known."
+          },
+          "bit_rate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Source bitrate in kbps, when known."
+          },
+          "channels": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Source channel count, when known."
+          },
+          "codec": {
+            "type": "string",
+            "description": "Effective codec (e.g. `alac` for ALAC-in-m4a, else `format`)."
+          },
+          "converted": {
+            "type": "boolean",
+            "description": "True when this track is converted through `WholeFiles` for this room."
+          },
+          "cover_available": {
+            "type": "boolean",
+            "description": "Whether the album has cover art available."
+          },
+          "duration_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Duration in milliseconds (0 when unknown).",
+            "minimum": 0
+          },
+          "format": {
+            "type": "string",
+            "description": "Source file format / container (e.g. `flac`, `mp3`, `m4a`)."
+          },
+          "item_id": {
+            "type": "string",
+            "description": "Unique slot id within the session queue (allows duplicate tracks)."
+          },
+          "sample_rate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Source sample rate in Hz, when known."
+          },
+          "target_bits": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Delivered bit depth (source depth if direct, target depth if converted).",
+            "minimum": 0
+          },
+          "target_rate": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Delivered sample rate in Hz (source rate if direct, target rate if converted).",
+            "minimum": 0
+          },
+          "title": {
+            "type": "string",
+            "description": "Track title."
+          },
+          "track_id": {
+            "type": "string",
+            "description": "Local library track id."
+          }
+        }
+      },
+      "SpeakerTransportKind": {
+        "type": "string",
+        "description": "Transport backing a discovered or active speaker room.",
+        "enum": [
+          "sonos_lan",
+          "sonos_cloud"
         ]
       },
       "SpectrogramView": {
@@ -103906,6 +105047,46 @@
                 "type": "string",
                 "enum": [
                   "jam_notice"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "To one user: their active Sonos speaker session changed state.",
+            "required": [
+              "data",
+              "event"
+            ],
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/SonosChanged",
+                "description": "To one user: their active Sonos speaker session changed state."
+              },
+              "event": {
+                "type": "string",
+                "enum": [
+                  "sonos_changed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "To one user: their active Sonos speaker session ended.",
+            "required": [
+              "data",
+              "event"
+            ],
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/SonosEnd",
+                "description": "To one user: their active Sonos speaker session ended."
+              },
+              "event": {
+                "type": "string",
+                "enum": [
+                  "sonos_end"
                 ]
               }
             }
@@ -107002,6 +108183,156 @@
           "upsampled_hires",
           "inconclusive"
         ]
+      },
+      "TransportCommand": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Resume or start playback.",
+            "required": [
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "play"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Pause playback.",
+            "required": [
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "pause"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Skip to next queued track.",
+            "required": [
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "next"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Return to previous queued track.",
+            "required": [
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "previous"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Seek within the current track.",
+            "required": [
+              "position_ms",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "seek"
+                ]
+              },
+              "position_ms": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Position in milliseconds.",
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Jump to a zero-based track index in the queue.",
+            "required": [
+              "track_index",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "jump"
+                ]
+              },
+              "track_index": {
+                "type": "integer",
+                "description": "Zero-based index in the session queue.",
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Set room or group volume (0..=100).",
+            "required": [
+              "volume",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "set_volume"
+                ]
+              },
+              "volume": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Volume percentage (0..=100).",
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Mute or unmute the room or group.",
+            "required": [
+              "muted",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "set_mute"
+                ]
+              },
+              "muted": {
+                "type": "boolean",
+                "description": "True to mute, false to unmute."
+              }
+            }
+          }
+        ],
+        "description": "Transport-level playback command."
       },
       "TransportDto": {
         "type": "string",

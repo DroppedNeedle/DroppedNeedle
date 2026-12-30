@@ -91,6 +91,8 @@ it('sends every old tab id to a page, or to the row it was, and lets a row in th
 	}
 	expect(settingsTarget('jellyfin', '')).toEqual({ page: 'services', block: 'jellyfin' });
 	expect(settingsTarget('jellyfin', 'slskd')).toEqual({ page: 'sources', block: 'slskd' });
+	expect(settingsTarget('hardware', '')).toEqual({ page: 'hardware' });
+	expect(settingsTarget(null, 'sonos')).toEqual({ page: 'hardware', block: 'sonos' });
 	expect(settingsTarget('nothing', '')).toBeNull();
 	expect(profilePathFor('discover')).toBe('/profile#discover');
 	expect(profilePathFor('sidebar')).toBe('/profile#sidebar');

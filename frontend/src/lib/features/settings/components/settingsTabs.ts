@@ -35,6 +35,10 @@ export const SETTINGS_PAGE_CODE: Record<SettingsPageId, PageCode> = {
 		line: 'Other servers and accounts DroppedNeedle talks to.',
 		load: () => import('./SettingsServices.svelte')
 	},
+	hardware: {
+		line: 'Speakers and audio devices DroppedNeedle plays to.',
+		load: () => import('./SettingsHardware.svelte')
+	},
 	users: {
 		line: 'Accounts, roles and limits.',
 		load: () => import('./SettingsUsers.svelte')

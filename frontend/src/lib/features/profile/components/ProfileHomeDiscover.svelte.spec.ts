@@ -114,6 +114,7 @@ it('keeps two quick scrobble changes from two sections, and one made in another 
 			navidrome: false,
 			plex: false,
 			sound_analysis: false,
+			speakers: false,
 			youtube: false,
 			youtube_api: false
 		},

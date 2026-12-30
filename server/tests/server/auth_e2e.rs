@@ -302,6 +302,8 @@ impl E2e {
                 auth.users.clone(),
                 media.playback.clone(),
                 media.stream.engine.clone(),
+                media.whole_files.clone(),
+                media.library_files.clone(),
                 library.scans.clone(),
                 &catalog_setup,
                 library.sound.clone(),
@@ -339,6 +341,7 @@ impl E2e {
             p.supervisor.clone(),
             jobs.precache_trigger(),
             crate::common::bundles::covers_at(p),
+            media.whole_files.clone(),
             droppedneedle::appearance::store::AppearanceStore::new(
                 p.db.clone(),
                 p.clock.clone(),

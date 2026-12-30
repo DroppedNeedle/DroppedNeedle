@@ -70,6 +70,10 @@ export async function loadVersionOverlays(): Promise<typeof VersionOverlays> {
 	return (await import('$lib/shell/VersionOverlays.svelte')).default;
 }
 
+export async function loadSpeakerFeed(): Promise<Component> {
+	return (await import('$lib/features/speakers/components/SpeakerFeed.svelte')).default;
+}
+
 export function loadLockScreen() {
 	return import('$lib/shell/lockScreen');
 }

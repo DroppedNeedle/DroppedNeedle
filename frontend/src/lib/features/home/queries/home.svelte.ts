@@ -57,6 +57,7 @@ const NONE_SET_UP: IntegrationStatus = {
 	navidrome: false,
 	plex: false,
 	sound_analysis: false,
+	speakers: false,
 	youtube: false,
 	youtube_api: false
 };

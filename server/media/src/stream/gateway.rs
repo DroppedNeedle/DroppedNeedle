@@ -1623,9 +1623,11 @@ mod tests {
 
     #[test]
     fn conversion_with_bitrates_reports_effective_bitrates_only_when_on() {
-        let mut settings = crate::stream::transcode::TranscodeSettings::default();
-        settings.transcoding_enabled = true;
-        settings.max_bitrate_kbps = 192;
+        let mut settings = crate::stream::transcode::TranscodeSettings {
+            transcoding_enabled: true,
+            max_bitrate_kbps: 192,
+            ..crate::stream::transcode::TranscodeSettings::default()
+        };
 
         // Unavailable when ffmpeg absent -> bitrates None.
         assert_eq!(

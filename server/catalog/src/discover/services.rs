@@ -177,9 +177,10 @@ fn check_name(value: &str, what: &str) -> Result<(), ServiceError> {
 pub async fn discover(
     deps: &DiscoverDeps,
     view: &LibraryView,
+    is_curator: bool,
 ) -> Result<DiscoverResponse, ServiceError> {
     deps.content
-        .discover(view)
+        .discover(view, is_curator)
         .await
         .map_err(owned_store_failure)
 }
@@ -757,14 +758,24 @@ pub async fn album_preview(
 
 /// Cached home shelves for the user. Same ownership rule as discover:
 /// failed cache reads are internal faults.
-pub async fn home(deps: &DiscoverDeps, view: &LibraryView) -> Result<HomeResponse, ServiceError> {
-    deps.content.home(view).await.map_err(owned_store_failure)
+pub async fn home(
+    deps: &DiscoverDeps,
+    view: &LibraryView,
+    is_curator: bool,
+) -> Result<HomeResponse, ServiceError> {
+    deps.content
+        .home(view, is_curator)
+        .await
+        .map_err(owned_store_failure)
 }
 
 /// Integration availability, refined by a live local-files check that
 /// never blanks the row on failure (the cached value wins on error).
-pub async fn integration_status(deps: &DiscoverDeps) -> Result<IntegrationStatus, ServiceError> {
-    let mut status = deps.content.integration_status().await?;
+pub async fn integration_status(
+    deps: &DiscoverDeps,
+    is_curator: bool,
+) -> Result<IntegrationStatus, ServiceError> {
+    let mut status = deps.content.integration_status(is_curator).await?;
     if let Ok(has_local) = deps.content.has_local_files().await {
         status.localfiles = has_local;
     }

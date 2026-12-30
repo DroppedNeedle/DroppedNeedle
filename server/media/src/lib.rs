@@ -58,6 +58,7 @@ use crate::stream::leases::TranscodeGate;
 use crate::stream::local_files::LibraryFiles;
 use crate::stream::routes::StreamState;
 use crate::stream::transcode::{FfmpegTranscoder, OutFormat, ProcessSpawner, TranscodeSettings};
+use crate::stream::whole::WholeFiles;
 use droppedneedle_auth::users::UsersDeps;
 use droppedneedle_kernel::clock::Clock;
 use droppedneedle_kernel::jobs::CancellationToken;
@@ -93,6 +94,10 @@ pub struct MediaSetup {
     scrobblers: ScrobblersDeps,
     /// The ffmpeg jobs' gate, for how many run now.
     transcodes: Arc<TranscodeGate>,
+    /// Disk-backed FLAC cache for remote speakers (`<cache_dir>/speaker-audio`).
+    pub whole_files: Arc<WholeFiles>,
+    /// Verified local library file locator shared with remote speaker delivery.
+    pub library_files: LibraryFiles,
 }
 
 /// The media drains' name on the supervisor.
@@ -239,6 +244,7 @@ impl MediaSetup {
         crate::stream::plugin_url::sweep_stale_spools(&app_config.temp_dir);
         let library = LibraryFiles::new(db.clone(), platform.clock.clone(), library_roots);
         let download = DownloadState::new(library.clone(), config.live());
+        let library_files = library.clone();
         let resolver = remotes;
         let service = RemotesService::new(
             http.clone(),
@@ -258,6 +264,11 @@ impl MediaSetup {
         let spawner =
             ProcessSpawner::with_path(ffmpeg.clone().unwrap_or_else(|| PathBuf::from("ffmpeg")));
         let transcodes = Arc::new(TranscodeGate::new());
+        let whole_files = Arc::new(WholeFiles::new(
+            app_config.cache_dir.join("speaker-audio"),
+            ffmpeg.clone(),
+            transcodes.clone(),
+        ));
         let transcoder = FfmpegTranscoder::new(spawner, transcodes.clone());
         let gateway = Gateway::new(
             library,
@@ -344,6 +355,8 @@ impl MediaSetup {
                 scrobble_jobs,
                 scrobblers,
                 transcodes,
+                whole_files,
+                library_files,
             },
             worker,
         ))

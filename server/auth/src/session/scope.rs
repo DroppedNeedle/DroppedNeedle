@@ -53,6 +53,8 @@ pub const GLOBAL_DENY_PREFIXES: &[&str] = &[
     "/api/v3/me/notifications",
     "/api/v3/admin/notifications",
     "/api/v3/settings/notifications",
+    "/api/v3/sonos",
+    "/api/v3/settings/sonos",
 ];
 
 /// Exact route templates denied to ALL API keys, including `full_access`.
@@ -232,6 +234,9 @@ mod tests {
             "/api/v3/me/layouts/{page}",
             "/api/v3/me/appearance",
             "/api/v3/me/appearance/css-themes",
+            "/api/v3/sonos",
+            "/api/v3/sonos/status",
+            "/api/v3/settings/sonos",
         ];
         for path in denied {
             for scope in ApiKeyScope::ALL {

@@ -155,6 +155,7 @@ function createPlayerStore() {
 	}
 
 	function pausePlaying(): void {
+		if (sharing.queue?.pause?.()) return;
 		listenerPaused = true;
 		pauseRevision += 1;
 		if (serverWait.waiting) serverWait.rest();
@@ -235,6 +236,9 @@ function createPlayerStore() {
 			hold(buildNowPlayingMetadata(items[index]), seconds);
 		},
 		spot: (seconds) => void (progress = seconds),
+		setPlaying(playing: boolean) {
+			playbackState = playing ? 'playing' : 'paused';
+		},
 		jump,
 		playOn() {
 			playbackState = 'loading'; // Before sound starts, or a quick pause looks like the person's.
@@ -746,6 +750,8 @@ function createPlayerStore() {
 			return isSeekable;
 		},
 		get volume() {
+			const remote = sharing.queue?.remoteOutput;
+			if (remote) return remote.muted ? 0 : remote.volume;
 			return volume;
 		},
 		get progress() {
@@ -882,17 +888,19 @@ function createPlayerStore() {
 
 		playQueue,
 
-		nextTrack: sharing.choosing(() =>
+		nextTrack: sharing.choosing(() => {
+			if (sharing.queue?.next?.()) return;
 			order.pick('next', ({ step }) => {
 				if (step !== null) advance(step);
-			})
-		),
+			});
+		}),
 
-		previousTrack: sharing.choosing(() =>
+		previousTrack: sharing.choosing(() => {
+			if (sharing.queue?.previous?.()) return;
 			order.pick('previous', ({ step }) => {
 				if (step !== null) void loadQueueItem(step.index);
-			})
-		),
+			});
+		}),
 
 		nextAlbum: sharing.choosing(() => {
 			const index = order.nextAlbum;
@@ -914,9 +922,13 @@ function createPlayerStore() {
 			persist();
 		}),
 
-		jumpToTrack: sharing.own((index: number) => {
+		jumpToTrack(index: number): void {
+			if (sharing.queue) {
+				sharing.queue.jumpTrack?.(index);
+				return;
+			}
 			if (index >= 0 && index < queue.length) void loadQueueItem(index);
-		}),
+		},
 
 		...edits,
 
@@ -933,10 +945,14 @@ function createPlayerStore() {
 		play: resumePlaying,
 		pause: pausePlaying,
 		togglePlay: () => (isPlaying ? pausePlaying() : resumePlaying()),
-		seekTo: sharing.choosing(jump),
+		seekTo: sharing.choosing((seconds: number) => {
+			if (sharing.queue?.seek?.(seconds)) return;
+			jump(seconds);
+		}),
 		setVolume(level: number): void {
 			if (!Number.isFinite(level)) return;
 			const clamped = Math.max(0, Math.min(100, level));
+			if (sharing.queue?.setVolume?.(clamped)) return;
 			if (clamped) unmutedVolume = clamped;
 			volume = clamped;
 			currentSource?.setVolume(clamped);
@@ -944,6 +960,7 @@ function createPlayerStore() {
 			storeVolume(clamped);
 		},
 		toggleMute(): void {
+			if (sharing.queue?.toggleMute?.()) return;
 			this.setVolume(volume ? 0 : unmutedVolume);
 		},
 		setEvenOutVolume: levels.evenOut,

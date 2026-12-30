@@ -100,6 +100,12 @@ pub struct CacheStatsResponse {
     pub database_bytes: u64,
     /// Size of its write-ahead log in bytes, 0 when there is none.
     pub wal_bytes: u64,
+    /// Converted speaker audio files on disk.
+    pub speaker_audio_files: u64,
+    /// Total size of cached speaker audio files in bytes.
+    pub speaker_audio_bytes: u64,
+    /// Disk size limit for cached speaker audio in bytes.
+    pub speaker_audio_limit_bytes: u64,
 }
 
 /// What one provider holds in the cache file.
@@ -124,6 +130,8 @@ pub enum CacheClearScope {
     ProviderData,
     /// Cover and artist images only.
     Covers,
+    /// Converted speaker audio cache only.
+    SpeakerAudio,
 }
 
 /// Cache-clear request. No scope clears everything.
@@ -145,6 +153,8 @@ pub struct CacheClearResponse {
     pub remaining_entries: u64,
     /// Cover and artist images deleted from disk.
     pub cleared_cover_images: u64,
+    /// Converted speaker audio files deleted from disk.
+    pub cleared_speaker_audio_files: u64,
 }
 
 /// `POST /cache/sync/cancel` answer.

@@ -45,6 +45,7 @@
 	import LyricsView from '$lib/features/player/components/LyricsView.svelte';
 	import PlayerGenre from '$lib/features/player/components/PlayerGenre.svelte';
 	import PlayerSourcePill from '$lib/features/player/components/PlayerSourcePill.svelte';
+	import PlayerSpeakerControl from '$lib/features/player/components/PlayerSpeakerControl.svelte';
 	import PlayerStationBar from '$lib/features/player/components/PlayerStationBar.svelte';
 	import PlayerTrackMarks from '$lib/features/player/components/PlayerTrackMarks.svelte';
 	import QueueList from '$lib/features/player/components/QueueList.svelte';
@@ -528,6 +529,7 @@
 							<SkipByRatingPopover align="end" side="above" buttonClass="min-h-11 min-w-11" />
 						{/if}
 					</div>
+					<PlayerSpeakerControl variant="sheet" />
 				</div>
 			{:else if shownTab === 'queue'}
 				{#if shared}

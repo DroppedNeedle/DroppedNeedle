@@ -52,6 +52,7 @@
 	import SignalPathBadge from '$lib/features/player/components/SignalPathBadge.svelte';
 	import PlayerGenre from '$lib/features/player/components/PlayerGenre.svelte';
 	import PlayerSourcePill from '$lib/features/player/components/PlayerSourcePill.svelte';
+	import PlayerSpeakerControl from '$lib/features/player/components/PlayerSpeakerControl.svelte';
 	import PlayerStationBar from '$lib/features/player/components/PlayerStationBar.svelte';
 	import PlayerTrackMarks from '$lib/features/player/components/PlayerTrackMarks.svelte';
 	import SkipByRatingPopover from '$lib/features/player/components/SkipByRatingPopover.svelte';
@@ -501,6 +502,7 @@
 			</div>
 		{:else}
 			<div class="dn-player__tabs">
+				<PlayerSpeakerControl variant="tab" />
 				<Button
 					variant="neutral"
 					size="xs"
@@ -736,6 +738,7 @@
 								{/snippet}
 							</Popover>
 						{/if}
+						<PlayerSpeakerControl variant="bar" />
 						<span class="relative inline-flex">
 							<IconButton
 								variant={isOpenOn('queue') ? 'primary' : 'neutral'}
@@ -1053,21 +1056,17 @@
 	.dn-player__tool-meta {
 		display: contents;
 	}
-
 	.dn-player__volume-head {
 		display: none;
 	}
-
 	.dn-player__volume-slider {
 		width: 5rem;
 	}
-
 	.dn-player__rule {
 		width: 1px;
 		height: 2.5rem;
 		background: var(--dn-line);
 	}
-
 	.dn-player__count {
 		position: absolute;
 		top: -0.4375rem;
@@ -1092,7 +1091,6 @@
 		background: var(--color-base-200);
 		color: var(--dn-title);
 	}
-
 	/* The equalizer is on. */
 	.dn-player__dot {
 		position: absolute;
@@ -1110,7 +1108,6 @@
 		left: 0.375rem;
 		background: var(--color-secondary);
 	}
-
 	/* Pull 4px of touch seek padding so Play clears the top without growing the 88px bar. */
 	@media (width >= 48rem) and (pointer: coarse) {
 		.dn-player__transport {
@@ -1120,7 +1117,6 @@
 			margin-bottom: -0.25rem;
 		}
 	}
-
 	@media (width >= 48rem) {
 		.dn-player {
 			left: 0.75rem;

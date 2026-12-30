@@ -45,6 +45,7 @@ describe('playing an album card from Home', () => {
 			navidrome: false,
 			plex: false,
 			sound_analysis: false,
+			speakers: false,
 			youtube: false,
 			youtube_api: false
 		});
